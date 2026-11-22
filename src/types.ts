@@ -554,6 +554,7 @@ export interface Client {
   home_branch_id?: string;
   has_multi_branch_access?: boolean;
   memberId?: string; // Sequential ID strictly for converted/active/expired members
+  accountNumber?: string; // Sequential account number assigned to every account (member, guest, or lead)
   leadId?: string; // Sequential ID strictly for leads (separate from memberId sequence)
   isNearlyExpired?: boolean;
   redgitsId?: string; // Legacy RedGITS internal row ID
@@ -722,6 +723,7 @@ export interface ClientPackage {
   subscriptionType?: 'new' | 'renew' | 'renewal' | 'upgrade' | 'wrongentry';
   isPendingConfirmation?: boolean;
   price?: number;
+  salesRepId?: string;
   salesRepName?: string;
   trainerName?: string;
   createdBy?: string;

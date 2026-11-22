@@ -9,6 +9,35 @@ import { PaymentCategory, resolvePaymentCategory } from '../utils/paymentCategor
 import { toCanonicalBranchId } from '../utils/memberCategories';
 import { normalizeBranchName } from '../utils/branchUtils';
 import { toValidDate, safeIsoDate, safeAddDays, safeFormatDate } from '../utils/dateUtils';
+import { normalizeBasePackageName, isPrimaryMembershipPackage } from '../utils/inzanNote2Helpers';
+
+function resolveTransactionDateIso(rawDate: any): string {
+  if (typeof rawDate === 'string') {
+    const trimmed = rawDate.trim();
+    const todayLocal = new Date().toLocaleDateString('en-CA');
+    // Preserve exact current wall-clock time when the selected date is today (avoid UTC midnight shift)
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      if (trimmed === todayLocal) return new Date().toISOString();
+      const dt = toValidDate(`${trimmed}T12:00:00`);
+      if (dt) return dt.toISOString();
+    }
+    const parsed = toValidDate(trimmed);
+    if (parsed) {
+      // If a date-picker ISO fell on local midnight for today, replace with exact current timestamp
+      const parsedLocalDay = parsed.toLocaleDateString('en-CA');
+      if (
+        parsedLocalDay === todayLocal &&
+        parsed.getHours() === 0 &&
+        parsed.getMinutes() === 0 &&
+        parsed.getSeconds() === 0
+      ) {
+        return new Date().toISOString();
+      }
+      return parsed.toISOString();
+    }
+  }
+  return safeIsoDate(rawDate, true);
+}
 
 /**
  * Transaction Service: Handles member package upgrades and payments
@@ -318,7 +347,7 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       isComplimentary: params.isComplimentary || (params.amount === 0 && actualAmountPaid === 0),
       status: params.paymentStatus || 'paid',
       method: params.method,
-      date: safeIsoDate(params.paymentDate, true),
+      date: resolveTransactionDateIso(params.paymentDate),
       instapayRef: params.instapayRef,
       packageType: params.packageType,
       package_category_type: effectiveCategory,
@@ -524,7 +553,7 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       isComplimentary: params.isComplimentary || (params.amount === 0 && actualAmountPaid === 0),
       status: params.paymentStatus || 'paid',
       method: params.method,
-      date: safeIsoDate(params.paymentDate, true),
+      date: resolveTransactionDateIso(params.paymentDate),
       instapayRef: params.instapayRef,
       packageType: params.packageType,
       package_category_type: effectiveCategory,
@@ -593,10 +622,20 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
     // E. Client Upgrade/Renewal Logic and Package Activation
     if (!isPendingOrFailed) {
       const nowIso = new Date().toISOString();
+      const todayDayStr = new Date().toLocaleDateString('en-CA');
+      const todayStartMs = new Date().setHours(0, 0, 0, 0);
       const auditCreatedBy = params.recordedBy || 'system';
       const auditCreatedByName = params.recordedByName || params.salesName || 'Staff';
+      const newPkgIsPrimary = isPrimaryMembershipPackage(
+        { packageName: params.packageType, hierarchy: params.systemPackage?.hierarchy, type: params.systemPackage?.type },
+        params.systemPackage?.category || effectiveCategory,
+        params.systemPackage?.hierarchy
+      );
+      const newBaseName = normalizeBasePackageName(params.packageType);
+      const resolvedStartDay = resolvedStartDateIso.slice(0, 10);
 
-      // Expire previous active package if renewing the same package or upgrading from previous package
+      let hasOtherCurrentPrimary = false;
+      // Expire previous active primary memberships on renewal, upgrade, date expiry, or duplicate same-name primary purchase
       const updatedPkgs = clientPackages.map((p: any) => {
         const basePkg = {
           ...p,
@@ -605,27 +644,48 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
           createdByName: p.createdByName || auditCreatedByName,
         };
         if (p.status !== 'Active') return basePkg;
-        if (params.isRenewal && p.packageName === params.packageType) {
+        const pIsPrimary = isPrimaryMembershipPackage(p);
+        const pEndDt = p.endDate ? toValidDate(p.endDate) : null;
+        if (pEndDt && pEndDt.getTime() < todayStartMs) {
           return { ...basePkg, status: 'Expired' };
+        }
+        const sameNormalizedBase = newBaseName && normalizeBasePackageName(p.packageName || p.name) === newBaseName;
+        const isQueuedFutureStart = resolvedStartDay > todayDayStr;
+        if (params.isRenewal && sameNormalizedBase) {
+          return isQueuedFutureStart ? basePkg : { ...basePkg, status: 'Expired' };
         }
         if (params.isUpgradePayment && params.previousPackageName && p.packageName === params.previousPackageName) {
           return { ...basePkg, status: 'Expired' };
         }
+        // Prevent duplicate concurrent active Basic/Primary memberships
+        if (newPkgIsPrimary && pIsPrimary && sameNormalizedBase) {
+          if (isQueuedFutureStart) {
+            hasOtherCurrentPrimary = true;
+            return basePkg;
+          }
+          return { ...basePkg, status: 'Expired' };
+        }
+        if (newPkgIsPrimary && pIsPrimary && isQueuedFutureStart) {
+          hasOtherCurrentPrimary = true;
+        }
         return basePkg;
       });
 
+      const shouldQueueNewPackage = newPkgIsPrimary && hasOtherCurrentPrimary && resolvedStartDay > todayDayStr;
       let newClientPackage: any = {
         id: Math.random().toString(36).substr(2, 9),
         packageName: params.packageType,
         startDate: resolvedStartDateIso,
         endDate: resolvedEndDate,
-        status: 'Active',
+        status: shouldQueueNewPackage ? 'Queued' : 'Active',
+        ...(shouldQueueNewPackage ? { isQueuedRenewal: true } : {}),
         amount: params.amount,
         amountPaid: actualAmountPaid,
         remainingBalance,
         isPartial: remainingBalance > 0,
         isComplimentary: params.isComplimentary || (params.amount === 0 && actualAmountPaid === 0),
         subscriptionType: params.isRenewal ? 'renew' : params.isUpgradePayment ? 'upgrade' : 'new',
+        salesRepId: params.sales_rep_id || undefined,
         salesRepName: params.salesName || undefined,
         trainerName: resolvedCoachInfo?.coachName || (params.coachName && params.coachName !== 'unassigned' ? params.coachName : undefined),
         coachName: resolvedCoachInfo?.coachName || (params.coachName && params.coachName !== 'unassigned' ? params.coachName : undefined),
@@ -707,6 +767,8 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
           const complimentaryPtPackage: any = {
             id: Math.random().toString(36).substr(2, 9),
             packageName: `Complimentary PT (${freePtSessions} Sessions - ${params.packageType})`,
+            hierarchy: 'Secondary',
+            hierarchyType: 'Secondary',
             type: 'pt',
             isPT: true,
             startDate: resolvedStartDateIso,
@@ -720,6 +782,7 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
             isPartial: false,
             isComplimentary: true,
             subscriptionType: 'new',
+            salesRepId: params.sales_rep_id || undefined,
             salesRepName: params.salesName || undefined,
             trainerName: params.coachName || undefined,
             createdAt: nowIso,

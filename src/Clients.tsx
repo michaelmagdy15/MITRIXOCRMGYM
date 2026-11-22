@@ -47,7 +47,7 @@ import { matchesPhoneSearch } from './utils/phoneUtils';
 import { scoreNameMatch } from './utils/fuzzyNameSearch';
 import { resolveUserDisplay } from './utils/resolveUserDisplay';
 import { calculatePricing, calculateProratedUpgradeCredit, DiscountType, DiscountReason, formatCurrencyAmount } from './utils/pricing';
-import PricingDiscountControls, { PricingControlsState, DEFAULT_PRICING_STATE, validateDiscountJustification } from './components/PricingDiscountControls';
+import PricingDiscountControls, { PricingControlsState, DEFAULT_PRICING_STATE, validateDiscountJustification, validatePartialOrDiscountChoice } from './components/PricingDiscountControls';
 import { useCorporateCompanies, CorporateDealsManagerModal } from './components/CorporateDealsManager';
 import { NationalIdVerificationControl, CorporateDealSelector } from './components/NationalIdVerificationControl';
 import { PhotoComplianceHub } from './components/PhotoComplianceHub';
@@ -685,6 +685,7 @@ function Clients() {
   const deferredFilterCoach = useDeferredValue(filterCoach);
   const deferredFilterCorporate = useDeferredValue(filterCorporate);
   const idSearchUserEditedRef = React.useRef(false);
+  const searchUserEditedRef = React.useRef(false);
 
   React.useEffect(() => {
     if (!idSearchUserEditedRef.current) return;
@@ -696,6 +697,15 @@ function Clients() {
     }, 200);
     return () => window.clearTimeout(timer);
   }, [idSearchTerm, searchTerm, setSearchQuery]);
+
+  React.useEffect(() => {
+    if (!searchUserEditedRef.current) return;
+    const timer = window.setTimeout(() => {
+      searchUserEditedRef.current = false;
+      setSearchQuery(searchTerm);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchTerm, setSearchQuery]);
 
   React.useEffect(() => {
     setFullPageView(false);
@@ -771,6 +781,20 @@ function Clients() {
       const discCheck = validateDiscountJustification(enrollPricing);
       if (!discCheck.valid) {
         alert(discCheck.error);
+        return;
+      }
+      const enrollPkgMatch = packages.find(p => p.name === enrollPackageName);
+      const enrollGross = enrollAmount ? parseFloat(enrollAmount) : (enrollPkgMatch ? enrollPkgMatch.price : 0);
+      const enrollPreCalc = calculatePricing({
+        grossAmount: enrollGross,
+        discountType: enrollPricing.discountType,
+        discountValue: enrollPricing.discountValue ? Number(enrollPricing.discountValue) : undefined,
+        amountPaid: enrollPricing.amountPaid ? Number(enrollPricing.amountPaid) : undefined,
+        discountReasonText: enrollPricing.discountReasonText || enrollPricing.discountExplanation,
+      });
+      const partialChoice = validatePartialOrDiscountChoice(enrollPricing, enrollPreCalc);
+      if (!partialChoice.valid) {
+        alert(partialChoice.error);
         return;
       }
     }
@@ -991,6 +1015,19 @@ function Clients() {
       alert(discCheck.error);
       return;
     }
+    const upgradePreCalc = calculatePricing({
+      grossAmount,
+      upgradeCredit,
+      discountType: upgradePricing.discountType,
+      discountValue: upgradePricing.discountValue ? Number(upgradePricing.discountValue) : undefined,
+      amountPaid: upgradePricing.amountPaid ? Number(upgradePricing.amountPaid) : undefined,
+      discountReasonText: upgradePricing.discountReasonText || upgradePricing.discountExplanation,
+    });
+    const upgradePartialCheck = validatePartialOrDiscountChoice(upgradePricing, upgradePreCalc);
+    if (!upgradePartialCheck.valid) {
+      alert(upgradePartialCheck.error);
+      return;
+    }
 
     try {
       const selectedCorp = corporateCompanies.find(c => c.id === upgradeCorporateId) || null;
@@ -1133,6 +1170,18 @@ function Clients() {
       alert(discCheck.error);
       return;
     }
+    const renewPreCalc = calculatePricing({
+      grossAmount,
+      discountType: renewPricing.discountType,
+      discountValue: renewPricing.discountValue ? Number(renewPricing.discountValue) : undefined,
+      amountPaid: renewPricing.amountPaid ? Number(renewPricing.amountPaid) : undefined,
+      discountReasonText: renewPricing.discountReasonText || renewPricing.discountExplanation,
+    });
+    const renewPartialCheck = validatePartialOrDiscountChoice(renewPricing, renewPreCalc);
+    if (!renewPartialCheck.valid) {
+      alert(renewPartialCheck.error);
+      return;
+    }
 
     try {
       const selectedCorp = corporateCompanies.find(c => c.id === renewCorporateId) || null;
@@ -1270,6 +1319,18 @@ function Clients() {
         alert(discCheck.error);
         return;
       }
+      const addPreCalc = calculatePricing({
+        grossAmount,
+        discountType: addPackagePricing.discountType,
+        discountValue: addPackagePricing.discountValue ? Number(addPackagePricing.discountValue) : undefined,
+        amountPaid: addPackagePricing.amountPaid ? Number(addPackagePricing.amountPaid) : undefined,
+        discountReasonText: addPackagePricing.discountReasonText || addPackagePricing.discountExplanation,
+      });
+      const addPartialCheck = validatePartialOrDiscountChoice(addPackagePricing, addPreCalc);
+      if (!addPartialCheck.valid) {
+        alert(addPartialCheck.error);
+        return;
+      }
     }
 
     try {
@@ -1357,6 +1418,8 @@ function Clients() {
           sessionsTotal: pkg.sessions,
           sessionsRemaining: pkg.sessions,
           status: 'Active',
+          salesRepId: repId || undefined,
+          salesRepName: repName || undefined,
           trainerName: effectiveCoachName || undefined,
           coachName: effectiveCoachName || undefined,
           coachId: effectiveCoachId || undefined,
@@ -2150,29 +2213,33 @@ function Clients() {
     const hasAnySearch = Boolean(effectiveGeneralSearch || effectiveIdSearch);
 
     let base: Client[] = [];
-    switch (deferredActiveTab) {
-      case 'all':
-        base = hasAnySearch
-          ? members
-          : isInzanTenant
-          ? [...activeMembers, ...onHold, ...nearlyExpired, ...leadAccounts]
-          : [...activeMembers, ...onHold, ...nearlyExpired];
-        break;
-      case 'leads':
-        base = leadAccounts;
-        break;
-      case 'active':
-        base = [...activeMembers, ...nearlyExpired];
-        break;
-      case 'hold':
-        base = onHold;
-        break;
-      case 'expired':
-        base = expired;
-        break;
-      default:
-        base = [...activeMembers, ...onHold, ...nearlyExpired];
-        break;
+    // When any search term is active, search across all member statuses (Active, Hold, Expired, Leads)
+    // so valid Hold/Expired profiles like Hold phone matches are never hidden by the active tab.
+    if (hasAnySearch) {
+      base = members;
+    } else {
+      switch (deferredActiveTab) {
+        case 'all':
+          base = isInzanTenant
+            ? [...activeMembers, ...onHold, ...nearlyExpired, ...leadAccounts]
+            : [...activeMembers, ...onHold, ...nearlyExpired];
+          break;
+        case 'leads':
+          base = leadAccounts;
+          break;
+        case 'active':
+          base = [...activeMembers, ...nearlyExpired];
+          break;
+        case 'hold':
+          base = onHold;
+          break;
+        case 'expired':
+          base = expired;
+          break;
+        default:
+          base = [...activeMembers, ...onHold, ...nearlyExpired];
+          break;
+      }
     }
 
     let filtered = base;
@@ -2182,12 +2249,13 @@ function Clients() {
       if (!cleanId) return 0;
       const compactId = cleanId.replace(/\s|-/g, '');
       const mId = (m.memberId || '').toString().toLowerCase().trim();
+      const accNum = ((m as any).accountNumber || '').toString().toLowerCase().trim();
       const isLeadDoc = m.status === 'Lead' || !mId;
       const lId = isLeadDoc ? ((m as any).leadId || '').toString().toLowerCase().trim() : '';
       const bCode = (m.barcode || '').toString().toLowerCase().trim();
       const secBarcodes = Array.isArray(m.secondaryBarcodes) ? m.secondaryBarcodes.map(b => String(b).toLowerCase().trim()) : [];
       const pkgBarcodes = Array.isArray(m.packages) ? m.packages.map(p => String(p.barcode || '').toLowerCase().trim()).filter(Boolean) : [];
-      const allIds = [mId, lId, bCode, ...secBarcodes, ...pkgBarcodes].filter(Boolean);
+      const allIds = [mId, accNum, lId, bCode, ...secBarcodes, ...pkgBarcodes].filter(Boolean);
 
       // Single prefix letter search (Q, C, P, O) matches only members with that memberId prefix
       if (/^[qcpo]$/.test(compactId)) {
@@ -2251,7 +2319,13 @@ function Clients() {
           searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + 90);
           return true;
         }
-        if (!isShortNumericIdQuery && (matchesPhoneSearch(m.phone, term) || matchesPhoneSearch((m as any).parentPhone, term))) {
+        if (
+          !isShortNumericIdQuery &&
+          (matchesPhoneSearch(m.phone, term) ||
+            matchesPhoneSearch((m as any).normalized_phone, term) ||
+            matchesPhoneSearch((m as any).mobile, term) ||
+            matchesPhoneSearch((m as any).parentPhone, term))
+        ) {
           searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + 80);
           return true;
         }
@@ -2716,6 +2790,11 @@ function Clients() {
                       #{getPreferredMemberCode(client, isInzanTenant)}
                     </span>
                   )}
+                  {(client as any).accountNumber && String((client as any).accountNumber) !== String(getPreferredMemberCode(client, isInzanTenant) || '') && (
+                    <span className="text-[10px] font-mono text-muted-foreground/80">
+                      Acct #{(client as any).accountNumber}
+                    </span>
+                  )}
                   {(() => {
                     const codeMeta = getInzanMemberCodeMeta(getPreferredMemberCode(client, isInzanTenant) || client.barcode);
                     if (!codeMeta) return null;
@@ -2842,15 +2921,22 @@ function Clients() {
                       const prefCode = getPreferredMemberCode(client, isInzanTenant);
                       if (prefCode) {
                         return (
-                          <span className="font-mono text-[11px] font-bold text-muted-foreground bg-muted/60 px-1.5 py-0.5 rounded">
-                            #{prefCode}
+                          <span className="inline-flex items-center gap-1">
+                            <span className="font-mono text-[11px] font-bold text-muted-foreground bg-muted/60 px-1.5 py-0.5 rounded">
+                              #{prefCode}
+                            </span>
+                            {(client as any).accountNumber && String((client as any).accountNumber) !== String(prefCode) && (
+                              <span className="font-mono text-[10px] text-muted-foreground/80">
+                                Acct #{(client as any).accountNumber}
+                              </span>
+                            )}
                           </span>
                         );
                       }
-                      if (client.leadId || client.redgitsId) {
+                      if ((client as any).accountNumber || client.leadId || client.redgitsId) {
                         return (
                           <span className="font-mono text-[10px] font-bold text-amber-600/80 bg-amber-500/10 px-1.5 py-0.5 rounded">
-                            Lead #{client.leadId || client.redgitsId}
+                            {(client as any).accountNumber ? `Acct #${(client as any).accountNumber}` : `Lead #${client.leadId || client.redgitsId}`}
                           </span>
                         );
                       }
@@ -3500,17 +3586,47 @@ function Clients() {
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <div className="flex flex-col md:flex-row items-end gap-4 mb-6 bg-card p-4 rounded-xl border shadow-sm">
           <div className="flex-1 w-full space-y-1.5">
-            <Label className="text-xs font-semibold text-muted-foreground ml-1">{t('members.search_placeholder')}</Label>
+            <div className="flex flex-wrap items-center justify-between gap-2 ml-1">
+              <Label className="text-xs font-semibold text-muted-foreground">
+                {searchMode === 'id' ? 'Search by ID / Barcode / Account # Only' : t('members.search_placeholder')}
+              </Label>
+              <div className="inline-flex rounded-lg border border-border/70 bg-muted/40 p-0.5">
+                <button
+                  type="button"
+                  data-compact="true"
+                  onClick={() => setSearchMode('general')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                    searchMode === 'general'
+                      ? 'bg-background text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  All Fields
+                </button>
+                <button
+                  type="button"
+                  data-compact="true"
+                  onClick={() => setSearchMode('id')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                    searchMode === 'id'
+                      ? 'bg-primary text-primary-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  IDs Only
+                </button>
+              </div>
+            </div>
             <div className="relative flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
               <div className="relative flex-1 min-w-0">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                 <Input 
-                  placeholder={t('members.search_placeholder')} 
+                  placeholder={searchMode === 'id' ? 'Enter Member ID, Account #, Barcode (e.g. 5615, P20, Q1496)...' : t('members.search_placeholder')} 
                   className="pl-9 pr-8 h-11 bg-muted/30 border-none focus-visible:ring-1"
                   value={searchTerm || searchQuery}
                   onChange={(e) => {
+                    searchUserEditedRef.current = true;
                     setSearchTerm(e.target.value);
-                    if (searchQuery) setSearchQuery('');
                   }}
                   onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
                 />

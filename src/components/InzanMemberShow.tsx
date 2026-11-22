@@ -22,6 +22,14 @@ import { openClickToCallModal } from '../services/clickToCallService';
 import { openWhatsAppChat } from '../utils/whatsappTemplates';
 import { format } from 'date-fns';
 import { safeFormatDate, safeGetAge, toValidDate } from '../utils/dateUtils';
+import {
+  isSecondaryPackageLike,
+  deduplicateClientPackages,
+  isPackageExpired,
+  formatCairoDateTime,
+  validateNormalFreezeRequest,
+  normalizeBasePackageName,
+} from '../utils/inzanNote2Helpers';
 import { Textarea } from '@/components/ui/textarea';
 import { auth, db } from '../firebase';
 import { uploadTenantAsset, resolveMemberPhotoUrl, getMemberPhotoFallbackUrl } from '../services/storageService';
@@ -420,14 +428,10 @@ export function InzanMemberShow({
 
   const isSecondaryPackageItem = (pkg: any): boolean => {
     if (!pkg) return false;
-    if (pkg.hierarchyType === 'Secondary' || pkg.hierarchy === 'Secondary') return true;
     const catMatch = packages.find(
       cp => (cp.name || '').trim().toLowerCase() === String(pkg.packageName || pkg.name || '').trim().toLowerCase() || cp.id === pkg.packageId
     ) as any;
-    if (catMatch?.hierarchyType === 'Secondary' || catMatch?.hierarchy === 'Secondary') return true;
-    return /\bpt\b|private\s*train|personal\s*train|group\s*pt|semi\s*private|nutrition|physiotherapy|massage|assessment|recovery/i.test(
-      `${pkg.category || catMatch?.category || ''} ${pkg.packageName || pkg.name || ''}`
-    );
+    return isSecondaryPackageLike(pkg, catMatch?.category, catMatch?.hierarchyType || catMatch?.hierarchy);
   };
 
   const getDaysRemainingToRenew = (endDateStr?: string | null, startDateStr?: string | null, pkgNameStr?: string | null): number => {
@@ -609,10 +613,17 @@ export function InzanMemberShow({
       return;
     }
     const p = currentPkgs[idx]!;
+    const pkgBenefits = resolvePackageBenefits(p);
+    const remainingFreezeDays = pkgBenefits.freezeRem;
+    const freezeCheck = validateNormalFreezeRequest(remainingFreezeDays, reqDays, freezeType);
+    if (!freezeCheck.allowed) {
+      toast.error(freezeCheck.error || 'Insufficient freeze allowance remaining on this package.');
+      return;
+    }
 
     setIsApplyingFreeze(true);
     try {
-      const curUsed = Number(p.freezeDaysUsed || 0);
+      const curUsed = Number(p.freezeDaysUsed ?? pkgBenefits.freezeUsed ?? 0);
       const newUsed = curUsed + reqDays;
 
       let newEndIso = p.endDate;
@@ -650,10 +661,10 @@ export function InzanMemberShow({
       };
 
       const existingLogs = Array.isArray((client as any).freezeLogs) ? (client as any).freezeLogs : [];
-      const curClientUsed = freezeType === 'Medical' ? Number((client as any).freezeDaysUsed || 0) : Number((client as any).freezeDaysUsed || 0) + reqDays;
+      const curClientUsed = freezeType === 'Medical' ? Number((client as any).freezeDaysUsed ?? pkgBenefits.freezeUsed ?? 0) : Number((client as any).freezeDaysUsed ?? pkgBenefits.freezeUsed ?? 0) + reqDays;
       const curClientRem = freezeType === 'Medical'
-        ? Number((client as any).freezeDaysRemaining ?? (client as any).freezeAllowanceDays ?? 30)
-        : Math.max(0, Number((client as any).freezeDaysRemaining ?? (client as any).freezeAllowanceDays ?? 30) - reqDays);
+        ? remainingFreezeDays
+        : Math.max(0, remainingFreezeDays - reqDays);
 
       await onUpdateClient(client.id, {
         status: shouldStayActive ? 'Active' : 'Hold',
@@ -1781,10 +1792,17 @@ export function InzanMemberShow({
                   </div>
 
                   <div className="pt-2 border-t border-border/60 w-full flex flex-col items-center gap-2">
-                    <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">Member Code</span>
-                    <span className="text-2xl font-black font-mono text-rose-500 tracking-wider">
-                      #{preferredMemberCode || client.leadId || client.redgitsId || '—'}
+                    <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">
+                      {preferredMemberCode ? 'Membership ID' : 'Account #'}
                     </span>
+                    <span className="text-2xl font-black font-mono text-rose-500 tracking-wider">
+                      #{preferredMemberCode || (client as any).accountNumber || client.leadId || client.redgitsId || '—'}
+                    </span>
+                    {((client as any).accountNumber || (client.leadId && preferredMemberCode && String(client.leadId) !== String(preferredMemberCode))) && (
+                      <span className="text-[11px] font-mono text-muted-foreground">
+                        Account #{(client as any).accountNumber || client.leadId}
+                      </span>
+                    )}
                     <div className="flex flex-wrap items-center justify-center gap-1.5">
                       <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/15 border border-emerald-500/30">
                         {client.status}
@@ -2813,8 +2831,11 @@ export function InzanMemberShow({
 
             {/* Per-Package Multi-Package Cards (Primary & Secondary) */}
             {(() => {
-              const allPackages = (client.packages && client.packages.length > 0)
+              const sortedPackages = (client.packages && client.packages.length > 0)
                 ? [...client.packages].sort((a, b) => {
+                    const aExp = isPackageExpired(a) ? 1 : 0;
+                    const bExp = isPackageExpired(b) ? 1 : 0;
+                    if (aExp !== bExp) return aExp - bExp;
                     const aSec = isSecondaryPackageItem(a) ? 1 : 0;
                     const bSec = isSecondaryPackageItem(b) ? 1 : 0;
                     if (a.status === 'Active' && b.status !== 'Active') return -1;
@@ -2836,6 +2857,7 @@ export function InzanMemberShow({
                       createdByName: (client as any).salesName || 'System',
                     }]
                   : [];
+              const allPackages = deduplicateClientPackages(sortedPackages as any[]);
 
               if (allPackages.length === 0) {
                 return (
@@ -2859,11 +2881,26 @@ export function InzanMemberShow({
                     const b = resolvePackageBenefits(pkg);
                     const editState = getSameDayEditState(pkg);
                     const isQueued = (pkg as any).status === 'Queued' || Boolean((pkg as any).isQueuedRenewal);
-                    const isActive = pkg.status === 'Active' || isQueued;
+                    const isFrozenPkg = pkg.status === 'Hold' || (pkg as any).status === 'Frozen' || Boolean((pkg as any).isOnHold);
+                    const isExpired = isPackageExpired(pkg);
+                    const isActive = !isExpired && !isFrozenPkg && (pkg.status === 'Active' || isQueued);
                     const isSecondary = isSecondaryPackageItem(pkg);
                     const isEditingThisPkg = editingPkgId === pkg.id;
                     const isTransferringThisPkg = transferPkgId === pkg.id;
                     const pkgDaysLeft = getDaysRemainingToRenew(pkg.endDate, pkg.startDate, pkg.packageName);
+                    const matchedPayment = clientPayments.find((pay: any) => {
+                      const payPkgNorm = normalizeBasePackageName(pay?.packageType || pay?.packageName);
+                      const curPkgNorm = normalizeBasePackageName(pkg.packageName || pkg.name);
+                      return payPkgNorm && curPkgNorm && payPkgNorm === curPkgNorm;
+                    }) as any;
+                    const pkgSalesRepName =
+                      (pkg as any).salesRepName ||
+                      users.find((u) => u.id === (pkg as any).salesRepId)?.name ||
+                      matchedPayment?.salesName ||
+                      users.find((u) => u.id === matchedPayment?.sales_rep_id)?.name ||
+                      users.find((u) => u.id === (client.assignedTo || client.salesRep))?.name ||
+                      (client as any).salesName ||
+                      'Unassigned';
                     const filteredCatalogPackages = packages.filter(cp => {
                       if (!pkgSearchFilter.trim()) return true;
                       const q = pkgSearchFilter.trim().toLowerCase();
@@ -2878,11 +2915,15 @@ export function InzanMemberShow({
                       <div
                         key={pkg.id || idx}
                         className={`p-6 rounded-xl border-l-4 border space-y-4 shadow-sm ${
-                          isActive
-                            ? isSecondary
-                              ? 'bg-indigo-500/5 border-l-indigo-500 border-border'
-                              : 'bg-muted/10 border-l-emerald-500 border-border'
-                            : 'bg-muted/5 border-l-zinc-500 border-border/70 opacity-90'
+                          isExpired
+                            ? 'bg-rose-500/10 border-l-rose-600 border-rose-500/45'
+                            : isFrozenPkg
+                              ? 'bg-amber-500/10 border-l-amber-500 border-amber-500/40'
+                              : isActive
+                                ? isSecondary
+                                  ? 'bg-indigo-500/5 border-l-indigo-500 border-border'
+                                  : 'bg-muted/10 border-l-emerald-500 border-border'
+                                : 'bg-muted/5 border-l-zinc-500 border-border/70 opacity-90'
                         }`}
                       >
                         {/* Package Header + Primary/Secondary Badge + 24h Lock Status */}
@@ -2890,20 +2931,26 @@ export function InzanMemberShow({
                           <div>
                             <div className="flex flex-wrap items-center gap-2">
                               <Badge className={`text-[10px] font-bold uppercase ${
-                                isSecondary
-                                  ? 'bg-indigo-600 text-white'
-                                  : 'bg-emerald-600 text-white'
+                                isExpired
+                                  ? 'bg-rose-700/85 text-white'
+                                  : isSecondary
+                                    ? 'bg-indigo-600 text-white'
+                                    : 'bg-emerald-600 text-white'
                               }`}>
                                 {isSecondary ? 'Secondary Package (PT / Add-On)' : 'Primary Package (Membership)'}
                               </Badge>
                               <span className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase ${
-                                isQueued
-                                  ? 'text-sky-600 bg-sky-500/15 border border-sky-500/30'
-                                  : isActive
-                                  ? 'text-emerald-500 bg-emerald-500/10'
-                                  : 'text-muted-foreground bg-muted'
+                                isExpired
+                                  ? 'bg-rose-600 text-white shadow-xs'
+                                  : isFrozenPkg
+                                    ? 'text-amber-700 dark:text-amber-300 bg-amber-500/20 border border-amber-500/35'
+                                    : isQueued
+                                      ? 'text-sky-600 bg-sky-500/15 border border-sky-500/30'
+                                      : isActive
+                                        ? 'text-emerald-500 bg-emerald-500/10'
+                                        : 'text-muted-foreground bg-muted'
                               }`}>
-                                {isQueued ? 'Early Renewal / Queued' : pkg.status}
+                                {isExpired ? 'Expired' : isQueued ? 'Early Renewal / Queued' : pkg.status}
                               </span>
                               {editState.canSameDayEdit ? (
                                 <Badge variant="outline" className="text-[10px] bg-emerald-500/10 text-emerald-600 border-emerald-500/30 font-bold">
@@ -2918,43 +2965,61 @@ export function InzanMemberShow({
                                 </Badge>
                               )}
                             </div>
-                            <h4 className="text-lg font-bold text-foreground mt-2">{pkg.packageName}</h4>
+                            <h4 className={`text-lg font-bold mt-2 ${isExpired ? 'text-rose-600 dark:text-rose-300' : 'text-foreground'}`}>{pkg.packageName}</h4>
                           </div>
                           <div className="text-right">
-                            <span className={`text-xl sm:text-2xl font-black ${isSecondary ? 'text-indigo-500' : isQueued ? 'text-sky-500' : 'text-emerald-500'}`}>
-                              {isSecondary
-                                ? `${pkg.sessionsRemaining ?? 0} / ${(pkg as any).totalSessions ?? pkg.sessionsTotal ?? pkg.sessionsRemaining ?? 0} Sessions`
-                                : isQueued
-                                  ? `${pkgDaysLeft} Days (Starts ${safeFormatDate(pkg.startDate, 'dd MMM yyyy')})`
-                                  : isActive
-                                  ? `${pkgDaysLeft} Days to Renew`
-                                  : 'Expired'}
+                            <span className={`text-xl sm:text-2xl font-black ${
+                              isExpired
+                                ? 'text-rose-500'
+                                : isSecondary
+                                  ? 'text-indigo-500'
+                                  : isQueued
+                                    ? 'text-sky-500'
+                                    : isFrozenPkg
+                                      ? 'text-amber-500'
+                                      : 'text-emerald-500'
+                            }`}>
+                              {isExpired
+                                ? 'Expired'
+                                : isSecondary
+                                  ? `${pkg.sessionsRemaining ?? 0} / ${(pkg as any).totalSessions ?? pkg.sessionsTotal ?? pkg.sessionsRemaining ?? 0} Sessions`
+                                  : isQueued
+                                    ? `${pkgDaysLeft} Days (Starts ${safeFormatDate(pkg.startDate, 'dd MMM yyyy')})`
+                                    : isActive
+                                      ? `${pkgDaysLeft} Days to Renew`
+                                      : 'Expired'}
                             </span>
                           </div>
                         </div>
 
                         {/* Dates & Creation Audit Trail */}
-                        <div className="grid grid-cols-2 md:grid-cols-5 gap-4 pt-3 border-t border-border text-xs">
+                        <div className="grid grid-cols-2 md:grid-cols-6 gap-4 pt-3 border-t border-border text-xs">
                           <div>
                             <span className="text-muted-foreground block font-medium">Start Date:</span>
                             <span className="font-bold text-foreground">{safeFormatDate(pkg.startDate, 'dd MMM yyyy')}</span>
                           </div>
                           <div>
                             <span className="text-muted-foreground block font-medium">Expiry / Renewal Date:</span>
-                            <span className="font-bold text-foreground">{safeFormatDate(pkg.endDate, 'dd MMM yyyy')}</span>
+                            <span className={`font-bold ${isExpired ? 'text-rose-500' : 'text-foreground'}`}>{safeFormatDate(pkg.endDate, 'dd MMM yyyy')}</span>
                           </div>
                           <div>
                             <span className="text-muted-foreground block font-medium">Created On:</span>
-                            <span className="font-bold text-foreground">{safeFormatDate(pkg.createdAt || client.createdAt, 'dd MMM yyyy HH:mm')}</span>
+                            <span className="font-bold text-foreground">{formatCairoDateTime(pkg.createdAt || client.createdAt)}</span>
+                          </div>
+                          <div>
+                            <span className="text-muted-foreground block font-medium">Sales Rep:</span>
+                            <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                              {pkgSalesRepName}
+                            </span>
                           </div>
                           <div>
                             <span className="text-muted-foreground block font-medium">Created By:</span>
                             <span className="font-bold text-primary">
-                              {(pkg as any).createdByName || (pkg as any).createdBy || (pkg as any).salesRepName || (client as any).salesName || 'System'}
+                              {(pkg as any).createdByName || (pkg as any).createdBy || pkgSalesRepName || 'System'}
                             </span>
                             {(pkg as any).lastModifiedBy && (
                               <span className="text-[10px] text-muted-foreground block">
-                                Edited by {(pkg as any).lastModifiedBy} ({safeFormatDate((pkg as any).lastModifiedAt, 'dd MMM HH:mm')})
+                                Edited by {(pkg as any).lastModifiedBy} ({formatCairoDateTime((pkg as any).lastModifiedAt)})
                               </span>
                             )}
                           </div>
@@ -3452,12 +3517,13 @@ export function InzanMemberShow({
             </div>
 
             <div className="rounded-xl border border-border bg-background overflow-hidden overflow-x-auto shadow-sm">
-              <Table className="min-w-[680px]">
+              <Table className="min-w-[780px]">
                 <TableHeader className="bg-muted/20 border-b border-border">
                   <TableRow>
-                    <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Date</TableHead>
+                    <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Date &amp; Time (Cairo)</TableHead>
                     <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Package / Pay For</TableHead>
-                    <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Amount</TableHead>
+                    <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Paid / Balance</TableHead>
+                    <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Discount</TableHead>
                     <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Method</TableHead>
                     <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Receipt / SN</TableHead>
                     <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Sales Rep</TableHead>
@@ -3467,25 +3533,68 @@ export function InzanMemberShow({
                 <TableBody>
                   {clientPayments.length > 0 ? (
                     [...clientPayments]
-                      .sort((a, b) => (toValidDate((b as any).date || b.created_at)?.getTime() || 0) - (toValidDate((a as any).date || a.created_at)?.getTime() || 0))
+                      .sort((a, b) => {
+                        const bTs = (toValidDate((b as any).created_at || (b as any).createdAt || (b as any).date)?.getTime() || 0);
+                        const aTs = (toValidDate((a as any).created_at || (a as any).createdAt || (a as any).date)?.getTime() || 0);
+                        return bTs - aTs;
+                      })
                       .map(p => {
                         const pAny = p as any;
                         const salesDisplay = pAny.salesName || users.find(u => u.id === p.sales_rep_id)?.name || (client as any).salesName || '—';
+                        const netDue = Number(p.amount ?? 0);
+                        const paidAmt = Number(p.amount_paid ?? p.amount ?? 0);
+                        const origAmt = Number(pAny.originalAmount ?? netDue);
+                        const remBal = Math.max(0, Number(pAny.remainingBalance ?? Math.max(0, netDue - paidAmt)));
+                        const discountAmt = Math.max(0, origAmt > netDue ? origAmt - netDue : 0);
+                        const hasDiscount = discountAmt > 0 || (Number(pAny.discountValue || 0) > 0 && pAny.discountType && pAny.discountType !== 'none');
+                        const displayTimestamp = p.created_at || pAny.createdAt || pAny.date;
                         return (
                           <TableRow key={p.id} className="hover:bg-muted/50 border-b border-border/50 transition-colors">
-                            <TableCell className="py-3 px-4 text-xs text-muted-foreground font-mono">{safeFormatDate(pAny.date || p.created_at, 'dd MMM yyyy HH:mm')}</TableCell>
+                            <TableCell className="py-3 px-4 text-xs text-muted-foreground font-mono whitespace-nowrap">
+                              {formatCairoDateTime(displayTimestamp)}
+                            </TableCell>
                             <TableCell className="py-3 px-4 text-xs font-semibold text-foreground">{pAny.packageName || p.packageType || 'Membership'}</TableCell>
-                            <TableCell className="py-3 px-4 text-xs font-bold text-emerald-500">{Number(p.amount || p.amount_paid || 0).toLocaleString()} LE</TableCell>
+                            <TableCell className="py-3 px-4 text-xs">
+                              <span className="font-bold text-emerald-500 block">{paidAmt.toLocaleString()} LE</span>
+                              {remBal > 0 && (
+                                <span className="text-[10px] font-bold text-rose-500 block">
+                                  Unpaid: {remBal.toLocaleString()} LE (of {netDue.toLocaleString()} LE)
+                                </span>
+                              )}
+                            </TableCell>
+                            <TableCell className="py-3 px-4 text-xs">
+                              {hasDiscount ? (
+                                <div className="space-y-0.5">
+                                  <Badge className="bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+                                    {pAny.discountType === 'percentage' && pAny.discountValue
+                                      ? `-${pAny.discountValue}% (${discountAmt.toLocaleString()} LE)`
+                                      : `-${(discountAmt || Number(pAny.discountValue || 0)).toLocaleString()} LE`}
+                                  </Badge>
+                                  {origAmt > netDue && (
+                                    <span className="block text-[10px] text-muted-foreground line-through">
+                                      {origAmt.toLocaleString()} LE
+                                    </span>
+                                  )}
+                                  {(pAny.discountReasonText || pAny.discountExplanation || pAny.discountReason) && (
+                                    <span className="block text-[10px] text-muted-foreground truncate max-w-[160px]" title={pAny.discountReasonText || pAny.discountExplanation || pAny.discountReason}>
+                                      {pAny.discountReasonText || pAny.discountExplanation || pAny.discountReason}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-muted-foreground">—</span>
+                              )}
+                            </TableCell>
                             <TableCell className="py-3 px-4 text-xs text-muted-foreground">{p.method || pAny.paymentMethod || 'Cash'}</TableCell>
-                            <TableCell className="py-3 px-4 text-xs font-mono text-muted-foreground">{pAny.serialNumber || pAny.codeNo || '—'}</TableCell>
+                            <TableCell className="py-3 px-4 text-xs font-mono text-muted-foreground">{pAny.serialNumber || pAny.codeNo || pAny.receiptSerial || '—'}</TableCell>
                             <TableCell className="py-3 px-4 text-xs text-muted-foreground">{salesDisplay}</TableCell>
-                            <TableCell className="py-3 px-4 text-xs text-muted-foreground">{p.recordedBy || pAny.recordedByName || 'System'}</TableCell>
+                            <TableCell className="py-3 px-4 text-xs text-muted-foreground">{pAny.recordedByName || p.recordedBy || 'System'}</TableCell>
                           </TableRow>
                         );
                       })
                   ) : (
                     <TableRow>
-                      <TableCell colSpan={7} className="py-6 text-center text-xs text-muted-foreground">
+                      <TableCell colSpan={8} className="py-6 text-center text-xs text-muted-foreground">
                         No financial records found for this member.
                       </TableCell>
                     </TableRow>
@@ -3581,7 +3690,24 @@ export function InzanMemberShow({
           </div>
         )}
 
-        {activeTab === 'freezing' && (
+        {activeTab === 'freezing' && (() => {
+          const freezablePkgs = (client.packages || [])
+            .filter(p => p.status === 'Active' && !isPackageExpired(p) && (!isFitnessManagerUser(currentUser) || isGeneralManagerOrCEO(currentUser) || isSecondaryPackageItem(p)));
+          const selectedFreezePkg = freezablePkgs.find(p => p.id === freezePkgId) || freezablePkgs[0] || null;
+          const selectedBenefits = selectedFreezePkg ? resolvePackageBenefits(selectedFreezePkg) : { freezeRem: Number((client as any).freezeDaysRemaining ?? (client as any).freezeAllowanceDays ?? 0), freezeUsed: 0, freezeTotal: 0 };
+          const totalFreezeRemDisplay = freezePkgId
+            ? selectedBenefits.freezeRem
+            : freezablePkgs.length > 0
+              ? freezablePkgs.reduce((sum, pk) => sum + resolvePackageBenefits(pk).freezeRem, 0)
+              : Number((client as any).freezeDaysRemaining ?? (client as any).freezeAllowanceDays ?? 0);
+          const requestedFreezeDays = freezeStartDate && freezeEndDate
+            ? Math.round((new Date(freezeEndDate).getTime() - new Date(freezeStartDate).getTime()) / 86400000)
+            : 0;
+          const normalFreezeCheck = freezePkgId
+            ? validateNormalFreezeRequest(selectedBenefits.freezeRem, requestedFreezeDays > 0 ? requestedFreezeDays : 1, freezeType)
+            : { allowed: true };
+
+          return (
           <div className="space-y-6 text-left">
             <div className="flex items-center justify-between border-b border-border pb-3">
               <div>
@@ -3590,8 +3716,8 @@ export function InzanMemberShow({
                   Apply freeze to pause an active package and extend its expiration date, or unfreeze a package currently on hold.
                 </p>
               </div>
-              <Badge className="bg-cyan-600 text-white font-bold text-xs">
-                {Number((client as any).freezeDaysRemaining ?? (client as any).freezeAllowanceDays ?? 30)} Freeze Days Balance
+              <Badge className={`${totalFreezeRemDisplay <= 0 ? 'bg-rose-600' : 'bg-cyan-600'} text-white font-bold text-xs`}>
+                {totalFreezeRemDisplay} Freeze Days Balance
               </Badge>
             </div>
 
@@ -3644,15 +3770,23 @@ export function InzanMemberShow({
                       className="h-8 w-full rounded border border-input bg-background px-2 text-xs mt-1"
                     >
                       <option value="">-- Choose Active Package --</option>
-                      {(client.packages || [])
-                        .filter(p => p.status === 'Active' && (!isFitnessManagerUser(currentUser) || isGeneralManagerOrCEO(currentUser) || isSecondaryPackageItem(p)))
-                        .map(p => (
+                      {freezablePkgs.map(p => {
+                        const pb = resolvePackageBenefits(p);
+                        return (
                           <option key={p.id} value={p.id}>
-                            {p.packageName} (Expires: {safeFormatDate(p.endDate, 'dd MMM yyyy')})
+                            {p.packageName} ({pb.freezeRem}d freeze left · Expires: {safeFormatDate(p.endDate, 'dd MMM yyyy')})
                           </option>
-                        ))}
+                        );
+                      })}
                     </select>
                   </div>
+
+                  {freezePkgId && freezeType === 'Normal' && !normalFreezeCheck.allowed && (
+                    <div className="p-2.5 rounded-lg border border-rose-500/50 bg-rose-500/10 text-rose-600 dark:text-rose-300 text-xs font-semibold flex items-start gap-2">
+                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <span>{normalFreezeCheck.error}</span>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-2 gap-2">
                     <div>
@@ -3687,7 +3821,7 @@ export function InzanMemberShow({
 
                   <Button
                     size="sm"
-                    disabled={isApplyingFreeze || !freezePkgId || !freezeEndDate}
+                    disabled={isApplyingFreeze || !freezePkgId || !freezeEndDate || requestedFreezeDays <= 0 || !normalFreezeCheck.allowed}
                     onClick={() => handleApplyPackageFreeze()}
                     className="w-full h-8 text-xs font-bold bg-cyan-600 hover:bg-cyan-700 text-white mt-1"
                   >
@@ -3798,7 +3932,8 @@ export function InzanMemberShow({
               })()}
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {activeTab === 'files' && (
           <div className="space-y-4 text-left">

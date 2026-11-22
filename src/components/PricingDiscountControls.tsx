@@ -16,6 +16,7 @@ export interface PricingControlsState {
   corporateProofUrl: string;
   corporateCompanyId?: string;
   corporateCompanyName?: string;
+  allowPartialPayment?: boolean;
 }
 
 export const DEFAULT_PRICING_STATE: PricingControlsState = {
@@ -28,7 +29,26 @@ export const DEFAULT_PRICING_STATE: PricingControlsState = {
   corporateProofUrl: '',
   corporateCompanyId: '',
   corporateCompanyName: '',
+  allowPartialPayment: false,
 };
+
+export function validatePartialOrDiscountChoice(
+  state: PricingControlsState,
+  pricing: ReturnType<typeof calculatePricing>,
+  currency: string = 'LE'
+): { valid: boolean; error?: string } {
+  const hasExplicitAmount = state?.amountPaid !== undefined && String(state.amountPaid).trim() !== '';
+  if (!hasExplicitAmount) return { valid: true };
+  const paidNum = Number(state.amountPaid);
+  if (!Number.isFinite(paidNum)) return { valid: true };
+  if (paidNum < pricing.netAmount && pricing.remainingBalance > 0 && !state.allowPartialPayment) {
+    return {
+      valid: false,
+      error: `Amount paid (${formatCurrencyAmount(paidNum, currency)}) is ${formatCurrencyAmount(pricing.remainingBalance, currency)} less than Net Due (${formatCurrencyAmount(pricing.netAmount, currency)}). Either click "Apply as Discount" or confirm "Partial Payment (Unpaid Balance)".`,
+    };
+  }
+  return { valid: true };
+}
 
 export const QUICK_DISCOUNT_REASONS = [
   'Corporate Deal',
@@ -236,12 +256,55 @@ export const PricingDiscountControls: React.FC<PricingDiscountControlsProps> = (
             placeholder={pricing.netAmount.toFixed(2)}
             className="h-10 rounded-xl bg-background/80 font-mono font-bold"
             value={value.amountPaid}
-            onChange={(e) => setField('amountPaid', e.target.value)}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              updateState({
+                ...value,
+                amountPaid: nextVal,
+                allowPartialPayment: !nextVal ? false : value.allowPartialPayment,
+              });
+            }}
           />
-          {value.amountPaid && Number(value.amountPaid) < pricing.netAmount && (
-            <p className="text-[10px] text-amber-600 dark:text-amber-400">
-              Partial payment. Remaining balance: {formatCurrencyAmount(pricing.remainingBalance, currency)}
-            </p>
+          {value.amountPaid && Number(value.amountPaid) < pricing.netAmount && pricing.remainingBalance > 0 && (
+            <div className="rounded-xl border border-amber-500/50 bg-amber-500/10 p-3 space-y-2">
+              <p className="text-xs font-bold text-amber-800 dark:text-amber-300">
+                Difference detected: {formatCurrencyAmount(pricing.remainingBalance, currency)} less than Net Due ({formatCurrencyAmount(pricing.netAmount, currency)})
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {canApplyDiscount && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const totalFixedDiscount = Math.round((pricing.discountAmount + pricing.remainingBalance) * 100) / 100;
+                      updateState({
+                        ...value,
+                        discountType: 'amount',
+                        discountValue: String(totalFixedDiscount),
+                        amountPaid: '',
+                        allowPartialPayment: false,
+                      });
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold shadow-xs transition-colors cursor-pointer"
+                  >
+                    Apply {formatCurrencyAmount(pricing.remainingBalance, currency)} as Discount
+                  </button>
+                )}
+                <label className="flex items-center gap-1.5 text-[11px] font-semibold text-foreground cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(value.allowPartialPayment)}
+                    onChange={(e) => setField('allowPartialPayment', e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-amber-500 accent-amber-600"
+                  />
+                  <span>Record {formatCurrencyAmount(pricing.remainingBalance, currency)} as Unpaid Debt (Partial Payment)</span>
+                </label>
+              </div>
+              {!value.allowPartialPayment && (
+                <p className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                  * Choose either &ldquo;Apply as Discount&rdquo; or check Partial Payment before saving.
+                </p>
+              )}
+            </div>
           )}
         </div>
       )}

@@ -577,6 +577,19 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
           }
         } catch {}
 
+        try {
+          if (idStringVariants.length > 0) {
+            const qAcc = query(collection(db, 'clients'), where('accountNumber', 'in', idStringVariants));
+            const accSnap = await getDocs(qAcc);
+            if (active) accSnap.docs.forEach(d => resultsMap.set(d.id, d.data()));
+          }
+          if (/^\d+$/.test(cleanIdTerm)) {
+            const qAccNum = query(collection(db, 'clients'), where('accountNumber', '==', Number(cleanIdTerm)));
+            const accNumSnap = await getDocs(qAccNum);
+            if (active) accNumSnap.docs.forEach(d => resultsMap.set(d.id, d.data()));
+          }
+        } catch {}
+
         // Support prefix searches for Q, C, P, O member code groups (including expired members not yet in memory)
         if (/^[qcpo](?:\d*)?$/i.test(compactIdTerm)) {
           const upperPrefix = compactIdTerm.toUpperCase();
@@ -744,6 +757,31 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
     }
   }, []);
 
+  const generateAccountNumber = useCallback(async (): Promise<string> => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return `TEMP-ACC-${Date.now().toString(36).toUpperCase()}`;
+    }
+    const counterRef = doc(db, 'counters', 'accounts');
+    try {
+      const nextNum = await runTransaction(db, async (transaction) => {
+        const counterDoc = await transaction.get(counterRef);
+        let nextId = 1;
+        if (counterDoc.exists()) {
+          nextId = Number(counterDoc.data().lastId || 0) + 1;
+        }
+        transaction.set(counterRef, { lastId: nextId }, { merge: true });
+        return nextId;
+      });
+      return String(nextNum);
+    } catch (error) {
+      console.error('Error generating account number:', error);
+      if (isNetworkOrOfflineError(error)) {
+        return `TEMP-ACC-${Date.now().toString(36).toUpperCase()}`;
+      }
+      return String(Math.floor(100000 + Math.random() * 900000));
+    }
+  }, []);
+
   const generateLeadId = useCallback(async (): Promise<string> => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       return `TEMP-LEAD-${Date.now().toString(36).toUpperCase()}`;
@@ -806,6 +844,9 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
     const tempClientId = `TEMP-${Date.now().toString(36).toUpperCase()}_${Math.random().toString(36).substring(2, 6)}`;
     const nowIso = new Date().toISOString();
 
+    if (!clientData.accountNumber) {
+      clientData.accountNumber = `TEMP-ACC-${Date.now().toString(36).toUpperCase()}`;
+    }
     if (clientData.status === 'Lead') {
       clientData.leadId = clientData.leadId || `TEMP-LEAD-${Date.now().toString(36).toUpperCase()}`;
       delete clientData.memberId;
@@ -917,8 +958,12 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
       }
 
       try {
-        if (clientData.status === 'Lead') {
-          // Leads never reserve a memberId; they get a separate sequential leadId
+        if (!clientData.accountNumber) {
+          clientData.accountNumber = await generateAccountNumber();
+        }
+        const isGuestOrLead = clientData.status === 'Lead' || String(clientData.typeOfClient || '').toLowerCase() === 'guest';
+        if (isGuestOrLead) {
+          // Guests & leads get sequential accountNumber / leadId; membership memberId is assigned when converting to a membership
           delete (clientData as any).memberId;
           if (!clientData.leadId) {
             clientData.leadId = await generateLeadId();

@@ -825,6 +825,23 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
   }, [branches, selectedBranch]);
   const [lastScannedMember, setLastScannedMember] = useState<any>(null);
   const [isRecording, setIsRecording] = useState(false);
+  const [pendingCheckinConfirmation, setPendingCheckinConfirmation] = useState(false);
+  const [autoCheckInOnScan, setAutoCheckInOnScan] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mitrixo_desk_auto_checkin') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const toggleAutoCheckInOnScan = () => {
+    setAutoCheckInOnScan((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('mitrixo_desk_auto_checkin', next ? 'true' : 'false');
+      } catch {}
+      return next;
+    });
+  };
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [lookupMode, setLookupMode] = useState<CheckinLookupMode>('member_id');
   const [gatekeeperEval, setGatekeeperEval] = useState<CheckinGatekeeperEvaluation | null>(null);
@@ -1313,11 +1330,69 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
     setLastScannedMember(null);
     setGatekeeperEval(null);
     setTurnstileEval(null);
+    setPendingCheckinConfirmation(false);
     setError(null);
     setIsQuickFreezeOpen(false);
     setIsGuestInviteOpen(false);
     setShowDeskActions(false);
     if (focusInput) resetInputForNextCheckin();
+  };
+
+  const confirmManualCheckIn = async (
+    targetMember: any = lastScannedMember,
+    targetEval: CheckinGatekeeperEvaluation | null = gatekeeperEval,
+    targetTurnstileEval: any = turnstileEval
+  ) => {
+    if (!targetMember || isRecording) return;
+    const displayCode = getPreferredMemberCode(targetMember, isInzan) || targetMember.id;
+    setIsRecording(true);
+    setPendingCheckinConfirmation(false);
+    setError(null);
+    try {
+      await recordAttendance(targetMember.id, selectedBranch);
+      if (turnstileConfig.enabled && targetTurnstileEval) {
+        triggerTurnstileRelay(turnstileConfig, targetTurnstileEval, targetMember).catch(() => {});
+      }
+      const doneMsg = `Check-in Done ✓ — ${targetMember.name} (#${displayCode})`;
+      setSuccessMessage(doneMsg);
+      setLastCheckinDoneBanner({
+        name: targetMember.name,
+        code: displayCode,
+        packageName:
+          selectedPackageName ||
+          targetEval?.activePackages?.[0]?.packageName ||
+          targetMember.packageType ||
+          '',
+        time: format(new Date(), 'hh:mm:ss a'),
+      });
+      toast.success(`Check-in Done ✓ ${targetMember.name} (#${displayCode})`);
+      resetInputForNextCheckin();
+
+      // Auto-clear the card cleanly after 2.2s so reception can enter back-to-back IDs seamlessly
+      checkinAutoResetTimerRef.current = setTimeout(() => {
+        setSuccessMessage(null);
+        if (!keepCardOpenRef.current) {
+          setLastScannedMember(null);
+          setGatekeeperEval(null);
+          setTurnstileEval(null);
+          setPendingCheckinConfirmation(false);
+          setShowDeskActions(false);
+        }
+        resetInputForNextCheckin();
+      }, 2200);
+    } catch (err: any) {
+      if ((targetMember as any)?._fromBackupSnapshot && isFirestoreQuotaOrUnavailableError(err)) {
+        setError('Member verified via Cloud Backup Snapshot (Read-Only): live Firestore write skipped until Spark quota resets.');
+      } else {
+        setError(err instanceof Error ? err.message : t('attendance.failed_record_attendance'));
+      }
+      resetInputForNextCheckin();
+      setTimeout(() => {
+        setError(null);
+      }, 4000);
+    } finally {
+      setIsRecording(false);
+    }
   };
 
   const handleScanSuccess = async (decodedId: string) => {
@@ -1578,11 +1653,11 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
 
     } else {
       // Front-desk admin checkin flow with 6-stage gatekeeper + Turnstile Bridge rules
-      const displayCode = getPreferredMemberCode(member, isInzan) || member.id;
       setLastScannedMember(member);
       setShowDeskActions(Boolean(evaluation.isFrozen || lookupMode === 'invitation_id'));
       setError(null);
       setSuccessMessage(null);
+      setPendingCheckinConfirmation(false);
       setIsGuestInviteOpen(lookupMode === 'invitation_id');
 
       if (!evaluation.allowed || !turnstileAccess.allowRelayOpen) {
@@ -1599,47 +1674,14 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
         return;
       }
 
-      setIsRecording(true);
-      try {
-        await recordAttendance(member.id, selectedBranch);
-        if (turnstileConfig.enabled) {
-          triggerTurnstileRelay(turnstileConfig, turnstileAccess, member).catch(() => {});
-        }
-        const doneMsg = `Check-in Done ✓ — ${member.name} (#${displayCode})`;
-        setSuccessMessage(doneMsg);
-        setLastCheckinDoneBanner({
-          name: member.name,
-          code: displayCode,
-          packageName: evaluation.activePackages[0]?.packageName || member.packageType || '',
-          time: format(new Date(), 'hh:mm:ss a'),
-        });
-        toast.success(`Check-in Done ✓ ${member.name} (#${displayCode})`);
+      if (!autoCheckInOnScan) {
+        // Default front-desk safety: preview member card & wait for explicit Confirm Check-In
+        setPendingCheckinConfirmation(true);
         resetInputForNextCheckin();
-
-        // Auto-clear the card cleanly after 2.2s so reception can enter back-to-back IDs seamlessly
-        checkinAutoResetTimerRef.current = setTimeout(() => {
-          setSuccessMessage(null);
-          if (!keepCardOpenRef.current) {
-            setLastScannedMember(null);
-            setGatekeeperEval(null);
-            setTurnstileEval(null);
-            setShowDeskActions(false);
-          }
-          resetInputForNextCheckin();
-        }, 2200);
-      } catch (err: any) {
-        if ((member as any)?._fromBackupSnapshot && isFirestoreQuotaOrUnavailableError(err)) {
-          setError('Member verified via Cloud Backup Snapshot (Read-Only): live Firestore write skipped until Spark quota resets.');
-        } else {
-          setError(err instanceof Error ? err.message : t('attendance.failed_record_attendance'));
-        }
-        resetInputForNextCheckin();
-        setTimeout(() => {
-          setError(null);
-        }, 4000);
-      } finally {
-        setIsRecording(false);
+        return;
       }
+
+      await confirmManualCheckIn(member, evaluation, turnstileAccess);
     }
   };
 
@@ -2084,15 +2126,32 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
               <Scan className="me-2 h-4 w-4 shrink-0" />
               {t('attendance.live_scanner')}
             </span>
-            <Button
-              size="sm"
-              variant={isScanning ? 'destructive' : 'default'}
-              className="h-7 px-3 text-xs font-bold shrink-0"
-              onClick={() => setIsScanning((prev) => !prev)}
-            >
-              <Camera className="h-3.5 w-3.5 me-1.5" />
-              {isScanning ? t('common.cancel') : t('attendance.start_camera')}
-            </Button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {!isKiosk && (
+                <button
+                  type="button"
+                  data-compact="true"
+                  onClick={toggleAutoCheckInOnScan}
+                  className={`h-7 px-2.5 rounded-md text-[11px] font-bold border transition-colors ${
+                    autoCheckInOnScan
+                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/40'
+                      : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                  }`}
+                  title="When OFF, entering or scanning an ID shows a member preview first before recording attendance"
+                >
+                  Auto Check-in: {autoCheckInOnScan ? 'ON' : 'OFF'}
+                </button>
+              )}
+              <Button
+                size="sm"
+                variant={isScanning ? 'destructive' : 'default'}
+                className="h-7 px-3 text-xs font-bold shrink-0"
+                onClick={() => setIsScanning((prev) => !prev)}
+              >
+                <Camera className="h-3.5 w-3.5 me-1.5" />
+                {isScanning ? t('common.cancel') : t('attendance.start_camera')}
+              </Button>
+            </div>
           </div>
 
           <div className={isScanning ? 'relative w-full bg-black border-b overflow-hidden' : 'hidden'}>
@@ -2158,7 +2217,14 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                   }
                   className={`min-w-0 flex-1 bg-background ${isInzan ? 'h-11 text-base font-mono' : 'h-10'}`}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleScanSuccess(e.currentTarget.value);
+                    if (e.key === 'Enter') {
+                      const val = e.currentTarget.value.trim();
+                      if (val) {
+                        handleScanSuccess(val);
+                      } else if (pendingCheckinConfirmation && lastScannedMember && gatekeeperEval?.allowed) {
+                        void confirmManualCheckIn();
+                      }
+                    }
                   }}
                 />
                 <Button 
@@ -2314,11 +2380,15 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                         className={`w-fit ${
                           gatekeeperEval && !gatekeeperEval.allowed
                             ? 'bg-destructive hover:bg-destructive/90'
+                            : pendingCheckinConfirmation
+                            ? 'bg-amber-500 hover:bg-amber-600 text-white'
                             : 'bg-green-500 hover:bg-green-600'
                         }`}
                       >
                         {gatekeeperEval && !gatekeeperEval.allowed
                           ? `Blocked: ${gatekeeperEval.denialReasonCode}`
+                          : pendingCheckinConfirmation
+                          ? 'Preview — Confirm Check-In'
                           : 'Check-in Done'}
                       </Badge>
                       {(() => {
@@ -2353,6 +2423,18 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                   </div>
                   {!isKiosk && (
                     <div className="flex flex-wrap items-center gap-2">
+                      {pendingCheckinConfirmation && gatekeeperEval?.allowed && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={isRecording}
+                          onClick={() => void confirmManualCheckIn()}
+                          className="h-9 px-4 text-xs font-extrabold gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white shadow-md"
+                        >
+                          <CheckCircle className="h-4 w-4" />
+                          {isRecording ? 'Checking In...' : 'Confirm Check-In (Enter)'}
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         size="sm"
