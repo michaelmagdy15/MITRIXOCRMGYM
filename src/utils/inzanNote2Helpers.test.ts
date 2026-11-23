@@ -9,6 +9,9 @@ import {
   isPackageExpired,
   formatCairoDateTime,
   validateNormalFreezeRequest,
+  resolvePackageUpgradeNote,
+  resolveMaxDailyCheckins,
+  findTodayCheckinForMember,
 } from './inzanNote2Helpers';
 import { matchesPhoneSearch, normalizeEgyptPhone, getEgyptPhoneVariants } from './phoneUtils';
 
@@ -104,4 +107,55 @@ test('matchesPhoneSearch resolves Egyptian local and +20 numbers like 0112324478
   assert.ok(getEgyptPhoneVariants('01123244783').includes('+201123244783'));
   assert.equal(matchesPhoneSearch('+201123244783', '01123244783'), true);
   assert.equal(matchesPhoneSearch('01123244783', '1123244783'), true);
+});
+
+test('resolvePackageUpgradeNote detects explicit upgrade notes and historical upgrade payments', () => {
+  const explicit = resolvePackageUpgradeNote({
+    packageName: '1 Month Membership',
+    status: 'Expired',
+    upgradedTo: 'Basic Membership',
+    upgradedAt: '2026-11-23T09:00:00Z',
+  });
+  assert.equal(explicit.isUpgraded, true);
+  assert.equal(explicit.upgradedTo, 'Basic Membership');
+  assert.equal(explicit.note, 'Upgraded to Basic Membership');
+
+  const retro = resolvePackageUpgradeNote(
+    { packageName: '1 Month Membership ( 15000 )', status: 'Expired' },
+    [
+      {
+        isUpgradePayment: true,
+        previousPackageName: '1 Month Membership',
+        packageType: 'Basic Membership',
+        created_at: '2026-11-20T12:00:00Z',
+      },
+    ]
+  );
+  assert.equal(retro.isUpgraded, true);
+  assert.equal(retro.upgradedTo, 'Basic Membership');
+  assert.equal(retro.note, 'Upgraded to Basic Membership');
+
+  const regularExpired = resolvePackageUpgradeNote({ packageName: 'Basic Membership', status: 'Expired' }, []);
+  assert.equal(regularExpired.isUpgraded, false);
+});
+
+test('resolveMaxDailyCheckins enforces 1 daily check-in on Inzan regardless of active PT packages', () => {
+  assert.equal(resolveMaxDailyCheckins({ isInzan: true, ptSessionsToday: 3, groupClassesToday: 2 }), 1);
+  assert.equal(resolveMaxDailyCheckins({ isInzan: false, ptSessionsToday: 0, groupClassesToday: 0 }), 1);
+  assert.equal(resolveMaxDailyCheckins({ isInzan: false, ptSessionsToday: 2, groupClassesToday: 1 }), 3);
+});
+
+test('findTodayCheckinForMember finds today Cairo check-in and ignores older days', () => {
+  const attendances = [
+    { id: 'old-1', clientId: 'redgits-4938', date: '2026-11-09T09:17:18.632Z' },
+    { id: 'today-1', clientId: 'redgits-4938', memberId: '290', date: '2026-11-23T09:10:22.056Z' },
+  ];
+  const byClientId = findTodayCheckinForMember(attendances, { id: 'redgits-4938', memberId: '290' }, '2026-11-23');
+  assert.equal(byClientId?.id, 'today-1');
+
+  const byMemberIdOnly = findTodayCheckinForMember(attendances, { id: 'other-doc', memberId: '290' }, '2026-11-23');
+  assert.equal(byMemberIdOnly?.id, 'today-1');
+
+  const missDay = findTodayCheckinForMember(attendances, { id: 'redgits-4938', memberId: '290' }, '2026-11-24');
+  assert.equal(missDay, null);
 });

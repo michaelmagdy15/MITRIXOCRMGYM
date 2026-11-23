@@ -654,8 +654,19 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
         if (params.isRenewal && sameNormalizedBase) {
           return isQueuedFutureStart ? basePkg : { ...basePkg, status: 'Expired' };
         }
-        if (params.isUpgradePayment && params.previousPackageName && p.packageName === params.previousPackageName) {
-          return { ...basePkg, status: 'Expired' };
+        if (
+          params.isUpgradePayment &&
+          params.previousPackageName &&
+          (p.packageName === params.previousPackageName ||
+            normalizeBasePackageName(p.packageName || p.name) === normalizeBasePackageName(params.previousPackageName))
+        ) {
+          return {
+            ...basePkg,
+            status: 'Expired',
+            upgradedTo: params.packageType,
+            upgradedAt: nowIso,
+            upgradeNote: `Upgraded to ${params.packageType}`,
+          };
         }
         // Prevent duplicate concurrent active Basic/Primary memberships
         if (newPkgIsPrimary && pIsPrimary && sameNormalizedBase) {
@@ -685,6 +696,7 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
         isPartial: remainingBalance > 0,
         isComplimentary: params.isComplimentary || (params.amount === 0 && actualAmountPaid === 0),
         subscriptionType: params.isRenewal ? 'renew' : params.isUpgradePayment ? 'upgrade' : 'new',
+        ...(params.isUpgradePayment && params.previousPackageName ? { upgradedFrom: params.previousPackageName } : {}),
         salesRepId: params.sales_rep_id || undefined,
         salesRepName: params.salesName || undefined,
         trainerName: resolvedCoachInfo?.coachName || (params.coachName && params.coachName !== 'unassigned' ? params.coachName : undefined),

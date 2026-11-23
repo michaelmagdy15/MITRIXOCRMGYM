@@ -72,7 +72,7 @@ import { AttendanceReconciliationModal } from './components/attendance/Attendanc
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { toCanonicalBranchId } from './utils/memberCategories';
-import { validateNormalFreezeRequest } from './utils/inzanNote2Helpers';
+import { validateNormalFreezeRequest, findTodayCheckinForMember, formatCairoDateTime } from './utils/inzanNote2Helpers';
 import { toast } from 'sonner';
 
 function formatReceptionNote(value: unknown): string[] {
@@ -827,6 +827,7 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
   const [lastScannedMember, setLastScannedMember] = useState<any>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [pendingCheckinConfirmation, setPendingCheckinConfirmation] = useState(false);
+  const [alreadyCheckedInToday, setAlreadyCheckedInToday] = useState<any | null>(null);
   const [autoCheckInOnScan, setAutoCheckInOnScan] = useState<boolean>(() => {
     try {
       return localStorage.getItem('mitrixo_desk_auto_checkin') === 'true';
@@ -1335,6 +1336,7 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
     setGatekeeperEval(null);
     setTurnstileEval(null);
     setPendingCheckinConfirmation(false);
+    setAlreadyCheckedInToday(null);
     setError(null);
     setIsQuickFreezeOpen(false);
     setIsGuestInviteOpen(false);
@@ -1657,11 +1659,16 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
 
     } else {
       // Front-desk admin checkin flow with 6-stage gatekeeper + Turnstile Bridge rules
+      const todayCairoStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date());
+      const existingTodayCheckin = isInzan
+        ? findTodayCheckinForMember(attendances || [], member, todayCairoStr)
+        : null;
       setLastScannedMember(member);
       setShowDeskActions(Boolean(evaluation.isFrozen || lookupMode === 'invitation_id'));
       setError(null);
       setSuccessMessage(null);
       setPendingCheckinConfirmation(false);
+      setAlreadyCheckedInToday(existingTodayCheckin);
       setIsGuestInviteOpen(lookupMode === 'invitation_id');
 
       if (!evaluation.allowed || !turnstileAccess.allowRelayOpen) {
@@ -1670,6 +1677,18 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
             ? `${turnstileAccess.messageEn} (${turnstileAccess.messageAr})`
             : evaluation.denialMessage || 'Check-in blocked by membership gatekeeper.'
         );
+        return;
+      }
+
+      if (existingTodayCheckin && lookupMode !== 'invitation_id') {
+        const prevTime = formatCairoDateTime(
+          existingTodayCheckin.date || existingTodayCheckin.checkedInAt || ''
+        );
+        const displayCode = getPreferredMemberCode(member, isInzan) || member.id;
+        setError(
+          `Member already checked in today (${prevTime}) — ${member.name} (#${displayCode})`
+        );
+        resetInputForNextCheckin();
         return;
       }
 
@@ -2384,6 +2403,8 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                         className={`w-fit ${
                           gatekeeperEval && !gatekeeperEval.allowed
                             ? 'bg-destructive hover:bg-destructive/90'
+                            : alreadyCheckedInToday
+                            ? 'bg-rose-600 hover:bg-rose-700 text-white'
                             : pendingCheckinConfirmation
                             ? 'bg-amber-500 hover:bg-amber-600 text-white'
                             : 'bg-green-500 hover:bg-green-600'
@@ -2391,6 +2412,8 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                       >
                         {gatekeeperEval && !gatekeeperEval.allowed
                           ? `Blocked: ${gatekeeperEval.denialReasonCode}`
+                          : alreadyCheckedInToday
+                          ? 'Already Checked In Today'
                           : pendingCheckinConfirmation
                           ? 'Preview — Confirm Check-In'
                           : 'Check-in Done'}
@@ -2427,7 +2450,7 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                   </div>
                   {!isKiosk && (
                     <div className="flex flex-wrap items-center gap-2">
-                      {pendingCheckinConfirmation && gatekeeperEval?.allowed && (
+                      {pendingCheckinConfirmation && gatekeeperEval?.allowed && !alreadyCheckedInToday && (
                         <Button
                           type="button"
                           size="sm"
@@ -2477,7 +2500,7 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                       setActiveTab('clients');
                       setActiveClientId(lastScannedMember.id);
                     }}
-                    size={isInzan ? 'lg' : 'xl'}
+                    size={isInzan ? '2xl' : 'xl'}
                     showMissingAlert={true}
                     staffName={currentUser?.name || currentUser?.email || 'Reception'}
                   />

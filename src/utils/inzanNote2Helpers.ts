@@ -233,3 +233,116 @@ export function validateNormalFreezeRequest(
   }
   return { allowed: true };
 }
+
+export interface PackageUpgradeNoteInfo {
+  isUpgraded: boolean;
+  upgradedTo?: string;
+  upgradedAt?: string;
+  note?: string;
+}
+
+/**
+ * Resolves whether an expired/superseded package was closed due to a package upgrade
+ * (either via stored `upgradedTo`/`upgradeNote` or retroactively from upgrade payment records).
+ */
+export function resolvePackageUpgradeNote(
+  pkg: any,
+  clientPayments?: any[]
+): PackageUpgradeNoteInfo {
+  if (!pkg) return { isUpgraded: false };
+  if (pkg.upgradedTo || pkg.upgradeNote) {
+    const target = pkg.upgradedTo ? String(pkg.upgradedTo) : undefined;
+    return {
+      isUpgraded: true,
+      upgradedTo: target,
+      upgradedAt: pkg.upgradedAt || undefined,
+      note: pkg.upgradeNote || (target ? `Upgraded to ${target}` : 'Upgraded'),
+    };
+  }
+
+  const statusLower = String(pkg.status || '').trim().toLowerCase();
+  if ((statusLower === 'expired' || isPackageExpired(pkg)) && Array.isArray(clientPayments)) {
+    const curBase = normalizeBasePackageName(pkg.packageName || pkg.name);
+    if (curBase) {
+      const upgradePay = clientPayments.find((pay: any) => {
+        if (!pay || pay.deleted_at !== null && pay.deleted_at !== undefined) return false;
+        if (!pay.isUpgradePayment || !pay.previousPackageName) return false;
+        return normalizeBasePackageName(pay.previousPackageName) === curBase;
+      });
+      if (upgradePay) {
+        const targetPkgName = String(upgradePay.packageType || upgradePay.packageName || '').trim();
+        return {
+          isUpgraded: true,
+          upgradedTo: targetPkgName || undefined,
+          upgradedAt: upgradePay.created_at || upgradePay.createdAt || upgradePay.date || undefined,
+          note: targetPkgName ? `Upgraded to ${targetPkgName}` : 'Upgraded',
+        };
+      }
+    }
+  }
+
+  return { isUpgraded: false };
+}
+
+/**
+ * Resolves the maximum allowed daily gym check-ins.
+ * Inzan strictly enforces 1 gym check-in per day regardless of active PT/add-on packages;
+ * PT sessions are deducted via the dedicated Desk PT action.
+ */
+export function resolveMaxDailyCheckins(params: {
+  isInzan: boolean;
+  ptSessionsToday?: number;
+  groupClassesToday?: number;
+}): number {
+  if (params.isInzan) return 1;
+  return Math.max(1, (Number(params.ptSessionsToday) || 0) + (Number(params.groupClassesToday) || 0));
+}
+
+function resolveCairoDateDay(rawDate: any): string {
+  if (!rawDate) return '';
+  if (typeof rawDate === 'string') {
+    const trimmed = rawDate.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const naiveDtMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})[ T]\d{2}:\d{2}(?::\d{2})?$/);
+    if (naiveDtMatch?.[1]) return naiveDtMatch[1];
+  }
+  const parsed = toValidDate(rawDate);
+  if (!parsed) return '';
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: GYM_DEFAULT_TIMEZONE }).format(parsed);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Finds an existing check-in record for the given member on the given Cairo date (`YYYY-MM-DD`).
+ */
+export function findTodayCheckinForMember(
+  attendances: any[],
+  member: { id?: string; memberId?: any } | null,
+  cairoDateStr: string
+): any | null {
+  if (!member || !cairoDateStr || !Array.isArray(attendances) || attendances.length === 0) {
+    return null;
+  }
+  const targetClientId = String(member.id || '').trim();
+  const rawMid = member.memberId && typeof member.memberId !== 'object' ? String(member.memberId).trim() : '';
+  const targetMemberId = rawMid && rawMid !== '[object Object]' ? rawMid : '';
+
+  for (const a of attendances) {
+    if (!a) continue;
+    const attClientId = String(a.clientId || '').trim();
+    const attMemberId = String(a.memberId || '').trim();
+    const matchesClient =
+      (targetClientId && attClientId === targetClientId) ||
+      (targetMemberId && attMemberId === targetMemberId);
+    if (!matchesClient) continue;
+
+    const attDay = a.sessionDate ? String(a.sessionDate).slice(0, 10) : resolveCairoDateDay(a.date || a.checkedInAt);
+    if (attDay === cairoDateStr) {
+      return a;
+    }
+  }
+  return null;
+}

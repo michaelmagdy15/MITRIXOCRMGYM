@@ -14,6 +14,8 @@ import {
   saveTodayAttendance,
 } from '../services/localDb';
 import { enqueueOperation } from '../services/outbox';
+import { isTenantInzan } from '../utils/inzanOrg';
+import { resolveMaxDailyCheckins, formatCairoDateTime } from '../utils/inzanNote2Helpers';
 
 const CAIRO_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' });
 
@@ -207,10 +209,21 @@ export const useAttendance = (currentUser: User | null, clients: Client[]) => {
       // 3. (if needed and online) Firestore fallback query
       const seenCheckinKeys = new Set<string>();
       let checkinCount = 0;
+      let firstCheckinDate: any = null;
+      const clientMemberIdStr =
+        (client as any).memberId && typeof (client as any).memberId !== 'object'
+          ? String((client as any).memberId).trim()
+          : '';
+      const hasValidMemberId = Boolean(clientMemberIdStr && clientMemberIdStr !== '[object Object]');
 
       // 1. In-memory check
       for (const a of attendances) {
-        if (a.clientId !== clientId && (a as any).memberId !== clientId) continue;
+        const aClientId = String(a.clientId || '').trim();
+        const aMemberId = String((a as any).memberId || '').trim();
+        const matchesMember =
+          aClientId === clientId ||
+          (hasValidMemberId && (aClientId === clientMemberIdStr || aMemberId === clientMemberIdStr));
+        if (!matchesMember) continue;
         const aDate = a.date || (a as any).checkedInAt;
         if (!aDate) continue;
         if ((a as any).sessionDate === cairoDateStr || toCairoDateStr(aDate) === cairoDateStr) {
@@ -218,6 +231,7 @@ export const useAttendance = (currentUser: User | null, clients: Client[]) => {
           if (!seenCheckinKeys.has(key)) {
             seenCheckinKeys.add(key);
             checkinCount++;
+            if (!firstCheckinDate) firstCheckinDate = aDate;
           }
         }
       }
@@ -231,6 +245,7 @@ export const useAttendance = (currentUser: User | null, clients: Client[]) => {
           if (!seenCheckinKeys.has(key)) {
             seenCheckinKeys.add(key);
             checkinCount++;
+            if (!firstCheckinDate && aDate) firstCheckinDate = aDate;
           }
         }
       } catch (locAttErr) {
@@ -255,6 +270,7 @@ export const useAttendance = (currentUser: User | null, clients: Client[]) => {
                 if (!seenCheckinKeys.has(key)) {
                   seenCheckinKeys.add(key);
                   checkinCount++;
+                  if (!firstCheckinDate) firstCheckinDate = aDate;
                 }
               }
             });
@@ -264,11 +280,13 @@ export const useAttendance = (currentUser: User | null, clients: Client[]) => {
         }
       }
 
-      // Fetch scheduled sessions & group classes today (if online)
+      const isInzan = isTenantInzan();
+
+      // Fetch scheduled sessions & group classes today (for non-Inzan tenants that allow multiple scheduled slots per day)
       let ptSessionsCount = 0;
       let groupClassesCount = 0;
 
-      if (navigator.onLine) {
+      if (!isInzan && navigator.onLine) {
         try {
           const sessionsQ = query(
             collection(db, 'sessions'),
@@ -294,16 +312,17 @@ export const useAttendance = (currentUser: User | null, clients: Client[]) => {
         }
       }
 
-      const activePackageSlots = Math.max(
-        1,
-        (client.packages || []).filter((p) => p.status === 'Active' && !p.isPendingConfirmation).length
-      );
-      const totalExpectedSessions = Math.max(activePackageSlots, ptSessionsCount + groupClassesCount);
+      const totalExpectedSessions = resolveMaxDailyCheckins({
+        isInzan,
+        ptSessionsToday: ptSessionsCount,
+        groupClassesToday: groupClassesCount,
+      });
 
       if (checkinCount >= totalExpectedSessions) {
+        const prevTimeLabel = firstCheckinDate ? ` (${formatCairoDateTime(firstCheckinDate)})` : '';
         const msg =
           totalExpectedSessions === 1
-            ? `Double check-in blocked. ${client.name} has already checked in today.`
+            ? `Member already checked in today${prevTimeLabel}. Duplicate check-in blocked for ${client.name}.`
             : `Double check-in blocked. ${client.name} has already checked in ${checkinCount} times today for ${totalExpectedSessions} scheduled sessions.`;
         throw new Error(msg);
       }
@@ -383,6 +402,7 @@ export const useAttendance = (currentUser: User | null, clients: Client[]) => {
         const docRef = doc(collection(db, 'attendance'));
         const firestoreAttendanceData = {
           clientId,
+          ...(hasValidMemberId ? { memberId: clientMemberIdStr } : {}),
           clientName: client.name || '',
           branch,
           date: nowIso,

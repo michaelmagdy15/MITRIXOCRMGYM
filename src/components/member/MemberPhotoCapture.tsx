@@ -5,7 +5,7 @@ import { uploadTenantAsset, resolveMemberPhotoUrl, getMemberPhotoFallbackUrl } f
 import { addAuditLog } from '../../services/auditService';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Camera, Upload, RefreshCw, Check, X, User, AlertTriangle } from 'lucide-react';
+import { Camera, Upload, RefreshCw, Check, X, User, AlertTriangle, Maximize2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 export interface MemberPhotoCaptureProps {
@@ -13,7 +13,7 @@ export interface MemberPhotoCaptureProps {
   onUpdateClient: (id: string, updates: Partial<Client>) => Promise<void>;
   onPhotoSaved?: (photoURL: string) => void;
   onPhotoClick?: () => void;
-  size?: 'sm' | 'md' | 'lg' | 'xl';
+  size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   showMissingAlert?: boolean;
   staffName?: string;
 }
@@ -32,6 +32,7 @@ export const MemberPhotoCapture: React.FC<MemberPhotoCaptureProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [imgLoadFailed, setImgLoadFailed] = useState(false);
+  const [isLightboxOpen, setIsLightboxOpen] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -68,6 +69,7 @@ export const MemberPhotoCapture: React.FC<MemberPhotoCaptureProps> = ({
     setCapturedDataUrl(null);
     setCameraError(null);
     setImgLoadFailed(false);
+    setIsLightboxOpen(false);
   }, [client.id, resolvedPhotoUrl, stopWebcam]);
 
   const startWebcam = async () => {
@@ -202,7 +204,9 @@ export const MemberPhotoCapture: React.FC<MemberPhotoCaptureProps> = ({
   };
 
   const avatarDims =
-    size === 'xl'
+    size === '2xl'
+      ? 'h-44 w-44 sm:h-52 sm:w-52'
+      : size === 'xl'
       ? 'h-32 w-32 sm:h-36 sm:w-36'
       : size === 'lg'
       ? 'h-20 w-20'
@@ -226,23 +230,38 @@ export const MemberPhotoCapture: React.FC<MemberPhotoCaptureProps> = ({
           }`}
         >
           {currentPhoto ? (
-            <img
-              src={currentPhoto}
-              alt={client.name}
-              className="h-full w-full object-cover"
-              onError={(e) => {
-                const el = e.currentTarget as HTMLImageElement;
-                const fallback = getMemberPhotoFallbackUrl(currentPhoto, (client as any).photoLocal);
-                if (fallback && !el.dataset.triedFallback) {
-                  el.dataset.triedFallback = '1';
-                  el.src = fallback;
-                  return;
-                }
-                setImgLoadFailed(true);
-              }}
-            />
+            <>
+              <img
+                src={currentPhoto}
+                alt={client.name}
+                className="h-full w-full object-cover"
+                onError={(e) => {
+                  const el = e.currentTarget as HTMLImageElement;
+                  const fallback = getMemberPhotoFallbackUrl(currentPhoto, (client as any).photoLocal);
+                  if (fallback && !el.dataset.triedFallback) {
+                    el.dataset.triedFallback = '1';
+                    el.src = fallback;
+                    return;
+                  }
+                  setImgLoadFailed(true);
+                }}
+              />
+              <button
+                type="button"
+                data-compact="true"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsLightboxOpen(true);
+                }}
+                title="Enlarge member photo"
+                aria-label="Enlarge member photo"
+                className="absolute bottom-1.5 right-1.5 h-7 w-7 rounded-lg bg-black/70 hover:bg-black/90 text-white flex items-center justify-center shadow-md border border-white/20 transition-colors cursor-pointer"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+              </button>
+            </>
           ) : (
-            <User className={`${size === 'xl' ? 'h-14 w-14' : 'h-7 w-7'} text-amber-500/80`} />
+            <User className={`${size === '2xl' ? 'h-20 w-20' : size === 'xl' ? 'h-14 w-14' : 'h-7 w-7'} text-amber-500/80`} />
           )}
         </div>
 
@@ -395,6 +414,38 @@ export const MemberPhotoCapture: React.FC<MemberPhotoCaptureProps> = ({
               </Button>
             </div>
           )}
+        </div>
+      )}
+
+      {isLightboxOpen && currentPhoto && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setIsLightboxOpen(false)}
+          className="fixed inset-0 z-[10000] bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center p-4 animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-[90vw] max-h-[88vh] flex flex-col items-center gap-3"
+          >
+            <button
+              type="button"
+              onClick={() => setIsLightboxOpen(false)}
+              aria-label="Close photo preview"
+              className="absolute -top-3 -right-3 h-8 w-8 rounded-full bg-white text-black hover:bg-neutral-200 flex items-center justify-center shadow-lg font-bold cursor-pointer z-10"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <img
+              src={currentPhoto}
+              alt={client.name}
+              className="max-h-[78vh] max-w-[88vw] w-auto h-auto rounded-2xl border-2 border-white/25 shadow-2xl object-contain bg-black"
+            />
+            <div className="px-4 py-1.5 rounded-full bg-black/75 border border-white/15 text-white text-xs font-bold flex items-center gap-2">
+              <span>{client.name}</span>
+              {client.memberId && <span className="font-mono text-emerald-400">#{client.memberId}</span>}
+            </div>
+          </div>
         </div>
       )}
     </div>

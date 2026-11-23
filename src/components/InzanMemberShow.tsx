@@ -29,6 +29,7 @@ import {
   formatCairoDateTime,
   validateNormalFreezeRequest,
   normalizeBasePackageName,
+  resolvePackageUpgradeNote,
 } from '../utils/inzanNote2Helpers';
 import { Textarea } from '@/components/ui/textarea';
 import { auth, db } from '../firebase';
@@ -2907,6 +2908,8 @@ export function InzanMemberShow({
                     const isQueued = (pkg as any).status === 'Queued' || Boolean((pkg as any).isQueuedRenewal) || isFutureActiveRenewal;
                     const isFrozenPkg = pkg.status === 'Hold' || (pkg as any).status === 'Frozen' || Boolean((pkg as any).isOnHold);
                     const isExpired = isPackageExpired(pkg);
+                    const upgradeInfo = resolvePackageUpgradeNote(pkg, clientPayments);
+                    const isUpgradedPkg = upgradeInfo.isUpgraded && (isExpired || String(pkg.status || '').toLowerCase() === 'expired');
                     const isActive = !isExpired && !isFrozenPkg && (pkg.status === 'Active' || isQueued);
                     const isEditingThisPkg = editingPkgId === pkg.id;
                     const isTransferringThisPkg = transferPkgId === pkg.id;
@@ -2938,15 +2941,17 @@ export function InzanMemberShow({
                       <div
                         key={pkg.id || idx}
                         className={`p-6 rounded-xl border-l-4 border space-y-4 shadow-sm ${
-                          isExpired
-                            ? 'bg-rose-500/10 border-l-rose-600 border-rose-500/45'
-                            : isFrozenPkg
-                              ? 'bg-amber-500/10 border-l-amber-500 border-amber-500/40'
-                              : isActive
-                                ? isSecondary
-                                  ? 'bg-indigo-500/5 border-l-indigo-500 border-border'
-                                  : 'bg-muted/10 border-l-emerald-500 border-border'
-                                : 'bg-muted/5 border-l-zinc-500 border-border/70 opacity-90'
+                          isUpgradedPkg
+                            ? 'bg-violet-500/10 border-l-violet-500 border-violet-500/45'
+                            : isExpired
+                              ? 'bg-rose-500/10 border-l-rose-600 border-rose-500/45'
+                              : isFrozenPkg
+                                ? 'bg-amber-500/10 border-l-amber-500 border-amber-500/40'
+                                : isActive
+                                  ? isSecondary
+                                    ? 'bg-indigo-500/5 border-l-indigo-500 border-border'
+                                    : 'bg-muted/10 border-l-emerald-500 border-border'
+                                  : 'bg-muted/5 border-l-zinc-500 border-border/70 opacity-90'
                         }`}
                       >
                         {/* Package Header + Primary/Secondary Badge + 24h Lock Status */}
@@ -2954,26 +2959,30 @@ export function InzanMemberShow({
                           <div>
                             <div className="flex flex-wrap items-center gap-2">
                               <Badge className={`text-[10px] font-bold uppercase ${
-                                isExpired
-                                  ? 'bg-rose-700/85 text-white'
-                                  : isSecondary
-                                    ? 'bg-indigo-600 text-white'
-                                    : 'bg-emerald-600 text-white'
+                                isUpgradedPkg
+                                  ? 'bg-violet-700/85 text-white'
+                                  : isExpired
+                                    ? 'bg-rose-700/85 text-white'
+                                    : isSecondary
+                                      ? 'bg-indigo-600 text-white'
+                                      : 'bg-emerald-600 text-white'
                               }`}>
                                 {isSecondary ? 'Secondary Package (PT / Add-On)' : 'Primary Package (Membership)'}
                               </Badge>
                               <span className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase ${
-                                isExpired
-                                  ? 'bg-rose-600 text-white shadow-xs'
-                                  : isFrozenPkg
-                                    ? 'text-amber-700 dark:text-amber-300 bg-amber-500/20 border border-amber-500/35'
-                                    : isQueued
-                                      ? 'text-sky-600 bg-sky-500/15 border border-sky-500/30'
-                                      : isActive
-                                        ? 'text-emerald-500 bg-emerald-500/10'
-                                        : 'text-muted-foreground bg-muted'
+                                isUpgradedPkg
+                                  ? 'bg-violet-600 text-white shadow-xs'
+                                  : isExpired
+                                    ? 'bg-rose-600 text-white shadow-xs'
+                                    : isFrozenPkg
+                                      ? 'text-amber-700 dark:text-amber-300 bg-amber-500/20 border border-amber-500/35'
+                                      : isQueued
+                                        ? 'text-sky-600 bg-sky-500/15 border border-sky-500/30'
+                                        : isActive
+                                          ? 'text-emerald-500 bg-emerald-500/10'
+                                          : 'text-muted-foreground bg-muted'
                               }`}>
-                                {isExpired ? 'Expired' : isQueued ? 'Early Renewal / Queued' : pkg.status}
+                                {isUpgradedPkg ? 'Upgraded' : isExpired ? 'Expired' : isQueued ? 'Early Renewal / Queued' : pkg.status}
                               </span>
                               {editState.canSameDayEdit ? (
                                 <Badge variant="outline" className="text-[10px] bg-emerald-500/10 text-emerald-600 border-emerald-500/30 font-bold">
@@ -2988,29 +2997,48 @@ export function InzanMemberShow({
                                 </Badge>
                               )}
                             </div>
-                            <h4 className={`text-lg font-bold mt-2 ${isExpired ? 'text-rose-600 dark:text-rose-300' : 'text-foreground'}`}>{pkg.packageName}</h4>
+                            <h4 className={`text-lg font-bold mt-2 ${isUpgradedPkg ? 'text-violet-600 dark:text-violet-300' : isExpired ? 'text-rose-600 dark:text-rose-300' : 'text-foreground'}`}>{pkg.packageName}</h4>
+                            {isUpgradedPkg && (
+                              <div className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-md bg-violet-500/15 border border-violet-500/35 text-[11px] font-bold text-violet-700 dark:text-violet-300">
+                                <span>↗ {upgradeInfo.note || 'Upgraded'}</span>
+                                {upgradeInfo.upgradedAt && (
+                                  <span className="text-[10px] font-medium opacity-85">
+                                    • {formatCairoDateTime(upgradeInfo.upgradedAt)}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            {!isUpgradedPkg && (pkg as any).upgradedFrom && (
+                              <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                <span>↗ Upgraded from {(pkg as any).upgradedFrom}</span>
+                              </div>
+                            )}
                           </div>
                           <div className="text-right">
                             <span className={`text-xl sm:text-2xl font-black ${
-                              isExpired
-                                ? 'text-rose-500'
-                                : isSecondary
-                                  ? 'text-indigo-500'
-                                  : isQueued
-                                    ? 'text-sky-500'
-                                    : isFrozenPkg
-                                      ? 'text-amber-500'
-                                      : 'text-emerald-500'
+                              isUpgradedPkg
+                                ? 'text-violet-500'
+                                : isExpired
+                                  ? 'text-rose-500'
+                                  : isSecondary
+                                    ? 'text-indigo-500'
+                                    : isQueued
+                                      ? 'text-sky-500'
+                                      : isFrozenPkg
+                                        ? 'text-amber-500'
+                                        : 'text-emerald-500'
                             }`}>
-                              {isExpired
-                                ? 'Expired'
-                                : isSecondary
-                                  ? `${pkg.sessionsRemaining ?? 0} / ${(pkg as any).totalSessions ?? pkg.sessionsTotal ?? pkg.sessionsRemaining ?? 0} Sessions`
-                                  : isQueued
-                                    ? `${pkgDaysLeft} Days (Starts ${safeFormatDate(pkg.startDate, 'dd MMM yyyy')})`
-                                    : isActive
-                                      ? `${pkgDaysLeft} Days to Renew`
-                                      : 'Expired'}
+                              {isUpgradedPkg
+                                ? 'Upgraded'
+                                : isExpired
+                                  ? 'Expired'
+                                  : isSecondary
+                                    ? `${pkg.sessionsRemaining ?? 0} / ${(pkg as any).totalSessions ?? pkg.sessionsTotal ?? pkg.sessionsRemaining ?? 0} Sessions`
+                                    : isQueued
+                                      ? `${pkgDaysLeft} Days (Starts ${safeFormatDate(pkg.startDate, 'dd MMM yyyy')})`
+                                      : isActive
+                                        ? `${pkgDaysLeft} Days to Renew`
+                                        : 'Expired'}
                             </span>
                           </div>
                         </div>

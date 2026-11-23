@@ -721,6 +721,10 @@ export interface ClientPackage {
   holdDate?: string; // ISO string - when the hold was placed
   freezeDaysUsed?: number; // Cumulative days frozen against the package's freeze allowance
   subscriptionType?: 'new' | 'renew' | 'renewal' | 'upgrade' | 'wrongentry';
+  upgradedTo?: string;
+  upgradedAt?: string;
+  upgradeNote?: string;
+  upgradedFrom?: string;
   isPendingConfirmation?: boolean;
   price?: number;
   salesRepId?: string;
