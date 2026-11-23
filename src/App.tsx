@@ -1,4 +1,4 @@
-import { matchesPhoneSearch } from './utils/phoneUtils';
+import { matchesPhoneSearch, getEgyptPhoneVariants, normalizeEgyptPhone } from './utils/phoneUtils';
 import { scoreNameMatch } from './utils/fuzzyNameSearch';
 import { isShortMemberIdSearchTerm } from './constants';
 /**
@@ -13,7 +13,9 @@ import { SettingsProvider } from './contexts/SettingsContext';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext';
 import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { getTenantId, auth } from './firebase';
+import { getTenantId, auth, db } from './firebase';
+import { collection, query, where, getDocs, orderBy, startAt, endAt, limit, doc, getDoc } from 'firebase/firestore';
+import { searchMembersLocal } from './services/localDb/gymLocalDb';
 import { startBackgroundSync } from './services/syncManager';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
@@ -423,7 +425,7 @@ function AppContent() {
     });
   };
 
-  const handleSearchSubmit = (overrideQuery?: string) => {
+  const handleSearchSubmit = async (overrideQuery?: string) => {
     const activeQ = overrideQuery !== undefined ? overrideQuery : searchQuery;
     if (overrideQuery !== undefined && overrideQuery !== searchQuery) {
       setSearchQuery(overrideQuery);
@@ -432,15 +434,18 @@ function AppContent() {
     const q = activeQ.toLowerCase().trim();
     const cleanId = q.replace(/^#/, '');
 
-    // Check for exact Member ID / Lead ID / Barcode / Package Barcode match first
+    // Check for exact Member ID / Account # / Lead ID / Barcode / Package Barcode match first
     const compactId = cleanId.replace(/\s|-/g, '');
     const exactIdMatches = clients.filter(c => {
+      if ((c.status || '').toLowerCase().trim() === 'merged' || (c as any).mergedInto || (c as any).isDeleted) return false;
       const mId = (c.memberId || '').toString().toLowerCase().trim();
+      const accNum = ((c as any).accountNumber || '').toString().toLowerCase().trim();
+      const redId = ((c as any).redgitsId || '').toString().toLowerCase().trim();
       const lId = ((c as any).leadId || '').toString().toLowerCase().trim();
       const bCode = (c.barcode || '').toString().toLowerCase().trim();
       const secBarcodes = Array.isArray(c.secondaryBarcodes) ? c.secondaryBarcodes.map(b => String(b).toLowerCase().trim()) : [];
       const pkgBarcodes = Array.isArray(c.packages) ? c.packages.map(p => String(p.barcode || '').toLowerCase().trim()).filter(Boolean) : [];
-      const allIds = [mId, lId, bCode, ...secBarcodes, ...pkgBarcodes].filter(Boolean);
+      const allIds = [mId, accNum, redId, lId, bCode, ...secBarcodes, ...pkgBarcodes].filter(Boolean);
       return allIds.some(id => id === cleanId || id.replace(/\s|-/g, '') === compactId);
     });
 
@@ -459,18 +464,21 @@ function AppContent() {
     const isShortMemberIdQuery = isShortMemberIdSearchTerm(cleanId);
 
     const matches = clients
-      .filter(c => (c.status || '').toLowerCase().trim() !== 'merged' && !(c as any).mergedInto)
+      .filter(c => (c.status || '').toLowerCase().trim() !== 'merged' && !(c as any).mergedInto && !(c as any).isDeleted)
       .map(c => {
         const mId = (c.memberId || '').toString().toLowerCase().trim();
+        const accNum = ((c as any).accountNumber || '').toString().toLowerCase().trim();
+        const redId = ((c as any).redgitsId || '').toString().toLowerCase().trim();
         const lId = ((c as any).leadId || '').toString().toLowerCase().trim();
         const bCode = (c.barcode || '').toString().toLowerCase().trim();
         const secBarcodes = Array.isArray(c.secondaryBarcodes) ? c.secondaryBarcodes.map(b => String(b).toLowerCase().trim()) : [];
         const pkgBarcodes = Array.isArray(c.packages) ? c.packages.map(p => String(p.barcode || '').toLowerCase().trim()).filter(Boolean) : [];
+        const allIds = [mId, accNum, redId, lId, bCode, ...secBarcodes, ...pkgBarcodes].filter(Boolean);
 
-        if (mId.startsWith(cleanId) || lId.startsWith(cleanId) || bCode.startsWith(cleanId) || secBarcodes.some(b => b.startsWith(cleanId)) || pkgBarcodes.some(b => b.startsWith(cleanId))) {
+        if (allIds.some(id => id.startsWith(cleanId))) {
           return { client: c, score: 500 };
         }
-        if (mId.includes(cleanId) || lId.includes(cleanId) || bCode.includes(cleanId) || secBarcodes.some(b => b.includes(cleanId)) || pkgBarcodes.some(b => b.includes(cleanId))) {
+        if (allIds.some(id => id.includes(cleanId))) {
           return { client: c, score: 300 };
         }
         const nameRes = scoreNameMatch(c.name, q);
@@ -479,6 +487,8 @@ function AppContent() {
           !isShortMemberIdQuery &&
           (
             matchesPhoneSearch(c.phone, q) ||
+            matchesPhoneSearch((c as any).normalized_phone, q) ||
+            matchesPhoneSearch((c as any).mobile, q) ||
             matchesPhoneSearch((c as any).parentPhone, q) ||
             (c.startDate && c.startDate.includes(q)) ||
             (c.membershipExpiry && c.membershipExpiry.includes(q))
@@ -498,18 +508,125 @@ function AppContent() {
         setActiveTab('clients');
         setActiveClientId((match as any).mergedInto || match.id);
       }
-    } else if (matches.length > 1) {
+      return;
+    }
+    if (matches.length > 1) {
       setActiveTab('clients');
       setActiveClientId(null);
-    } else {
-      setSearchFallbackOpen(true);
+      return;
     }
+
+    // Async fallback before showing "No member found": query IndexedDB + live Firestore directly
+    // so Hold/Expired/uncached phone/ID searches never trigger false "not found" prompts.
+    const asyncMap = new Map<string, any>();
+    try {
+      const tid = getTenantId();
+      if (tid) {
+        const localMatches = await searchMembersLocal(tid, activeQ.trim());
+        localMatches.forEach((m: any) => {
+          if (m?.id && !m.isDeleted) asyncMap.set(m.id, m);
+        });
+      }
+    } catch {}
+
+    if (asyncMap.size === 0 && (typeof navigator === 'undefined' || navigator.onLine)) {
+      const rawTrim = activeQ.trim();
+      const cleanRaw = rawTrim.replace(/^#/, '').trim();
+      const compactRaw = cleanRaw.replace(/\s|-/g, '');
+      const phoneVariants = getEgyptPhoneVariants(rawTrim);
+      const normPhone = normalizeEgyptPhone(rawTrim);
+      const idVariants = Array.from(
+        new Set(
+          [
+            cleanRaw,
+            cleanRaw.toUpperCase(),
+            cleanRaw.toLowerCase(),
+            compactRaw,
+            compactRaw.toUpperCase(),
+            compactRaw.toLowerCase(),
+          ].filter(Boolean)
+        )
+      ).slice(0, 10);
+
+      if (phoneVariants.length > 0 && cleanRaw.length >= 4) {
+        try {
+          const snap = await getDocs(query(collection(db, 'clients'), where('phone', 'in', phoneVariants.slice(0, 10)), limit(10)));
+          snap.docs.forEach(d => asyncMap.set(d.id, { ...d.data(), id: d.id }));
+        } catch {}
+      }
+      if (normPhone && cleanRaw.length >= 4) {
+        try {
+          const snap = await getDocs(query(collection(db, 'clients'), where('normalized_phone', '==', normPhone), limit(10)));
+          snap.docs.forEach(d => asyncMap.set(d.id, { ...d.data(), id: d.id }));
+        } catch {}
+      }
+      if (idVariants.length > 0) {
+        for (const field of ['memberId', 'accountNumber', 'leadId', 'barcode', 'redgitsId'] as const) {
+          try {
+            const snap = await getDocs(query(collection(db, 'clients'), where(field, 'in', idVariants), limit(10)));
+            snap.docs.forEach(d => asyncMap.set(d.id, { ...d.data(), id: d.id }));
+          } catch {}
+        }
+        if (/^\d+$/.test(cleanRaw)) {
+          const numVal = Number(cleanRaw);
+          for (const field of ['memberId', 'accountNumber', 'leadId', 'redgitsId'] as const) {
+            try {
+              const snap = await getDocs(query(collection(db, 'clients'), where(field, '==', numVal), limit(10)));
+              snap.docs.forEach(d => asyncMap.set(d.id, { ...d.data(), id: d.id }));
+            } catch {}
+          }
+        }
+      }
+      if (!/^\d+$/.test(cleanRaw) && rawTrim.length >= 2) {
+        const cap = rawTrim.charAt(0).toUpperCase() + rawTrim.slice(1);
+        for (const prefix of Array.from(new Set([rawTrim, cap, rawTrim.toLowerCase()]))) {
+          try {
+            const snap = await getDocs(
+              query(collection(db, 'clients'), orderBy('name'), startAt(prefix), endAt(prefix + '\uf8ff'), limit(10))
+            );
+            snap.docs.forEach(d => asyncMap.set(d.id, { ...d.data(), id: d.id }));
+          } catch {}
+        }
+      }
+    }
+
+    // Resolve merged targets and filter out deleted records
+    const resolvedEntries: Array<[string, any]> = [];
+    for (const [docId, data] of asyncMap.entries()) {
+      if (!data || data.isDeleted) continue;
+      if (data.mergedInto && typeof data.mergedInto === 'string') {
+        try {
+          const targetSnap = await getDoc(doc(db, 'clients', data.mergedInto));
+          if (targetSnap.exists() && !targetSnap.data()?.isDeleted) {
+            resolvedEntries.push([targetSnap.id, { ...targetSnap.data(), id: targetSnap.id }]);
+            continue;
+          }
+        } catch {}
+        resolvedEntries.push([data.mergedInto, data]);
+      } else if ((data.status || '').toLowerCase().trim() !== 'merged') {
+        resolvedEntries.push([docId, data]);
+      }
+    }
+
+    const canonicalIds = Array.from(new Set(resolvedEntries.map(([id]) => id).filter(Boolean)));
+    if (canonicalIds.length === 1 && canonicalIds[0]) {
+      setActiveTab('clients');
+      setActiveClientId(canonicalIds[0]);
+      return;
+    }
+    if (canonicalIds.length > 1) {
+      setActiveTab('clients');
+      setActiveClientId(null);
+      return;
+    }
+
+    setSearchFallbackOpen(true);
   };
 
   const handleSearchSubmitRef = React.useRef(handleSearchSubmit);
   handleSearchSubmitRef.current = handleSearchSubmit;
   const triggerHeaderSearchSubmit = React.useCallback((q: string) => {
-    handleSearchSubmitRef.current(q);
+    void handleSearchSubmitRef.current(q);
   }, []);
 
   // Monitor URL changes for kiosk mode

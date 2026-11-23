@@ -15,7 +15,8 @@ import { safeFormatDate, safeAddDays, toValidDate, safeIsoDate, getGymDateString
 import { Payment, Client, RefundDetails } from './types';
 import { resolveUserDisplay } from './utils/resolveUserDisplay';
 import { calculatePricing, formatCurrencyAmount, getEffectivePaymentCollected, buildSyncedPaymentAmountUpdates } from './utils/pricing';
-import { QUICK_DISCOUNT_REASONS } from './components/PricingDiscountControls';
+import { QUICK_DISCOUNT_REASONS, DEFAULT_PRICING_STATE, validatePartialOrDiscountChoice } from './components/PricingDiscountControls';
+import { formatCairoDateTime } from './utils/inzanNote2Helpers';
 import { getEgyptDate } from './utils';
 import { holdPayment, releasePayment, getHoldStatusInfo } from './utils/holdUtils';
 import { Plus, DollarSign, CreditCard, Banknote, FileText, Smartphone, Printer, Search, Trash2, ChevronLeft, ChevronRight, User, UserPlus, Pause, Play, TrendingUp, Receipt, RotateCcw, Tag, MoreHorizontal, SlidersHorizontal, X } from 'lucide-react';
@@ -224,6 +225,7 @@ function Payments() {
   const [discountValue, setDiscountValue] = useState('');
   const [discountedAmount, setDiscountedAmount] = useState('');
   const [amountPaid, setAmountPaid] = useState('');
+  const [allowPartialPayment, setAllowPartialPayment] = useState(false);
   const [paymentCategory, setPaymentCategory] = useState<PaymentCategory>('Memberships');
   const [receiptNumber, setReceiptNumber] = useState('');
   const [isMemberOnHold, setIsMemberOnHold] = useState(false);
@@ -620,6 +622,26 @@ function Payments() {
       return;
     }
 
+    const partialOrDiscountCheck = validatePartialOrDiscountChoice(
+      {
+        ...DEFAULT_PRICING_STATE,
+        discountType: (discountType || 'none') as any,
+        discountValue,
+        amountPaid,
+        allowPartialPayment,
+      },
+      pricingBreakdown
+    );
+    if (!partialOrDiscountCheck.valid) {
+      setAlertTitle('Underpayment / Discount Required');
+      setAlertDescription(
+        partialOrDiscountCheck.error ||
+          'Please either click "Apply as Discount" or confirm "Partial Payment (Unpaid Debt)" before saving.'
+      );
+      setAlertOpen(true);
+      return;
+    }
+
     const finalAmount = pricingBreakdown.netAmount;
 
     const salesRepUser = salesRepUsers.find(u => {
@@ -776,6 +798,7 @@ function Payments() {
       setDiscountValue('');
       setDiscountedAmount('');
       setAmountPaid('');
+      setAllowPartialPayment(false);
       setPaymentCategory('Memberships');
       setReceiptNumber('');
       setIsMemberOnHold(false);
@@ -1035,8 +1058,8 @@ function Payments() {
     }
 
     const formattedDate = isArabic 
-      ? (toValidDate(payment.date)?.toLocaleDateString('ar-EG', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' }) || '—')
-      : safeFormatDate(getEgyptDate(payment.date), 'MMMM d, yyyy h:mm a');
+      ? (toValidDate(payment.created_at || payment.date)?.toLocaleDateString('ar-EG', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Cairo' }) || '—')
+      : formatCairoDateTime(payment.created_at || payment.date);
 
     win.document.write(`
       <html dir="${isRtl ? 'rtl' : 'ltr'}" lang="${language}">
@@ -1195,7 +1218,7 @@ function Payments() {
           <div class="center bold" style="font-size: 15px;">${branding.companyName || 'MITRIXO GYM'}</div>
           <div class="center small">Branch: ${branchLabel} | 80mm POS Thermal Receipt</div>
           <div class="center small">Receipt #: ${serialNo}</div>
-          <div class="center small">${safeFormatDate(getEgyptDate(payment.date), 'yyyy-MM-dd hh:mm a')}</div>
+          <div class="center small">${formatCairoDateTime(payment.created_at || payment.date)}</div>
           <div class="line"></div>
           <div class="row"><span>Member:</span><span class="bold">${client?.name || payment.clientName || payment.client_name || 'Walk-in'}</span></div>
           <div class="row"><span>Member ID:</span><span>#${client?.memberId || (payment as any).memberId || 'N/A'}</span></div>
@@ -1987,7 +2010,7 @@ function Payments() {
                   placeholder="0.00" 
                   className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all pl-12 pr-5 text-lg font-bold text-green-600"
                   value={amount} 
-                  onChange={(e) => setAmount(e.target.value)} 
+                  onChange={(e) => { setAmount(e.target.value); setAllowPartialPayment(false); }} 
                 />
                 <DollarSign className="absolute left-5 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground" />
               </div>
@@ -1997,6 +2020,7 @@ function Payments() {
               <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">{t('payments.discount')}</Label>
               <div className="flex gap-2">
                 <Select value={discountType || 'none'} disabled={!canApplyDiscount} onValueChange={(v) => {
+                  setAllowPartialPayment(false);
                   if (v === 'none') {
                     setDiscountType('');
                     setDiscountValue('');
@@ -2025,7 +2049,7 @@ function Payments() {
                       className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg font-bold text-amber-500"
                       value={discountValue} 
                       disabled={!canApplyDiscount}
-                      onChange={(e) => setDiscountValue(e.target.value)} 
+                      onChange={(e) => { setDiscountValue(e.target.value); setAllowPartialPayment(false); }} 
                     />
                   </div>
                 )}
@@ -2046,15 +2070,46 @@ function Payments() {
                   placeholder={pricingBreakdown.netAmount.toFixed(2)}
                   className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg font-bold font-mono"
                   value={amountPaid}
-                  onChange={(e) => setAmountPaid(e.target.value)}
+                  onChange={(e) => { setAmountPaid(e.target.value); setAllowPartialPayment(false); }}
                 />
                 {amountPaid && pricingBreakdown.remainingBalance > 0 && (
-                  <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 space-y-2 mt-2">
-                    <div className="flex items-center justify-between text-xs font-bold text-amber-700 dark:text-amber-300">
-                      <span>Remaining Debt (Installment Schedule)</span>
+                  <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 space-y-2.5 mt-2">
+                    <div className="flex items-center justify-between text-xs font-bold text-amber-800 dark:text-amber-300">
+                      <span>Difference detected: {formatCurrencyAmount(pricingBreakdown.remainingBalance)} less than Net Due</span>
                       <span>{formatCurrencyAmount(pricingBreakdown.remainingBalance)}</span>
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canApplyDiscount && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const totalFixedDiscount = Math.round((pricingBreakdown.discountAmount + pricingBreakdown.remainingBalance) * 100) / 100;
+                            setDiscountType('amount');
+                            setDiscountValue(String(totalFixedDiscount));
+                            setAmountPaid('');
+                            setAllowPartialPayment(false);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold shadow-xs transition-colors cursor-pointer"
+                        >
+                          Apply {formatCurrencyAmount(pricingBreakdown.remainingBalance)} as Discount
+                        </button>
+                      )}
+                      <label className="flex items-center gap-1.5 text-[11px] font-semibold text-foreground cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={allowPartialPayment}
+                          onChange={(e) => setAllowPartialPayment(e.target.checked)}
+                          className="h-3.5 w-3.5 rounded border-amber-500 accent-amber-600"
+                        />
+                        <span>Record {formatCurrencyAmount(pricingBreakdown.remainingBalance)} as Unpaid Debt (Partial Payment)</span>
+                      </label>
+                    </div>
+                    {!allowPartialPayment && (
+                      <p className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                        * Choose either &ldquo;Apply as Discount&rdquo; or check Partial Payment before saving.
+                      </p>
+                    )}
+                    <div className="grid grid-cols-2 gap-2 pt-1 border-t border-amber-500/20">
                       <div>
                         <Label className="text-[10px] font-bold uppercase text-muted-foreground">Split Installments</Label>
                         <select
@@ -3104,22 +3159,21 @@ function Payments() {
                         {/* Column 1: Date, Time & Receipt # */}
                         <TableCell className="pl-4 py-3 text-xs sm:text-sm whitespace-nowrap align-top">
                           <div className="flex flex-col gap-0.5">
-                            {payment.date ? (() => {
-                              const egyptDate = getEgyptDate(payment.date);
-                              const paymentYear = egyptDate.getFullYear();
+                            {payment.date || payment.created_at ? (() => {
+                              const dateDisplay = formatCairoDateTime(payment.date || payment.created_at);
+                              const timeSource = formatCairoDateTime(payment.created_at || payment.date);
+                              const datePart = dateDisplay.includes(',') ? dateDisplay.split(',')[0]!.trim() : dateDisplay;
+                              const timePart = timeSource.includes(',') ? timeSource.split(',').slice(1).join(',').trim() : '';
                               return (
                                 <>
                                   <div className="font-semibold text-foreground">
-                                    {safeFormatDate(egyptDate, 'MMM d')}
-                                    {paymentYear !== new Date().getFullYear() && (
-                                      <span className="text-[10px] text-amber-600 font-semibold ml-1">
-                                        {paymentYear}
-                                      </span>
-                                    )}
+                                    {datePart}
                                   </div>
-                                  <div className="text-[10px] text-muted-foreground">
-                                    {payment.created_at ? safeFormatDate(getEgyptDate(payment.created_at), 'h:mm a') : safeFormatDate(egyptDate, 'h:mm a')}
-                                  </div>
+                                  {timePart && (
+                                    <div className="text-[10px] text-muted-foreground">
+                                      {timePart}
+                                    </div>
+                                  )}
                                 </>
                               );
                             })() : (

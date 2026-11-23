@@ -67,6 +67,7 @@ import { creditPoints } from './services/pointsService';
 import { ClientAuditLogs } from './components/ClientAuditLogs';
 import { canReassignMemberSalesRep, isFrontDeskUser, isSalesManagerUser } from './utils/permissions';
 import { validateMembershipEligibility, validateFreezeDurationLimits } from './utils/membershipRules';
+import { validateNormalFreezeRequest, isSecondaryPackageLike } from './utils/inzanNote2Helpers';
 import { isTenantInzan } from './utils/inzanOrg';
 import { normalizeBranchName } from './utils/memberCategories';
 import { getEffectivePackageHierarchy, getEffectivePackageCategory } from './utils/membershipRules';
@@ -1635,39 +1636,65 @@ function Clients() {
       );
       const pb = (pkg as any).benefits || {};
       const cb = rawC.benefits || {};
-      let allowanceDays = Number(
-        pb.freezeAllowanceDays ??
-          (pkg as any).freezeAllowanceDays ??
-          cb.freezeAllowanceDays ??
-          rawC.freezeAllowanceDays ??
-          systemPkg?.freezeAllowanceDays ??
-          systemPkg?.benefits?.freezeAllowanceDays ??
-          0
+      const isSecondary = isSecondaryPackageLike(
+        pkg,
+        systemPkg?.category,
+        (systemPkg as any)?.hierarchyType || (systemPkg as any)?.hierarchy
       );
-      if (allowanceDays === 0) {
+      const hasExplicitFreezeField =
+        pb.freezeAllowanceDays !== undefined ||
+        (pkg as any).freezeAllowanceDays !== undefined ||
+        systemPkg?.freezeAllowanceDays !== undefined ||
+        (systemPkg as any)?.benefits?.freezeAllowanceDays !== undefined;
+
+      let allowanceDays = isSecondary
+        ? Number(
+            pb.freezeAllowanceDays ??
+              (pkg as any).freezeAllowanceDays ??
+              systemPkg?.freezeAllowanceDays ??
+              (systemPkg as any)?.benefits?.freezeAllowanceDays ??
+              0
+          )
+        : Number(
+            pb.freezeAllowanceDays ??
+              (pkg as any).freezeAllowanceDays ??
+              cb.freezeAllowanceDays ??
+              rawC.freezeAllowanceDays ??
+              systemPkg?.freezeAllowanceDays ??
+              (systemPkg as any)?.benefits?.freezeAllowanceDays ??
+              0
+          );
+      if (!isSecondary && !hasExplicitFreezeField && allowanceDays === 0) {
         const lowerName = String(pkg.packageName || '').toLowerCase();
-        if (lowerName.includes('365') || lowerName.includes('12') || lowerName.includes('annual') || (lowerName.includes('year') && !lowerName.includes('half'))) {
+        if (/\b(12\s*month|year|annual|365)\b/i.test(lowerName) && !/\bhalf\b/i.test(lowerName)) {
           allowanceDays = 30;
-        } else if (lowerName.includes('180') || lowerName.includes('half') || lowerName.includes('6') || lowerName.includes('semester')) {
+        } else if (/\b(6\s*month|half|semester|180)\b/i.test(lowerName)) {
           allowanceDays = 15;
-        } else if (lowerName.includes('90') || lowerName.includes('quarter') || lowerName.includes('3')) {
+        } else if (/\b(3\s*month|quarter|90)\b/i.test(lowerName)) {
           allowanceDays = 7;
         }
       }
 
-      const prevUsed = Number(pkg.freezeDaysUsed ?? rawC.freezeDaysUsed ?? cb.freezeDaysUsed ?? 0);
-      const isAdminUser = isManagerOrSama || currentUser?.role === 'admin' || currentUser?.role === 'super_admin' || currentUser?.role === 'manager';
-
-      if (!isAdminUser && allowanceDays > 0 && prevUsed + requestedFreezeDays > allowanceDays) {
-        toast.error(
-          `Cannot freeze for ${requestedFreezeDays} days — only ${Math.max(0, allowanceDays - prevUsed)} of ${allowanceDays} freeze days remaining.`
-        );
+      const prevUsed = isSecondary
+        ? Number(pkg.freezeDaysUsed ?? 0)
+        : Number(pkg.freezeDaysUsed ?? rawC.freezeDaysUsed ?? cb.freezeDaysUsed ?? 0);
+      const remainingFreezeDays = Math.max(0, allowanceDays - prevUsed);
+      const normalizedFreezeType: 'Normal' | 'Back' | 'Medical' =
+        freezeType === 'Medical' ? 'Medical' : freezeType === 'Back Freeze' ? 'Back' : 'Normal';
+      const freezeCheck = validateNormalFreezeRequest(
+        remainingFreezeDays,
+        requestedFreezeDays,
+        normalizedFreezeType
+      );
+      if (!freezeCheck.allowed) {
+        toast.error(freezeCheck.error || 'Insufficient freeze allowance remaining on this package.');
         return;
       }
 
-      const nextFreezeUsed = prevUsed + requestedFreezeDays;
+      const nextFreezeUsed = freezeType === 'Medical' ? prevUsed : prevUsed + requestedFreezeDays;
       const effTotalAllowance = Math.max(allowanceDays, nextFreezeUsed);
-      const nextFreezeRem = Math.max(0, effTotalAllowance - nextFreezeUsed);
+      const nextFreezeRem =
+        freezeType === 'Medical' ? remainingFreezeDays : Math.max(0, remainingFreezeDays - requestedFreezeDays);
 
       const extendIsoByDays = (dateStr?: string) => {
         if (!dateStr) return '';
@@ -2250,12 +2277,13 @@ function Clients() {
       const compactId = cleanId.replace(/\s|-/g, '');
       const mId = (m.memberId || '').toString().toLowerCase().trim();
       const accNum = ((m as any).accountNumber || '').toString().toLowerCase().trim();
+      const redId = ((m as any).redgitsId || '').toString().toLowerCase().trim();
       const isLeadDoc = m.status === 'Lead' || !mId;
       const lId = isLeadDoc ? ((m as any).leadId || '').toString().toLowerCase().trim() : '';
       const bCode = (m.barcode || '').toString().toLowerCase().trim();
       const secBarcodes = Array.isArray(m.secondaryBarcodes) ? m.secondaryBarcodes.map(b => String(b).toLowerCase().trim()) : [];
       const pkgBarcodes = Array.isArray(m.packages) ? m.packages.map(p => String(p.barcode || '').toLowerCase().trim()).filter(Boolean) : [];
-      const allIds = [mId, accNum, lId, bCode, ...secBarcodes, ...pkgBarcodes].filter(Boolean);
+      const allIds = [mId, accNum, redId, lId, bCode, ...secBarcodes, ...pkgBarcodes].filter(Boolean);
 
       // Single prefix letter search (Q, C, P, O) matches only members with that memberId prefix
       if (/^[qcpo]$/.test(compactId)) {
@@ -2785,16 +2813,24 @@ function Clients() {
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  {getPreferredMemberCode(client, isInzanTenant) && (
-                    <span className="text-[10px] font-bold text-muted-foreground">
-                      #{getPreferredMemberCode(client, isInzanTenant)}
-                    </span>
-                  )}
-                  {(client as any).accountNumber && String((client as any).accountNumber) !== String(getPreferredMemberCode(client, isInzanTenant) || '') && (
-                    <span className="text-[10px] font-mono text-muted-foreground/80">
-                      Acct #{(client as any).accountNumber}
-                    </span>
-                  )}
+                  {(() => {
+                    const prefCode = getPreferredMemberCode(client, isInzanTenant);
+                    const resolvedAcct = String((client as any).accountNumber || (client as any).redgitsId || (client as any).leadId || '').trim();
+                    return (
+                      <>
+                        {prefCode && (
+                          <span className="text-[10px] font-bold text-muted-foreground">
+                            #{prefCode}
+                          </span>
+                        )}
+                        {resolvedAcct && resolvedAcct !== String(prefCode || '').trim() && (
+                          <span className="text-[10px] font-mono text-muted-foreground/80">
+                            Acct #{resolvedAcct}
+                          </span>
+                        )}
+                      </>
+                    );
+                  })()}
                   {(() => {
                     const codeMeta = getInzanMemberCodeMeta(getPreferredMemberCode(client, isInzanTenant) || client.barcode);
                     if (!codeMeta) return null;
@@ -2919,24 +2955,25 @@ function Clients() {
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {(() => {
                       const prefCode = getPreferredMemberCode(client, isInzanTenant);
+                      const resolvedAcct = String((client as any).accountNumber || (client as any).redgitsId || client.leadId || '').trim();
                       if (prefCode) {
                         return (
                           <span className="inline-flex items-center gap-1">
                             <span className="font-mono text-[11px] font-bold text-muted-foreground bg-muted/60 px-1.5 py-0.5 rounded">
                               #{prefCode}
                             </span>
-                            {(client as any).accountNumber && String((client as any).accountNumber) !== String(prefCode) && (
+                            {resolvedAcct && resolvedAcct !== String(prefCode).trim() && (
                               <span className="font-mono text-[10px] text-muted-foreground/80">
-                                Acct #{(client as any).accountNumber}
+                                Acct #{resolvedAcct}
                               </span>
                             )}
                           </span>
                         );
                       }
-                      if ((client as any).accountNumber || client.leadId || client.redgitsId) {
+                      if (resolvedAcct) {
                         return (
                           <span className="font-mono text-[10px] font-bold text-amber-600/80 bg-amber-500/10 px-1.5 py-0.5 rounded">
-                            {(client as any).accountNumber ? `Acct #${(client as any).accountNumber}` : `Lead #${client.leadId || client.redgitsId}`}
+                            Acct #{resolvedAcct}
                           </span>
                         );
                       }
@@ -6758,36 +6795,65 @@ function Clients() {
                     const catPkg = packages.find(
                       (cp) => (cp.name || '').trim().toLowerCase() === String(targetPkg?.packageName || activeClient.packageType || '').trim().toLowerCase()
                     );
-                    let freezeAllowanceTotal = Number(
-                      rawC.freezeAllowanceDays ??
-                        (targetPkg as any)?.benefits?.freezeAllowanceDays ??
-                        rawC.benefits?.freezeAllowanceDays ??
-                        catPkg?.benefits?.freezeAllowanceDays ??
-                        catPkg?.freezeAllowanceDays ??
-                        0
+                    const targetIsSecondary = targetPkg
+                      ? isSecondaryPackageLike(targetPkg, catPkg?.category, (catPkg as any)?.hierarchyType || (catPkg as any)?.hierarchy)
+                      : false;
+                    const hasExplicitTargetFreeze = Boolean(
+                      (targetPkg as any)?.benefits?.freezeAllowanceDays !== undefined ||
+                      (targetPkg as any)?.freezeAllowanceDays !== undefined ||
+                      (catPkg as any)?.benefits?.freezeAllowanceDays !== undefined ||
+                      catPkg?.freezeAllowanceDays !== undefined
                     );
-                    if (freezeAllowanceTotal === 0) {
+                    let freezeAllowanceTotal = targetIsSecondary
+                      ? Number(
+                          (targetPkg as any)?.benefits?.freezeAllowanceDays ??
+                            (targetPkg as any)?.freezeAllowanceDays ??
+                            (catPkg as any)?.benefits?.freezeAllowanceDays ??
+                            catPkg?.freezeAllowanceDays ??
+                            0
+                        )
+                      : Number(
+                          (targetPkg as any)?.benefits?.freezeAllowanceDays ??
+                            (targetPkg as any)?.freezeAllowanceDays ??
+                            (catPkg as any)?.benefits?.freezeAllowanceDays ??
+                            catPkg?.freezeAllowanceDays ??
+                            rawC.benefits?.freezeAllowanceDays ??
+                            rawC.freezeAllowanceDays ??
+                            0
+                        );
+                    if (!targetIsSecondary && !hasExplicitTargetFreeze && freezeAllowanceTotal === 0) {
                       const lowerPkg = String(targetPkg?.packageName || activeClient.packageType || '').toLowerCase();
-                      if (lowerPkg.includes('365') || lowerPkg.includes('12') || lowerPkg.includes('annual') || (lowerPkg.includes('year') && !lowerPkg.includes('half'))) {
+                      if (/\b(12\s*month|year|annual|365)\b/i.test(lowerPkg) && !/\bhalf\b/i.test(lowerPkg)) {
                         freezeAllowanceTotal = 30;
-                      } else if (lowerPkg.includes('180') || lowerPkg.includes('half') || lowerPkg.includes('6') || lowerPkg.includes('semester')) {
+                      } else if (/\b(6\s*month|half|semester|180)\b/i.test(lowerPkg)) {
                         freezeAllowanceTotal = 15;
-                      } else if (lowerPkg.includes('90') || lowerPkg.includes('quarter') || lowerPkg.includes('3')) {
+                      } else if (/\b(3\s*month|quarter|90)\b/i.test(lowerPkg)) {
                         freezeAllowanceTotal = 7;
                       }
                     }
-                    const freezeUsed = Number(
-                      targetPkg?.freezeDaysUsed ??
-                        rawC.freezeDaysUsed ??
-                        rawC.benefits?.freezeDaysUsed ??
-                        0
-                    );
-                    const freezeRem = Number(
-                      rawC.freezeDaysRemaining ??
-                        rawC.freezeCoins ??
-                        Math.max(0, freezeAllowanceTotal - freezeUsed)
-                    );
+                    const freezeUsed = targetIsSecondary
+                      ? Number(targetPkg?.freezeDaysUsed ?? 0)
+                      : Number(targetPkg?.freezeDaysUsed ?? rawC.freezeDaysUsed ?? rawC.benefits?.freezeDaysUsed ?? 0);
+                    const freezeRem = targetIsSecondary || hasExplicitTargetFreeze
+                      ? Math.max(0, freezeAllowanceTotal - freezeUsed)
+                      : Number(
+                          rawC.freezeDaysRemaining ??
+                            rawC.freezeCoins ??
+                            Math.max(0, freezeAllowanceTotal - freezeUsed)
+                        );
                     const effFreezeTotal = Math.max(freezeAllowanceTotal, freezeUsed + freezeRem);
+                    const normalizedFreezeType: 'Normal' | 'Back' | 'Medical' =
+                      freezeType === 'Medical' ? 'Medical' : freezeType === 'Back Freeze' ? 'Back' : 'Normal';
+                    const requestedFreezeDays = freezeStartDate && freezeEndDate
+                      ? Math.round((new Date(freezeEndDate).getTime() - new Date(freezeStartDate).getTime()) / 86400000)
+                      : 0;
+                    const normalFreezeCheck = targetPkg
+                      ? validateNormalFreezeRequest(
+                          freezeRem,
+                          requestedFreezeDays > 0 ? requestedFreezeDays : 1,
+                          normalizedFreezeType
+                        )
+                      : { allowed: true };
 
                     return (
                       <>
@@ -6858,7 +6924,8 @@ function Clients() {
                                   type="button"
                                   size="sm"
                                   variant="outline"
-                                  className="h-7 px-2.5 text-xs font-bold border-cyan-500/40 text-cyan-600 hover:bg-cyan-500/15"
+                                  disabled={normalizedFreezeType === 'Normal' && dPreset > freezeRem}
+                                  className="h-7 px-2.5 text-xs font-bold border-cyan-500/40 text-cyan-600 hover:bg-cyan-500/15 disabled:opacity-40"
                                   onClick={() => {
                                     const baseStart = freezeStartDate || new Date().toISOString().slice(0, 10);
                                     setFreezeStartDate(baseStart);
@@ -6876,6 +6943,13 @@ function Clients() {
                               ))}
                             </div>
                           </div>
+
+                          {targetPkg && normalizedFreezeType === 'Normal' && !normalFreezeCheck.allowed && (
+                            <div className="p-2.5 rounded-lg border border-rose-500/50 bg-rose-500/10 text-rose-600 dark:text-rose-300 text-xs font-semibold flex items-start gap-2">
+                              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                              <span>{normalFreezeCheck.error}</span>
+                            </div>
+                          )}
 
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div className="space-y-1">
@@ -6943,7 +7017,11 @@ function Clients() {
                           </div>
                           <Button
                             className="w-full text-xs font-bold bg-cyan-600 hover:bg-cyan-700 text-white"
-                            disabled={activePkgs.length === 0}
+                            disabled={
+                              activePkgs.length === 0 ||
+                              !normalFreezeCheck.allowed ||
+                              (Boolean(freezeEndDate) && requestedFreezeDays <= 0)
+                            }
                             onClick={() => handleFreezePackage(freezePackageId || targetPkg?.id || targetPkg?.packageName)}
                           >
                             ❄️ Confirm Freeze &amp; Extend Package Expiry

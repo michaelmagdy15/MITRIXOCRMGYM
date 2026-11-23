@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalizeBasePackageName,
+  normalizeCoreMembershipName,
   isSecondaryPackageLike,
   isPrimaryMembershipPackage,
   deduplicateClientPackages,
@@ -14,6 +15,7 @@ import { matchesPhoneSearch, normalizeEgyptPhone, getEgyptPhoneVariants } from '
 test('normalizeBasePackageName strips RedGITS suffixes and classifies Primary vs Secondary', () => {
   assert.equal(normalizeBasePackageName('Basic Membership ( 15338 )'), 'basic membership');
   assert.equal(normalizeBasePackageName('  Basic   Membership  '), 'basic membership');
+  assert.equal(normalizeCoreMembershipName('Basic Membership ( Early Renewal ) ( 15130 )'), 'basic membership');
   assert.equal(isPrimaryMembershipPackage({ packageName: 'Basic Membership' }), true);
   assert.equal(
     isPrimaryMembershipPackage({ packageName: 'Complimentary PT (3 Sessions - Basic Membership)', isPT: true }),
@@ -37,6 +39,31 @@ test('deduplicateClientPackages removes exact duplicate packages', () => {
   assert.equal(deduped[1]?.id, '3');
 });
 
+test('deduplicateClientPackages collapses overlapping RedGITS Basic stubs while keeping future early renewals', () => {
+  // noura ayman case: ( Early Renewal ) 2026-06-18 vs ( 0 ) 2026-07-01
+  const nouraDeduped = deduplicateClientPackages([
+    { id: 'redgits-0', packageName: 'Basic Membership ( 0 )', startDate: '2026-07-01', endDate: '2027-07-01', status: 'Active' },
+    { id: 'redgits-active-11901', packageName: 'Basic Membership ( Early Renewal )', startDate: '2026-06-18', endDate: '2027-06-18', status: 'Active' },
+  ]);
+  assert.equal(nouraDeduped.length, 1);
+  assert.equal(nouraDeduped[0]?.id, 'redgits-active-11901');
+
+  // Ahmed Housny case: Basic Membership 2026-02-26 vs ( 0 ) 2026-02-24
+  const housnyDeduped = deduplicateClientPackages([
+    { id: 'redgits-active-29248', packageName: 'Basic Membership', startDate: '2026-02-26', endDate: '2027-02-26', status: 'Active' },
+    { id: 'redgits-0', packageName: 'Basic Membership ( 0 )', startDate: '2026-02-24', endDate: '2027-02-24', status: 'Active' },
+  ]);
+  assert.equal(housnyDeduped.length, 1);
+  assert.equal(housnyDeduped[0]?.id, 'redgits-active-29248');
+
+  // Gamila Hafez case: legitimate future-start early renewal (> 45d apart) must NOT be collapsed
+  const gamilaDeduped = deduplicateClientPackages([
+    { id: 'redgits-15130', packageName: 'Basic Membership ( Early Renewal ) ( 15130 )', startDate: '2026-10-20', endDate: '2027-10-30', status: 'Active' },
+    { id: 'redgits-0', packageName: 'Basic Membership ( Early Renewal ) ( 0 )', startDate: '2027-09-30', endDate: '2028-09-29', status: 'Active' },
+  ]);
+  assert.equal(gamilaDeduped.length, 2);
+});
+
 test('isPackageExpired flags explicitly expired or past-endDate packages while sparing Queued/Hold', () => {
   const now = new Date('2026-11-22T12:00:00Z').getTime();
   assert.equal(isPackageExpired({ status: 'Expired', endDate: '2027-01-01' }, now), true);
@@ -46,10 +73,15 @@ test('isPackageExpired flags explicitly expired or past-endDate packages while s
   assert.equal(isPackageExpired({ status: 'Hold', endDate: '2026-11-01' }, now), false);
 });
 
-test('formatCairoDateTime converts UTC timestamp to Africa/Cairo local time accurately', () => {
-  const formatted = formatCairoDateTime('2026-11-22T13:35:43.833Z');
-  assert.match(formatted, /22\s+Nov\s+2026/i);
-  assert.match(formatted, /0?3:35/i);
+test('formatCairoDateTime converts UTC and preserves naive Cairo timestamps', () => {
+  const naive = formatCairoDateTime('2026-11-04 22:23:08');
+  assert.match(naive, /04\s+Nov\s+2026/i);
+  assert.match(naive, /10:23\s*pm/i);
+
+  const utc = formatCairoDateTime('2026-11-22T13:41:15.350Z');
+  assert.match(utc, /22\s+Nov\s+2026/i);
+  assert.match(utc, /0?3:41\s*pm/i);
+
   assert.equal(formatCairoDateTime('invalid-date'), '—');
 });
 

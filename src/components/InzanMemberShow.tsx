@@ -502,9 +502,19 @@ export function InzanMemberShow({
     const pb = pkg?.benefits || {};
     const cb = rawClient.benefits || {};
     const catB = catalogMatch?.benefits || {};
+    const isSecondary = isSecondaryPackageItem(pkg);
+    const hasExplicitFreezeField =
+      pb.freezeAllowanceDays !== undefined ||
+      pkg?.freezeAllowanceDays !== undefined ||
+      catB.freezeAllowanceDays !== undefined ||
+      catalogMatch?.freezeAllowanceDays !== undefined;
 
-    let freezeTotal = Number(pb.freezeAllowanceDays ?? pkg?.freezeAllowanceDays ?? catB.freezeAllowanceDays ?? catalogMatch?.freezeAllowanceDays ?? cb.freezeAllowanceDays ?? rawClient.freezeAllowanceDays ?? 0);
-    const freezeUsed = Number(pb.freezeDaysUsed ?? pkg?.freezeDaysUsed ?? cb.freezeDaysUsed ?? rawClient.freezeDaysUsed ?? 0);
+    let freezeTotal = isSecondary
+      ? Number(pb.freezeAllowanceDays ?? pkg?.freezeAllowanceDays ?? catB.freezeAllowanceDays ?? catalogMatch?.freezeAllowanceDays ?? 0)
+      : Number(pb.freezeAllowanceDays ?? pkg?.freezeAllowanceDays ?? catB.freezeAllowanceDays ?? catalogMatch?.freezeAllowanceDays ?? cb.freezeAllowanceDays ?? rawClient.freezeAllowanceDays ?? 0);
+    const freezeUsed = isSecondary
+      ? Number(pb.freezeDaysUsed ?? pkg?.freezeDaysUsed ?? 0)
+      : Number(pb.freezeDaysUsed ?? pkg?.freezeDaysUsed ?? cb.freezeDaysUsed ?? rawClient.freezeDaysUsed ?? 0);
     let invTotal = Number(pb.guestInvitations ?? pkg?.guestInvitations ?? catB.guestInvitations ?? catalogMatch?.guestInvitations ?? cb.guestInvitations ?? rawClient.guestInvitations ?? 0);
     const invUsed = Number(pb.invitationsUsed ?? pkg?.invitationsUsed ?? cb.invitationsUsed ?? rawClient.invitationsUsed ?? 0);
     let freePtTotal = Number(pb.freePtSessions ?? pkg?.freePtSessions ?? catB.freePtSessions ?? catalogMatch?.freePtSessions ?? cb.freePtSessions ?? rawClient.freePtSessions ?? rawClient.freePtSessionsTotal ?? 0);
@@ -512,16 +522,16 @@ export function InzanMemberShow({
     let classTotal = Number(pb.freeClassTrials ?? pkg?.freeClassTrials ?? catB.freeClassTrials ?? catalogMatch?.freeClassTrials ?? cb.freeClassTrials ?? rawClient.freeClassTrials ?? rawClient.freeClassTrialsTotal ?? 0);
     const classUsed = Number(pb.classTrialsUsed ?? pkg?.classTrialsUsed ?? pkg?.freeClassTrialsUsed ?? cb.classTrialsUsed ?? rawClient.freeClassTrialsUsed ?? 0);
 
-    // Redgits / DB zero-benefit fallback:
-    if (freezeTotal === 0 && invTotal === 0 && freePtTotal === 0) {
+    // Redgits / DB zero-benefit fallback (Primary packages without explicit freeze fields only):
+    if (!isSecondary && !hasExplicitFreezeField && freezeTotal === 0 && invTotal === 0 && freePtTotal === 0) {
       const s = `${pkgNameNorm} ${catalogMatch?.name || ''} ${pkg?.expiryDays || catalogMatch?.expiryDays || ''}`.toLowerCase();
-      if (s.includes('12') || s.includes('year') || s.includes('annual') || s.includes('365')) {
+      if (/\b(12\s*month|year|annual|365)\b/i.test(s) && !/\bhalf\b/i.test(s)) {
         freezeTotal = 30; invTotal = 10; freePtTotal = 2; classTotal = 2;
-      } else if (s.includes('6') || s.includes('half') || s.includes('180')) {
+      } else if (/\b(6\s*month|half|semester|180)\b/i.test(s)) {
         freezeTotal = 15; invTotal = 5; freePtTotal = 1; classTotal = 1;
-      } else if (s.includes('3') || s.includes('quarter') || s.includes('90')) {
+      } else if (/\b(3\s*month|quarter|90)\b/i.test(s)) {
         freezeTotal = 7; invTotal = 2; freePtTotal = 1; classTotal = 0;
-      } else if (s.includes('1') || s.includes('month') || s.includes('30')) {
+      } else if (/\b(1\s*month|monthly|30\s*day)\b/i.test(s)) {
         freezeTotal = 0; invTotal = 1; freePtTotal = 0; classTotal = 0;
       }
     }
@@ -1791,33 +1801,39 @@ export function InzanMemberShow({
                     </button>
                   </div>
 
-                  <div className="pt-2 border-t border-border/60 w-full flex flex-col items-center gap-2">
-                    <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">
-                      {preferredMemberCode ? 'Membership ID' : 'Account #'}
-                    </span>
-                    <span className="text-2xl font-black font-mono text-rose-500 tracking-wider">
-                      #{preferredMemberCode || (client as any).accountNumber || client.leadId || client.redgitsId || '—'}
-                    </span>
-                    {((client as any).accountNumber || (client.leadId && preferredMemberCode && String(client.leadId) !== String(preferredMemberCode))) && (
-                      <span className="text-[11px] font-mono text-muted-foreground">
-                        Account #{(client as any).accountNumber || client.leadId}
-                      </span>
-                    )}
-                    <div className="flex flex-wrap items-center justify-center gap-1.5">
-                      <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/15 border border-emerald-500/30">
-                        {client.status}
-                      </Badge>
-                      {(() => {
-                        const codeMeta = getInzanMemberCodeMeta(preferredMemberCode || client.barcode);
-                        if (!codeMeta) return null;
-                        return (
-                          <Badge variant="outline" className={`text-[10px] font-bold px-2 py-0.5 ${codeMeta.badgeClass}`}>
-                            {codeMeta.prefix} • {codeMeta.shortLabel}
+                  {(() => {
+                    const resolvedAccountNumber = String((client as any).accountNumber || client.redgitsId || client.leadId || '').trim();
+                    const cleanPreferred = String(preferredMemberCode || '').trim();
+                    return (
+                      <div className="pt-2 border-t border-border/60 w-full flex flex-col items-center gap-2">
+                        <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">
+                          {cleanPreferred ? 'Membership ID' : 'Account #'}
+                        </span>
+                        <span className="text-2xl font-black font-mono text-rose-500 tracking-wider">
+                          #{cleanPreferred || resolvedAccountNumber || '—'}
+                        </span>
+                        {resolvedAccountNumber && resolvedAccountNumber !== cleanPreferred && (
+                          <span className="text-[11px] font-mono text-muted-foreground">
+                            Account #{resolvedAccountNumber}
+                          </span>
+                        )}
+                        <div className="flex flex-wrap items-center justify-center gap-1.5">
+                          <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/15 border border-emerald-500/30">
+                            {client.status}
                           </Badge>
-                        );
-                      })()}
-                    </div>
-                  </div>
+                          {(() => {
+                            const codeMeta = getInzanMemberCodeMeta(preferredMemberCode || client.barcode);
+                            if (!codeMeta) return null;
+                            return (
+                              <Badge variant="outline" className={`text-[10px] font-bold px-2 py-0.5 ${codeMeta.badgeClass}`}>
+                                {codeMeta.prefix} • {codeMeta.shortLabel}
+                              </Badge>
+                            );
+                          })()}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Collapsible Portal Access Controls */}
                   <div className="w-full pt-2 border-t border-border/50 text-left">
@@ -2880,11 +2896,18 @@ export function InzanMemberShow({
                   {allPackages.map((pkg, idx) => {
                     const b = resolvePackageBenefits(pkg);
                     const editState = getSameDayEditState(pkg);
-                    const isQueued = (pkg as any).status === 'Queued' || Boolean((pkg as any).isQueuedRenewal);
+                    const isSecondary = isSecondaryPackageItem(pkg);
+                    const todayDay = new Date().toLocaleDateString('en-CA');
+                    const pkgStartDay = String(pkg.startDate || '').slice(0, 10);
+                    const isFutureActiveRenewal =
+                      !isSecondary &&
+                      String(pkg.status || '').trim() === 'Active' &&
+                      /^\d{4}-\d{2}-\d{2}$/.test(pkgStartDay) &&
+                      pkgStartDay > todayDay;
+                    const isQueued = (pkg as any).status === 'Queued' || Boolean((pkg as any).isQueuedRenewal) || isFutureActiveRenewal;
                     const isFrozenPkg = pkg.status === 'Hold' || (pkg as any).status === 'Frozen' || Boolean((pkg as any).isOnHold);
                     const isExpired = isPackageExpired(pkg);
                     const isActive = !isExpired && !isFrozenPkg && (pkg.status === 'Active' || isQueued);
-                    const isSecondary = isSecondaryPackageItem(pkg);
                     const isEditingThisPkg = editingPkgId === pkg.id;
                     const isTransferringThisPkg = transferPkgId === pkg.id;
                     const pkgDaysLeft = getDaysRemainingToRenew(pkg.endDate, pkg.startDate, pkg.packageName);

@@ -13,6 +13,19 @@ export function normalizeBasePackageName(name?: string | null): string {
 }
 
 /**
+ * Strips RedGITS numeric IDs "( 15130 )" / "( 0 )" and "( Early Renewal )" markers
+ * so overlapping active Basic/Primary memberships can be detected reliably.
+ */
+export function normalizeCoreMembershipName(name?: string | null): string {
+  return String(name || '')
+    .replace(/\(\s*early\s+renewal\s*\)/gi, '')
+    .replace(/\(\s*\d+\s*\)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
  * Distinguishes Secondary add-on / PT packages from Primary memberships.
  */
 export function isSecondaryPackageLike(pkg: any, catalogCategory?: string, catalogHierarchy?: string): boolean {
@@ -47,25 +60,80 @@ export function isPrimaryMembershipPackage(pkg: any, catalogCategory?: string, c
   return !isSecondaryPackageLike(pkg, catalogCategory, catalogHierarchy);
 }
 
+function scorePackageRichness(pkg: Record<string, any>): number {
+  const rawName = String(pkg.packageName || pkg.name || '');
+  const rawId = String(pkg.id || '');
+  const isZeroStub = /\(\s*0+\s*\)\s*$/i.test(rawName) || /^redgits-0+$/i.test(rawId);
+  let score = isZeroStub ? 0 : 100;
+  if (!/\(\s*\d+\s*\)\s*$/.test(rawName)) score += 2;
+  if (pkg.salesRepName) score += 20;
+  if (Number(pkg.amount || 0) > 0) score += 10;
+  if (pkg.benefits && Object.keys(pkg.benefits).length > 0) score += 10;
+  if (rawId && !/^redgits-0+$/i.test(rawId)) score += 5;
+  return score;
+}
+
+const OVERLAP_DEDUPE_WINDOW_MS = 45 * 86400000;
+
 /**
- * Collapses duplicate package entries that share the same normalized base package name,
- * start date day, end date day, and status (preserving the richest/first entry).
+ * Collapses duplicate package entries:
+ * 1) Exact duplicates sharing normalized base name, start day, end day, and status.
+ * 2) Overlapping redundant Active Primary memberships sharing core name with start dates within 45 days
+ *    (e.g. legacy RedGITS "( 0 )" stubs alongside the real package), while preserving future-start renewals (>45d apart).
  */
 export function deduplicateClientPackages<T extends Record<string, any>>(pkgs: T[]): T[] {
   if (!Array.isArray(pkgs) || pkgs.length <= 1) return Array.isArray(pkgs) ? pkgs : [];
-  const seen = new Set<string>();
+  const exactIndexMap = new Map<string, number>();
   const out: T[] = [];
+
   for (const pkg of pkgs) {
     if (!pkg) continue;
-    const baseName = normalizeBasePackageName(pkg.packageName || pkg.name);
+    const rawName = pkg.packageName || pkg.name;
+    const baseName = normalizeBasePackageName(rawName);
     const startDay = String(pkg.startDate || '').slice(0, 10);
     const endDay = String(pkg.endDate || '').slice(0, 10);
     const statusKey = String(pkg.status || '').trim().toLowerCase();
     const dedupeKey = `${baseName}|${startDay}|${endDay}|${statusKey}`;
-    if (baseName && seen.has(dedupeKey)) {
+
+    if (baseName && exactIndexMap.has(dedupeKey)) {
+      const existingIdx = exactIndexMap.get(dedupeKey)!;
+      if (scorePackageRichness(pkg) > scorePackageRichness(out[existingIdx]!)) {
+        out[existingIdx] = pkg;
+      }
       continue;
     }
-    if (baseName) seen.add(dedupeKey);
+
+    // Check overlapping redundant Active Primary memberships (e.g. RedGITS "( 0 )" stubs within 45 days)
+    if (statusKey === 'active' && isPrimaryMembershipPackage(pkg)) {
+      const coreName = normalizeCoreMembershipName(rawName);
+      const curStart = toValidDate(pkg.startDate);
+      if (coreName && curStart) {
+        const overlapIdx = out.findIndex((existing) => {
+          if (String(existing.status || '').trim().toLowerCase() !== 'active') return false;
+          if (!isPrimaryMembershipPackage(existing)) return false;
+          const existingCore = normalizeCoreMembershipName(existing.packageName || existing.name);
+          if (existingCore !== coreName) return false;
+          const existingStart = toValidDate(existing.startDate);
+          if (!existingStart) return false;
+          return Math.abs(curStart.getTime() - existingStart.getTime()) <= OVERLAP_DEDUPE_WINDOW_MS;
+        });
+        if (overlapIdx !== -1) {
+          const existing = out[overlapIdx]!;
+          const curScore = scorePackageRichness(pkg);
+          const existingScore = scorePackageRichness(existing);
+          const curEndMs = toValidDate(pkg.endDate)?.getTime() || 0;
+          const existingEndMs = toValidDate(existing.endDate)?.getTime() || 0;
+          if (curScore > existingScore || (curScore === existingScore && curEndMs > existingEndMs)) {
+            out[overlapIdx] = pkg;
+            if (baseName) exactIndexMap.set(dedupeKey, overlapIdx);
+          }
+          continue;
+        }
+      }
+    }
+
+    const newIdx = out.length;
+    if (baseName) exactIndexMap.set(dedupeKey, newIdx);
     out.push(pkg);
   }
   return out;
@@ -91,8 +159,37 @@ export function isPackageExpired(pkg: any, nowMs: number = Date.now()): boolean 
 
 /**
  * Formats a timestamp string or Date explicitly in Africa/Cairo timezone.
+ * Timezone-less RedGITS SQL strings ("YYYY-MM-DD HH:mm:ss") are already in Cairo wall-clock time
+ * and are preserved verbatim without shifting.
  */
 export function formatCairoDateTime(val: any, fallback: string = '—'): string {
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    const naiveMatch = trimmed.match(
+      /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/
+    );
+    if (naiveMatch) {
+      const [, y, m, d, hh, mm, ss = '00'] = naiveMatch;
+      const utcWall = new Date(
+        Date.UTC(Number(y), Number(m) - 1, Number(d), Number(hh), Number(mm), Number(ss))
+      );
+      if (!isNaN(utcWall.getTime())) {
+        try {
+          return new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'UTC',
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true,
+          }).format(utcWall);
+        } catch {
+          return fallback;
+        }
+      }
+    }
+  }
   const d = toValidDate(val);
   if (!d) return fallback;
   try {

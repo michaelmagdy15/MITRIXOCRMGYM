@@ -72,6 +72,7 @@ import { AttendanceReconciliationModal } from './components/attendance/Attendanc
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { toCanonicalBranchId } from './utils/memberCategories';
+import { validateNormalFreezeRequest } from './utils/inzanNote2Helpers';
 import { toast } from 'sonner';
 
 function formatReceptionNote(value: unknown): string[] {
@@ -1167,13 +1168,16 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
         toast.success(`Membership unfrozen for ${lastScannedMember.name}`);
       } else {
         const daysToFreeze = Math.max(1, Number(quickFreezeDays) || 7);
-        if (freezeTot > 0 && daysToFreeze > freezeRem) {
-          toast.error(`Cannot freeze for ${daysToFreeze} days — only ${freezeRem} freeze days remaining.`);
+        const freezeCheck = validateNormalFreezeRequest(freezeRem, daysToFreeze, 'Normal');
+        if (!freezeCheck.allowed) {
+          toast.error(
+            freezeCheck.error || `Cannot freeze for ${daysToFreeze} days — only ${freezeRem} freeze day(s) remaining.`
+          );
           setIsCheckinActionBusy(false);
           return;
         }
 
-        const nextFreezeRem = Math.max(0, (freezeRem || daysToFreeze) - daysToFreeze);
+        const nextFreezeRem = Math.max(0, freezeRem - daysToFreeze);
         const prevFreezeUsed = Number(m.freezeDaysUsed ?? m.benefits?.freezeDaysUsed ?? Math.max(0, freezeTot - freezeRem));
         const nextFreezeUsed = prevFreezeUsed + daysToFreeze;
         const effFreezeTot = Math.max(freezeTot, nextFreezeRem + nextFreezeUsed);
@@ -3195,7 +3199,7 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                                   variant={isQuickFreezeOpen ? 'secondary' : 'outline'}
                                   disabled={isCheckinActionBusy}
                                   onClick={() => {
-                                    setQuickFreezeDays(Math.min(7, Math.max(1, freezeRem || 7)));
+                                    setQuickFreezeDays(freezeRem > 0 ? Math.min(7, freezeRem) : 1);
                                     setIsQuickFreezeOpen((prev) => !prev);
                                   }}
                                   className="h-7 px-2 text-[10px] font-bold border-cyan-500/40 text-cyan-600 dark:text-cyan-400 hover:bg-cyan-500/15 w-full gap-1 whitespace-nowrap"
@@ -3209,7 +3213,13 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                         </div>
 
                         {/* Inline Quick Freeze / Unfreeze Drawer directly inside Check-In Card */}
-                        {!isKiosk && isQuickFreezeOpen && !isMemberFrozen && (
+                        {!isKiosk && isQuickFreezeOpen && !isMemberFrozen && (() => {
+                          const quickFreezeValidation = validateNormalFreezeRequest(
+                            freezeRem,
+                            quickFreezeDays > 0 ? quickFreezeDays : 1,
+                            'Normal'
+                          );
+                          return (
                           <div className="p-3 rounded-xl border-2 border-cyan-500/40 bg-cyan-500/10 space-y-2.5 animate-in fade-in slide-in-from-top-1">
                             <div className="flex items-center justify-between">
                               <span className="text-xs font-extrabold uppercase tracking-wider text-cyan-700 dark:text-cyan-300 flex items-center gap-1.5">
@@ -3229,7 +3239,7 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                                 <button
                                   key={dPreset}
                                   type="button"
-                                  disabled={freezeTot > 0 && dPreset > freezeRem}
+                                  disabled={dPreset > freezeRem}
                                   onClick={() => setQuickFreezeDays(dPreset)}
                                   className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-all ${
                                     quickFreezeDays === dPreset
@@ -3247,13 +3257,19 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                                 <Input
                                   type="number"
                                   min={1}
-                                  max={freezeTot > 0 ? Math.max(1, freezeRem) : 365}
+                                  max={Math.max(0, freezeRem)}
                                   value={quickFreezeDays}
                                   onChange={(e) => setQuickFreezeDays(Math.max(1, parseInt(e.target.value) || 1))}
                                   className="h-7 w-16 text-xs font-mono bg-background text-center"
                                 />
                               </div>
                             </div>
+                            {!quickFreezeValidation.allowed && (
+                              <div className="p-2 rounded-lg border border-rose-500/50 bg-rose-500/10 text-rose-600 dark:text-rose-300 text-xs font-semibold flex items-start gap-2">
+                                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                                <span>{quickFreezeValidation.error}</span>
+                              </div>
+                            )}
                             <Input
                               placeholder="Optional reason (e.g. Travel, Medical, Exam period)..."
                               value={quickFreezeReason}
@@ -3264,7 +3280,7 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                               <Button
                                 type="button"
                                 size="sm"
-                                disabled={isCheckinActionBusy || (freezeTot > 0 && freezeRem <= 0)}
+                                disabled={isCheckinActionBusy || !quickFreezeValidation.allowed || quickFreezeDays <= 0}
                                 onClick={() => handleDirectFreezeOrUnfreeze('freeze', freezeRem, freezeTot)}
                                 className="w-full h-8 text-xs font-bold bg-cyan-600 hover:bg-cyan-700 text-white gap-1.5"
                               >
@@ -3273,7 +3289,8 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                               </Button>
                             </div>
                           </div>
-                        )}
+                          );
+                        })()}
 
                         {/* Member Referral & Conversion Counter Strip */}
                         {(() => {

@@ -762,14 +762,19 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
       return `TEMP-ACC-${Date.now().toString(36).toUpperCase()}`;
     }
     const counterRef = doc(db, 'counters', 'accounts');
+    const leadsCounterRef = doc(db, 'counters', 'leads');
     try {
       const nextNum = await runTransaction(db, async (transaction) => {
         const counterDoc = await transaction.get(counterRef);
-        let nextId = 1;
+        let nextId = 34001;
         if (counterDoc.exists()) {
-          nextId = Number(counterDoc.data().lastId || 0) + 1;
+          nextId = Number(counterDoc.data().lastId || 34000) + 1;
+        } else {
+          const leadsSnap = await transaction.get(leadsCounterRef);
+          const leadsLastId = leadsSnap.exists() ? Number(leadsSnap.data()?.lastId || 0) : 0;
+          nextId = Math.max(leadsLastId, 34000) + 1;
         }
-        transaction.set(counterRef, { lastId: nextId }, { merge: true });
+        transaction.set(counterRef, { lastId: nextId, updatedAt: new Date().toISOString() }, { merge: true });
         return nextId;
       });
       return String(nextNum);
@@ -1253,8 +1258,13 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
       }
 
       const nextEffectiveStatus = updateData.status || existing?.status || 'Active';
-      if (nextEffectiveStatus === 'Lead') {
-        // Still a Lead — never assign a memberId; ensure leadId is present
+      const nextTypeOfClient = String(updateData.typeOfClient ?? existing?.typeOfClient ?? '').toLowerCase();
+      const hasAnyPackages = Array.isArray(updateData.packages)
+        ? updateData.packages.length > 0
+        : Array.isArray(existing?.packages) && existing.packages.length > 0;
+      const isGuestWithoutPackages = nextTypeOfClient === 'guest' && !hasAnyPackages;
+      if (nextEffectiveStatus === 'Lead' || isGuestWithoutPackages) {
+        // Still a Lead or Guest without membership — never assign a memberId; ensure leadId is present
         if (!existing?.leadId && !updateData.leadId) {
           updateData.leadId = existing?.redgitsId || (await generateLeadId());
         }
