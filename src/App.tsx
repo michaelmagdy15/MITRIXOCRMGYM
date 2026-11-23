@@ -32,6 +32,7 @@ import { NotificationCenter, NotificationsProvider, NotificationsPage } from './
 import BuildVersionFooter from './components/BuildVersionFooter';
 import { CartProvider, useCart } from './member/CartContext';
 import { OfflineBanner } from './components/OfflineBanner';
+import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { TenantInitScreen } from './components/TenantInitScreen';
 import { NotificationEnforcementGate } from './components/NotificationEnforcementGate';
 import { SmartPWAInstallGate } from './components/SmartPWAInstallGate';
@@ -2271,6 +2272,7 @@ export default function App() {
                   <CartProvider>
                     <TenantInitWrapper>
                       <OfflineBanner />
+                      <AppUpdateBanner />
                       <SmartPWAInstallGate />
                       <NotificationsProvider>
                         <AppContent />

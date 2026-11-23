@@ -10,6 +10,7 @@ import './styles/inzan-theme.css';
 // autoUpdate is configured in vite.config.ts, so this will
 // @ts-ignore
 import { registerSW } from 'virtual:pwa-register';
+import { isUserEditingOrInDialog } from './utils/appUpdateManager';
 
 // A deployed build can leave an already-open tab pointing at an old hashed
 // lazy chunk. Reload once so the tab picks up the current index/manifest.
@@ -30,6 +31,10 @@ if ('serviceWorker' in navigator) {
 
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!hadController || refreshing) return;
+    if (isUserEditingOrInDialog()) {
+      window.dispatchEvent(new CustomEvent('mitrixo-update-available', { detail: { source: 'sw' } }));
+      return;
+    }
     const key = 'mitrixo_sw_controller_reload_at';
     const lastReload = Number(sessionStorage.getItem(key) || '0');
     if (Date.now() - lastReload > 30000) {
@@ -46,13 +51,19 @@ if ('serviceWorker' in navigator) {
     onRegisteredSW(swUrl: any, r: any) {
       console.log(`Service Worker registered: ${swUrl}`);
       if (r && typeof r.update === 'function') {
-        const checkUpdate = () => {
-          if (document.visibilityState === 'visible') {
-            r.update().catch(() => {});
-          }
+        let lastSwCheckAt = 0;
+        const checkUpdate = (force: boolean = false) => {
+          if (document.visibilityState !== 'visible') return;
+          const now = Date.now();
+          if (!force && now - lastSwCheckAt < 60_000) return;
+          lastSwCheckAt = now;
+          r.update().catch(() => {});
         };
-        document.addEventListener('visibilitychange', checkUpdate);
-        window.setInterval(checkUpdate, 10 * 60 * 1000);
+        checkUpdate(true);
+        document.addEventListener('visibilitychange', () => checkUpdate(false));
+        window.addEventListener('focus', () => checkUpdate(false));
+        // >15m interval avoids keeping Render Free instances awake unnecessarily
+        window.setInterval(() => checkUpdate(false), 20 * 60 * 1000);
       }
     },
     onRegisterError(error: any) {

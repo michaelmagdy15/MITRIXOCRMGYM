@@ -1,3 +1,4 @@
+import { execSync } from 'child_process';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
@@ -10,8 +11,45 @@ const __dirname = path.dirname(__filename);
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
+  let gitCommit = (env['VITE_BUILD_COMMIT'] || '').trim();
+  if (!gitCommit) {
+    try {
+      gitCommit = execSync('git rev-parse --short HEAD', { encoding: 'utf8' }).trim();
+    } catch {
+      gitCommit = 'local';
+    }
+  }
+  const builtAtIso = new Date().toISOString();
+  const buildId = mode === 'development' ? 'dev' : `${gitCommit}-${Date.now().toString(36)}`;
+  const lastUpdated = new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'Africa/Cairo',
+  }).format(new Date());
+
   return {
     plugins: [
+      {
+        name: 'emit-version-json',
+        generateBundle() {
+          this.emitFile({
+            type: 'asset',
+            fileName: 'version.json',
+            source: JSON.stringify(
+              {
+                buildId,
+                commit: gitCommit,
+                systemVersion: '12.5',
+                lastUpdated,
+                builtAt: builtAtIso,
+              },
+              null,
+              2
+            ),
+          });
+        },
+      },
       react(),
       tailwindcss(),
       VitePWA({
@@ -74,9 +112,10 @@ export default defineConfig(({ mode }) => {
             'inzanlogo_white.png',
             'strikelogo_white.png',
           ],
-          ignoreURLParametersMatching: [/^cb$/, /^sw_reloaded$/],
+          ignoreURLParametersMatching: [/^cb$/, /^sw_reloaded$/, /^_v$/],
           cleanupOutdatedCaches: true,
           navigateFallbackDenylist: [
+            /^\/version\.json/,
             /^\/quote-generator\.html/,
             /^\/help-guide\.html/,
             /^\/privacy\.html/,
@@ -88,6 +127,10 @@ export default defineConfig(({ mode }) => {
             /\.(?:js|mjs|css|map|wasm|json|png|jpg|jpeg|svg|ico|woff2?)(?:\?.*)?$/i
           ],
           runtimeCaching: [
+            {
+              urlPattern: /\/version\.json(?:\?.*)?$/i,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^https?:\/\/[^/]+\/assets\/.*\.(?:js|css|woff2)$/i,
               handler: 'CacheFirst',
@@ -136,6 +179,10 @@ export default defineConfig(({ mode }) => {
     ],
     define: {
       'process.env.GEMINI_API_KEY': JSON.stringify(env['GEMINI_API_KEY']),
+      __APP_BUILD_ID__: JSON.stringify(buildId),
+      __APP_BUILD_COMMIT__: JSON.stringify(gitCommit),
+      __APP_BUILD_DATE__: JSON.stringify(lastUpdated),
+      __APP_BUILT_AT__: JSON.stringify(builtAtIso),
     },
     resolve: {
       alias: {

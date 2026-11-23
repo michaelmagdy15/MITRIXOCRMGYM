@@ -68,8 +68,8 @@ let html = fs.readFileSync(indexPath, 'utf8');
 
 const scriptTag = `<script type="text/javascript">window.__FIREBASE_CONFIG__ = ${JSON.stringify(inzanConfig)};</script>`;
 html = html.replace('<!-- FIREBASE_CONFIG_PLACEHOLDER -->', scriptTag);
-html = html.replace(/strike_clean_v\d+_live/g, 'inzan_spark_v23_live');
-html = html.replace(/sw_reloaded=\d+/g, 'sw_reloaded=23');
+html = html.replace(/strike_clean_v\d+_live/g, 'inzan_spark_v24_live');
+html = html.replace(/sw_reloaded=\d+/g, 'sw_reloaded=24');
 html = html.replace(/<title>.*?<\/title>/i, '<title>INZAN Athletics</title>');
 html = html.replace(/\/favicon\.png/g, '/inzan-favicon.png');
 html = html.replace(/\/pwa-icon\.png/g, '/inzan-pwa-icon.png');
@@ -116,7 +116,11 @@ const manifestJson = JSON.stringify(manifest, null, 2);
 fs.writeFileSync(path.join(OUT_DIR, 'manifest.webmanifest'), manifestJson, 'utf8');
 fs.writeFileSync(path.join(OUT_DIR, 'manifest.json'), manifestJson, 'utf8');
 
-const headers = `/index.html
+const headers = `/
+  Cache-Control: no-cache, no-store, must-revalidate
+/index.html
+  Cache-Control: no-cache, no-store, must-revalidate
+/version.json
   Cache-Control: no-cache, no-store, must-revalidate
 /sw.js
   Cache-Control: no-cache, no-store, must-revalidate

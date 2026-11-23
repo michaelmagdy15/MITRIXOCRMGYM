@@ -7468,6 +7468,7 @@ app.get('/api/call-center/logs', requireAuth, async (req, res) => {
       const rel = path.relative(normalizedDistRoot, normalizedFile).replace(/\\/g, '/');
       if (
         rel === 'sw.js' ||
+        rel === 'version.json' ||
         rel === 'manifest.webmanifest' ||
         /^workbox-[^/]+\.js$/i.test(rel) ||
         rel === 'index.html'
