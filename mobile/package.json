@@ -4,9 +4,9 @@
   "main": "index.js",
   "dependencies": {
     "@react-native-community/netinfo": "11.4.1",
-    "expo": "~54.0.0",
+    "expo": "~54.0.37",
     "expo-camera": "~17.0.10",
-    "expo-constants": "~18.0.13",
+    "expo-constants": "~18.0.14",
     "expo-dev-client": "~6.0.21",
     "expo-device": "~8.0.10",
     "expo-notifications": "~0.32.17",
@@ -22,6 +22,8 @@
     "web": "expo start --web",
     "assets:inzan": "node scripts/setup_inzan_assets.cjs",
     "build:inzan:preview": "eas build --platform android --profile preview-inzanathletics",
+    "build:inzan:ios": "eas build --platform ios --profile production-inzanathletics",
+    "submit:inzan:ios": "eas submit --platform ios --profile production-inzanathletics",
     "build:inzan:prod": "eas build --platform all --profile production-inzanathletics",
     "build:strike:prod": "eas build --platform all --profile production-strike"
   },

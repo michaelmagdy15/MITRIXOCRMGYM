@@ -18,6 +18,8 @@ on:
         default: 'production-strike'
         type: choice
         options:
+          - production-inzanathletics
+          - preview-inzanathletics
           - production-strike
           - production-strikeboxing
           - production

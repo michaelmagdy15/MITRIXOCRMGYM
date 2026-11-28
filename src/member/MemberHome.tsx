@@ -175,6 +175,11 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
   const [isAppDownloadModalOpen, setIsAppDownloadModalOpen] = useState(false);
 
   const isNativeApp = useMemo(() => isRunningInNativeApp(), []);
+  const isInzan = useMemo(() => {
+    const tid = getTenantId().toLowerCase();
+    return tid.includes('inzan') || (branding?.companyName || '').toLowerCase().includes('inzan');
+  }, [branding?.companyName]);
+  const brandDisplayName = branding?.companyName || (isInzan ? 'INZAN Athletics' : 'Strike Boxing');
   const hasPushToken = Boolean(
     client?.expoPushToken || 
     (window as any).expoPushToken ||
@@ -427,11 +432,6 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
     return tenantId.toLowerCase().includes('strike') || (branding?.companyName || '').toLowerCase().includes('strike');
   }, [branding?.companyName]);
 
-  const isInzan = useMemo(() => {
-    const tenantId = getTenantId();
-    return tenantId.toLowerCase().includes('inzan') || (branding?.companyName || '').toLowerCase().includes('inzan');
-  }, [branding?.companyName]);
-
   const formatOptionalDate = (dateStr?: string) => {
     if (!dateStr) return 'N/A';
     try { return format(parseISO(dateStr), 'dd MMM yyyy'); } catch { return 'N/A'; }
@@ -660,7 +660,7 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
                     size="sm"
                     className="h-8 text-xs font-bold bg-primary text-primary-foreground hover:bg-primary/90 rounded-xl px-4 gap-1.5"
                     onClick={() => {
-                      toast.info("Please open your phone's Settings > Strike Boxing > Notifications, and toggle 'Allow Notifications' to ON.");
+                      toast.info(`Please open your phone's Settings > ${brandDisplayName} > Notifications, and toggle 'Allow Notifications' to ON.`);
                     }}
                   >
                     <Bell className="h-3.5 w-3.5" /> Enable Notifications
@@ -845,11 +845,13 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <div className="h-8 w-8 rounded-xl bg-primary/20 text-primary flex items-center justify-center font-black">
-                  🥊
+                  {isInzan ? <Dumbbell className="h-4 w-4" /> : '🥊'}
                 </div>
                 <div>
                   <h3 className="font-black text-sm text-foreground uppercase tracking-tight">How to Book in 3 Steps</h3>
-                  <p className="text-[10px] text-muted-foreground">New to Strike? Follow this quick guide:</p>
+                  <p className="text-[10px] text-muted-foreground">
+                    New to {isInzan ? 'INZAN Athletics' : 'Strike'}? Follow this quick guide:
+                  </p>
                 </div>
               </div>
               <Badge variant="outline" className="text-[10px] bg-primary/10 text-primary border-primary/30 font-bold">
@@ -864,7 +866,7 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
                   <span>Activate Plan</span>
                 </div>
                 <p className="text-[10px] text-muted-foreground leading-relaxed">
-                  Visit the front desk or pay cash/Instapay to activate your boxing credits.
+                  Visit the front desk or pay cash/Instapay to activate your {isInzan ? 'membership credits' : 'boxing credits'}.
                 </p>
               </div>
 
@@ -874,7 +876,7 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
                   <span>Book Class</span>
                 </div>
                 <p className="text-[10px] text-muted-foreground leading-relaxed">
-                  Go to <strong>Bookings</strong>, pick your branch (Maxim / Mivida / Impact) and reserve your spot.
+                  Go to <strong>Bookings</strong>, pick your branch {isInzan ? '' : '(Maxim / Mivida / Impact) '}and reserve your spot.
                 </p>
               </div>
 
@@ -1577,7 +1579,7 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
         <DialogContent className="sm:max-w-md border-2 border-primary/30 rounded-3xl p-5 bg-card">
           <DialogHeader>
             <DialogTitle className="text-base font-black uppercase tracking-tight flex items-center gap-2 text-foreground">
-              <Smartphone className="h-5 w-5 text-primary" /> Download Strike Boxing App
+              <Smartphone className="h-5 w-5 text-primary" /> Download {brandDisplayName} App
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
               Get the native mobile experience with real-time class announcements and instant check-in.
@@ -1603,7 +1605,7 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
                 <div className="space-y-0.5">
                   <p className="font-bold text-foreground">Apple iOS (iPhone / iPad)</p>
                   <p className="text-[11px] text-muted-foreground">
-                    Available on Apple App Store or via Strike TestFlight. When installing, tap <strong>Allow Notifications</strong> when prompted.
+                    Available on Apple App Store or via {brandDisplayName} TestFlight. When installing, tap <strong>Allow Notifications</strong> when prompted.
                   </p>
                 </div>
               </div>
@@ -1613,7 +1615,7 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
                 <div className="space-y-0.5">
                   <p className="font-bold text-foreground">Google Android</p>
                   <p className="text-[11px] text-muted-foreground">
-                    Download via Google Play or the direct Strike APK link. Enable notification permissions to receive schedule updates.
+                    Download via Google Play or the direct {brandDisplayName} APK link. Enable notification permissions to receive schedule updates.
                   </p>
                 </div>
               </div>

@@ -10,12 +10,14 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { db, auth, getTenantId } from '../firebase';
+import { deleteUser, EmailAuthProvider, reauthenticateWithCredential } from 'firebase/auth';
 import { doc, getDoc, updateDoc, collection, query, where, getDocs, addDoc, writeBatch, limit } from 'firebase/firestore';
 import { getPreferredMemberCode, getMemberCodeSearchVariants } from '../constants';
 import { uploadTenantAsset, resolveMemberPhotoUrl, getMemberPhotoFallbackUrl } from '../services/storageService';
-import { Sun, Moon, ShieldCheck, UserCheck, KeyRound, CheckCircle2, AlertCircle, Users, CalendarDays, Calendar, Flame, Trophy, Camera, Loader2, Bell, Dumbbell, LogOut } from 'lucide-react';
+import { Sun, Moon, ShieldCheck, UserCheck, KeyRound, CheckCircle2, AlertCircle, Users, CalendarDays, Calendar, Flame, Trophy, Camera, Loader2, Bell, Dumbbell, LogOut, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { format, parseISO, differenceInDays } from 'date-fns';
 import {
   playBrowserNotificationPing,
@@ -70,6 +72,7 @@ async function compressImage(file: File): Promise<Blob> {
 export default function MemberProfile({ client, onNavigate }: { client: Client | null; onNavigate?: (tab: string) => void }) {
   const { currentUser, changeMyPassword, logout } = useAuth();
   const { theme, toggleTheme, themeLocked } = useTheme();
+  const isInzan = getTenantId().toLowerCase().includes('inzan');
 
   // Basic Info Form State
   const [name, setName] = useState(client?.name || '');
@@ -108,6 +111,14 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
     sessionUpdates: true,
   });
   const [isSavingNotifications, setIsSavingNotifications] = useState(false);
+
+  // Account Deletion Dialog State (Apple Guideline 5.1.1(v) + 2.1)
+  const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [needsReauthForDelete, setNeedsReauthForDelete] = useState(false);
+  const [deleteReauthPassword, setDeleteReauthPassword] = useState('');
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null);
 
   useEffect(() => {
     if (client) {
@@ -762,7 +773,7 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
               <Input
                 id="linkMemberId"
                 type="text"
-                placeholder="e.g. ST-1092"
+                placeholder={isInzan ? 'e.g. P20 or Q104' : 'e.g. ST-1092'}
                 value={linkMemberId}
                 onChange={(e) => setLinkMemberId(e.target.value)}
                 required
@@ -903,49 +914,173 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
         </CardContent>
       </Card>
 
-      {/* Account Deletion Request Card (Apple App Store Review Compliance Guideline 5.1.1) */}
-      <Card className="border border-border bg-secondary/40 shadow-sm">
+      {/* Account Deletion Card (Apple App Store Review Compliance Guideline 5.1.1(v) & 2.1) */}
+      <Card className="border border-destructive/25 bg-secondary/40 shadow-sm">
         <CardHeader className="pb-3">
           <CardTitle className="text-sm font-bold flex items-center gap-2 text-foreground">
-            <AlertCircle className="h-4 w-4 shrink-0" />
+            <Trash2 className="h-4 w-4 text-destructive shrink-0" />
             Delete Account
           </CardTitle>
-          <CardDescription className="text-[11px] text-zinc-400">
-            Request permanent deletion of your profile data and memberships.
+          <CardDescription className="text-[11px] text-muted-foreground">
+            Permanently delete your portal account, login credentials, and access.
           </CardDescription>
         </CardHeader>
         <CardContent>
           <p className="text-xs text-muted-foreground mb-4">
-            Under Apple App Store guidelines, you can request full deletion of your gym membership record and login credentials. This action is irreversible and requires staff approval.
+            You can permanently delete your account inside the app at any time. This immediately removes your login credentials and unlinks your portal access.
           </p>
-          <Button 
-            variant="outline" 
-            className="w-full font-bold bg-secondary/40 hover:bg-secondary text-muted-foreground hover:text-foreground"
-            onClick={async () => {
-              if (window.confirm("Are you absolutely sure you want to submit a request to delete your account? This will terminate all active memberships and delete your data permanently.")) {
-                try {
-                  await addDoc(collection(db, 'passwordResetRequests'), {
-                    type: 'ACCOUNT_DELETION',
-                    clientId: client?.id || '',
-                    clientName: client?.name || '',
-                    memberId: client?.memberId || '',
-                    email: currentUser?.email || '',
-                    phone: client?.phone || '',
-                    status: 'pending',
-                    requestedAt: new Date().toISOString()
-                  });
-                  alert("Your account deletion request has been submitted successfully. A staff member will process it shortly.");
-                } catch (err) {
-                  console.error("Error submitting account deletion request:", err);
-                  alert("Failed to submit request. Please try again or contact the front desk.");
-                }
-              }
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full font-bold border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+            onClick={() => {
+              setDeleteConfirmText('');
+              setDeleteReauthPassword('');
+              setNeedsReauthForDelete(false);
+              setDeleteAccountError(null);
+              setIsDeleteDialogOpen(true);
             }}
           >
-            Request Account Deletion
+            Delete Account
           </Button>
         </CardContent>
       </Card>
+
+      {/* Account Deletion Confirmation Dialog */}
+      <Dialog open={isDeleteDialogOpen} onOpenChange={(open) => { if (!isDeletingAccount) setIsDeleteDialogOpen(open); }}>
+        <DialogContent className="sm:max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-destructive">
+              <Trash2 className="h-5 w-5" />
+              Delete Your Account?
+            </DialogTitle>
+            <DialogDescription className="text-xs leading-relaxed pt-1">
+              This will permanently delete your login account ({currentUser?.email || client?.email || 'this user'}) and revoke access to your member portal. Active gym memberships can be reviewed with the front desk if needed.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 py-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="deleteConfirmInput" className="text-xs font-semibold">
+                Type <span className="font-mono font-bold text-destructive">DELETE</span> to confirm
+              </Label>
+              <Input
+                id="deleteConfirmInput"
+                value={deleteConfirmText}
+                onChange={(e) => setDeleteConfirmText(e.target.value)}
+                placeholder="DELETE"
+                className="font-mono uppercase"
+                disabled={isDeletingAccount}
+              />
+            </div>
+
+            {needsReauthForDelete && (
+              <div className="space-y-1.5">
+                <Label htmlFor="deleteReauthPassword" className="text-xs font-semibold">
+                  Enter your current password to verify deletion
+                </Label>
+                <Input
+                  id="deleteReauthPassword"
+                  type="password"
+                  value={deleteReauthPassword}
+                  onChange={(e) => setDeleteReauthPassword(e.target.value)}
+                  placeholder="Current password"
+                  autoComplete="current-password"
+                  disabled={isDeletingAccount}
+                />
+              </div>
+            )}
+
+            {deleteAccountError && (
+              <div className="bg-destructive/10 border border-destructive/30 text-destructive p-3 rounded-lg flex items-center gap-2 text-xs">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{deleteAccountError}</span>
+              </div>
+            )}
+          </div>
+
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isDeletingAccount}
+              onClick={() => setIsDeleteDialogOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={isDeletingAccount || deleteConfirmText.trim().toUpperCase() !== 'DELETE'}
+              onClick={async () => {
+                setDeleteAccountError(null);
+                setIsDeletingAccount(true);
+                try {
+                  const user = auth.currentUser;
+                  if (!user) {
+                    throw new Error('No active signed-in session found.');
+                  }
+
+                  if (needsReauthForDelete) {
+                    if (!deleteReauthPassword || !user.email) {
+                      throw new Error('Please enter your current password to confirm deletion.');
+                    }
+                    const cred = EmailAuthProvider.credential(user.email, deleteReauthPassword);
+                    await reauthenticateWithCredential(user, cred);
+                  }
+
+                  // Record audit trail for facility records (best-effort)
+                  try {
+                    await addDoc(collection(db, 'passwordResetRequests'), {
+                      type: 'ACCOUNT_DELETION',
+                      clientId: client?.id || '',
+                      clientName: client?.name || '',
+                      memberId: client?.memberId || '',
+                      email: currentUser?.email || user.email || '',
+                      phone: client?.phone || '',
+                      status: 'completed',
+                      requestedAt: new Date().toISOString(),
+                    });
+                  } catch (auditErr) {
+                    console.warn('[AccountDeletion] Audit record skipped:', auditErr);
+                  }
+
+                  // Detach portal linkage on client profile (best-effort within member Firestore rules)
+                  if (client?.id) {
+                    try {
+                      await updateDoc(doc(db, 'clients', client.id), {
+                        portalUserId: '',
+                        updatedAt: new Date().toISOString(),
+                      });
+                    } catch (unlinkErr) {
+                      console.warn('[AccountDeletion] Client unlink skipped:', unlinkErr);
+                    }
+                  }
+
+                  await deleteUser(user);
+                  toast.success('Your account has been permanently deleted.');
+                  setIsDeleteDialogOpen(false);
+                  await logout();
+                } catch (err: any) {
+                  if (err?.code === 'auth/requires-recent-login') {
+                    setNeedsReauthForDelete(true);
+                    setDeleteAccountError('For security, please enter your current password and click Delete Permanently again.');
+                  } else if (err?.code === 'auth/wrong-password' || err?.code === 'auth/invalid-credential') {
+                    setDeleteAccountError('Incorrect password. Please try again.');
+                  } else {
+                    console.error('[AccountDeletion] Error:', err);
+                    setDeleteAccountError(err?.message || 'Could not delete account. Please try again.');
+                  }
+                } finally {
+                  setIsDeletingAccount(false);
+                }
+              }}
+            >
+              {isDeletingAccount ? 'Deleting...' : 'Delete Permanently'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

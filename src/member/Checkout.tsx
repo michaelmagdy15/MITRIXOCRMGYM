@@ -22,6 +22,7 @@ export default function Checkout({ open, onOpenChange }: { open: boolean, onOpen
   const { items, totalPrice, clearCart } = useCart();
   const { currentUser, loginWithEmail, loginWithMemberId, registerFreeUser } = useAuth();
   const { branding } = useSettings();
+  const isInzan = getTenantId().toLowerCase().includes('inzan');
 
   // Dialog Navigation steps
   // If not logged in, we start at 'auth'. Otherwise, we go straight to 'details' or 'payment'.
@@ -239,7 +240,7 @@ export default function Checkout({ open, onOpenChange }: { open: boolean, onOpen
                         ? `<img src="${logoUrlToUse}" alt="${companyName}" style="max-height: 70px; max-width: 220px; object-fit: contain; filter: drop-shadow(0 2px 8px rgba(255,255,255,0.15));" />`
                         : `<h1 style="color: #ffffff; margin: 0; font-size: 32px; font-weight: 900; letter-spacing: 4px; text-transform: uppercase; text-shadow: 0 2px 10px rgba(255,255,255,0.2);">${companyName}</h1>`
                       }
-                      <p style="color: #a0aec0; margin: 10px 0 0 0; font-size: 11px; font-weight: 700; letter-spacing: 3px; text-transform: uppercase;">KICKBOXING & FUNCTIONAL TRAINING</p>
+                      <p style="color: #a0aec0; margin: 10px 0 0 0; font-size: 11px; font-weight: 700; letter-spacing: 3px; text-transform: uppercase;">${isInzan ? 'ATHLETIC PERFORMANCE & TRAINING' : 'KICKBOXING & FUNCTIONAL TRAINING'}</p>
                     </div>
                     <div style="padding: 40px 35px;">
                       <h2 style="color: #ffffff; margin-top: 0; margin-bottom: 16px; font-size: 24px; font-weight: 800; letter-spacing: -0.5px;">Thank you for your request, ${name}!</h2>
@@ -482,7 +483,7 @@ export default function Checkout({ open, onOpenChange }: { open: boolean, onOpen
 
             {paymentMethod === 'Cash' && (
               <div className="bg-primary/10 text-primary text-xs p-3.5 rounded-xl border border-primary/20 leading-relaxed">
-                You will need to pay the total amount of <strong>{totalPrice.toLocaleString()} {t('payments.currency_le')}</strong> at the Maxim Compound branch to activate your membership and receive your Member ID.
+                You will need to pay the total amount of <strong>{totalPrice.toLocaleString()} {t('payments.currency_le')}</strong> {isInzan ? 'at the INZAN Athletics front desk' : 'at the Maxim Compound branch'} to activate your membership and receive your Member ID.
               </div>
             )}
 
@@ -524,7 +525,7 @@ export default function Checkout({ open, onOpenChange }: { open: boolean, onOpen
             <div className="bg-muted/40 p-4 rounded-2xl border text-xs text-left space-y-2 mt-2 leading-relaxed">
               <p className="font-bold text-foreground">Next steps to activate:</p>
               <ul className="list-disc list-inside space-y-1 text-muted-foreground">
-                <li>Visit the Maxim Compound branch to settle the payment.</li>
+                <li>{isInzan ? 'Visit the INZAN Athletics front desk to settle the payment.' : 'Visit the Maxim Compound branch to settle the payment.'}</li>
                 <li>Your membership will be activated immediately by the staff.</li>
                 <li>You will receive your official <strong>Member ID</strong> to log in and unlock premium features like session bookings, QR check-ins, and gym passes.</li>
               </ul>

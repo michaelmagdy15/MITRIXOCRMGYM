@@ -21,6 +21,7 @@ const TENANT_PROFILES = {
     APP_NAME: 'INZAN Athletics',
     APP_SLUG: 'inzanathletics',
     SCHEME: 'inzanathletics',
+    VERSION: '1.0.0',
     BUNDLE_ID: 'com.inzanathletics.crm',
     PRODUCTION_URL: 'https://admin.inzanathletics.com/',
     ICON: './assets/inzan/icon.png',
@@ -40,6 +41,8 @@ try {
 const baseConfig = require('./app.json');
 
 module.exports = ({ config }) => {
+  const expConfig = { ...baseConfig.expo, ...(config || {}) };
+
   // Resolve active tenant key
   const envTenant = (process.env.APP_TENANT || process.env.GYM_SUBDOMAIN || fileConfig.TENANT_ID || '').toLowerCase();
   const envAppName = process.env.APP_NAME || fileConfig.APP_NAME || '';
@@ -57,6 +60,7 @@ module.exports = ({ config }) => {
   const appName = process.env.APP_NAME || fileConfig.APP_NAME || profile.APP_NAME;
   const appSlug = (process.env.APP_SLUG || fileConfig.APP_SLUG || profile.APP_SLUG).toLowerCase().replace(/[^a-z0-9-]/g, '');
   const appScheme = (process.env.APP_SCHEME || profile.SCHEME).toLowerCase().replace(/[^a-z0-9-]/g, '');
+  const appVersion = process.env.APP_VERSION || fileConfig.APP_VERSION || profile.VERSION || expConfig.version;
   const bundleId = process.env.BUNDLE_ID || fileConfig.BUNDLE_ID || profile.BUNDLE_ID;
   const productionUrl = process.env.PRODUCTION_URL || fileConfig.PRODUCTION_URL || profile.PRODUCTION_URL;
   const easProjectId = process.env.EAS_PROJECT_ID || fileConfig.EAS_PROJECT_ID || profile.EAS_PROJECT_ID;
@@ -72,49 +76,78 @@ module.exports = ({ config }) => {
   const projectRoot = __dirname;
   const resolvedIcon = fs.existsSync(path.resolve(projectRoot, profile.ICON))
     ? profile.ICON
-    : baseConfig.expo.icon;
+    : expConfig.icon;
   const resolvedSplash = fs.existsSync(path.resolve(projectRoot, profile.SPLASH))
     ? profile.SPLASH
-    : (baseConfig.expo.splash && baseConfig.expo.splash.image ? baseConfig.expo.splash.image : './assets/splash-icon.png');
+    : (expConfig.splash && expConfig.splash.image ? expConfig.splash.image : './assets/splash-icon.png');
   const resolvedForeground = fs.existsSync(path.resolve(projectRoot, profile.ADAPTIVE_FOREGROUND))
     ? profile.ADAPTIVE_FOREGROUND
-    : (baseConfig.expo.android?.adaptiveIcon?.foregroundImage || './assets/android-icon-foreground.png');
+    : (expConfig.android?.adaptiveIcon?.foregroundImage || './assets/android-icon-foreground.png');
 
-  const easConfig = { ...(baseConfig.expo?.extra?.eas || {}) };
+  const easConfig = { ...(expConfig.extra?.eas || {}) };
   if (easProjectId) {
     easConfig.projectId = easProjectId;
   } else {
     delete easConfig.projectId;
   }
 
+  const existingPlugins = Array.isArray(expConfig.plugins) ? expConfig.plugins : [];
+  const resolvedPlugins = existingPlugins.map((entry) => {
+    if (Array.isArray(entry) && entry[0] === 'expo-notifications') {
+      return [
+        'expo-notifications',
+        {
+          ...(entry[1] || {}),
+          color: tenantKey === 'inzanathletics' ? '#10B981' : '#FF231F',
+        },
+      ];
+    }
+    return entry;
+  });
+
+  const existingQueriesSchemes = Array.isArray(expConfig.ios?.infoPlist?.LSApplicationQueriesSchemes)
+    ? expConfig.ios.infoPlist.LSApplicationQueriesSchemes
+    : [];
+  const mergedQueriesSchemes = Array.from(
+    new Set([...existingQueriesSchemes, 'whatsapp', 'tel', 'mailto', 'sms'])
+  );
+
   return {
-    ...baseConfig.expo,
+    ...expConfig,
     ...(tenantKey === 'inzanathletics' ? { userInterfaceStyle: 'dark', backgroundColor: '#000000', androidStatusBar: { barStyle: 'light-content', backgroundColor: '#000000' }, androidNavigationBar: { barStyle: 'light-content', backgroundColor: '#000000' } } : {}),
     name: appName,
-    version: tenantKey === 'inzanathletics' ? '1.0.0' : baseConfig.expo.version,
+    version: appVersion,
     slug: appSlug,
     scheme: appScheme,
     icon: resolvedIcon,
+    plugins: resolvedPlugins,
     ios: {
-      ...baseConfig.expo.ios,
+      ...expConfig.ios,
       bundleIdentifier: bundleId,
+      infoPlist: {
+        ...expConfig.ios?.infoPlist,
+        NSPhotoLibraryAddUsageDescription:
+          expConfig.ios?.infoPlist?.NSPhotoLibraryAddUsageDescription ||
+          'Allow access to save membership cards and receipts to your photo library.',
+        LSApplicationQueriesSchemes: mergedQueriesSchemes,
+      },
     },
     android: {
-      ...baseConfig.expo.android,
+      ...expConfig.android,
       package: bundleId,
       adaptiveIcon: {
-        ...baseConfig.expo.android?.adaptiveIcon,
+        ...expConfig.android?.adaptiveIcon,
         foregroundImage: resolvedForeground,
         ...(tenantKey === 'inzanathletics' ? { backgroundColor: '#000000' } : {}),
       },
     },
     splash: {
-      ...baseConfig.expo.splash,
+      ...expConfig.splash,
       image: resolvedSplash,
       ...(tenantKey === 'inzanathletics' ? { backgroundColor: '#000000' } : {}),
     },
     extra: {
-      ...baseConfig.expo.extra,
+      ...expConfig.extra,
       eas: easConfig,
       PRODUCTION_URL: productionUrl,
       APP_NAME: appName,

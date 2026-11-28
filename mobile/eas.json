@@ -30,6 +30,7 @@
     },
     "production-inzanathletics": {
       "extends": "production",
+      "autoIncrement": true,
       "env": {
         "APP_TENANT": "inzanathletics",
         "GYM_SUBDOMAIN": "inzanathletics",

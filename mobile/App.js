@@ -20,6 +20,10 @@ import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import { CameraView, requestCameraPermissionsAsync } from 'expo-camera';
+const {
+  classifyNavigationRequest,
+  getAllowedHostsForTenant,
+} = require('./utils/webviewNavigation');
 
 // ─── Configuration ─────────────────────────────────────────────
 // Single source of truth: app.config.js reads env vars at build time
@@ -34,6 +38,10 @@ const APP_NAME =
   Constants?.expoConfig?.extra?.APP_NAME || 'STRIKE';
 const IS_INZAN = Constants?.expoConfig?.extra?.APP_TENANT === 'inzanathletics';
 const MEMBER_ALERTS_CHANNEL_ID = 'member-alerts';
+const ALLOWED_HOSTS = getAllowedHostsForTenant(
+  Constants?.expoConfig?.extra?.APP_TENANT,
+  PRODUCTION_URL
+);
 
 // Runtime validation: if PRODUCTION_URL is missing or not an https URL, show a
 // fatal config error instead of loading the wrong tenant's data.
@@ -67,30 +75,15 @@ try {
  * navigated to an attacker-controlled page).
  */
 function isSafeWebUrl(url) {
-  if (!url || typeof url !== 'string') return false;
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch (_) {
-    return false;
-  }
-  // Block dangerous schemes outright. `javascript:` assigned to location.href
-  // executes in the WebView with full session access — a stored-XSS vector.
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return false;
-  }
-  // Only allow same-origin navigations to the configured CRM origin.
-  if (ALLOWED_ORIGIN) {
-    return parsed.origin === ALLOWED_ORIGIN;
-  }
-  return true;
+  return classifyNavigationRequest({ url, isTopFrame: true }, ALLOWED_HOSTS) === 'allow' && /^https?:/i.test(String(url || ''));
 }
 
 // ─── Notification Handler & Categories ───────────────────────────
 // Configure notification behavior for when the app is in the foreground
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
-    shouldShowAlert: true,
+    shouldShowBanner: true,
+    shouldShowList: true,
     shouldPlaySound: true,
     shouldSetBadge: true,
   }),
@@ -239,6 +232,9 @@ class ErrorBoundary extends React.Component {
 // ─── Main App ──────────────────────────────────────────────────
 function MainApp() {
   const webViewRef = useRef(null);
+  const scanLockRef = useRef(false);
+  const hasLoadedRef = useRef(false);
+  const pendingNotificationRef = useRef(null);
   const [isConnected, setIsConnected] = useState(true);
   const [canGoBack, setCanGoBack] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -249,6 +245,78 @@ function MainApp() {
   const [isNativeScanning, setIsNativeScanning] = useState(false);
   const [savedAuthSession, setSavedAuthSession] = useState(null);
 
+  const dispatchNotificationResponse = (response) => {
+    if (!response) return;
+    if (!hasLoadedRef.current || !webViewRef.current) {
+      pendingNotificationRef.current = response;
+      return;
+    }
+
+    const actionId = response.actionIdentifier;
+    const data = response.notification?.request?.content?.data || {};
+    console.log('[Notification] Tapped/Action:', actionId, data);
+
+    if ((data?.type === 'CLICK_TO_CALL' || actionId === 'dial_now') && data?.phoneNumber) {
+      openNativePhoneDialer(String(data.phoneNumber));
+      return;
+    }
+
+    let targetUrl = data?.url ? String(data.url) : null;
+
+    if (actionId === 'confirm' && data?.classId) {
+      targetUrl = `/member/classes?action=confirm&id=${data.classId}`;
+    } else if (actionId === 'cancel' && data?.classId) {
+      targetUrl = `/member/classes?action=cancel&id=${data.classId}`;
+    } else if (actionId === 'view_task' && data?.taskId) {
+      targetUrl = `/admin/tasks?id=${data.taskId}`;
+    } else if (actionId === 'complete_task' && data?.taskId) {
+      targetUrl = `/admin/tasks?action=complete&id=${data.taskId}`;
+    } else if (
+      actionId === 'renew_expiring' ||
+      actionId === 'renew_now' ||
+      data?.type === 'membership_expiring' ||
+      data?.type === 'membership_expired' ||
+      data?.type === 'expiry_warning'
+    ) {
+      targetUrl = targetUrl || '/?tab=profile&subtab=membership';
+      webViewRef.current.injectJavaScript(`
+        if (typeof window !== 'undefined' && window.dispatchEvent) {
+          window.dispatchEvent(new CustomEvent('member:navigate-tab', {
+            detail: { tab: 'profile', subtab: 'membership', action: 'renew' }
+          }));
+        }
+        true;
+      `);
+    } else if (
+      actionId === 'upload_photo' ||
+      actionId === 'view_guidelines' ||
+      data?.type === 'photo_moderation' ||
+      data?.type === 'missing_photo'
+    ) {
+      targetUrl = targetUrl || '/?tab=profile&subtab=settings&action=upload_photo';
+      webViewRef.current.injectJavaScript(`
+        if (typeof window !== 'undefined' && window.dispatchEvent) {
+          window.dispatchEvent(new CustomEvent('member:navigate-tab', {
+            detail: { tab: 'profile', subtab: 'settings', action: 'upload_photo' }
+          }));
+        }
+        true;
+      `);
+    }
+
+    if (targetUrl && targetUrl.startsWith('/')) {
+      targetUrl = PRODUCTION_URL.replace(/\/$/, '') + targetUrl;
+    }
+
+    if (targetUrl && isSafeWebUrl(targetUrl) && webViewRef.current) {
+      webViewRef.current.injectJavaScript(
+        `window.location.href = ${JSON.stringify(targetUrl)}; true;`
+      );
+    } else if (targetUrl) {
+      console.warn('[Notification] Blocked unsafe deep-link URL:', targetUrl);
+    }
+  };
+
   // 1. Push Notification Registration (camera is requested on-demand via bridge)
   useEffect(() => {
     registerForPushNotificationsAsync().then((token) => {
@@ -256,6 +324,15 @@ function MainApp() {
         setExpoPushToken(token);
       }
     });
+
+    // Check if the app was launched cold from tapping a notification
+    Notifications.getLastNotificationResponseAsync()
+      .then((initialResponse) => {
+        if (initialResponse) {
+          dispatchNotificationResponse(initialResponse);
+        }
+      })
+      .catch((err) => console.warn('[Notification] Cold-start response check failed:', err));
 
     // Listener for when a notification is received while app is running
     const notificationListener = Notifications.addNotificationReceivedListener(
@@ -272,87 +349,24 @@ function MainApp() {
     // Listener for when a user taps/interacts with a notification — deep link into CRM
     const responseListener = Notifications.addNotificationResponseReceivedListener(
       (response) => {
-        const actionId = response.actionIdentifier;
-        const data = response.notification.request.content.data;
-        console.log('[Notification] Tapped/Action:', actionId, data);
-
-        if ((data?.type === 'CLICK_TO_CALL' || actionId === 'dial_now') && data?.phoneNumber) {
-          openNativePhoneDialer(String(data.phoneNumber));
-          return;
-        }
-
-        let targetUrl = data?.url ? String(data.url) : null;
-
-        // Map notification action buttons to specific deep link paths
-        if (actionId === 'confirm' && data?.classId) {
-          targetUrl = `/member/classes?action=confirm&id=${data.classId}`;
-        } else if (actionId === 'cancel' && data?.classId) {
-          targetUrl = `/member/classes?action=cancel&id=${data.classId}`;
-        } else if (actionId === 'view_task' && data?.taskId) {
-          targetUrl = `/admin/tasks?id=${data.taskId}`;
-        } else if (actionId === 'complete_task' && data?.taskId) {
-          targetUrl = `/admin/tasks?action=complete&id=${data.taskId}`;
-        } else if (
-          actionId === 'renew_expiring' ||
-          actionId === 'renew_now' ||
-          data?.type === 'membership_expiring' ||
-          data?.type === 'membership_expired' ||
-          data?.type === 'expiry_warning'
-        ) {
-          targetUrl = targetUrl || '/?tab=profile&subtab=membership';
-          if (webViewRef.current) {
-            webViewRef.current.injectJavaScript(`
-              if (typeof window !== 'undefined' && window.dispatchEvent) {
-                window.dispatchEvent(new CustomEvent('member:navigate-tab', {
-                  detail: { tab: 'profile', subtab: 'membership', action: 'renew' }
-                }));
-              }
-              true;
-            `);
-          }
-        } else if (
-          actionId === 'upload_photo' ||
-          actionId === 'view_guidelines' ||
-          data?.type === 'photo_moderation' ||
-          data?.type === 'missing_photo'
-        ) {
-          targetUrl = targetUrl || '/?tab=profile&subtab=settings&action=upload_photo';
-          if (webViewRef.current) {
-            webViewRef.current.injectJavaScript(`
-              if (typeof window !== 'undefined' && window.dispatchEvent) {
-                window.dispatchEvent(new CustomEvent('member:navigate-tab', {
-                  detail: { tab: 'profile', subtab: 'settings', action: 'upload_photo' }
-                }));
-              }
-              true;
-            `);
-          }
-        }
-
-        // Convert relative URLs to absolute based on the tenant's PRODUCTION_URL
-        if (targetUrl && targetUrl.startsWith('/')) {
-          targetUrl = PRODUCTION_URL.replace(/\/$/, '') + targetUrl;
-        }
-
-        // Deep link: if the push payload includes a url, navigate the WebView there.
-        // Validate the URL scheme + origin first — an attacker-controlled push
-        // (the proxy-push endpoint was previously open) could otherwise set
-        // location.href = "javascript:..." and execute code in the logged-in CRM.
-        if (targetUrl && isSafeWebUrl(targetUrl) && webViewRef.current) {
-          webViewRef.current.injectJavaScript(
-            `window.location.href = ${JSON.stringify(targetUrl)}; true;`
-          );
-        } else if (targetUrl) {
-          console.warn('[Notification] Blocked unsafe deep-link URL:', targetUrl);
-        }
+        dispatchNotificationResponse(response);
       }
     );
 
     return () => {
-      Notifications.removeNotificationSubscription(notificationListener);
-      Notifications.removeNotificationSubscription(responseListener);
+      notificationListener?.remove?.();
+      responseListener?.remove?.();
     };
   }, []);
+
+  // Safety timeout so native splash never hangs permanently on slow networks
+  useEffect(() => {
+    if (!isLoading) return undefined;
+    const timer = setTimeout(() => {
+      setIsLoading(false);
+    }, 6500);
+    return () => clearTimeout(timer);
+  }, [isLoading, key]);
 
   // 2. Monitor Network Connectivity
   useEffect(() => {
@@ -397,7 +411,10 @@ function MainApp() {
 
   // ─── Handlers ──────────────────────────────────────────
   const handleRetry = () => {
+    hasLoadedRef.current = false;
+    setHasLoadedSuccessfully(false);
     setHasFailedToLoad(false);
+    setIsLoading(true);
     NetInfo.fetch().then((state) => {
       setIsConnected(state.isConnected !== false);
       setKey((prevKey) => prevKey + 1);
@@ -431,6 +448,7 @@ function MainApp() {
           (async () => {
             const { status } = await requestCameraPermissionsAsync();
             if (status === 'granted') {
+              scanLockRef.current = false;
               setIsNativeScanning(true);
             } else {
               // Notify web that we couldn't start scanner
@@ -442,6 +460,7 @@ function MainApp() {
           break;
 
         case 'STOP_SCANNER':
+          scanLockRef.current = false;
           setIsNativeScanning(false);
           break;
 
@@ -464,6 +483,9 @@ function MainApp() {
 
         case 'REFRESH':
           // Force full WebView reload (e.g., after major CRM data changes)
+          hasLoadedRef.current = false;
+          setHasLoadedSuccessfully(false);
+          setIsLoading(true);
           setKey((prev) => prev + 1);
           break;
 
@@ -609,34 +631,35 @@ function MainApp() {
           // Security: only allow HTTPS origins (blocks file://, data://, javascript:// schemes)
           originWhitelist={['https://*']}
 
-          // Actually enforce the origin whitelist. Without this handler, originWhitelist
-          // is NOT applied — the WebView still loads any scheme/frame. This returns false
-          // for anything that isn't a safe http(s) same-origin navigation, which closes
-          // javascript:/data:/file: navigations (incl. push deep-link attempts).
+          // Actually enforce navigation safety while allowing legitimate WKWebView
+          // internal frames (about:blank, blob:) and trusted embeds (Firebase Auth, YouTube)
+          // without hijacking the user out to Safari.
           onShouldStartLoadWithRequest={(request) => {
             const url = request?.url || '';
-            if (/^tel:/i.test(url)) {
-              openNativePhoneDialer(url.replace(/^tel:/i, ''));
-              return false;
-            }
-            // Handle WhatsApp, mailto, maps, and system intent links
-            if (
-              /^(whatsapp:|mailto:|sms:)/i.test(url) ||
-              /^https?:\/\/(wa\.me|api\.whatsapp\.com|maps\.google\.com|maps\.apple\.com)/i.test(url)
-            ) {
-              Linking.openURL(url).catch((err) => console.warn('[Linking] Failed to open external url:', err));
-              return false;
-            }
-            // Allow only http(s) same-origin URLs. Main-frame and iframe loads alike.
-            if (isSafeWebUrl(url)) {
+            const verdict = classifyNavigationRequest(request, ALLOWED_HOSTS);
+            if (verdict === 'allow') {
               return true;
             }
-            // External HTTP/HTTPS links: open in system browser so user is never stuck
-            if (/^https?:\/\//i.test(url)) {
-              Linking.openURL(url).catch((err) => console.warn('[Linking] Failed to open external browser:', err));
+            if (verdict === 'external') {
+              if (/^tel:/i.test(url)) {
+                openNativePhoneDialer(url.replace(/^tel:/i, ''));
+              } else {
+                Linking.openURL(url).catch((err) =>
+                  console.warn('[Linking] Failed to open external url:', err)
+                );
+              }
               return false;
             }
             return false;
+          }}
+
+          // Recover cleanly if iOS terminates the WKWebView content process under memory pressure
+          onContentProcessDidTerminate={() => {
+            console.warn('[WebView] WKWebView content process terminated — reloading');
+            hasLoadedRef.current = false;
+            setHasLoadedSuccessfully(false);
+            setIsLoading(true);
+            setKey((prev) => prev + 1);
           }}
 
           // Native gestures for iOS (swipe from edge to navigate back/forward)
@@ -662,15 +685,28 @@ function MainApp() {
           // ─── Native Bridge: receive messages from the web CRM ───
           onMessage={handleWebViewMessage}
 
-          // Navigation State Monitor
+          // Navigation State Monitor (keep splash only for initial boot load)
           onNavigationStateChange={(navState) => {
             setCanGoBack(navState.canGoBack);
-            setIsLoading(navState.loading);
           }}
 
-          onLoadStart={() => setIsLoading(true)}
-          onLoadEnd={() => setIsLoading(false)}
+          onLoadStart={() => {
+            if (!hasLoadedRef.current) {
+              setIsLoading(true);
+            }
+          }}
+          onLoadEnd={() => {
+            hasLoadedRef.current = true;
+            setHasLoadedSuccessfully(true);
+            setIsLoading(false);
+            if (pendingNotificationRef.current) {
+              const queued = pendingNotificationRef.current;
+              pendingNotificationRef.current = null;
+              dispatchNotificationResponse(queued);
+            }
+          }}
           onLoad={() => {
+            hasLoadedRef.current = true;
             setHasLoadedSuccessfully(true);
             setIsLoading(false);
           }}
@@ -681,8 +717,12 @@ function MainApp() {
             <CameraView 
               style={StyleSheet.absoluteFill}
               facing="back"
+              barcodeScannerSettings={{
+                barcodeTypes: ['qr', 'code128', 'code39', 'ean13', 'ean8'],
+              }}
               onBarcodeScanned={({ data }) => {
-                // Prevent multiple scans rapidly
+                if (scanLockRef.current) return;
+                scanLockRef.current = true;
                 setIsNativeScanning(false);
                 // Send back to WebView
                 if (webViewRef.current) {
@@ -695,14 +735,17 @@ function MainApp() {
             {/* Close button for scanner */}
             <TouchableOpacity 
               style={styles.closeScannerButton}
-              onPress={() => setIsNativeScanning(false)}
+              onPress={() => {
+                scanLockRef.current = false;
+                setIsNativeScanning(false);
+              }}
             >
               <Text style={styles.closeScannerText}>Close</Text>
             </TouchableOpacity>
           </View>
         )}
 
-        {isLoading && <NativeSplashScreen appName={APP_NAME} />}
+        {!hasLoadedSuccessfully && isLoading && <NativeSplashScreen appName={APP_NAME} />}
         {renderOfflineBanner()}
       </View>
     </SafeAreaView>
@@ -745,7 +788,7 @@ function NativeSplashScreen({ appName }) {
     : null;
   const logoSource = isStrike 
     ? require('./assets/strikelogo_white.png') 
-    : require('./assets/inzanlogo.png');
+    : require('./assets/inzanlogo_white.png');
 
   const content = (
     <View style={styles.splashOverlay}>
@@ -956,7 +999,7 @@ const styles = StyleSheet.create({
   },
   closeScannerButton: {
     position: 'absolute',
-    top: 40,
+    top: Platform.OS === 'ios' ? 64 : 40,
     right: 20,
     backgroundColor: 'rgba(0,0,0,0.6)',
     paddingVertical: 10,
