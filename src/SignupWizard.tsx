@@ -28,21 +28,31 @@ export default function SignupWizard({ onBack }: SignupWizardProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !phone || !email || !password) {
+    const digits = phone.replace(/\D/g, '');
+    if (!name.trim() || !phone.trim() || !email.trim() || !password) {
       setError('Please fill in all details.');
+      return;
+    }
+    if (digits.length < 8) {
+      setError('Please enter a valid mobile phone number (at least 8 digits).');
+      return;
+    }
+    if (password.length < 6) {
+      setError('Password must be at least 6 characters.');
       return;
     }
     setError('');
     setIsLoading(true);
 
     try {
-      await registerFreeUser(email, password, {
-        name,
-        phone,
+      await registerFreeUser(email.trim(), password, {
+        name: name.trim(),
+        phone: phone.trim(),
       });
       setIsPendingSuccess(true);
     } catch (err: any) {
       setError(err.message || 'Failed to register account.');
+    } finally {
       setIsLoading(false);
     }
   };
@@ -51,19 +61,19 @@ export default function SignupWizard({ onBack }: SignupWizardProps) {
     return (
       <div className="min-h-[100dvh] bg-background flex flex-col items-center justify-center px-4 sm:px-6 pt-[max(1.75rem,calc(var(--safe-top)+1rem))] pb-[max(2rem,calc(var(--safe-bottom)+1.5rem))] md:py-12 overflow-x-hidden overflow-y-auto">
         <Card className="w-full max-w-[440px] bg-card/95 border-0 ring-1 ring-border/80 shadow-2xl shadow-black/10 dark:shadow-black/50 rounded-2xl overflow-hidden relative py-0 animate-in fade-in slide-in-from-bottom-6 duration-300">
-          <div className="absolute top-0 left-0 h-1 bg-amber-500 w-full" />
+          <div className="absolute top-0 left-0 h-1 bg-emerald-500 w-full" />
           <CardContent className="p-6 sm:p-8 text-center space-y-5">
-            <div className="mx-auto h-14 w-14 rounded-2xl bg-amber-500/15 text-amber-600 flex items-center justify-center">
+            <div className="mx-auto h-14 w-14 rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center">
               <Clock className="h-7 w-7" />
             </div>
             <div>
-              <h1 className="text-2xl font-black tracking-tight">Account Pending Activation</h1>
+              <h1 className="text-2xl font-black tracking-tight">Account Created!</h1>
               <p className="text-sm text-muted-foreground mt-2 leading-relaxed">
-                Your account was created. Visit the front desk to complete registration and activate your member pass.
+                We sent your login details, Member ID, and email verification link to <strong>{email}</strong>. Check your inbox (or spam folder).
               </p>
             </div>
             <Button data-auth-cta="true" className="w-full h-11 sm:h-12 rounded-xl font-semibold" onClick={onBack}>
-              Back to Login
+              Continue to Portal
             </Button>
           </CardContent>
         </Card>

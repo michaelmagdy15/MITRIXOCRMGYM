@@ -82,6 +82,11 @@ import { desktopSyncRouter } from './src/routes/desktopSync.js';
 import { redgitsSyncRouter } from './src/routes/redgitsSync.js';
 import { inzanLockerRouter } from './src/routes/inzanLockerRouter.js';
 import { createMessagingBroadcastRouter } from './src/routes/messagingBroadcast.js';
+import {
+  buildPasswordResetEmailHtml,
+  buildWelcomeEmailHtml,
+  sendBrevoTransactionalEmail,
+} from './src/utils/brevoMailer.js';
 import { generateSlotBucketKeys, validateNutritionSlotRules } from './src/utils/nutritionBooking.js';
 import { parseSessionStartMs } from './src/utils/ptAttendance.js';
 
@@ -2239,14 +2244,185 @@ async function startServer() {
     return true;
   };
 
-  // Public rate-limited member password reset request (creates approval request for reception/admin)
+  const resolveAuthEmailBranding = async (req: express.Request, db: FirebaseFirestore.Firestore) => {
+    const hostname = getRequestHostname(req);
+    const { config } = await getTenantInfoForHost(hostname);
+    const tenantId = String(config?.tenantId || '').toLowerCase();
+    const isInzan = tenantId.includes('inzan') || hostname.toLowerCase().includes('inzan');
+    const isStrike = tenantId.includes('strike') || hostname.toLowerCase().includes('strike');
+
+    let brandName = isInzan ? 'INZAN Athletics' : isStrike ? 'STRIKE' : 'Mitrixo GYM';
+    let replyTo: string | undefined;
+    try {
+      const brandingSnap = await db.collection('settings').doc('branding').get();
+      const bData = brandingSnap.data();
+      const rawName = String(bData?.companyName || '').trim();
+      if (rawName && rawName.toLowerCase() !== 'mitrixogymcrm' && rawName.toLowerCase() !== 'mitrixo') {
+        brandName = rawName;
+      }
+      if (bData?.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(bData.email).trim())) {
+        replyTo = String(bData.email).trim();
+      }
+    } catch {
+      // Fallback to host-resolved brandName
+    }
+
+    const portalUrl =
+      hostname && !hostname.includes('localhost') && !hostname.includes('onrender.com')
+        ? `https://${hostname}`
+        : isInzan
+        ? 'https://admin.inzanathletics.com'
+        : isStrike
+        ? 'https://strike-egy.com'
+        : 'https://admin.inzanathletics.com';
+
+    return { brandName, portalUrl, replyTo };
+  };
+
+  // Send branded Welcome & Login Details email immediately after member sign-up ($0/mo Brevo free tier)
+  app.post("/api/auth/send-welcome-email", requireAuth, async (req, res) => {
+    if (!checkPublicRateLimit('welcome_email', req, 10, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: "Too many welcome email requests. Please try again shortly." });
+    }
+    try {
+      const caller = (req as any).user as admin.auth.DecodedIdToken;
+      const toEmail = String(caller?.email || req.body?.email || '').trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail) || toEmail.endsWith('.local')) {
+        return res.status(400).json({ error: "A valid email address is required." });
+      }
+
+      const db = await getDbForRequest(req);
+      const authClient = await getAuthForRequest(req);
+      const { brandName, portalUrl, replyTo } = await resolveAuthEmailBranding(req, db);
+
+      let memberName = String(req.body?.name || caller?.name || '').trim();
+      let memberId = String(req.body?.memberId || '').trim();
+
+      try {
+        const userSnap = await db.collection("users").doc(caller.uid).get();
+        if (userSnap.exists) {
+          const uData = userSnap.data() || {};
+          if (!memberName && uData.name) memberName = String(uData.name);
+          if (!memberId && uData.clientRecordId) memberId = String(uData.clientRecordId);
+        }
+      } catch {
+        // Use body/token fallbacks
+      }
+
+      let verifyLink: string | null = null;
+      try {
+        verifyLink = await authClient.generateEmailVerificationLink(toEmail, { url: portalUrl });
+      } catch (verErr: any) {
+        console.warn('[API] Welcome email verification link skipped:', verErr?.message || verErr);
+      }
+
+      const html = buildWelcomeEmailHtml({
+        brandName,
+        memberName: memberName || 'Member',
+        memberId: memberId || 'Pending',
+        email: toEmail,
+        portalUrl,
+        verifyLink,
+      });
+
+      const sendResult = await sendBrevoTransactionalEmail({
+        db,
+        toEmail,
+        toName: memberName || undefined,
+        senderName: brandName,
+        replyTo,
+        subject: `Welcome to ${brandName} — Your Member Login Details`,
+        html,
+        text: `Welcome to ${brandName}! Login Email: ${toEmail}${memberId ? ` | Member ID: ${memberId}` : ''}${verifyLink ? ` | Verify Email: ${verifyLink}` : ''} | Portal: ${portalUrl}`,
+      });
+
+      if (!sendResult.ok) {
+        return res.status(502).json({ error: sendResult.error || 'Failed to send welcome email.' });
+      }
+      return res.json({ ok: true, messageId: sendResult.messageId });
+    } catch (error: any) {
+      console.error("[API] Error sending welcome email:", error);
+      return res.status(500).json({ error: error?.message || "Failed to send welcome email." });
+    }
+  });
+
+  // Public self-service email password reset (sends Firebase one-time reset link via Brevo)
+  app.post("/api/auth/request-password-reset", async (req, res) => {
+    if (!checkPublicRateLimit('email_pwd_reset', req, 8, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: "Too many reset requests. Please try again in 15 minutes." });
+    }
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: "Please enter a valid email address." });
+    }
+
+    try {
+      const db = await getDbForRequest(req);
+      const authClient = await getAuthForRequest(req);
+      const { brandName, portalUrl, replyTo } = await resolveAuthEmailBranding(req, db);
+
+      let userRecord: admin.auth.UserRecord;
+      try {
+        userRecord = await authClient.getUserByEmail(email);
+      } catch (lookupErr: any) {
+        if (lookupErr?.code === 'auth/user-not-found') {
+          // Do not leak whether email exists
+          return res.json({ ok: true, delivered: true });
+        }
+        throw lookupErr;
+      }
+
+      const resetLink = await authClient.generatePasswordResetLink(email, { url: portalUrl });
+      let recipientName = userRecord.displayName || '';
+      let memberId = '';
+      try {
+        const uSnap = await db.collection("users").doc(userRecord.uid).get();
+        if (uSnap.exists) {
+          const uData = uSnap.data() || {};
+          recipientName = String(uData.name || recipientName || '');
+          memberId = String(uData.clientRecordId || '');
+        }
+      } catch {
+        // optional metadata
+      }
+
+      const html = buildPasswordResetEmailHtml({
+        brandName,
+        recipientName,
+        memberId: memberId || undefined,
+        email,
+        resetLink,
+      });
+
+      const sendResult = await sendBrevoTransactionalEmail({
+        db,
+        toEmail: email,
+        toName: recipientName || undefined,
+        senderName: brandName,
+        replyTo,
+        subject: `Reset your ${brandName} password`,
+        html,
+        text: `Reset your ${brandName} password using this link: ${resetLink}`,
+      });
+
+      if (!sendResult.ok) {
+        return res.status(502).json({ error: sendResult.error || 'Failed to deliver reset email.' });
+      }
+      return res.json({ ok: true, delivered: true, messageId: sendResult.messageId });
+    } catch (error: any) {
+      console.error("[API] Error sending password reset email:", error);
+      return res.status(500).json({ error: error?.message || "Failed to send password reset email." });
+    }
+  });
+
+  // Public rate-limited member password reset (sends instant email reset link when email is verified/provided; falls back to reception queue)
   app.post("/api/member/request-password-reset", async (req, res) => {
     if (!checkPublicRateLimit('pwd_reset', req, 10, 15 * 60 * 1000)) {
       return res.status(429).json({ error: "Too many reset requests. Please try again in 15 minutes." });
     }
     const rawMemberId = String(req.body?.memberId || '').trim();
     const rawPhone = String(req.body?.phone || '').trim();
-    const rawEmail = String(req.body?.email || '').trim();
+    const rawEmail = String(req.body?.email || '').trim().toLowerCase();
     if (!rawMemberId || !rawPhone) {
       return res.status(400).json({ error: "Member ID and phone number are required." });
     }
@@ -2271,6 +2447,99 @@ async function startServer() {
         return res.status(400).json({ error: "Could not verify Member ID and phone number. Please contact reception." });
       }
 
+      const preferredCode = resolvePreferredMemberCode(clientData, rawMemberId);
+      const isValidRealEmail = (val: string) =>
+        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val) && !val.endsWith('.local');
+      const targetEmail =
+        [rawEmail, String(clientData.authEmail || ''), String(clientData.email || '')]
+          .map((v) => v.trim().toLowerCase())
+          .find(isValidRealEmail) || '';
+
+      if (targetEmail) {
+        try {
+          const authClient = await getAuthForRequest(req);
+          const { brandName, portalUrl, replyTo } = await resolveAuthEmailBranding(req, db);
+          let targetUid = String(clientData.portalUserId || '').trim();
+
+          if (targetUid) {
+            try {
+              const existingAuth = await authClient.getUser(targetUid);
+              if (!existingAuth.email || existingAuth.email.toLowerCase().endsWith('.local')) {
+                await authClient.updateUser(targetUid, { email: targetEmail });
+              }
+            } catch {
+              targetUid = '';
+            }
+          }
+
+          if (!targetUid) {
+            try {
+              const byEmail = await authClient.getUserByEmail(targetEmail);
+              targetUid = byEmail.uid;
+            } catch {
+              const created = await authClient.createUser({
+                email: targetEmail,
+                displayName: String(clientData.name || preferredCode || 'Member'),
+                password: crypto.randomBytes(12).toString('base64url'),
+              });
+              targetUid = created.uid;
+            }
+            await db.collection("clients").doc(clientDoc.id).set(
+              { portalUserId: targetUid, email: targetEmail, authEmail: targetEmail, updatedAt: new Date().toISOString() },
+              { merge: true }
+            );
+            await db.collection("users").doc(targetUid).set(
+              {
+                id: targetUid,
+                uid: targetUid,
+                name: String(clientData.name || 'Member'),
+                email: targetEmail,
+                role: 'client',
+                clientRecordId: preferredCode,
+                clientDocId: clientDoc.id,
+                active: true,
+              },
+              { merge: true }
+            );
+          }
+
+          const resetLink = await authClient.generatePasswordResetLink(targetEmail, { url: portalUrl });
+          const html = buildPasswordResetEmailHtml({
+            brandName,
+            recipientName: String(clientData.name || ''),
+            memberId: preferredCode,
+            email: targetEmail,
+            resetLink,
+          });
+          const sendResult = await sendBrevoTransactionalEmail({
+            db,
+            toEmail: targetEmail,
+            toName: String(clientData.name || ''),
+            senderName: brandName,
+            replyTo,
+            subject: `Reset your ${brandName} password`,
+            html,
+            text: `Reset your ${brandName} password (Member ID ${preferredCode}): ${resetLink}`,
+          });
+
+          if (sendResult.ok) {
+            await db.collection("passwordResetRequests").add({
+              clientDocId: clientDoc.id,
+              memberId: preferredCode,
+              name: String(clientData.name || ''),
+              phone: rawPhone,
+              email: targetEmail,
+              requestedAt: new Date().toISOString(),
+              status: 'sent',
+              type: 'member',
+            });
+            return res.json({ ok: true, emailSent: true });
+          }
+        } catch (emailFlowErr: any) {
+          console.warn('[API] Direct member email reset fallback to queue:', emailFlowErr?.message || emailFlowErr);
+        }
+      }
+
       const existingReqs = await db
         .collection("passwordResetRequests")
         .where("clientDocId", "==", clientDoc.id)
@@ -2280,7 +2549,6 @@ async function startServer() {
         return res.json({ ok: true, deduplicated: true });
       }
 
-      const preferredCode = resolvePreferredMemberCode(clientData, rawMemberId);
       await db.collection("passwordResetRequests").add({
         clientDocId: clientDoc.id,
         memberId: preferredCode,
@@ -2292,7 +2560,7 @@ async function startServer() {
         type: 'member',
       });
 
-      return res.json({ ok: true });
+      return res.json({ ok: true, emailSent: false });
     } catch (error) {
       console.error("[API] Error creating member password reset request:", error);
       return res.status(500).json({ error: (error as Error).message || "Failed to submit password reset request." });

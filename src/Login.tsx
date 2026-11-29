@@ -88,6 +88,7 @@ export default function Login({ onSwitchToMemberStore, isSuperAdmin = false }: L
   const [memberForgotPhone, setMemberForgotPhone] = useState('');
   const [memberForgotEmail, setMemberForgotEmail] = useState('');
   const [memberForgotSubmitted, setMemberForgotSubmitted] = useState(false);
+  const [emailResetByMemberId, setEmailResetByMemberId] = useState(false);
 
   // Phone SMS OTP state (Method A)
   const [phoneResetNumber, setPhoneResetNumber] = useState('+201000680580');
@@ -285,21 +286,36 @@ export default function Login({ onSwitchToMemberStore, isSuperAdmin = false }: L
     }
   };
 
-  // Staff/Coach: Send Firebase reset email DIRECTLY — no admin approval
+  // Self-service Email Password Reset (Branded Brevo email -> Firebase built-in fallback)
   const handleForgotPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!forgotEmail) return;
+    const cleanEmail = forgotEmail.trim();
+    if (!cleanEmail) return;
     setIsLoading(true);
     setError('');
     try {
-      await sendPasswordReset(forgotEmail.trim());
+      const resp = await fetch('/api/auth/request-password-reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanEmail }),
+      });
+      if (resp.ok) {
+        setForgotSubmitted(true);
+        return;
+      }
+      // Fall back cleanly to built-in Firebase password reset email on 4xx/5xx gateway error
+      await sendPasswordReset(cleanEmail);
       setForgotSubmitted(true);
     } catch (err: any) {
-      if (err?.code === 'auth/user-not-found') {
-        // Don't reveal if email exists (security best practice)
+      try {
+        await sendPasswordReset(cleanEmail);
         setForgotSubmitted(true);
-      } else {
-        setError(err?.message || 'Failed to send reset email. Please try again.');
+      } catch (fbErr: any) {
+        if (fbErr?.code === 'auth/user-not-found' || err?.code === 'auth/user-not-found') {
+          setForgotSubmitted(true);
+        } else {
+          setError(fbErr?.message || err?.message || 'Failed to send reset email. Please try again.');
+        }
       }
     } finally {
       setIsLoading(false);
@@ -876,6 +892,8 @@ export default function Login({ onSwitchToMemberStore, isSuperAdmin = false }: L
           setPhoneNewPassword('');
           setPhoneConfirmPassword('');
           setForgotSubmitted(false);
+          setMemberForgotSubmitted(false);
+          setEmailResetByMemberId(false);
           setError('');
         } 
       }}>
@@ -890,13 +908,13 @@ export default function Login({ onSwitchToMemberStore, isSuperAdmin = false }: L
             </DialogDescription>
           </DialogHeader>
 
-          <Tabs defaultValue="sms" className="w-full mt-2">
+          <Tabs defaultValue="email" className="w-full mt-2">
             <TabsList className={`${AUTH_TABS_LIST_BASE} grid-cols-2 mb-5`}>
-              <TabsTrigger value="sms" className={AUTH_TAB_TRIGGER_CLASS}>
-                <Smartphone className="h-3.5 w-3.5 shrink-0" /> Phone SMS Code
-              </TabsTrigger>
               <TabsTrigger value="email" className={AUTH_TAB_TRIGGER_CLASS}>
                 <Mail className="h-3.5 w-3.5 shrink-0" /> Email Reset Link
+              </TabsTrigger>
+              <TabsTrigger value="sms" className={AUTH_TAB_TRIGGER_CLASS}>
+                <Smartphone className="h-3.5 w-3.5 shrink-0" /> Phone SMS Code
               </TabsTrigger>
             </TabsList>
 
@@ -1010,15 +1028,51 @@ export default function Login({ onSwitchToMemberStore, isSuperAdmin = false }: L
 
             {/* ── Option 2: Email Reset Link ── */}
             <TabsContent value="email" className="space-y-4 m-0">
-              {forgotSubmitted ? (
+              {forgotSubmitted || memberForgotSubmitted ? (
                 <div className="flex flex-col items-center gap-4 py-6 text-center">
                   <CheckCircle2 className="h-12 w-12 text-green-500" />
                   <div className="space-y-1">
                     <p className="font-semibold text-lg">Reset Link Sent!</p>
-                    <p className="text-sm text-muted-foreground">If an account exists for <strong>{forgotEmail}</strong>, you will receive a password reset email shortly.</p>
+                    <p className="text-sm text-muted-foreground">
+                      If an account matches <strong>{emailResetByMemberId ? memberForgotEmail : forgotEmail}</strong>, you will receive a password reset email shortly. Check your inbox (and spam folder).
+                    </p>
                   </div>
                   <Button data-auth-cta="true" className="w-full h-11 rounded-xl font-semibold mt-2" onClick={() => setForgotOpen(false)}>Close</Button>
                 </div>
+              ) : emailResetByMemberId ? (
+                <form onSubmit={handleMemberForgotPassword} className="space-y-3.5 py-1">
+                  {error && (
+                    <Alert variant="destructive" className="rounded-xl border-destructive/35 bg-destructive/10 px-3.5 py-3 text-destructive flex items-start gap-2.5">
+                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <AlertDescription className="text-xs sm:text-sm leading-relaxed text-destructive">{error}</AlertDescription>
+                    </Alert>
+                  )}
+                  <div className="space-y-1.5">
+                    <Label htmlFor="member-forgot-id">Member ID</Label>
+                    <Input id="member-forgot-id" placeholder={isStrike ? 'e.g. MEM-001' : 'e.g. P20 or MEM-1001'} value={memberForgotId} onChange={e => setMemberForgotId(e.target.value)} className="h-11 rounded-xl px-3.5 text-base sm:text-sm" required />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="member-forgot-phone">Registered Phone Number</Label>
+                    <Input id="member-forgot-phone" type="tel" placeholder="01XXXXXXXXX" value={memberForgotPhone} onChange={e => setMemberForgotPhone(e.target.value)} className="h-11 rounded-xl px-3.5 text-base sm:text-sm font-mono" required />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="member-forgot-email">Email for Reset Link</Label>
+                    <Input id="member-forgot-email" type="email" placeholder="you@example.com" value={memberForgotEmail} onChange={e => setMemberForgotEmail(e.target.value)} className="h-11 rounded-xl px-3.5 text-base sm:text-sm" required />
+                  </div>
+                  <button
+                    type="button"
+                    className="text-xs text-primary hover:underline font-medium"
+                    onClick={() => { setEmailResetByMemberId(false); setError(''); }}
+                  >
+                    ← Back to email-only reset
+                  </button>
+                  <DialogFooter className="flex flex-col sm:flex-row gap-2 pt-2">
+                    <Button type="button" variant="outline" className="h-11 rounded-xl" onClick={() => setForgotOpen(false)}>Cancel</Button>
+                    <Button type="submit" data-auth-cta="true" className="h-11 rounded-xl font-semibold" disabled={isLoading || !memberForgotId || !memberForgotPhone || !memberForgotEmail}>
+                      {isLoading ? 'Sending...' : 'Verify & Send Reset Email'}
+                    </Button>
+                  </DialogFooter>
+                </form>
               ) : (
                 <form onSubmit={handleForgotPassword} className="space-y-4 py-1">
                   {error && (
@@ -1031,7 +1085,16 @@ export default function Login({ onSwitchToMemberStore, isSuperAdmin = false }: L
                     <Label>Email Address</Label>
                     <Input type="email" placeholder="you@example.com" value={forgotEmail} onChange={e => setForgotEmail(e.target.value)} className="h-11 rounded-xl px-3.5 text-base sm:text-sm" required />
                   </div>
-                  <p className="text-xs text-muted-foreground">We'll send a password reset link directly to your email inbox.</p>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <p className="text-xs text-muted-foreground">We'll send a password reset link directly to your inbox.</p>
+                    <button
+                      type="button"
+                      className="text-xs text-primary hover:underline font-medium"
+                      onClick={() => { setEmailResetByMemberId(true); setError(''); }}
+                    >
+                      Forgot your email? Use Member ID &amp; Phone
+                    </button>
+                  </div>
                   <DialogFooter className="flex flex-col sm:flex-row gap-2 pt-2">
                     <Button type="button" variant="outline" className="h-11 rounded-xl" onClick={() => setForgotOpen(false)}>Cancel</Button>
                     <Button type="submit" data-auth-cta="true" className="h-11 rounded-xl font-semibold" disabled={isLoading || !forgotEmail}>

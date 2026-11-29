@@ -1323,13 +1323,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       newMemberId = `MEM-${Date.now().toString(36).toUpperCase()}`;
     }
 
-    // 3. Create Client record
+    // 3. Create Client record (use schema-valid 'Lead' status so self-signup passes Firestore rules)
+    const normalizedPhone = normalizeEgyptPhone(profileData.phone || '') || String(profileData.phone || '').trim();
+    const cleanEmail = email.trim().toLowerCase();
     const clientRef = doc(collection(db, 'clients'));
     const newClient = {
       id: clientRef.id,
-      name: profileData.name,
-      phone: profileData.phone || '',
-      status: 'PENDING_ONBOARDING',
+      name: profileData.name.trim(),
+      phone: normalizedPhone,
+      normalized_phone: normalizeEgyptPhone(profileData.phone || ''),
+      email: cleanEmail,
+      authEmail: cleanEmail,
+      status: 'Lead',
+      onboardingPending: true,
       stage: 'New',
       memberId: newMemberId,
       portalUserId: uid,
@@ -1351,13 +1357,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // 4. Create User record
     const newUser: User = {
       id: uid,
-      name: profileData.name,
-      email,
+      name: profileData.name.trim(),
+      email: cleanEmail,
       role: 'client',
       clientRecordId: newMemberId,
       clientDocId: clientRef.id,
     };
     await setDoc(doc(db, 'users', uid), newUser, { merge: true });
+
+    // 5. Non-blocking branded welcome + verification email via Brevo free tier
+    try {
+      const idToken = await userCred.user.getIdToken();
+      void fetch('/api/auth/send-welcome-email', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          memberId: newMemberId,
+          name: profileData.name.trim(),
+          email: cleanEmail,
+        }),
+      }).catch((mailErr) => {
+        console.warn('[SignUp] Welcome email request failed:', mailErr);
+      });
+    } catch (tokErr) {
+      console.warn('[SignUp] Could not get token for welcome email:', tokErr);
+    }
 
     // Auto-login happens automatically by Firebase onAuthStateChanged
     return clientRef.id;
