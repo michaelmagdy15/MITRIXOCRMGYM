@@ -1206,35 +1206,38 @@ export default function CoachFitnessManagerView() {
       {commandTab === 'triage' && (
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5 bg-muted/60 p-1 rounded-xl border">
+            <div className="flex items-center gap-1.5 bg-muted/60 p-1 rounded-xl border w-full sm:w-auto max-w-full overflow-x-auto no-scrollbar">
               <button
                 type="button"
+                data-pill="true"
                 onClick={() => setFilterTab('unassigned')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                className={`flex-[1_0_auto] sm:flex-none whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
                   filterTab === 'unassigned'
                     ? 'bg-background text-foreground shadow-xs'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                <Clock className="h-3.5 w-3.5 text-amber-500" />
+                <Clock className="h-3.5 w-3.5 text-amber-500 shrink-0" />
                 Needs Assignment ({unassignedCount})
               </button>
               <button
                 type="button"
+                data-pill="true"
                 onClick={() => setFilterTab('assigned')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                className={`flex-[1_0_auto] sm:flex-none whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
                   filterTab === 'assigned'
                     ? 'bg-background text-foreground shadow-xs'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
                 Assigned ({assignedCount})
               </button>
               <button
                 type="button"
+                data-pill="true"
                 onClick={() => setFilterTab('all')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                className={`flex-[1_0_auto] sm:flex-none whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
                   filterTab === 'all'
                     ? 'bg-background text-foreground shadow-xs'
                     : 'text-muted-foreground hover:text-foreground'

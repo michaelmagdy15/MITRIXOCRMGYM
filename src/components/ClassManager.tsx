@@ -1259,7 +1259,7 @@ export const ClassManager: React.FC = () => {
       </div>
 
       <Tabs defaultValue="classes" className="space-y-4">
-        <TabsList>
+        <TabsList className="w-full sm:w-fit overflow-x-auto no-scrollbar">
           <TabsTrigger value="classes" className="gap-2 text-xs font-bold">
             <Calendar className="h-4 w-4" /> Class Schedule ({classes.length})
           </TabsTrigger>

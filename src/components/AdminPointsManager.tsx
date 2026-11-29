@@ -398,7 +398,7 @@ export default function AdminPointsManager() {
       </div>
 
       {/* Tab Bar */}
-      <div className="flex gap-1 bg-muted/50 rounded-xl p-1">
+      <div className="flex gap-1 bg-muted/50 rounded-xl p-1 overflow-x-auto no-scrollbar max-w-full">
         {(
           [
             { id: 'credit', label: 'Manage Member Wallet' },
@@ -409,8 +409,10 @@ export default function AdminPointsManager() {
         ).map((tab) => (
           <button
             key={tab.id}
+            type="button"
+            data-pill="true"
             onClick={() => setActiveTab(tab.id)}
-            className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all ${
+            className={`flex-[1_0_auto] whitespace-nowrap px-3 py-2 rounded-lg text-xs font-bold transition-all ${
               activeTab === tab.id ? 'bg-card shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'
             }`}
           >

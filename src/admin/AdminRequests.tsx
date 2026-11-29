@@ -301,7 +301,7 @@ export default function AdminRequests() {
       </div>
 
       <Tabs defaultValue="assessments" className="w-full">
-        <TabsList className="w-full sm:w-auto grid grid-cols-3">
+        <TabsList className="flex sm:grid w-full sm:w-auto sm:grid-cols-3 overflow-x-auto no-scrollbar">
           <TabsTrigger value="assessments" className="flex items-center gap-2">
             <Target className="h-4 w-4" /> Assessments
             {assessments.filter(a => a.status === 'Pending').length > 0 && (

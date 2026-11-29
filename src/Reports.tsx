@@ -713,29 +713,31 @@ export default function Reports() {
           </div>
 
           {/* Primary Hub Mode Toggle */}
-          <div className="flex items-center gap-1.5 rounded-2xl bg-muted/60 p-1.5 border border-border/60">
+          <div className="flex items-center gap-1.5 rounded-2xl bg-muted/60 p-1.5 border border-border/60 w-full sm:w-auto max-w-full overflow-x-auto no-scrollbar">
             <button
               type="button"
+              data-pill="true"
               onClick={() => setHubMode('visual')}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+              className={`flex-[1_0_auto] sm:flex-none whitespace-nowrap flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
                 hubMode === 'visual'
                   ? 'bg-primary text-primary-foreground shadow-md'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              <PieChartIcon className="h-4 w-4" />
+              <PieChartIcon className="h-4 w-4 shrink-0" />
               Interactive Charts &amp; Visuals
             </button>
             <button
               type="button"
+              data-pill="true"
               onClick={() => setHubMode('explorer')}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+              className={`flex-[1_0_auto] sm:flex-none whitespace-nowrap flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
                 hubMode === 'explorer'
                   ? 'bg-primary text-primary-foreground shadow-md'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              <Layers className="h-4 w-4" />
+              <Layers className="h-4 w-4 shrink-0" />
               All 18 Detailed Reports Explorer
             </button>
           </div>

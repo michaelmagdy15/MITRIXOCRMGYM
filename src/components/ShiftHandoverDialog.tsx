@@ -175,7 +175,7 @@ export function ShiftHandoverDialog({
         </DialogHeader>
 
         <Tabs value={activeTab} onValueChange={setActiveTab} className="mt-2">
-          <TabsList className="grid grid-cols-2 w-full">
+          <TabsList className="flex sm:grid sm:grid-cols-2 w-full overflow-x-auto no-scrollbar">
             <TabsTrigger value="new">Log & Reconcile Shift</TabsTrigger>
             <TabsTrigger value="history">Recent Shift Logs ({handovers.length})</TabsTrigger>
           </TabsList>

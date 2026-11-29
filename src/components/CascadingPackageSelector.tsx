@@ -673,7 +673,7 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
                   <Dumbbell className="h-3.5 w-3.5 text-amber-500" />
                   Package Type Filter
                 </Label>
-                <div className="grid grid-cols-4 gap-1 bg-muted/40 p-1 rounded-xl border border-border/40 h-10 items-center">
+                <div className="flex sm:grid sm:grid-cols-4 gap-1 bg-muted/40 p-1 rounded-xl border border-border/40 min-h-10 h-auto items-stretch overflow-x-auto no-scrollbar max-w-full">
                   {([
                     { id: 'ALL', label: 'All' },
                     { id: 'MEMBERSHIP', label: 'Memberships' },
@@ -685,11 +685,12 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
                       <button
                         key={tab.id}
                         type="button"
+                        data-pill="true"
                         onClick={() => {
                           setPackageTypeFilter(tab.id);
                           setIsPtSelected(tab.id === 'PT');
                         }}
-                        className={`h-8 px-1.5 rounded-lg text-[11px] font-semibold transition-all truncate cursor-pointer ${
+                        className={`flex-[1_0_auto] sm:flex-auto min-h-8 h-auto px-3 sm:px-1.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all whitespace-nowrap sm:truncate cursor-pointer ${
                           isSel
                             ? 'bg-primary text-primary-foreground shadow-xs font-bold'
                             : 'text-muted-foreground hover:text-foreground hover:bg-background/70'

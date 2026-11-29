@@ -303,15 +303,15 @@ export default function Coaches() {
     <div className="space-y-4">
       {isInzan && (
         <Tabs value={activeCoachTab} onValueChange={(v: any) => setActiveCoachTab(v)} className="w-full">
-          <TabsList className="grid w-full max-w-xl grid-cols-3">
+          <TabsList className="flex sm:grid w-full sm:max-w-xl sm:grid-cols-3 overflow-x-auto no-scrollbar">
             <TabsTrigger value="coaches" className="flex items-center gap-2">
-              <Users className="w-4 h-4" /> Trainers & Coaches
+              <Users className="w-4 h-4 shrink-0" /> Trainers & Coaches
             </TabsTrigger>
             <TabsTrigger value="assessments" className="flex items-center gap-2">
-              <Briefcase className="w-4 h-4" /> Assessment Queue
+              <Briefcase className="w-4 h-4 shrink-0" /> Assessment Queue
             </TabsTrigger>
             <TabsTrigger value="payroll" className="flex items-center gap-2">
-              <DollarSign className="w-4 h-4" /> Monthly Payroll
+              <DollarSign className="w-4 h-4 shrink-0" /> Monthly Payroll
             </TabsTrigger>
           </TabsList>
         </Tabs>
@@ -589,7 +589,7 @@ export default function Coaches() {
 
           <div className="flex-1 overflow-y-auto px-6 pb-6">
             <Tabs defaultValue="profile" className="w-full">
-              <TabsList className="grid w-full grid-cols-5 mb-4">
+              <TabsList className="flex sm:grid w-full sm:grid-cols-5 mb-4 overflow-x-auto no-scrollbar">
                 <TabsTrigger value="profile">Profile</TabsTrigger>
                 <TabsTrigger value="schedule">Schedule</TabsTrigger>
                 <TabsTrigger value="clients">Clients</TabsTrigger>

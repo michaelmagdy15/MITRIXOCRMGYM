@@ -960,16 +960,17 @@ export default function Bookings() {
         </div>
 
         {/* Top-Level Navigation Tabs */}
-        <div className="flex bg-muted p-1 rounded-xl border border-border/40">
+        <div className="flex bg-muted p-1 rounded-xl border border-border/40 w-full sm:w-auto max-w-full overflow-x-auto no-scrollbar gap-1">
           <button
+            data-pill="true"
             onClick={() => setHubTab('classes')}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+            className={`flex-[1_0_auto] sm:flex-none whitespace-nowrap flex items-center justify-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
               hubTab === 'classes' 
                 ? 'bg-background text-foreground shadow-sm' 
                 : 'text-muted-foreground hover:text-foreground'
             }`}
           >
-            <Dumbbell className="h-3.5 w-3.5" />
+            <Dumbbell className="h-3.5 w-3.5 shrink-0" />
             Group Classes
             {activeClassBookingsCount > 0 && (
               <Badge variant="secondary" className="px-1.5 py-0 text-[10px] h-4 bg-primary/10 text-primary font-bold">
@@ -979,14 +980,15 @@ export default function Bookings() {
           </button>
 
           <button
+            data-pill="true"
             onClick={() => setHubTab('pt')}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+            className={`flex-[1_0_auto] sm:flex-none whitespace-nowrap flex items-center justify-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
               hubTab === 'pt' 
                 ? 'bg-background text-foreground shadow-sm' 
                 : 'text-muted-foreground hover:text-foreground'
             }`}
           >
-            <User className="h-3.5 w-3.5" />
+            <User className="h-3.5 w-3.5 shrink-0" />
             1-on-1 PT
             {activePtSessionsCount > 0 && (
               <Badge variant="secondary" className="px-1.5 py-0 text-[10px] h-4 bg-indigo-500/10 text-indigo-400 font-bold">
@@ -996,14 +998,15 @@ export default function Bookings() {
           </button>
 
           <button
+            data-pill="true"
             onClick={() => setHubTab('store')}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+            className={`flex-[1_0_auto] sm:flex-none whitespace-nowrap flex items-center justify-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
               hubTab === 'store' 
                 ? 'bg-background text-foreground shadow-sm' 
                 : 'text-muted-foreground hover:text-foreground'
             }`}
           >
-            <ShoppingBag className="h-3.5 w-3.5" />
+            <ShoppingBag className="h-3.5 w-3.5 shrink-0" />
             Member Requests & Store
             {pendingRequestsCount > 0 && (
               <Badge className="px-1.5 py-0 text-[10px] h-4 bg-rose-500 text-white font-bold animate-pulse">
@@ -1590,12 +1593,13 @@ export default function Bookings() {
             </div>
             
             {/* Status Filter Tab Group */}
-            <div className="flex bg-muted p-1 rounded-xl border border-border/40">
+            <div className="flex bg-muted p-1 rounded-xl border border-border/40 w-full sm:w-auto max-w-full overflow-x-auto no-scrollbar gap-1">
               {(['Pending', 'Approved', 'Rejected', 'All'] as const).map(tab => (
                 <button
                   key={tab}
+                  data-pill="true"
                   onClick={() => setStoreStatusFilter(tab)}
-                  className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                  className={`flex-[1_0_auto] sm:flex-none whitespace-nowrap px-4 py-1.5 rounded-lg text-xs font-bold transition-all ${
                     storeStatusFilter === tab 
                       ? 'bg-background text-foreground shadow-sm' 
                       : 'text-muted-foreground hover:text-foreground'

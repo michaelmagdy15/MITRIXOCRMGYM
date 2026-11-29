@@ -849,25 +849,29 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
                 {features.ptPackages !== false && (
                   <div className="grid grid-cols-2 p-1 bg-muted/60 rounded-xl border border-border/60 gap-1">
                     <button 
+                      type="button"
+                      data-pill="true"
                       onClick={() => setBookingSubTab('group')} 
-                      className={`py-2 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 ${
+                      className={`min-w-0 py-2 px-2 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 whitespace-nowrap ${
                         bookingSubTab === 'group' 
                           ? 'bg-background text-foreground shadow-xs' 
                           : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
-                      <Dumbbell className="h-3.5 w-3.5" />
+                      <Dumbbell className="h-3.5 w-3.5 shrink-0" />
                       Group Classes
                     </button>
                     <button 
+                      type="button"
+                      data-pill="true"
                       onClick={() => setBookingSubTab('pt')} 
-                      className={`py-2 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 ${
+                      className={`min-w-0 py-2 px-2 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 whitespace-nowrap ${
                         bookingSubTab === 'pt' 
                           ? 'bg-background text-foreground shadow-xs' 
                           : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
-                      <User className="h-3.5 w-3.5" />
+                      <User className="h-3.5 w-3.5 shrink-0" />
                       1-on-1 PT Sessions
                     </button>
                   </div>
@@ -889,12 +893,14 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
             
             {activeTab === 'profile' && (
               <div className="space-y-4">
-                <div className="grid grid-cols-3 p-1 bg-muted/60 rounded-xl border border-border/60 gap-1">
+                <div className="flex sm:grid sm:grid-cols-3 p-1 bg-muted/60 rounded-xl border border-border/60 gap-1 overflow-x-auto no-scrollbar max-w-full">
                   {profileSubTabsList.map((tab) => (
                     <button 
                       key={tab.id}
+                      type="button"
+                      data-pill="true"
                       onClick={() => React.startTransition(() => setProfileSubTab(tab.id as any))}
-                      className={`py-1.5 text-[11px] font-semibold rounded-lg transition-colors truncate ${profileSubTab === tab.id ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}`}
+                      className={`flex-[1_0_auto] sm:flex-auto min-w-0 px-2.5 sm:px-1 py-1.5 text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap sm:truncate ${profileSubTab === tab.id ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}`}
                     >
                       {tab.label}
                     </button>

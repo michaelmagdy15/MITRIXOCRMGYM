@@ -214,6 +214,24 @@ html.dark[data-tenant-theme="inzanathletics"] [data-slot="button"][data-auth-cta
   background: #d4d4d8;
 }
 
+/* ── Segmented Tabs & Pill Bars ── */
+html.dark[data-tenant-theme="inzanathletics"] [data-slot="tabs-list"]:not(.sr-only):not(.bg-transparent):not([data-variant="line"]) {
+  background-color: var(--inzan-surface);
+  border: 1px solid var(--inzan-line);
+  border-radius: 0.75rem;
+}
+html.dark[data-tenant-theme="inzanathletics"] [data-slot="tabs-list"]:not(.sr-only):not(.bg-transparent):not([data-variant="line"]) > [data-slot="tabs-trigger"] {
+  color: var(--inzan-text-muted);
+  border-radius: 0.5rem;
+  border-color: transparent;
+}
+html.dark[data-tenant-theme="inzanathletics"] [data-slot="tabs-list"]:not(.sr-only):not(.bg-transparent):not([data-variant="line"]) > [data-slot="tabs-trigger"]:is([data-active], [aria-selected="true"], [data-state="active"]) {
+  background-color: var(--inzan-subtle);
+  color: var(--inzan-text);
+  border-color: var(--inzan-line-strong);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+}
+
 /* ── Logo & splash (Dark Mode) ── */
 html.dark img[src="/inzanlogo.png"],
 html.dark img[src*="inzanlogo"],

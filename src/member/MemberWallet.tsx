@@ -513,7 +513,7 @@ export default function MemberWallet({ client }: { client: Client | null }) {
       )}
 
       {/* ─── Navigation Tabs ─── */}
-      <div className="grid grid-cols-5 gap-1 bg-muted/60 rounded-xl p-1 border border-border/60">
+      <div className="flex sm:grid sm:grid-cols-5 gap-1 bg-muted/60 rounded-xl p-1 border border-border/60 overflow-x-auto no-scrollbar max-w-full">
         {(
           [
             { id: 'overview', label: 'Overview' },
@@ -525,8 +525,10 @@ export default function MemberWallet({ client }: { client: Client | null }) {
         ).map((tab) => (
           <button
             key={tab.id}
+            type="button"
+            data-pill="true"
             onClick={() => setActiveTab(tab.id)}
-            className={`py-2 px-1 rounded-lg text-[11px] font-bold transition-all truncate ${
+            className={`flex-[1_0_auto] sm:flex-auto whitespace-nowrap px-3 sm:px-1 py-2 rounded-lg text-[11px] font-bold transition-all sm:truncate ${
               activeTab === tab.id
                 ? 'bg-card shadow-sm text-foreground'
                 : 'text-muted-foreground hover:text-foreground'
