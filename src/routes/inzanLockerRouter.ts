@@ -1,4 +1,5 @@
 import express, { Router, Request, Response } from 'express';
+import crypto from 'node:crypto';
 import admin from 'firebase-admin';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getAdminAppForProject, getRequestHostname, getTenantInfoForHost } from '../utils/tenantDb.js';
@@ -553,8 +554,8 @@ async function isFrontdeskSession(): Promise<boolean> {
   return String(cfg.username || '').toLowerCase() === 'frontdesk';
 }
 
-function makeFrontdeskRequestId(prefix = 'crm'): string {
-  return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+function makeFrontdeskRequestId(_prefix = 'crm'): string {
+  return crypto.randomUUID();
 }
 
 async function resolvePublicSessionTokenForLocker(

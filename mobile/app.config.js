@@ -22,6 +22,7 @@ const TENANT_PROFILES = {
     APP_SLUG: 'inzanathletics',
     SCHEME: 'inzanathletics',
     VERSION: '1.0.0',
+    BUILD_NUMBER: '20',
     BUNDLE_ID: 'com.inzanathletics.crm',
     PRODUCTION_URL: 'https://admin.inzanathletics.com/',
     ICON: './assets/inzan/icon.png',
@@ -61,6 +62,13 @@ module.exports = ({ config }) => {
   const appSlug = (process.env.APP_SLUG || fileConfig.APP_SLUG || profile.APP_SLUG).toLowerCase().replace(/[^a-z0-9-]/g, '');
   const appScheme = (process.env.APP_SCHEME || profile.SCHEME).toLowerCase().replace(/[^a-z0-9-]/g, '');
   const appVersion = process.env.APP_VERSION || fileConfig.APP_VERSION || profile.VERSION || expConfig.version;
+  const appBuildNumber = String(
+    process.env.APP_BUILD_NUMBER ||
+      fileConfig.APP_BUILD_NUMBER ||
+      profile.BUILD_NUMBER ||
+      expConfig.ios?.buildNumber ||
+      '1'
+  );
   const bundleId = process.env.BUNDLE_ID || fileConfig.BUNDLE_ID || profile.BUNDLE_ID;
   const productionUrl = process.env.PRODUCTION_URL || fileConfig.PRODUCTION_URL || profile.PRODUCTION_URL;
   const easProjectId = process.env.EAS_PROJECT_ID || fileConfig.EAS_PROJECT_ID || profile.EAS_PROJECT_ID;
@@ -124,6 +132,7 @@ module.exports = ({ config }) => {
     ios: {
       ...expConfig.ios,
       bundleIdentifier: bundleId,
+      buildNumber: appBuildNumber,
       infoPlist: {
         ...expConfig.ios?.infoPlist,
         NSPhotoLibraryAddUsageDescription:
@@ -135,6 +144,7 @@ module.exports = ({ config }) => {
     android: {
       ...expConfig.android,
       package: bundleId,
+      versionCode: Number(appBuildNumber) || expConfig.android?.versionCode || 1,
       adaptiveIcon: {
         ...expConfig.android?.adaptiveIcon,
         foregroundImage: resolvedForeground,
