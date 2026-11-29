@@ -93,6 +93,19 @@ import { parseSessionStartMs } from './src/utils/ptAttendance.js';
 
 export { getDbForRequest, getRequestHostname, getTenantInfoForHost, getTenantIdForRequest };
 
+async function resolveTenantDefaultCutoffMinutes(db: FirebaseFirestore.Firestore): Promise<number> {
+  try {
+    const snap = await db.collection('settings').doc('bookingWindow').get();
+    const val = snap.exists ? snap.data()?.defaultCutoffMinutes : undefined;
+    if (val !== undefined && val !== null && !isNaN(Number(val))) {
+      return Number(val);
+    }
+  } catch (err) {
+    console.warn('[API] Failed to read settings/bookingWindow, defaulting to 60m:', err);
+  }
+  return 60;
+}
+
 declare global {
   namespace Express {
     interface Request {
@@ -3491,15 +3504,13 @@ async function startServer() {
       }
 
       // Check Booking Cutoff Window (Lead-Time Restriction)
+      const tenantDefaultCutoffMinutes = await resolveTenantDefaultCutoffMinutes(db);
       const now = new Date();
       const sessionStartTime = getSessionStartTime(sessionRecord);
       if (sessionStartTime) {
-        const cutoffMinutes = sessionRecord.cutoffMinutes !== undefined && !isNaN(Number(sessionRecord.cutoffMinutes))
-          ? Number(sessionRecord.cutoffMinutes)
-          : 120;
-        const cutoffDeadline = new Date(sessionStartTime.getTime() - cutoffMinutes * 60 * 1000);
+        const cutoffMinutes = getBookingCutoffMinutes(sessionRecord, tenantDefaultCutoffMinutes);
         const isStaff = isStaffRole(req.user?.role);
-        if (!req.body?.isAdminRequest && !isStaff && now > cutoffDeadline) {
+        if (!req.body?.isAdminRequest && !isStaff && isBookingCutoffExceeded(sessionRecord, cutoffMinutes, now)) {
           return res.status(403).json({
             error: `Booking for this session closed ${cutoffMinutes} minutes before start time. Please see the front desk for walk-in availability.`,
             code: 'BOOKING_CUTOFF_EXCEEDED'
@@ -4879,6 +4890,7 @@ app.get('/api/call-center/logs', requireAuth, async (req, res) => {
       const clientData = clientDoc.exists ? clientDoc.data() : null;
       const memberIdStr = clientData?.memberId || canonicalClientId;
 
+      const tenantDefaultCutoffMinutes = await resolveTenantDefaultCutoffMinutes(db);
       let promotedPushPayload: { token: string; className: string; classId: string } | null = null;
 
       await db.runTransaction(async (transaction) => {
@@ -4959,13 +4971,10 @@ app.get('/api/call-center/logs', requireAuth, async (req, res) => {
           const now = new Date();
           const sessionStartTime = getSessionStartTime(classData);
           if (sessionStartTime) {
-            const cutoffMinutes = classData?.cutoffMinutes !== undefined && !isNaN(Number(classData.cutoffMinutes))
-              ? Number(classData.cutoffMinutes)
-              : 120; // 2 hours default
-            const cutoffDeadline = new Date(sessionStartTime.getTime() - cutoffMinutes * 60 * 1000);
+            const cutoffMinutes = getBookingCutoffMinutes(classData, tenantDefaultCutoffMinutes);
 
             // Strict client app rejection
-            if (!isAdminRequest && !requesterIsStaff && now > cutoffDeadline) {
+            if (!isAdminRequest && !requesterIsStaff && isBookingCutoffExceeded(classData, cutoffMinutes, now)) {
               throw new AppError(
                 `Booking for this session closed ${cutoffMinutes} minutes before start time. Please see the front desk for walk-in availability.`,
                 403,
@@ -6103,6 +6112,7 @@ app.get('/api/call-center/logs', requireAuth, async (req, res) => {
       }
 
       const db = await getDbForRequest(req);
+      const tenantDefaultCutoffMinutes = await resolveTenantDefaultCutoffMinutes(db);
       const sessionRef = db.collection('classSchedules').doc(targetSessionId);
       let memberRef = db.collection('clients').doc(targetMemberId);
 
@@ -6156,12 +6166,9 @@ app.get('/api/call-center/logs', requireAuth, async (req, res) => {
         const now = new Date();
         const sessionStartTime = getSessionStartTime(session);
         if (sessionStartTime) {
-          const cutoffMinutes = session?.cutoffMinutes !== undefined && !isNaN(Number(session.cutoffMinutes))
-            ? Number(session.cutoffMinutes)
-            : 120;
-          const cutoffDeadline = new Date(sessionStartTime.getTime() - cutoffMinutes * 60 * 1000);
+          const cutoffMinutes = getBookingCutoffMinutes(session, tenantDefaultCutoffMinutes);
           const requesterIsStaff = isStaffRole(req.user?.role) || (isAdminRequest && isStaffRole(bodyRole));
-          if (!isAdminRequest && !requesterIsStaff && now > cutoffDeadline) {
+          if (!isAdminRequest && !requesterIsStaff && isBookingCutoffExceeded(session, cutoffMinutes, now)) {
             throw new AppError(
               `Booking for this session closed ${cutoffMinutes} minutes before start time. Please see the front desk for walk-in availability.`,
               403,

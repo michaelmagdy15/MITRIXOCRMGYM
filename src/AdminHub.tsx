@@ -594,7 +594,7 @@ export default function AdminHub() {
   const [salesPipelineStages, setSalesPipelineStages] = useState<'5-stage' | '7-stage'>(
     features.salesPipelineStages || (isInzanTenant ? '7-stage' : '5-stage')
   );
-  const [defaultCutoffMinutes, setDefaultCutoffMinutes] = useState(bookingWindow?.defaultCutoffMinutes ?? 120);
+  const [defaultCutoffMinutes, setDefaultCutoffMinutes] = useState(bookingWindow?.defaultCutoffMinutes ?? 60);
   const [allowWalkInsViaAdminOnly, setAllowWalkInsViaAdminOnly] = useState(bookingWindow?.allowWalkInsViaAdminOnly !== false);
 
   // Sync local state whenever Firestore settings update
@@ -607,7 +607,7 @@ export default function AdminHub() {
 
   useEffect(() => {
     if (bookingWindow) {
-      setDefaultCutoffMinutes(bookingWindow.defaultCutoffMinutes ?? 120);
+      setDefaultCutoffMinutes(bookingWindow.defaultCutoffMinutes ?? 60);
       setAllowWalkInsViaAdminOnly(bookingWindow.allowWalkInsViaAdminOnly !== false);
     }
   }, [bookingWindow]);
@@ -700,7 +700,7 @@ export default function AdminHub() {
       };
       await updateFeatures(payload);
       await updateBookingWindow({
-        defaultCutoffMinutes: Number(defaultCutoffMinutes) || 120,
+        defaultCutoffMinutes: Number.isFinite(Number(defaultCutoffMinutes)) ? Number(defaultCutoffMinutes) : 60,
         allowWalkInsViaAdminOnly,
       });
       setSuccess(true);
@@ -963,7 +963,7 @@ export default function AdminHub() {
                                       disabled={isLoading}
                                     />
                                     <div className="flex items-center gap-1">
-                                      {[90, 120].map((mins) => (
+                                      {[30, 60, 90, 120].map((mins) => (
                                         <Button
                                           key={mins}
                                           type="button"
@@ -973,7 +973,7 @@ export default function AdminHub() {
                                           onClick={() => setDefaultCutoffMinutes(mins)}
                                           disabled={isLoading}
                                         >
-                                          {mins}m ({mins / 60}h)
+                                          {mins >= 60 && mins % 60 === 0 ? `${mins}m (${mins / 60}h)` : `${mins}m`}
                                         </Button>
                                       ))}
                                     </div>

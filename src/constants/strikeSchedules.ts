@@ -204,7 +204,7 @@ export function generateStrikeClassesForDateRange(
           status: 'active',
           capacity: slot.capacity,
           bookedSpots: 0,
-          cutoffMinutes: 120,
+          cutoffMinutes: 60,
           attendees: [],
           waitlist: [],
           coachName: 'Strike Team',

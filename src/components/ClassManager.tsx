@@ -87,7 +87,8 @@ export const ClassManager: React.FC = () => {
   const { classes, loading, addClass, updateClass, cancelClass, deleteClass } = useClasses();
   const { masterClasses } = useMasterClasses();
   const { currentUser } = useAuth();
-  const { branches, branding } = useSettings();
+  const { branches, branding, bookingWindow } = useSettings();
+  const defaultCutoffMinutes = bookingWindow?.defaultCutoffMinutes ?? 60;
   const { clients, payments, setActiveTab, setActiveClientId } = useAppContext();
   const isSgfOwner = isSgfAcademyOwnerUser(currentUser);
   const [sgfTarget, setSgfTarget] = useState<string>(() => localStorage.getItem('sgf_monthly_target') || '150000');
@@ -159,7 +160,7 @@ export const ClassManager: React.FC = () => {
   const [capacity, setCapacity] = useState(15);
   const [price, setPrice] = useState(0);
   const [branch, setBranch] = useState(branches?.[0] || 'Maxim Compound');
-  const [cutoffMinutes, setCutoffMinutes] = useState<number>(120);
+  const [cutoffMinutes, setCutoffMinutes] = useState<number>(defaultCutoffMinutes);
   const [repeatWeekly, setRepeatWeekly] = useState(false);
   const [repeatWeeks, setRepeatWeeks] = useState(4);
   
@@ -341,7 +342,7 @@ export const ClassManager: React.FC = () => {
     setCapacity(15);
     setPrice(0);
     setBranch(branches?.[0] || 'Maxim Compound');
-    setCutoffMinutes(120);
+    setCutoffMinutes(defaultCutoffMinutes);
     setRepeatWeekly(false);
     setRepeatWeeks(4);
     setFormError(null);
@@ -372,7 +373,7 @@ export const ClassManager: React.FC = () => {
     setCapacity(cls.capacity);
     setPrice(cls.price);
     setBranch(cls.branch || branches?.[0] || 'Maxim Compound');
-    setCutoffMinutes(cls.cutoffMinutes ?? 120);
+    setCutoffMinutes(cls.cutoffMinutes ?? defaultCutoffMinutes);
     setRepeatWeekly(false);
     setRepeatWeeks(4);
     setFormError(null);
@@ -435,7 +436,7 @@ export const ClassManager: React.FC = () => {
           instructorName,
           capacity: Number(capacity) || 15,
           price: effectivePrice,
-          cutoffMinutes: Number(cutoffMinutes) || 120,
+          cutoffMinutes: Number.isFinite(Number(cutoffMinutes)) ? Number(cutoffMinutes) : defaultCutoffMinutes,
           date,
           time: startTime,
           startTime: startIso,
@@ -466,7 +467,7 @@ export const ClassManager: React.FC = () => {
             instructorName,
             capacity: Number(capacity) || 15,
             price: effectivePrice,
-            cutoffMinutes: Number(cutoffMinutes) || 120,
+            cutoffMinutes: Number.isFinite(Number(cutoffMinutes)) ? Number(cutoffMinutes) : defaultCutoffMinutes,
             date: dateString,
             time: startTime,
             startTime: sIso,
@@ -2362,7 +2363,7 @@ export const ClassManager: React.FC = () => {
                   className="h-9 text-xs w-32"
                 />
                 <span className="text-xs text-muted-foreground">
-                  (e.g., 90 or 120 mins). Clients cannot book inside this window before start time. Staff can always enroll walk-ins.
+                  (e.g., 60 mins). Clients cannot book inside this window before start time. Staff can always enroll walk-ins.
                 </span>
               </div>
             </div>

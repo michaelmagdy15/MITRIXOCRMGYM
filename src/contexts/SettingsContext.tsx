@@ -466,7 +466,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode; isAuthentic
   const updateBookingWindow = useCallback(async (updates: Partial<BookingWindowConfig>) => {
     await updateSetting('bookingWindow', updates);
     setBookingWindow(prev => ({ ...prev, ...updates }));
-    await addAuditLog('UPDATE', 'SYSTEM', 'bookingWindow', `Updated booking cutoff window to ${updates.defaultCutoffMinutes ?? 120}m`);
+    await addAuditLog('UPDATE', 'SYSTEM', 'bookingWindow', `Updated booking cutoff window to ${updates.defaultCutoffMinutes ?? 60}m`);
   }, []);
 
   const value = useMemo(() => ({

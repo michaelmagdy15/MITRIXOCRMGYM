@@ -40,7 +40,7 @@ export function useClassBookings(classId?: string) {
   ) => {
     try {
       const startTime = options?.classStartTime || bookingData.classStartTime;
-      const cutoffMinutes = options?.cutoffMinutes ?? 120;
+      const cutoffMinutes = options?.cutoffMinutes ?? 60;
       if (!options?.isAdminRequest && startTime) {
         const isCutoff = isBookingCutoffExceeded({ startTime }, cutoffMinutes);
         if (isCutoff) {

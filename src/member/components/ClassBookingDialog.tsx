@@ -17,6 +17,7 @@ import { format, parseISO } from 'date-fns';
 import { safeFormatDate, safeFormatTime, safeParseExpiryToEndOfDay } from '../../utils/dateUtils';
 import { isSessionBranchAllowed, getMemberCategory } from '../../utils/memberCategories';
 import { isBookingCutoffExceeded, formatCutoffBadgeText, getBookingCutoffMinutes } from '../../utils/bookingCutoff';
+import { useSettings } from '../../contexts/SettingsContext';
 import { useCart } from '../CartContext';
 
 interface ClassBookingDialogProps {
@@ -37,6 +38,7 @@ export function ClassBookingDialog({
   onSwitchToStore,
 }: ClassBookingDialogProps) {
   const { addToCart, setIsCartOpen } = useCart();
+  const { bookingWindow } = useSettings();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSuccess, setIsSuccess] = useState(false);
@@ -205,7 +207,7 @@ export function ClassBookingDialog({
     Boolean(client.portalUserId && (gymClass.waitlist || []).includes(client.portalUserId));
   const isFull = (gymClass.attendees || []).length >= gymClass.capacity;
   const spotsLeft = Math.max(0, gymClass.capacity - (gymClass.attendees || []).length);
-  const cutoffMinutes = getBookingCutoffMinutes(gymClass);
+  const cutoffMinutes = getBookingCutoffMinutes(gymClass, bookingWindow);
   const isCutoff = isBookingCutoffExceeded(gymClass, cutoffMinutes);
 
   const matchingPackage: { packageName: string; sessionsRemaining?: any } | null = (client.packages || []).find(

@@ -1,10 +1,12 @@
+import { getGymLocalToUtcIso, GYM_DEFAULT_TIMEZONE } from './dateUtils';
+
 export interface BookingWindowConfig {
-  defaultCutoffMinutes: number; // e.g., 30 or 60 minutes
+  defaultCutoffMinutes: number; // e.g., 60 minutes (1 hour)
   allowWalkInsViaAdminOnly: boolean; // true
 }
 
 export const DEFAULT_BOOKING_WINDOW_CONFIG: BookingWindowConfig = {
-  defaultCutoffMinutes: 30, // 30 minutes default cutoff before session start
+  defaultCutoffMinutes: 60, // 60 minutes (1 hour) default cutoff before session start
   allowWalkInsViaAdminOnly: true,
 };
 
@@ -21,24 +23,59 @@ export class AppError extends Error {
   }
 }
 
+function parseSessionTimestamp(raw: string): Date | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // Naive ISO datetime without timezone offset (e.g. "2026-11-29T19:00:00") must
+  // be interpreted in the gym's local timezone (Africa/Cairo), never host/UTC time.
+  const naiveMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{1,2}:\d{2})(?::(\d{2})(?:\.\d+)?)?$/);
+  if (naiveMatch) {
+    const [, datePart, hhmm, secPart] = naiveMatch;
+    const utcIso = getGymLocalToUtcIso(datePart, hhmm, GYM_DEFAULT_TIMEZONE);
+    const parsed = new Date(utcIso);
+    if (!isNaN(parsed.getTime())) {
+      const secs = secPart ? parseInt(secPart, 10) : 0;
+      if (secs > 0) {
+        parsed.setTime(parsed.getTime() + secs * 1000);
+      }
+      return parsed;
+    }
+  }
+
+  const d = new Date(trimmed);
+  return isNaN(d.getTime()) ? null : d;
+}
+
 /**
  * Extracts session start timestamp from diverse possible formats:
- * - session.startTime (ISO string)
+ * - session.startTime (ISO string, with or without timezone offset)
  * - session.date + session.time
  * - session.date + session.startTime
  */
 export function getSessionStartTime(session: any): Date | null {
   if (!session) return null;
 
-  if (session.startTime) {
-    const d = new Date(session.startTime);
-    if (!isNaN(d.getTime())) return d;
+  if (typeof session.startTime === 'string' && session.startTime.trim()) {
+    const d = parseSessionTimestamp(session.startTime);
+    if (d) return d;
+  } else if (session.startTime instanceof Date && !isNaN(session.startTime.getTime())) {
+    return session.startTime;
+  } else if (session.startTime && typeof session.startTime?.toDate === 'function') {
+    const d = session.startTime.toDate();
+    if (d instanceof Date && !isNaN(d.getTime())) return d;
   }
 
   const dateStr = session.date || (typeof session.startTime === 'string' ? session.startTime.substring(0, 10) : null);
   const timeStr = session.time || (typeof session.startTime === 'string' ? session.startTime.substring(11, 16) : null);
 
   if (dateStr && timeStr) {
+    const hasExplicitTz = /Z$|[+-]\d{2}:?\d{2}$/i.test(String(timeStr).trim());
+    if (!hasExplicitTz && /^\d{4}-\d{2}-\d{2}$/.test(String(dateStr).trim())) {
+      const utcIso = getGymLocalToUtcIso(String(dateStr).trim(), String(timeStr).trim(), GYM_DEFAULT_TIMEZONE);
+      const localParsed = new Date(utcIso);
+      if (!isNaN(localParsed.getTime())) return localParsed;
+    }
     const formattedTime = timeStr.length === 5 ? `${timeStr}:00` : timeStr;
     const combined = new Date(`${dateStr}T${formattedTime}`);
     if (!isNaN(combined.getTime())) return combined;
@@ -51,7 +88,7 @@ export function getSessionStartTime(session: any): Date | null {
  * Resolves cutoff minutes with hierarchical fallbacks:
  * 1. session.cutoffMinutes (per-class override)
  * 2. config.defaultCutoffMinutes (branch or tenant level setting)
- * 3. 120 minutes (default 2 hours)
+ * 3. 60 minutes (default 1 hour)
  */
 export function getBookingCutoffMinutes(
   session?: any,
@@ -79,12 +116,13 @@ export function getBookingCutoffMinutes(
 /**
  * Calculates cutoff deadline (sessionStartTime - cutoffMinutes)
  */
-export function getBookingCutoffDeadline(sessionStartTime: Date, cutoffMinutes: number = 30): Date {
+export function getBookingCutoffDeadline(sessionStartTime: Date, cutoffMinutes: number = 60): Date {
   return new Date(sessionStartTime.getTime() - cutoffMinutes * 60 * 1000);
 }
 
 /**
- * Checks if the current time has passed the booking cutoff deadline for a session
+ * Checks if the current time has passed the booking cutoff deadline for a session.
+ * Booking is allowed up to and including `cutoffMinutes` before start time, and blocked inside that window.
  */
 export function isBookingCutoffExceeded(
   session: any,
@@ -99,13 +137,13 @@ export function isBookingCutoffExceeded(
     : getBookingCutoffMinutes(session);
 
   const cutoffDeadline = getBookingCutoffDeadline(sessionStartTime, resolvedMinutes);
-  return now.getTime() >= cutoffDeadline.getTime();
+  return now.getTime() > cutoffDeadline.getTime();
 }
 
 /**
- * Returns user-friendly text describing the cutoff window, e.g. "2h" or "90m"
+ * Returns user-friendly text describing the cutoff window, e.g. "1h" or "90m"
  */
-export function formatCutoffBadgeText(cutoffMinutes: number = 30): string {
+export function formatCutoffBadgeText(cutoffMinutes: number = 60): string {
   if (cutoffMinutes >= 60 && cutoffMinutes % 60 === 0) {
     return `${cutoffMinutes / 60}h`;
   }
