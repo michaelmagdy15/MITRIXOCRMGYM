@@ -21,11 +21,20 @@ async function main() {
 
   assert.ok(welcomeHtml.includes('INZAN Athletics'), 'Includes brand name');
   assert.ok(welcomeHtml.includes('MEM-1042'), 'Includes Member ID');
-  assert.ok(welcomeHtml.includes('omar@example.com'), 'Includes login email');
+  assert.ok(welcomeHtml.includes('omar&#8203;@example&#8203;.com'), 'Prevents Gmail auto-link on displayed email');
+  assert.ok(!welcomeHtml.includes('mailto:'), 'Does not render mailto anchor inside info box');
   assert.ok(welcomeHtml.includes('Verify Email Address'), 'Includes verify CTA');
   assert.ok(welcomeHtml.includes('<img'), 'Includes header logo image');
   assert.ok(welcomeHtml.includes(DEFAULT_INZAN_WHITE_LOGO), 'Includes official white INZAN logo URL');
-  assert.ok(welcomeHtml.includes('#131315') && welcomeHtml.includes('#1C1C1F'), 'Uses INZAN dark palette tokens');
+  assert.ok(
+    welcomeHtml.includes('bgcolor="#000000"') && welcomeHtml.includes('bgcolor="#FFFFFF"'),
+    'Uses black logo-only banner and editorial light card'
+  );
+  assert.ok(welcomeHtml.includes('bgcolor="#111113"'), 'Uses high-contrast primary CTA background');
+  assert.ok(
+    !welcomeHtml.includes('background-color:#FFFFFF;background-image:linear-gradient'),
+    'Does not put linear-gradient on card body or CTA buttons'
+  );
   assert.ok(!welcomeHtml.includes('<script>'), 'Escapes untrusted HTML in memberName');
 
   const resetHtml = buildPasswordResetEmailHtml({

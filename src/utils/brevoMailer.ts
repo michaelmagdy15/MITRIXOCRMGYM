@@ -32,6 +32,10 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function escapeEmailDisplay(raw: string): string {
+  return escapeHtml(raw).replace(/@/g, '&#8203;@').replace(/\./g, '&#8203;.');
+}
+
 /**
  * Resolves the Brevo API key and verified sender email without logging or hardcoding secrets.
  * Precedence: environment variables -> Firestore `privateConfig/brevo` (cached 30m in memory).
@@ -160,50 +164,47 @@ function renderEmailShell(params: {
     params.footerNote || `This is an automated security & account message from ${rawBrand}.`
   );
 
-  const heroHeaderHtml = logoSrc
-    ? `<img src="${escapeHtml(logoSrc)}" alt="${brand}" width="240" style="display:block;margin:0 auto 14px;width:240px;max-width:100%;height:auto;border:0;outline:none;text-decoration:none;" />`
-    : `<p style="margin:0 0 14px;font-size:16px;letter-spacing:0.28em;text-transform:uppercase;color:#F4F4F6;font-weight:800;">${brand}</p>`;
+  const heroRowHtml = logoSrc
+    ? `<!-- Pure Black Logo-Only Hero Banner (no HTML text inside to stay dark-mode proof) -->
+          <tr>
+            <td align="center" bgcolor="#000000" style="padding:32px 28px;background-color:#000000;background-image:linear-gradient(#000000,#000000);">
+              <img src="${escapeHtml(logoSrc)}" alt="${brand}" width="230" style="display:block;margin:0 auto;width:230px;max-width:85%;height:auto;border:0;outline:none;text-decoration:none;" />
+            </td>
+          </tr>`
+    : `<tr>
+            <td align="center" bgcolor="#FFFFFF" style="padding:26px 28px 18px;background-color:#FFFFFF;border-bottom:1px solid #E4E4E7;">
+              <p style="margin:0;font-size:15px;letter-spacing:0.26em;text-transform:uppercase;color:#111113;font-weight:800;">${brand}</p>
+            </td>
+          </tr>`;
 
   return `<!DOCTYPE html>
 <html lang="en" xmlns="http://www.w3.org/1999/xhtml">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1.0" />
-  <meta name="color-scheme" content="dark light" />
-  <meta name="supported-color-schemes" content="dark light" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="supported-color-schemes" content="light dark" />
   <title>${title} — ${brand}</title>
 </head>
-<body style="margin:0;padding:0;background-color:#0D0D0F;background-image:linear-gradient(#0D0D0F,#0D0D0F);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#E6E6E9;-webkit-text-size-adjust:100%;">
-  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;background-color:#0D0D0F;background-image:linear-gradient(#0D0D0F,#0D0D0F);">
+<body style="margin:0;padding:0;background-color:#F4F4F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#3F3F46;-webkit-text-size-adjust:100%;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#F4F4F5" style="width:100%;background-color:#F4F4F5;">
     <tr>
       <td align="center" style="padding:28px 14px;">
-        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="560" style="width:100%;max-width:560px;background-color:#1C1C1F;background-image:linear-gradient(#1C1C1F,#1C1C1F);border:1px solid #36363C;border-radius:16px;overflow:hidden;">
-          <!-- Pure Black Brand Hero Header -->
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="560" bgcolor="#FFFFFF" style="width:100%;max-width:560px;background-color:#FFFFFF;border:1px solid #E4E4E7;border-radius:14px;overflow:hidden;">
+          ${heroRowHtml}
+          <!-- Main Card Body -->
           <tr>
-            <td align="center" style="padding:30px 28px 24px;background-color:#000000;background-image:linear-gradient(#000000,#000000);border-bottom:1px solid #2E2E34;">
-              ${heroHeaderHtml}
-              <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center">
-                <tr>
-                  <td style="padding:5px 12px;border-radius:999px;background-color:#131315;background-image:linear-gradient(#131315,#131315);border:1px solid #36363C;">
-                    <span style="display:inline-block;width:7px;height:7px;border-radius:50%;background-color:#6FD69A;vertical-align:middle;margin-right:6px;"></span>
-                    <span style="font-size:10px;line-height:1;letter-spacing:0.22em;text-transform:uppercase;color:#A8A8B0;font-weight:700;vertical-align:middle;">${statusLabel}</span>
-                  </td>
-                </tr>
-              </table>
-              <h1 style="margin:18px 0 0;font-size:24px;line-height:1.25;font-weight:800;letter-spacing:-0.02em;color:#F4F4F6;">${title}</h1>
-            </td>
-          </tr>
-          <!-- Main Card Body (#1C1C1F) -->
-          <tr>
-            <td style="padding:28px;background-color:#1C1C1F;background-image:linear-gradient(#1C1C1F,#1C1C1F);">
+            <td style="padding:32px 28px 28px;background-color:#FFFFFF;">
+              <p style="margin:0 0 8px;font-size:11px;letter-spacing:0.2em;text-transform:uppercase;color:#71717A;font-weight:700;">${statusLabel}</p>
+              <h1 style="margin:0 0 16px;font-size:24px;line-height:1.25;font-weight:800;letter-spacing:-0.02em;color:#09090B;">${title}</h1>
               ${params.bodyHtml}
             </td>
           </tr>
           <!-- Architectural Footer -->
           <tr>
-            <td align="center" style="padding:18px 28px;background-color:#131315;background-image:linear-gradient(#131315,#131315);border-top:1px solid #2E2E34;">
-              <p style="margin:0 0 4px;font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:#A8A8B0;font-weight:700;">${tagline}</p>
-              <p style="margin:0;font-size:11px;line-height:1.5;color:#8A8A93;">${footerNote}</p>
+            <td align="center" bgcolor="#FAFAFA" style="padding:18px 28px;background-color:#FAFAFA;border-top:1px solid #E4E4E7;">
+              <p style="margin:0 0 4px;font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:#52525B;font-weight:700;">${tagline}</p>
+              <p style="margin:0;font-size:11px;line-height:1.5;color:#71717A;">${footerNote}</p>
             </td>
           </tr>
         </table>
@@ -228,31 +229,31 @@ export function buildWelcomeEmailHtml(params: {
   const brand = escapeHtml(rawBrand);
   const name = escapeHtml(params.memberName || 'Member');
   const memberId = escapeHtml(params.memberId || 'Pending');
-  const email = escapeHtml(params.email);
+  const emailDisplay = escapeEmailDisplay(params.email);
   const portalUrl = escapeHtml(params.portalUrl);
   const verifyLink = params.verifyLink ? escapeHtml(params.verifyLink) : '';
 
   const bodyHtml = `
-              <p style="margin:0 0 18px;font-size:14px;line-height:1.65;color:#E6E6E9;">
-                Your <strong style="color:#FFFFFF;">${brand}</strong> member portal account is ready. Save these credentials for web and mobile app sign-in:
+              <p style="margin:0 0 20px;font-size:14px;line-height:1.65;color:#3F3F46;">
+                Your <strong style="color:#09090B;">${brand}</strong> member portal account is ready. Save these credentials for web and mobile app sign-in:
               </p>
-              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;background-color:#232327;background-image:linear-gradient(#232327,#232327);border:1px solid #36363C;border-radius:12px;margin-bottom:22px;">
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#F8F8FA" style="width:100%;background-color:#F8F8FA;border:1px solid #E4E4E7;border-radius:10px;margin-bottom:24px;">
                 <tr>
-                  <td style="padding:14px 18px;border-bottom:1px solid #36363C;">
-                    <span style="display:block;font-size:10px;letter-spacing:0.18em;text-transform:uppercase;color:#8A8A93;font-weight:700;margin-bottom:6px;">Member ID</span>
-                    <span style="display:inline-block;padding:4px 10px;border-radius:6px;background-color:#131315;background-image:linear-gradient(#131315,#131315);border:1px solid #36363C;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:14px;font-weight:700;color:#F2C46D;letter-spacing:0.06em;">${memberId}</span>
+                  <td style="padding:14px 18px;border-bottom:1px solid #E4E4E7;">
+                    <span style="display:block;font-size:10px;letter-spacing:0.16em;text-transform:uppercase;color:#71717A;font-weight:700;margin-bottom:6px;">Member ID</span>
+                    <span style="display:inline-block;padding:4px 10px;border-radius:6px;background-color:#EFEFF2;border:1px solid #D4D4D8;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:14px;font-weight:700;color:#09090B;letter-spacing:0.05em;">${memberId}</span>
                   </td>
                 </tr>
                 <tr>
-                  <td style="padding:14px 18px;border-bottom:1px solid #36363C;">
-                    <span style="display:block;font-size:10px;letter-spacing:0.18em;text-transform:uppercase;color:#8A8A93;font-weight:700;margin-bottom:4px;">Login Email</span>
-                    <span style="font-size:14px;font-weight:700;color:#E6E6E9;text-decoration:none;"><a href="mailto:${email}" style="color:#E6E6E9;text-decoration:none;font-weight:700;">${email}</a></span>
+                  <td style="padding:14px 18px;border-bottom:1px solid #E4E4E7;">
+                    <span style="display:block;font-size:10px;letter-spacing:0.16em;text-transform:uppercase;color:#71717A;font-weight:700;margin-bottom:4px;">Login Email</span>
+                    <span style="font-size:14px;font-weight:700;color:#09090B;">${emailDisplay}</span>
                   </td>
                 </tr>
                 <tr>
                   <td style="padding:14px 18px;">
-                    <span style="display:block;font-size:10px;letter-spacing:0.18em;text-transform:uppercase;color:#8A8A93;font-weight:700;margin-bottom:4px;">Password</span>
-                    <span style="font-size:13px;font-weight:600;color:#A8A8B0;">The password you chose during Sign Up</span>
+                    <span style="display:block;font-size:10px;letter-spacing:0.16em;text-transform:uppercase;color:#71717A;font-weight:700;margin-bottom:4px;">Password</span>
+                    <span style="font-size:13px;font-weight:500;color:#52525B;">The password you chose during Sign Up</span>
                   </td>
                 </tr>
               </table>
@@ -260,23 +261,23 @@ export function buildWelcomeEmailHtml(params: {
                 verifyLink
                   ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-bottom:12px;">
                       <tr>
-                        <td align="center">
-                          <a href="${verifyLink}" style="display:block;width:100%;box-sizing:border-box;background-color:#FFFFFF;background-image:linear-gradient(#FFFFFF,#FFFFFF);color:#131315;text-decoration:none;font-weight:800;font-size:13px;letter-spacing:0.08em;text-transform:uppercase;padding:14px 24px;border-radius:10px;text-align:center;">Verify Email Address</a>
+                        <td align="center" bgcolor="#111113" style="background-color:#111113;border-radius:10px;">
+                          <a href="${verifyLink}" style="display:block;padding:14px 24px;font-size:13px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#FFFFFF;text-decoration:none;text-align:center;">Verify Email Address</a>
                         </td>
                       </tr>
                     </table>`
                   : ''
               }
-              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-bottom:20px;">
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-bottom:22px;">
                 <tr>
-                  <td align="center">
-                    <a href="${portalUrl}" style="display:block;width:100%;box-sizing:border-box;background-color:#232327;background-image:linear-gradient(#232327,#232327);border:1px solid #4A4A52;color:#E6E6E9;text-decoration:none;font-weight:700;font-size:13px;letter-spacing:0.06em;text-transform:uppercase;padding:12px 20px;border-radius:10px;text-align:center;">Open ${brand} Portal</a>
+                  <td align="center" bgcolor="#F4F4F5" style="background-color:#F4F4F5;border:1px solid #D4D4D8;border-radius:10px;">
+                    <a href="${portalUrl}" style="display:block;padding:12px 20px;font-size:13px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#18181B;text-decoration:none;text-align:center;">Open ${brand} Portal</a>
                   </td>
                 </tr>
               </table>
               ${
                 verifyLink
-                  ? `<p style="margin:0;font-size:11px;line-height:1.5;color:#8A8A93;word-break:break-all;">Verification link: <span style="color:#A8A8B0;">${verifyLink}</span></p>`
+                  ? `<p style="margin:0;font-size:11px;line-height:1.5;color:#71717A;word-break:break-all;">Verification link: <span style="color:#52525B;">${verifyLink}</span></p>`
                   : ''
               }`;
 
@@ -302,45 +303,45 @@ export function buildPasswordResetEmailHtml(params: {
   const rawBrand = params.brandName || 'INZAN Athletics';
   const brand = escapeHtml(rawBrand);
   const greeting = params.recipientName ? `Hi ${escapeHtml(params.recipientName)},` : 'Hello,';
-  const email = escapeHtml(params.email);
+  const emailDisplay = escapeEmailDisplay(params.email);
   const memberId = params.memberId ? escapeHtml(params.memberId) : '';
   const resetLink = escapeHtml(params.resetLink);
 
   const bodyHtml = `
-              <p style="margin:0 0 12px;font-size:15px;font-weight:700;color:#F4F4F6;">${greeting}</p>
-              <p style="margin:0 0 18px;font-size:14px;line-height:1.65;color:#E6E6E9;">
-                We received a request to reset the password for your <strong style="color:#FFFFFF;">${brand}</strong> account. Use the button below to choose a new password:
+              <p style="margin:0 0 10px;font-size:15px;font-weight:700;color:#09090B;">${greeting}</p>
+              <p style="margin:0 0 20px;font-size:14px;line-height:1.65;color:#3F3F46;">
+                We received a request to reset the password for your <strong style="color:#09090B;">${brand}</strong> account. Use the button below to choose a new password:
               </p>
-              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;background-color:#232327;background-image:linear-gradient(#232327,#232327);border:1px solid #36363C;border-radius:12px;margin-bottom:22px;">
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#F8F8FA" style="width:100%;background-color:#F8F8FA;border:1px solid #E4E4E7;border-radius:10px;margin-bottom:24px;">
                 <tr>
-                  <td style="padding:14px 18px;${memberId ? 'border-bottom:1px solid #36363C;' : ''}">
-                    <span style="display:block;font-size:10px;letter-spacing:0.18em;text-transform:uppercase;color:#8A8A93;font-weight:700;margin-bottom:4px;">Account Email</span>
-                    <span style="font-size:14px;font-weight:700;color:#E6E6E9;"><a href="mailto:${email}" style="color:#E6E6E9;text-decoration:none;font-weight:700;">${email}</a></span>
+                  <td style="padding:14px 18px;${memberId ? 'border-bottom:1px solid #E4E4E7;' : ''}">
+                    <span style="display:block;font-size:10px;letter-spacing:0.16em;text-transform:uppercase;color:#71717A;font-weight:700;margin-bottom:4px;">Account Email</span>
+                    <span style="font-size:14px;font-weight:700;color:#09090B;">${emailDisplay}</span>
                   </td>
                 </tr>
                 ${
                   memberId
                     ? `<tr>
                         <td style="padding:14px 18px;">
-                          <span style="display:block;font-size:10px;letter-spacing:0.18em;text-transform:uppercase;color:#8A8A93;font-weight:700;margin-bottom:6px;">Member ID</span>
-                          <span style="display:inline-block;padding:4px 10px;border-radius:6px;background-color:#131315;background-image:linear-gradient(#131315,#131315);border:1px solid #36363C;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:14px;font-weight:700;color:#F2C46D;letter-spacing:0.06em;">${memberId}</span>
+                          <span style="display:block;font-size:10px;letter-spacing:0.16em;text-transform:uppercase;color:#71717A;font-weight:700;margin-bottom:6px;">Member ID</span>
+                          <span style="display:inline-block;padding:4px 10px;border-radius:6px;background-color:#EFEFF2;border:1px solid #D4D4D8;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:14px;font-weight:700;color:#09090B;letter-spacing:0.05em;">${memberId}</span>
                         </td>
                       </tr>`
                     : ''
                 }
               </table>
-              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-bottom:20px;">
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-bottom:22px;">
                 <tr>
-                  <td align="center">
-                    <a href="${resetLink}" style="display:block;width:100%;box-sizing:border-box;background-color:#FFFFFF;background-image:linear-gradient(#FFFFFF,#FFFFFF);color:#131315;text-decoration:none;font-weight:800;font-size:13px;letter-spacing:0.08em;text-transform:uppercase;padding:14px 28px;border-radius:10px;text-align:center;">Set New Password</a>
+                  <td align="center" bgcolor="#111113" style="background-color:#111113;border-radius:10px;">
+                    <a href="${resetLink}" style="display:block;padding:14px 28px;font-size:13px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#FFFFFF;text-decoration:none;text-align:center;">Set New Password</a>
                   </td>
                 </tr>
               </table>
-              <p style="margin:0 0 12px;font-size:12px;line-height:1.6;color:#A8A8B0;">
+              <p style="margin:0 0 12px;font-size:12px;line-height:1.6;color:#52525B;">
                 If you didn&apos;t request this reset, you can safely ignore this email &mdash; your password will stay unchanged.
               </p>
-              <p style="margin:0;font-size:11px;line-height:1.5;color:#8A8A93;word-break:break-all;">
-                Direct link: <span style="color:#A8A8B0;">${resetLink}</span>
+              <p style="margin:0;font-size:11px;line-height:1.5;color:#71717A;word-break:break-all;">
+                Direct link: <span style="color:#52525B;">${resetLink}</span>
               </p>`;
 
   return renderEmailShell({
