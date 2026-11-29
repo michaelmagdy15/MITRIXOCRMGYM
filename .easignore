@@ -3,6 +3,7 @@
 
 # Dependencies & build caches
 node_modules/
+mobile/node_modules/
 .expo/
 dist/
 web-build/
@@ -10,8 +11,39 @@ expo-env.d.ts
 
 # Store assets & marketing materials (not needed inside mobile bundle)
 screenshots/
+mobile/screenshots/
 assets/**/*.psd
 assets/**/*.ai
+
+# Non-mobile monorepo directories & artifacts
+/backups/
+/scratch/
+/apps/
+/dist/
+/dist-inzan/
+/dist-server/
+/functions/
+/src/
+/public/
+/docs/
+/reports/
+/tmp/
+/graphify-out/
+/scripts/
+/apple-iphone-15-black-mockup/
+/.firebase/
+/.gemini/
+/.agent/
+/.github/
+/INZAN_DRONE_SHOOT_*
+/STRIKE_*
+*.csv
+*.pdf
+*.zip
+*service-account*.json
+*-sa-key.json
+*-adminsdk-*.json
+.env*
 
 # Local development and documentation
 scripts/
