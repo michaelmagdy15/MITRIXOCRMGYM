@@ -36,7 +36,7 @@ interface AuthenticatedCaller {
 }
 
 let cachedConfig: { config: LockerServerConfig; fetchedAt: number } | null = null;
-let cachedJwt: { token: string; baseUrl: string; expiresAt: number } | null = null;
+let cachedJwt: { token: string; baseUrl: string; role: string; expiresAt: number } | null = null;
 let lastLockerConfigQuotaErrAt = 0;
 
 const inzanCallerCache = new Map<string, { caller: AuthenticatedCaller; expiresAt: number }>();
@@ -511,8 +511,12 @@ async function getLockerServerJwt(forceLogin = false): Promise<{ token: string; 
   const loginRes = await fetch(`${config.baseUrl}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: config.username, password: config.password }),
-    signal: AbortSignal.timeout(3500),
+    body: JSON.stringify({
+      username: config.username,
+      password: config.password,
+      rememberMe: true,
+    }),
+    signal: AbortSignal.timeout(4500),
   });
 
   const text = await loginRes.text();
@@ -527,13 +531,68 @@ async function getLockerServerJwt(forceLogin = false): Promise<{ token: string; 
     throw new Error(data?.error || data?.message || `Locker server login failed (HTTP ${loginRes.status})`);
   }
 
+  const resolvedRole =
+    String(data?.user?.role || '').toLowerCase() ||
+    (config.username.toLowerCase() === 'frontdesk' ? 'frontdesk' : 'admin');
+
   cachedJwt = {
     token: String(data.token),
     baseUrl: config.baseUrl,
+    role: resolvedRole,
     expiresAt: Date.now() + JWT_TTL_MS,
   };
 
   return { token: cachedJwt.token, baseUrl: config.baseUrl };
+}
+
+async function isFrontdeskSession(): Promise<boolean> {
+  const cfg = await getLockerServerConfig();
+  if (cachedJwt && cachedJwt.baseUrl === cfg.baseUrl && Date.now() < cachedJwt.expiresAt) {
+    return cachedJwt.role === 'frontdesk';
+  }
+  return String(cfg.username || '').toLowerCase() === 'frontdesk';
+}
+
+function makeFrontdeskRequestId(prefix = 'crm'): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+}
+
+async function resolvePublicSessionTokenForLocker(
+  lockerId: number,
+  existingDoc?: Record<string, any> | null
+): Promise<string | null> {
+  let docData = existingDoc || null;
+  if (!docData) {
+    try {
+      const snap = await getInzanFirestore().collection('lockers').doc(String(lockerId)).get();
+      if (snap.exists) docData = snap.data() || null;
+    } catch {
+      // ignore
+    }
+  }
+  if (docData?.sessionToken) {
+    return String(docData.sessionToken).trim();
+  }
+  if (docData?.code) {
+    try {
+      const unlockRes = await lockerApiRequest('/api/public/unlock', {
+        method: 'POST',
+        body: { pin: String(docData.code).trim() },
+        isPublic: true,
+      });
+      const tok = unlockRes.data?.session?.token ? String(unlockRes.data.session.token) : null;
+      if (tok) {
+        await getInzanFirestore()
+          .collection('lockers')
+          .doc(String(lockerId))
+          .set({ sessionToken: tok, updatedAt: new Date().toISOString() }, { merge: true });
+        return tok;
+      }
+    } catch {
+      // PIN may have expired or already unlinked
+    }
+  }
+  return null;
 }
 
 async function executeViaDirectHttp<T = any>(
@@ -624,6 +683,148 @@ async function executeViaDirectHttp<T = any>(
   if (method !== 'GET') lastMutationAt = Date.now();
   lastDirectTunnelFailureAt = 0;
   return { data: data as T, baseUrl };
+}
+
+export function normalizeFrontdeskSnapshot(
+  rawData: { lockers?: any[]; controllers?: any[]; groups?: any[] } | null | undefined
+) {
+  const lockers: any[] = Array.isArray(rawData?.lockers) ? rawData!.lockers : [];
+  const rawGroups: any[] = Array.isArray(rawData?.groups) ? rawData!.groups : [];
+  const rawControllers: any[] = Array.isArray(rawData?.controllers) ? rawData!.controllers : [];
+
+  const groups = rawGroups.map((g: any) => {
+    const nameLower = String(g?.name || '').toLowerCase();
+    const isWomen = nameLower.includes('women') || nameLower.includes('female') || g?.id === 41;
+    const isMen = !isWomen && (nameLower.includes('men') || nameLower.includes('male') || g?.id === 40);
+    return {
+      id: Number(g.id),
+      name: String(g.name || (isWomen ? 'Women' : 'Men')),
+      description: String(g.description || (isWomen ? "Women's Locker Room" : "Men's Locker Room")),
+      color: String(g.color || (isWomen ? '#DB2777' : '#3B82F6')),
+      slug: String(g.slug || (isWomen ? 'women' : isMen ? 'men' : 'lockers')),
+      is_system: g.is_system ?? 1,
+      locker_ids: Array.isArray(g.locker_ids) ? g.locker_ids.map(Number) : [],
+    };
+  });
+
+  const controllers = rawControllers.map((c: any) => ({
+    id: Number(c.id),
+    hostname: String(c.hostname || c.name || `Controller-${c.id}`),
+    name: String(c.name || c.hostname || `Controller-${c.id}`),
+    protocol: String(c.protocol || 'aywana'),
+    manufacturer: String(c.manufacturer || 'Aywana'),
+    model: String(c.model || 'Smart Locker Relay'),
+    sw_version: String(c.sw_version || 'frontdesk'),
+    channel_count: Number(c.channel_count || lockers.filter((l) => l.controller_id === c.id).length || 0),
+    ip_address: String(c.ip_address || ''),
+    is_online: Number(c.is_online ? 1 : 0),
+    last_seen: c.last_seen || null,
+    last_telemetry: c.last_telemetry || null,
+    availability_topic: c.availability_topic || null,
+    gender: c.gender || (String(c.hostname || '').toLowerCase().includes('female') ? 'women' : 'men'),
+  }));
+
+  const onlineList = lockers.filter((l) => Number(l?.is_online) === 1);
+  const offlineList = lockers.filter((l) => Number(l?.is_online) !== 1);
+  let latestHb: string | null = null;
+  for (const l of lockers) {
+    if (l?.last_heartbeat && (!latestHb || String(l.last_heartbeat) > latestHb)) {
+      latestHb = String(l.last_heartbeat);
+    }
+  }
+
+  const heartbeat = {
+    total: lockers.length,
+    online: onlineList.length,
+    offline: offlineList.length,
+    noHeartbeat: lockers.filter((l) => !l?.last_heartbeat).length,
+    averageUptime: 0,
+    lastHeartbeat: latestHb,
+    lockersByStatus: {
+      online: onlineList.map((l) => ({
+        id: l.id,
+        name: l.name || String(l.id),
+        lastHeartbeat: l.last_heartbeat || '',
+        uptime: 0,
+      })),
+      offline: offlineList.map((l) => ({
+        id: l.id,
+        name: l.name || String(l.id),
+        lastHeartbeat: l.last_heartbeat || '',
+        uptime: 0,
+      })),
+      noHeartbeat: lockers.filter((l) => !l?.last_heartbeat).map((l) => ({ id: l.id, name: l.name || String(l.id) })),
+    },
+  };
+
+  return {
+    baseUrl: 'https://inzan.tailaf3d90.ts.net',
+    status: { mqtt: 'connected', connected: onlineList.length > 0, mode: 'frontdesk' },
+    heartbeat,
+    lockers,
+    groups,
+    controllers,
+    readers: [] as any[],
+    users: [] as any[],
+    settings: { mode: 'frontdesk' },
+    lockerExpiryHours: 3,
+  };
+}
+
+async function fetchLockerSnapshotData() {
+  if (await isFrontdeskSession()) {
+    const res = await lockerApiRequest<{ lockers?: any[]; controllers?: any[]; groups?: any[] }>(
+      '/api/frontdesk/lockers'
+    );
+    const normalized = normalizeFrontdeskSnapshot(res.data);
+    return { ...normalized, baseUrl: res.baseUrl };
+  }
+
+  try {
+    const [
+      statusRes,
+      heartbeatRes,
+      lockersRes,
+      groupsRes,
+      controllersRes,
+      readersRes,
+      usersRes,
+      settingsRes,
+      expiryRes,
+    ] = await Promise.all([
+      lockerApiRequest('/api/status'),
+      lockerApiRequest('/api/heartbeat-status'),
+      lockerApiRequest('/api/lockers'),
+      lockerApiRequest('/api/groups'),
+      lockerApiRequest('/api/controllers'),
+      lockerApiRequest('/api/readers'),
+      lockerApiRequest('/api/users'),
+      lockerApiRequest('/api/settings'),
+      lockerApiRequest('/api/settings/locker-expiry'),
+    ]);
+
+    return {
+      baseUrl: statusRes.baseUrl,
+      status: statusRes.data,
+      heartbeat: heartbeatRes.data,
+      lockers: Array.isArray(lockersRes.data) ? lockersRes.data : lockersRes.data?.data || [],
+      groups: Array.isArray(groupsRes.data) ? groupsRes.data : groupsRes.data?.data || [],
+      controllers: Array.isArray(controllersRes.data) ? controllersRes.data : controllersRes.data?.data || [],
+      readers: Array.isArray(readersRes.data) ? readersRes.data : readersRes.data?.data || [],
+      users: Array.isArray(usersRes.data) ? usersRes.data : usersRes.data?.data || [],
+      settings: settingsRes.data,
+      lockerExpiryHours: Number(expiryRes.data?.lockerExpiryHours) || 3,
+    };
+  } catch (err: any) {
+    if (err?.status === 404) {
+      const res = await lockerApiRequest<{ lockers?: any[]; controllers?: any[]; groups?: any[] }>(
+        '/api/frontdesk/lockers'
+      );
+      const normalized = normalizeFrontdeskSnapshot(res.data);
+      return { ...normalized, baseUrl: res.baseUrl };
+    }
+    throw err;
+  }
 }
 
 async function lockerApiRequest<T = any>(
@@ -927,35 +1128,12 @@ inzanLockerRouter.get('/overview', async (req: Request, res: Response) => {
       return;
     }
 
-    const [
-      statusRes,
-      heartbeatRes,
-      lockersRes,
-      groupsRes,
-      controllersRes,
-      readersRes,
-      usersRes,
-      settingsRes,
-      expiryRes,
-    ] = await Promise.all([
-      lockerApiRequest('/api/status'),
-      lockerApiRequest('/api/heartbeat-status'),
-      lockerApiRequest('/api/lockers'),
-      lockerApiRequest('/api/groups'),
-      lockerApiRequest('/api/controllers'),
-      lockerApiRequest('/api/readers'),
-      lockerApiRequest('/api/users'),
-      lockerApiRequest('/api/settings'),
-      lockerApiRequest('/api/settings/locker-expiry'),
-    ]);
-
-    const rawLockers = Array.isArray(lockersRes.data) ? lockersRes.data : lockersRes.data?.data || [];
-    const rawGroups = Array.isArray(groupsRes.data) ? groupsRes.data : groupsRes.data?.data || [];
-    const rawControllers = Array.isArray(controllersRes.data)
-      ? controllersRes.data
-      : controllersRes.data?.data || [];
-    const rawReaders = Array.isArray(readersRes.data) ? readersRes.data : readersRes.data?.data || [];
-    const rawUsers = Array.isArray(usersRes.data) ? usersRes.data : usersRes.data?.data || [];
+    const snapshot = await fetchLockerSnapshotData();
+    const rawLockers = snapshot.lockers;
+    const rawGroups = snapshot.groups;
+    const rawControllers = snapshot.controllers;
+    const rawReaders = snapshot.readers;
+    const rawUsers = snapshot.users;
 
     const { enrichedLockers } = await syncHardwareLockersToFirestore({
       lockers: rawLockers,
@@ -970,7 +1148,10 @@ inzanLockerRouter.get('/overview', async (req: Request, res: Response) => {
           (g: any) =>
             (ctrl.gender && g.slug === ctrl.gender) ||
             (Array.isArray(ctrl.lockers) &&
-              ctrl.lockers.some((cl: any) => Array.isArray(g.locker_ids) && g.locker_ids.includes(cl.id)))
+              ctrl.lockers.some((cl: any) => Array.isArray(g.locker_ids) && g.locker_ids.includes(cl.id))) ||
+            rawLockers.some(
+              (l: any) => Number(l.controller_id) === Number(ctrl.id) && Array.isArray(g.locker_ids) && g.locker_ids.includes(l.id)
+            )
         ) ||
         null;
       return {
@@ -996,11 +1177,11 @@ inzanLockerRouter.get('/overview', async (req: Request, res: Response) => {
 
     res.json({
       ok: true,
-      serverUrl: statusRes.baseUrl,
-      status: statusRes.data,
-      heartbeat: heartbeatRes.data,
-      lockerExpiryHours: Number(expiryRes.data?.lockerExpiryHours) || 3,
-      settings: settingsRes.data,
+      serverUrl: snapshot.baseUrl,
+      status: snapshot.status,
+      heartbeat: snapshot.heartbeat,
+      lockerExpiryHours: snapshot.lockerExpiryHours || 3,
+      settings: snapshot.settings,
       lockers: enrichedLockers,
       groups: rawGroups,
       controllers: enrichedControllers,
@@ -1010,7 +1191,7 @@ inzanLockerRouter.get('/overview', async (req: Request, res: Response) => {
       bridge: {
         online: bridgeOnline,
         lastSeen: lastSeenIso,
-        localUrl: bridgeSnap?.localUrl || 'http://192.168.10.31:3701',
+        localUrl: bridgeSnap?.localUrl || 'https://inzan.tailaf3d90.ts.net',
         tunnelUrl: bridgeSnap?.tunnelUrl || null,
         hostname: lastBridgeHostname || bridgeSnap?.hostname || null,
         installCommand,
@@ -1285,10 +1466,13 @@ inzanLockerRouter.post('/bridge/push', async (req: Request, res: Response) => {
       await inzanDb.collection('settings').doc('inzan_locker_bridge_state').set(snap, { merge: true });
     }
 
-    // If the macOS agent provides a live verified tunnel URL (e.g. Cloudflare Tunnel or Tailscale), auto-update baseUrl
+    // If the macOS agent provides a live verified tunnel URL, update baseUrl ONLY when
+    // baseUrl isn't already pinned to a stable Tailscale (*.ts.net) HTTPS endpoint.
     if (tunnelUrl && /^https:\/\//i.test(tunnelUrl)) {
       const currentCfg = await getLockerServerConfig();
-      if (currentCfg.baseUrl !== tunnelUrl) {
+      const pinnedToTailscale =
+        /\.ts\.net(\/|$)/i.test(currentCfg.baseUrl || '') && /\.trycloudflare\.com/i.test(tunnelUrl);
+      if (!pinnedToTailscale && currentCfg.baseUrl !== tunnelUrl) {
         await inzanDb
           .collection('settings')
           .doc('inzan_locker_config')
@@ -1726,30 +1910,48 @@ def lease_loop():
 
 def collect_and_push_snapshot():
     try:
-        _, status_data = local_api("/api/status")
-        _, heartbeat_data = local_api("/api/heartbeat-status")
-        _, lockers_data = local_api("/api/lockers")
-        _, groups_data = local_api("/api/groups")
-        _, controllers_data = local_api("/api/controllers")
-        _, readers_data = local_api("/api/readers")
-        _, users_data = local_api("/api/users")
-        _, settings_data = local_api("/api/settings")
-        _, expiry_data = local_api("/api/settings/locker-expiry")
-
-        payload = {
-            "localUrl": STATE["local_url"],
-            "tunnelUrl": STATE["tunnel_url"],
-            "hostname": STATE["hostname"],
-            "status": status_data,
-            "heartbeat": heartbeat_data,
-            "lockers": lockers_data.get("data") if isinstance(lockers_data, dict) else lockers_data,
-            "groups": groups_data.get("data") if isinstance(groups_data, dict) else groups_data,
-            "controllers": controllers_data.get("data") if isinstance(controllers_data, dict) else controllers_data,
-            "readers": readers_data.get("data") if isinstance(readers_data, dict) else readers_data,
-            "users": users_data.get("data") if isinstance(users_data, dict) else users_data,
-            "settings": settings_data,
-            "lockerExpiryHours": expiry_data.get("lockerExpiryHours", 3) if isinstance(expiry_data, dict) else 3,
-        }
+        try:
+            _, status_data = local_api("/api/status")
+            _, heartbeat_data = local_api("/api/heartbeat-status")
+            _, lockers_data = local_api("/api/lockers")
+            _, groups_data = local_api("/api/groups")
+            _, controllers_data = local_api("/api/controllers")
+            _, readers_data = local_api("/api/readers")
+            _, users_data = local_api("/api/users")
+            _, settings_data = local_api("/api/settings")
+            _, expiry_data = local_api("/api/settings/locker-expiry")
+            payload = {
+                "localUrl": STATE["local_url"],
+                "tunnelUrl": STATE["tunnel_url"],
+                "hostname": STATE["hostname"],
+                "status": status_data,
+                "heartbeat": heartbeat_data,
+                "lockers": lockers_data.get("data") if isinstance(lockers_data, dict) else lockers_data,
+                "groups": groups_data.get("data") if isinstance(groups_data, dict) else groups_data,
+                "controllers": controllers_data.get("data") if isinstance(controllers_data, dict) else controllers_data,
+                "readers": readers_data.get("data") if isinstance(readers_data, dict) else readers_data,
+                "users": users_data.get("data") if isinstance(users_data, dict) else users_data,
+                "settings": settings_data,
+                "lockerExpiryHours": expiry_data.get("lockerExpiryHours", 3) if isinstance(expiry_data, dict) else 3,
+            }
+        except Exception:
+            _, fd = local_api("/api/frontdesk/lockers")
+            lockers_list = fd.get("lockers", []) if isinstance(fd, dict) else []
+            online_cnt = sum(1 for l in lockers_list if l.get("is_online") == 1)
+            payload = {
+                "localUrl": STATE["local_url"],
+                "tunnelUrl": STATE["tunnel_url"],
+                "hostname": STATE["hostname"],
+                "status": {"mqtt": "connected", "connected": online_cnt > 0, "mode": "frontdesk"},
+                "heartbeat": {"total": len(lockers_list), "online": online_cnt, "offline": len(lockers_list) - online_cnt, "noHeartbeat": 0, "averageUptime": 0},
+                "lockers": lockers_list,
+                "groups": fd.get("groups", []) if isinstance(fd, dict) else [],
+                "controllers": fd.get("controllers", []) if isinstance(fd, dict) else [],
+                "readers": [],
+                "users": [],
+                "settings": {"mode": "frontdesk"},
+                "lockerExpiryHours": 3,
+            }
 
         http_json(
             f"{CRM_URL}/api/inzan/lockers/bridge/push",
@@ -2145,17 +2347,26 @@ inzanLockerRouter.post('/assign-cardless', async (req: Request, res: Response) =
       return;
     }
 
-    const { data } = await lockerApiRequest('/api/lockers/assign-cardless', {
-      method: 'POST',
-      body: { group_id: Number(groupId) },
-    });
+    const frontdesk = await isFrontdeskSession();
+    const { data } = frontdesk
+      ? await lockerApiRequest('/api/frontdesk/assign', {
+          method: 'POST',
+          body: {
+            group_id: Number(groupId),
+            request_id: makeFrontdeskRequestId('crm'),
+          },
+        })
+      : await lockerApiRequest('/api/lockers/assign-cardless', {
+          method: 'POST',
+          body: { group_id: Number(groupId) },
+        });
 
     let user = data?.user || null;
     const locker = data?.locker || null;
     const pin = data?.pin ? String(data.pin) : null;
     const expiresAt = data?.expires_at || user?.valid_until || new Date(Date.now() + 3 * 3600 * 1000).toISOString();
 
-    if (user?.id && (clientId || clientName || phone || email)) {
+    if (!frontdesk && user?.id && (clientId || clientName || phone || email)) {
       const nameParts = String(clientName || '').trim().split(/\s+/);
       const firstName = nameParts[0] || user.first_name || 'Guest';
       const lastName = nameParts.slice(1).join(' ') || user.last_name || '';
@@ -2243,19 +2454,30 @@ inzanLockerRouter.post('/rfid-scan', async (req: Request, res: Response) => {
       return;
     }
 
-    const { data } = await lockerApiRequest('/api/rfid/scan', {
-      method: 'POST',
-      body: {
-        uid: String(uid).trim(),
-        reader_id: readerId || 'kiosk-frontdesk',
-        source: source || 'usb',
-        group_id: Number(groupId),
-      },
-    });
+    const frontdesk = await isFrontdeskSession();
+    const { data } = frontdesk
+      ? await lockerApiRequest('/api/frontdesk/assign', {
+          method: 'POST',
+          body: {
+            group_id: Number(groupId),
+            request_id: makeFrontdeskRequestId('rfid'),
+            card: String(uid).trim(),
+          },
+        })
+      : await lockerApiRequest('/api/rfid/scan', {
+          method: 'POST',
+          body: {
+            uid: String(uid).trim(),
+            reader_id: readerId || 'kiosk-frontdesk',
+            source: source || 'usb',
+            group_id: Number(groupId),
+          },
+        });
 
     const locker = data?.locker;
     const user = data?.user;
-    if (locker?.id && (data?.decision === 'allocated-and-opened' || data?.decision === 'opened-assigned')) {
+    const normalizedDecision = data?.decision || (locker?.id ? 'allocated-and-opened' : undefined);
+    if (locker?.id && (!data?.decision || data?.decision === 'allocated-and-opened' || data?.decision === 'opened-assigned')) {
       const inzanDb = getInzanFirestore();
       await inzanDb
         .collection('lockers')
@@ -2282,6 +2504,7 @@ inzanLockerRouter.post('/rfid-scan', async (req: Request, res: Response) => {
 
     res.json({
       ok: true,
+      decision: normalizedDecision,
       ...data,
     });
   } catch (err: any) {
@@ -2713,15 +2936,11 @@ inzanLockerRouter.get('/member-status', async (req: Request, res: Response) => {
       return;
     }
 
-    const [lockersRes, usersRes, groupsRes] = await Promise.all([
-      lockerApiRequest('/api/lockers'),
-      lockerApiRequest('/api/users'),
-      lockerApiRequest('/api/groups'),
-    ]);
-
-    const rawLockers: any[] = Array.isArray(lockersRes.data) ? lockersRes.data : lockersRes.data?.data || [];
-    const rawUsers: any[] = Array.isArray(usersRes.data) ? usersRes.data : usersRes.data?.data || [];
-    const rawGroups: any[] = Array.isArray(groupsRes.data) ? groupsRes.data : groupsRes.data?.data || [];
+    const snapshot = await fetchLockerSnapshotData();
+    const rawLockers: any[] = snapshot.lockers;
+    const rawUsers: any[] = snapshot.users;
+    const rawGroups: any[] = snapshot.groups;
+    const unlockBaseUrl = snapshot.baseUrl;
 
     const inzanDb = getInzanFirestore();
     const fsQuery = await inzanDb
@@ -2748,7 +2967,10 @@ inzanLockerRouter.get('/member-status', async (req: Request, res: Response) => {
     }
     if (!assignedLocker && fsDoc?.hardwareId) {
       const candidate = rawLockers.find((l) => l.id === Number(fsDoc!.hardwareId));
-      if (candidate && (candidate.status === 'occupied' || candidate.status === 'in-use')) {
+      if (
+        candidate &&
+        (candidate.status === 'occupied' || candidate.status === 'in-use' || candidate.has_assignment === true)
+      ) {
         assignedLocker = candidate;
       }
     }
@@ -2792,7 +3014,7 @@ inzanLockerRouter.get('/member-status', async (req: Request, res: Response) => {
       pin: assignedLocker && fsDoc?.code ? String(fsDoc.code) : null,
       sessionToken: assignedLocker && fsDoc?.sessionToken ? String(fsDoc.sessionToken) : null,
       expiresAt: assignedLocker ? occupant?.valid_until || fsDoc?.expiresAt || null : null,
-      unlockUrl: `${lockersRes.baseUrl}/unlock`,
+      unlockUrl: `${unlockBaseUrl}/unlock`,
       groups: groupsSummary,
     };
     memberStatusCache.set(requestedClientId, { payload, expiresAt: Date.now() + 5 * 60_000 });
@@ -2844,8 +3066,11 @@ inzanLockerRouter.post('/member-claim', async (req: Request, res: Response) => {
     let pin: string | null = null;
     let expiresAt: string = new Date(Date.now() + 3 * 3600 * 1000).toISOString();
 
-    if (lockerId) {
-      // Specific locker assignment
+    let resolvedGroupId = groupId ? Number(groupId) : 0;
+    const frontdesk = await isFrontdeskSession();
+
+    if (lockerId && !frontdesk) {
+      // Specific locker assignment (Admin LAN mode)
       const usersRes = await lockerApiRequest('/api/users');
       const usersList: any[] = Array.isArray(usersRes.data) ? usersRes.data : usersRes.data?.data || [];
       const phoneDigits = normalizePhoneDigits(phone);
@@ -2889,32 +3114,47 @@ inzanLockerRouter.post('/member-claim', async (req: Request, res: Response) => {
       pin = assignRes.data?.pin ? String(assignRes.data.pin) : null;
     } else {
       // Cardless group-based assignment
-      let resolvedGroupId = groupId ? Number(groupId) : 0;
       if (!resolvedGroupId) {
-        const groupsRes = await lockerApiRequest('/api/groups');
-        const groupsList: any[] = Array.isArray(groupsRes.data) ? groupsRes.data : groupsRes.data?.data || [];
-        const gLower = String(gender || '').toLowerCase();
-        const isFemale = gLower.startsWith('f') || gLower.includes('women') || gLower.includes('female');
-        const targetGroup =
-          groupsList.find((g) =>
-            isFemale
-              ? g.slug === 'women' || String(g.name || '').toLowerCase().includes('women')
-              : g.slug === 'men' || String(g.name || '').toLowerCase().includes('men')
-          ) || groupsList[0];
-        resolvedGroupId = Number(targetGroup?.id || 40);
+        const snapshot = await fetchLockerSnapshotData();
+        const groupsList: any[] = snapshot.groups || [];
+        if (lockerId) {
+          const matchingGrp = groupsList.find(
+            (g) => Array.isArray(g.locker_ids) && g.locker_ids.includes(Number(lockerId))
+          );
+          if (matchingGrp) resolvedGroupId = Number(matchingGrp.id);
+        }
+        if (!resolvedGroupId) {
+          const gLower = String(gender || '').toLowerCase();
+          const isFemale = gLower.startsWith('f') || gLower.includes('women') || gLower.includes('female');
+          const targetGroup =
+            groupsList.find((g) =>
+              isFemale
+                ? g.slug === 'women' || String(g.name || '').toLowerCase().includes('women')
+                : g.slug === 'men' || String(g.name || '').toLowerCase().includes('men')
+            ) || groupsList[0];
+          resolvedGroupId = Number(targetGroup?.id || 40);
+        }
       }
 
-      const cardlessRes = await lockerApiRequest('/api/lockers/assign-cardless', {
-        method: 'POST',
-        body: { group_id: resolvedGroupId },
-      });
+      const cardlessRes = frontdesk
+        ? await lockerApiRequest('/api/frontdesk/assign', {
+            method: 'POST',
+            body: {
+              group_id: resolvedGroupId,
+              request_id: makeFrontdeskRequestId('member'),
+            },
+          })
+        : await lockerApiRequest('/api/lockers/assign-cardless', {
+            method: 'POST',
+            body: { group_id: resolvedGroupId },
+          });
 
       assignedLocker = cardlessRes.data?.locker || null;
       assignedUser = cardlessRes.data?.user || null;
       pin = cardlessRes.data?.pin ? String(cardlessRes.data.pin) : null;
       expiresAt = cardlessRes.data?.expires_at || expiresAt;
 
-      if (assignedUser?.id) {
+      if (!frontdesk && assignedUser?.id) {
         const nameParts = resolvedClientName.split(/\s+/);
         const firstName = nameParts[0] || assignedUser.first_name || 'Member';
         const lastName = nameParts.slice(1).join(' ') || assignedUser.last_name || '';
@@ -3142,6 +3382,18 @@ inzanLockerRouter.post('/member-open', async (req: Request, res: Response) => {
       return;
     }
 
+    const effectiveSessionToken =
+      sessionToken || (targetLockerId ? await resolvePublicSessionTokenForLocker(targetLockerId, lockerDocData) : null);
+    if (effectiveSessionToken) {
+      await lockerApiRequest('/api/public/session/open', {
+        method: 'POST',
+        body: { token: String(effectiveSessionToken) },
+        isPublic: true,
+      });
+      res.json({ ok: true, message: 'Locker unlocked' });
+      return;
+    }
+
     await lockerApiRequest(`/api/lockers/${targetLockerId}/command`, {
       method: 'POST',
       body: { command: 'openlock' },
@@ -3288,9 +3540,23 @@ inzanLockerRouter.post('/member-release', async (req: Request, res: Response) =>
       return;
     }
 
-    await lockerApiRequest(`/api/lockers/${targetLockerId}/unassign`, {
-      method: 'POST',
-    });
+    const frontdesk = await isFrontdeskSession();
+    if (frontdesk) {
+      const tok = await resolvePublicSessionTokenForLocker(targetLockerId, lockerDocData);
+      if (!tok) {
+        res.status(400).json({ error: 'Cannot release locker without an active PIN session in frontdesk mode.' });
+        return;
+      }
+      await lockerApiRequest('/api/public/session/release', {
+        method: 'POST',
+        body: { token: tok },
+        isPublic: true,
+      });
+    } else {
+      await lockerApiRequest(`/api/lockers/${targetLockerId}/unassign`, {
+        method: 'POST',
+      });
+    }
 
     await inzanDb
       .collection('lockers')
@@ -3336,10 +3602,37 @@ inzanLockerRouter.post('/:lockerId/command', async (req: Request, res: Response)
       return;
     }
 
-    const { data } = await lockerApiRequest(`/api/lockers/${lockerId}/command`, {
-      method: 'POST',
-      body: { command },
-    });
+    const frontdesk = await isFrontdeskSession();
+    let data: any = null;
+    if (frontdesk) {
+      if (command === 'maintenance' || command === 'normal') {
+        const resCmd = await lockerApiRequest('/api/frontdesk/maintenance', {
+          method: 'POST',
+          body: { locker_id: lockerId, enabled: command === 'maintenance' },
+        });
+        data = resCmd.data;
+      } else {
+        const tok = await resolvePublicSessionTokenForLocker(lockerId);
+        if (!tok) {
+          res.status(400).json({
+            error: 'Remote unlock requires an active member PIN session (or assign/reissue PIN first) in frontdesk mode.',
+          });
+          return;
+        }
+        const resOpen = await lockerApiRequest('/api/public/session/open', {
+          method: 'POST',
+          body: { token: tok },
+          isPublic: true,
+        });
+        data = resOpen.data;
+      }
+    } else {
+      const resCmd = await lockerApiRequest(`/api/lockers/${lockerId}/command`, {
+        method: 'POST',
+        body: { command },
+      });
+      data = resCmd.data;
+    }
 
     const inzanDb = getInzanFirestore();
     const updateFields: Record<string, any> = { updatedAt: new Date().toISOString() };
@@ -3527,9 +3820,28 @@ inzanLockerRouter.post('/:lockerId/unassign', async (req: Request, res: Response
     }
 
     const lockerId = Number(req.params.lockerId);
-    const { data } = await lockerApiRequest(`/api/lockers/${lockerId}/unassign`, {
-      method: 'POST',
-    });
+    const frontdesk = await isFrontdeskSession();
+    let data: any = null;
+    if (frontdesk) {
+      const tok = await resolvePublicSessionTokenForLocker(lockerId);
+      if (!tok) {
+        res.status(400).json({
+          error: 'No active session token/PIN found for this locker. Use Reissue PIN then Release/Unassign, or release from keypad.',
+        });
+        return;
+      }
+      const resRel = await lockerApiRequest('/api/public/session/release', {
+        method: 'POST',
+        body: { token: tok },
+        isPublic: true,
+      });
+      data = resRel.data;
+    } else {
+      const resUnassign = await lockerApiRequest(`/api/lockers/${lockerId}/unassign`, {
+        method: 'POST',
+      });
+      data = resUnassign.data;
+    }
 
     const inzanDb = getInzanFirestore();
     await inzanDb
@@ -3569,9 +3881,15 @@ inzanLockerRouter.post('/:lockerId/reissue-pin', async (req: Request, res: Respo
     }
 
     const lockerId = Number(req.params.lockerId);
-    const { data } = await lockerApiRequest(`/api/lockers/${lockerId}/reissue-pin`, {
-      method: 'POST',
-    });
+    const frontdesk = await isFrontdeskSession();
+    const { data } = frontdesk
+      ? await lockerApiRequest('/api/frontdesk/reissue-pin', {
+          method: 'POST',
+          body: { locker_id: lockerId },
+        })
+      : await lockerApiRequest(`/api/lockers/${lockerId}/reissue-pin`, {
+          method: 'POST',
+        });
 
     const pin = String(data?.pin || '');
     const inzanDb = getInzanFirestore();
