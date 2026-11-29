@@ -8,6 +8,21 @@ export interface BrevoConfig {
 const BREVO_CACHE_TTL_MS = 30 * 60 * 1000;
 const brevoConfigCache = new Map<string, { config: BrevoConfig; fetchedAt: number }>();
 
+export const DEFAULT_VERIFIED_BREVO_SENDER = 'noreply@inzanathletics.com';
+const FREE_WEBMAIL_DOMAIN_REGEX =
+  /@(?:gmail\.com|googlemail\.com|yahoo\.com|hotmail\.com|outlook\.com|live\.com|icloud\.com)$/i;
+
+export function sanitizeBrevoSenderEmail(
+  candidate?: string | null,
+  fallback: string = DEFAULT_VERIFIED_BREVO_SENDER
+): string {
+  const cleaned = String(candidate || '').trim().toLowerCase();
+  if (!cleaned || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned) || FREE_WEBMAIL_DOMAIN_REGEX.test(cleaned)) {
+    return fallback;
+  }
+  return cleaned;
+}
+
 function escapeHtml(raw: string): string {
   return String(raw || '')
     .replace(/&/g, '&amp;')
@@ -27,7 +42,7 @@ export async function resolveBrevoConfig(db?: Firestore | null): Promise<BrevoCo
   if (envKey) {
     return {
       apiKey: envKey,
-      senderEmail: envSender || 'michaelmitry13@gmail.com',
+      senderEmail: sanitizeBrevoSenderEmail(envSender, DEFAULT_VERIFIED_BREVO_SENDER),
     };
   }
 
@@ -54,7 +69,7 @@ export async function resolveBrevoConfig(db?: Firestore | null): Promise<BrevoCo
 
   const resolved: BrevoConfig = {
     apiKey: dbKey,
-    senderEmail: envSender || dbSender || 'michaelmitry13@gmail.com',
+    senderEmail: sanitizeBrevoSenderEmail(envSender || dbSender, DEFAULT_VERIFIED_BREVO_SENDER),
   };
   if (resolved.apiKey) {
     brevoConfigCache.set(cacheKey, { config: resolved, fetchedAt: Date.now() });
@@ -67,6 +82,7 @@ export async function sendBrevoTransactionalEmail(params: {
   toEmail: string;
   toName?: string;
   senderName: string;
+  senderEmail?: string;
   replyTo?: string;
   subject: string;
   html: string;
@@ -77,6 +93,8 @@ export async function sendBrevoTransactionalEmail(params: {
     return { ok: false, error: 'Email service is not configured (missing Brevo API key).' };
   }
 
+  const effectiveSenderEmail = sanitizeBrevoSenderEmail(params.senderEmail, cfg.senderEmail);
+
   try {
     const res = await fetch('https://api.brevo.com/v3/smtp/email', {
       method: 'POST',
@@ -86,7 +104,7 @@ export async function sendBrevoTransactionalEmail(params: {
         'api-key': cfg.apiKey,
       },
       body: JSON.stringify({
-        sender: { name: params.senderName, email: cfg.senderEmail },
+        sender: { name: params.senderName, email: effectiveSenderEmail },
         ...(params.replyTo ? { replyTo: { email: params.replyTo, name: params.senderName } } : {}),
         to: [{ email: params.toEmail, ...(params.toName ? { name: params.toName } : {}) }],
         subject: params.subject,

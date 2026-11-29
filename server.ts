@@ -2276,7 +2276,8 @@ async function startServer() {
         ? 'https://strike-egy.com'
         : 'https://admin.inzanathletics.com';
 
-    return { brandName, portalUrl, replyTo };
+    const senderEmail = isStrike ? 'noreply@strikeboxing-eg.pro' : 'noreply@inzanathletics.com';
+    return { brandName, portalUrl, replyTo, senderEmail };
   };
 
   // Send branded Welcome & Login Details email immediately after member sign-up ($0/mo Brevo free tier)
@@ -2293,7 +2294,7 @@ async function startServer() {
 
       const db = await getDbForRequest(req);
       const authClient = await getAuthForRequest(req);
-      const { brandName, portalUrl, replyTo } = await resolveAuthEmailBranding(req, db);
+      const { brandName, portalUrl, replyTo, senderEmail } = await resolveAuthEmailBranding(req, db);
 
       let memberName = String(req.body?.name || caller?.name || '').trim();
       let memberId = String(req.body?.memberId || '').trim();
@@ -2330,6 +2331,7 @@ async function startServer() {
         toEmail,
         toName: memberName || undefined,
         senderName: brandName,
+        senderEmail,
         replyTo,
         subject: `Welcome to ${brandName} — Your Member Login Details`,
         html,
@@ -2359,7 +2361,7 @@ async function startServer() {
     try {
       const db = await getDbForRequest(req);
       const authClient = await getAuthForRequest(req);
-      const { brandName, portalUrl, replyTo } = await resolveAuthEmailBranding(req, db);
+      const { brandName, portalUrl, replyTo, senderEmail } = await resolveAuthEmailBranding(req, db);
 
       let userRecord: admin.auth.UserRecord;
       try {
@@ -2399,6 +2401,7 @@ async function startServer() {
         toEmail: email,
         toName: recipientName || undefined,
         senderName: brandName,
+        senderEmail,
         replyTo,
         subject: `Reset your ${brandName} password`,
         html,
@@ -2458,7 +2461,7 @@ async function startServer() {
       if (targetEmail) {
         try {
           const authClient = await getAuthForRequest(req);
-          const { brandName, portalUrl, replyTo } = await resolveAuthEmailBranding(req, db);
+          const { brandName, portalUrl, replyTo, senderEmail } = await resolveAuthEmailBranding(req, db);
           let targetUid = String(clientData.portalUserId || '').trim();
 
           if (targetUid) {
@@ -2516,6 +2519,7 @@ async function startServer() {
             toEmail: targetEmail,
             toName: String(clientData.name || ''),
             senderName: brandName,
+            senderEmail,
             replyTo,
             subject: `Reset your ${brandName} password`,
             html,
