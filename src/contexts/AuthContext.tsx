@@ -1307,26 +1307,57 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await updateProfile(userCred.user, { displayName: profileData.name });
 
       const uid = userCred.user.uid;
-
-      // 2. Generate a member ID (e.g., MEM-1001) via the shared counters doc —
-      //    scanning the clients collection is permission-denied for brand-new
-      //    users (no users doc yet), so we use an atomic counter instead.
-      let newMemberId = '';
+      let idToken = '';
       try {
-        const counterRef = doc(db, 'counters', 'memberIds');
-        const nextId = await runTransaction(db, async (transaction) => {
-          const counterDoc = await transaction.get(counterRef);
-          let next = 1000;
-          if (counterDoc.exists()) {
-            next = (counterDoc.data().lastId || 999) + 1;
+        idToken = await userCred.user.getIdToken();
+      } catch (tokErr) {
+        console.warn('[SignUp] Could not fetch initial ID token:', tokErr);
+      }
+
+      // 2. Allocate the next subsequent available plain-numeric Member ID (e.g. 5640)
+      //    Prefer server Admin SDK allocator (scans occupied IDs across RedGITS/imports);
+      //    fall back cleanly to tenant counters/clients transaction if gateway is offline.
+      let newMemberId = '';
+      if (idToken) {
+        try {
+          const allocRes = await fetch('/api/auth/allocate-member-id', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(6000) : undefined,
+          });
+          if (allocRes.ok) {
+            const allocData = await allocRes.json();
+            if (allocData?.ok && allocData?.memberId) {
+              newMemberId = String(allocData.memberId).trim();
+            }
           }
-          transaction.set(counterRef, { lastId: next }, { merge: true });
-          return next;
-        });
-        newMemberId = `MEM-${String(nextId).padStart(3, '0')}`;
-      } catch (err) {
-        console.error('Error generating member ID:', err);
-        newMemberId = `MEM-${Date.now().toString(36).toUpperCase()}`;
+        } catch (allocErr) {
+          console.warn('[SignUp] Server sequential member ID allocator unavailable, using counters/clients:', allocErr);
+        }
+      }
+
+      if (!newMemberId) {
+        try {
+          const counterRef = doc(db, 'counters', 'clients');
+          const nextId = await runTransaction(db, async (transaction) => {
+            const counterDoc = await transaction.get(counterRef);
+            const rawLast = counterDoc.exists() ? Number(counterDoc.data()?.lastId || 0) : 0;
+            const next = Math.max(Number.isFinite(rawLast) ? Math.floor(rawLast) : 0, 111) + 1;
+            transaction.set(
+              counterRef,
+              { lastId: next, updatedAt: new Date().toISOString() },
+              { merge: true }
+            );
+            return next;
+          });
+          newMemberId = String(nextId);
+        } catch (err) {
+          console.error('Error generating member ID:', err);
+          newMemberId = String(Math.floor(100000 + Math.random() * 900000));
+        }
       }
 
       // 3. Create Client record (use schema-valid 'Lead' status so self-signup passes Firestore rules)
@@ -1376,12 +1407,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       // 5. Branded welcome + verification email via Brevo free tier
       try {
-        const idToken = await userCred.user.getIdToken();
+        const tokenForMail = idToken || (await userCred.user.getIdToken());
         await fetch('/api/auth/send-welcome-email', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
+            Authorization: `Bearer ${tokenForMail}`,
           },
           body: JSON.stringify({
             memberId: newMemberId,

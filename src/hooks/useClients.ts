@@ -25,6 +25,7 @@ import { cleanData } from '../utils';
 import { normalizeEgyptPhone, getEgyptPhoneVariants } from '../utils/phoneUtils';
 import { addAuditLog } from '../services/auditService';
 import { computeMemberGlobalStatus } from '../utils/memberLifecycle';
+import { pickNextAvailableNumericId } from '../utils/memberIdAllocator';
 import { useAuth } from '../contexts/AuthContext';
 import {
   getLocalDb,
@@ -738,13 +739,37 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
     }
     const counterRef = doc(db, 'counters', 'clients');
     try {
+      const counterSnap = await getDoc(counterRef);
+      const baseLastId = counterSnap.exists() ? Number(counterSnap.data()?.lastId || 111) : 111;
+      let cursor = Math.max(Number.isFinite(baseLastId) ? Math.floor(baseLastId) : 111, 111);
+      let candidateId = cursor + 1;
+
+      for (let b = 0; b < 50; b++) {
+        const batch = Array.from({ length: 10 }, (_, idx) => String(cursor + 1 + idx));
+        const existingSnap = await getDocs(
+          query(collection(db, 'clients'), where('memberId', 'in', batch))
+        );
+        const occupied = new Set<string>(
+          existingSnap.docs.map((d) => String(d.data()?.memberId || '').trim()).filter(Boolean)
+        );
+        const nextFree = pickNextAvailableNumericId(cursor, occupied, 112);
+        if (nextFree <= cursor + 10) {
+          candidateId = nextFree;
+          break;
+        }
+        cursor += 10;
+        candidateId = cursor + 1;
+      }
+
       const newId = await runTransaction(db, async (transaction) => {
         const counterDoc = await transaction.get(counterRef);
-        let nextId = 112;
-        if (counterDoc.exists()) {
-          nextId = (counterDoc.data().lastId || 111) + 1;
-        }
-        transaction.set(counterRef, { lastId: nextId }, { merge: true });
+        const txLast = counterDoc.exists() ? Number(counterDoc.data()?.lastId || 111) : 111;
+        const nextId = Math.max(candidateId, (Number.isFinite(txLast) ? Math.floor(txLast) : 111) + 1);
+        transaction.set(
+          counterRef,
+          { lastId: nextId, updatedAt: new Date().toISOString() },
+          { merge: true }
+        );
         return nextId;
       });
       return newId.toString();
@@ -753,7 +778,7 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
       if (isNetworkOrOfflineError(error)) {
         return `TEMP-${Date.now().toString(36).toUpperCase()}`;
       }
-      return Math.floor(Math.random() * 10000).toString();
+      return String(Math.floor(10000 + Math.random() * 90000));
     }
   }, []);
 

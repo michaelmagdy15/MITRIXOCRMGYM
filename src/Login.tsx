@@ -1049,7 +1049,7 @@ export default function Login({ onSwitchToMemberStore, isSuperAdmin = false }: L
                   )}
                   <div className="space-y-1.5">
                     <Label htmlFor="member-forgot-id">Member ID</Label>
-                    <Input id="member-forgot-id" placeholder={isStrike ? 'e.g. MEM-001' : 'e.g. P20 or MEM-1001'} value={memberForgotId} onChange={e => setMemberForgotId(e.target.value)} className="h-11 rounded-xl px-3.5 text-base sm:text-sm" required />
+                    <Input id="member-forgot-id" placeholder={isStrike ? 'e.g. MEM-001' : 'e.g. P20 or 5639'} value={memberForgotId} onChange={e => setMemberForgotId(e.target.value)} className="h-11 rounded-xl px-3.5 text-base sm:text-sm" required />
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="member-forgot-phone">Registered Phone Number</Label>

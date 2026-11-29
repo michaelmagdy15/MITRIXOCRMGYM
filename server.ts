@@ -87,6 +87,7 @@ import {
   buildWelcomeEmailHtml,
   sendBrevoTransactionalEmail,
 } from './src/utils/brevoMailer.js';
+import { allocateNextSequentialMemberId } from './src/utils/memberIdAllocator.js';
 import { generateSlotBucketKeys, validateNutritionSlotRules } from './src/utils/nutritionBooking.js';
 import { parseSessionStartMs } from './src/utils/ptAttendance.js';
 
@@ -2290,6 +2291,21 @@ async function startServer() {
     const senderEmail = isStrike ? 'noreply@strikeboxing-eg.pro' : 'noreply@inzanathletics.com';
     return { brandName, portalUrl, replyTo, senderEmail, logoUrl };
   };
+
+  // Allocate the next sequential collision-free numeric Member ID from tenant counters/clients
+  app.post("/api/auth/allocate-member-id", requireAuth, async (req, res) => {
+    if (!checkPublicRateLimit('allocate_member_id', req, 20, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: "Too many member ID allocation requests. Please try again shortly." });
+    }
+    try {
+      const db = await getDbForRequest(req);
+      const memberId = await allocateNextSequentialMemberId(db);
+      return res.json({ ok: true, memberId });
+    } catch (error: any) {
+      console.error("[API] Error allocating member ID:", error);
+      return res.status(500).json({ error: error?.message || "Failed to allocate sequential member ID." });
+    }
+  });
 
   // Send branded Welcome & Login Details email immediately after member sign-up ($0/mo Brevo free tier)
   app.post("/api/auth/send-welcome-email", requireAuth, async (req, res) => {
@@ -6324,23 +6340,13 @@ app.get('/api/call-center/logs', requireAuth, async (req, res) => {
       const tenantId = await getTenantIdForRequest(req);
       const callerUid = req.user?.uid;
 
-      // Generate atomic member ID via counters collection
+      // Generate atomic sequential numeric member ID via counters/clients with collision check
       let newMemberId = "";
       try {
-        const counterRef = db.collection("counters").doc("memberIds");
-        const nextId = await db.runTransaction(async (transaction: any) => {
-          const counterDoc = await transaction.get(counterRef);
-          let next = 1000;
-          if (counterDoc.exists) {
-            next = (counterDoc.data()?.lastId || 999) + 1;
-          }
-          transaction.set(counterRef, { lastId: next }, { merge: true });
-          return next;
-        });
-        newMemberId = `MEM-${nextId}`;
+        newMemberId = await allocateNextSequentialMemberId(db);
       } catch (err) {
         console.warn("[API /api/member/create-profile] Counter generation fallback:", err);
-        newMemberId = `MEM-${Math.floor(1000 + Math.random() * 9000)}`;
+        newMemberId = String(Math.floor(10000 + Math.random() * 90000));
       }
 
       const nowIso = new Date().toISOString();
