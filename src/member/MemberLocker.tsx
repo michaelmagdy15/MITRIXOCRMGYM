@@ -317,17 +317,33 @@ export default function MemberLocker({ client }: { client: Client | null }) {
   const handleVacateInzanLocker = async () => {
     if (!client || isBusy) return;
     const hwLocker = inzanStatus?.assignedLocker;
+    const token = linkedSession?.token || inzanStatus?.sessionToken || undefined;
+    const lockerName = hwLocker?.name || linkedSession?.lockerName || undefined;
 
     setIsBusy(true);
     try {
       await memberReleaseLocker({
         clientId: client.id,
         lockerId: hwLocker?.id,
+        sessionToken: token,
+        lockerName,
       });
       localStorage.removeItem(GUEST_SESSION_STORAGE_KEY);
       setLinkedSession(null);
       setCachedPin(null);
       setOpenBannerVisible(false);
+      setInzanStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              assignedLocker: null,
+              occupant: null,
+              pin: null,
+              sessionToken: null,
+              expiresAt: null,
+            }
+          : prev
+      );
       toast.success('Locker session ended and vacated. Thank you!');
       await loadInzanLockerState(true);
     } catch (err: any) {

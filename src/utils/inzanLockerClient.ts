@@ -586,8 +586,11 @@ export async function memberExtendLocker(payload: {
 export async function memberReleaseLocker(payload: {
   clientId?: string;
   lockerId?: number;
-}): Promise<{ ok: boolean }> {
+  sessionToken?: string;
+  lockerName?: string;
+}): Promise<{ ok: boolean; alreadyReleased?: boolean }> {
   return requestJson('/api/inzan/lockers/member-release', {
     method: 'POST',
+    body: JSON.stringify(payload),
   });
 }

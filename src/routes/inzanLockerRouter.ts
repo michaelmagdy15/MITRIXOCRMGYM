@@ -686,10 +686,66 @@ async function executeViaDirectHttp<T = any>(
   return { data: data as T, baseUrl };
 }
 
+function clearMemberStatusCache(clientId?: string | null): void {
+  const key = String(clientId || '').trim();
+  if (key) {
+    memberStatusCache.delete(key);
+  } else {
+    memberStatusCache.clear();
+  }
+}
+
+export function isHardwareLockerUsable(locker: any): boolean {
+  if (!locker) return false;
+  if (String(locker.status || '').toLowerCase() === 'maintenance') return false;
+  if (String(locker.location || '').trim().toLowerCase() === 'auto-discovered') return false;
+  const name = String(locker.name || '').trim();
+  if (/^(?:f?spare|mspare|relay\s*\d+)|reader/i.test(name)) return false;
+  return true;
+}
+
+export function isHardwareLockerAssignable(locker: any): boolean {
+  return (
+    isHardwareLockerUsable(locker) &&
+    String(locker.status || '').toLowerCase() === 'available' &&
+    Number(locker.is_online) === 1 &&
+    locker.assignment_available !== 0 &&
+    locker.has_assignment !== true
+  );
+}
+
+export function buildMemberGroupsSummary(rawGroups: any[], rawLockers: any[]) {
+  const lockers = Array.isArray(rawLockers) ? rawLockers : [];
+  const groups = Array.isArray(rawGroups) ? rawGroups : [];
+
+  return groups.map((g: any) => {
+    const lockerIdSet = new Set(Array.isArray(g.locker_ids) ? g.locker_ids.map(Number) : []);
+    const groupLockers = lockers.filter((l: any) => lockerIdSet.has(Number(l.id)));
+    const usableLockers = groupLockers.filter(isHardwareLockerUsable);
+    const availableOnline = usableLockers.filter(isHardwareLockerAssignable).length;
+    const occupiedCount = usableLockers.filter(
+      (l: any) => String(l.status || '').toLowerCase() === 'occupied' || l.has_assignment === true
+    ).length;
+    const maintenanceCount = groupLockers.length - usableLockers.length;
+
+    return {
+      id: g.id,
+      name: g.name,
+      slug: g.slug,
+      color: g.color || '#3B82F6',
+      availableOnline,
+      total: usableLockers.length,
+      occupiedCount,
+      maintenanceCount,
+    };
+  });
+}
+
 export function normalizeFrontdeskSnapshot(
   rawData: { lockers?: any[]; controllers?: any[]; groups?: any[] } | null | undefined
 ) {
   const lockers: any[] = Array.isArray(rawData?.lockers) ? rawData!.lockers : [];
+  const existingLockerIds = new Set(lockers.map((l: any) => Number(l.id)));
   const rawGroups: any[] = Array.isArray(rawData?.groups) ? rawData!.groups : [];
   const rawControllers: any[] = Array.isArray(rawData?.controllers) ? rawData!.controllers : [];
 
@@ -704,7 +760,9 @@ export function normalizeFrontdeskSnapshot(
       color: String(g.color || (isWomen ? '#DB2777' : '#3B82F6')),
       slug: String(g.slug || (isWomen ? 'women' : isMen ? 'men' : 'lockers')),
       is_system: g.is_system ?? 1,
-      locker_ids: Array.isArray(g.locker_ids) ? g.locker_ids.map(Number) : [],
+      locker_ids: Array.isArray(g.locker_ids)
+        ? g.locker_ids.map(Number).filter((id: number) => existingLockerIds.has(id))
+        : [],
     };
   });
 
@@ -2993,20 +3051,7 @@ inzanLockerRouter.get('/member-status', async (req: Request, res: Response) => {
       };
     }
 
-    const groupsSummary = rawGroups.map((g: any) => {
-      const lockerIds: number[] = Array.isArray(g.locker_ids) ? g.locker_ids : [];
-      const availableOnline = rawLockers.filter(
-        (l) => lockerIds.includes(l.id) && l.status === 'available' && l.is_online === 1
-      ).length;
-      return {
-        id: g.id,
-        name: g.name,
-        slug: g.slug,
-        color: g.color || '#3B82F6',
-        availableOnline,
-        total: lockerIds.length,
-      };
-    });
+    const groupsSummary = buildMemberGroupsSummary(rawGroups, rawLockers);
 
     const payload = {
       ok: true,
@@ -3226,6 +3271,8 @@ inzanLockerRouter.post('/member-claim', async (req: Request, res: Response) => {
         );
     }
 
+    clearMemberStatusCache(resolvedClientId);
+
     res.json({
       ok: true,
       locker: assignedLocker,
@@ -3292,6 +3339,7 @@ inzanLockerRouter.post('/public/unlock', async (req: Request, res: Response) => 
           { merge: true }
         );
       }
+      clearMemberStatusCache(resolvedClientId);
     }
 
     res.json({
@@ -3395,6 +3443,11 @@ inzanLockerRouter.post('/member-open', async (req: Request, res: Response) => {
       return;
     }
 
+    if (await isFrontdeskSession()) {
+      res.status(400).json({ error: 'Cannot unlock locker without an active PIN session in frontdesk mode.' });
+      return;
+    }
+
     await lockerApiRequest(`/api/lockers/${targetLockerId}/command`, {
       method: 'POST',
       body: { command: 'openlock' },
@@ -3434,7 +3487,11 @@ inzanLockerRouter.post('/member-extend', async (req: Request, res: Response) => 
       }
     }
 
-    const tokenToUse = sessionToken || lockerDocData?.sessionToken;
+    const tokenToUse =
+      String(sessionToken || '').trim() ||
+      (targetLockerId ? await resolvePublicSessionTokenForLocker(targetLockerId, lockerDocData) : null);
+    const frontdesk = await isFrontdeskSession();
+
     if (tokenToUse) {
       try {
         const { data } = await lockerApiRequest('/api/public/session/extend', {
@@ -3448,15 +3505,28 @@ inzanLockerRouter.post('/member-extend', async (req: Request, res: Response) => 
             .doc(String(targetLockerId))
             .set({ expiresAt: data.expires_at, updatedAt: new Date().toISOString() }, { merge: true });
         }
+        clearMemberStatusCache(resolvedClientId);
+        if (lockerDocData?.assignedTo && String(lockerDocData.assignedTo) !== resolvedClientId) {
+          clearMemberStatusCache(String(lockerDocData.assignedTo));
+        }
         res.json({
           ok: true,
           expires_at: data?.expires_at,
           extensions_left: data?.extensions_left,
         });
         return;
-      } catch (extErr) {
+      } catch (extErr: any) {
+        if (frontdesk) {
+          res.status(extErr?.status || 400).json({ error: extErr?.message || 'Failed to extend locker session.' });
+          return;
+        }
         console.warn('[API] [InzanLockers] Public session extend failed, falling back to user extend-expiry:', extErr);
       }
+    }
+
+    if (frontdesk) {
+      res.status(400).json({ error: 'Cannot extend locker without an active PIN session in frontdesk mode.' });
+      return;
     }
 
     if (
@@ -3490,6 +3560,11 @@ inzanLockerRouter.post('/member-extend', async (req: Request, res: Response) => 
         .set({ expiresAt: newExpiryIso, updatedAt: new Date().toISOString() }, { merge: true });
     }
 
+    clearMemberStatusCache(resolvedClientId);
+    if (lockerDocData?.assignedTo && String(lockerDocData.assignedTo) !== resolvedClientId) {
+      clearMemberStatusCache(String(lockerDocData.assignedTo));
+    }
+
     res.json({
       ok: true,
       expires_at: newExpiryIso,
@@ -3509,8 +3584,10 @@ inzanLockerRouter.post('/member-release', async (req: Request, res: Response) =>
       return;
     }
 
-    const { clientId, lockerId } = req.body || {};
+    const { clientId, lockerId, sessionToken, lockerName } = req.body || {};
     const resolvedClientId = String(clientId || caller.clientDocId || caller.clientRecordId || caller.uid).trim();
+    const directTok = String(sessionToken || '').trim();
+    const cleanLockerName = String(lockerName || '').trim();
     const inzanDb = getInzanFirestore();
 
     let targetLockerId: number | null = lockerId ? Number(lockerId) : null;
@@ -3527,9 +3604,20 @@ inzanLockerRouter.post('/member-release', async (req: Request, res: Response) =>
       }
     }
 
-    if (!targetLockerId) {
-      res.status(404).json({ error: 'No assigned locker found to release.' });
-      return;
+    if (!targetLockerId && directTok) {
+      const qTok = await inzanDb.collection('lockers').where('sessionToken', '==', directTok).limit(1).get();
+      if (!qTok.empty) {
+        targetLockerId = Number(qTok.docs[0]!.id);
+        lockerDocData = qTok.docs[0]!.data();
+      }
+    }
+
+    if (!targetLockerId && cleanLockerName) {
+      const qName = await inzanDb.collection('lockers').where('number', '==', cleanLockerName).limit(1).get();
+      if (!qName.empty) {
+        targetLockerId = Number(qName.docs[0]!.id);
+        lockerDocData = qName.docs[0]!.data();
+      }
     }
 
     if (
@@ -3542,42 +3630,82 @@ inzanLockerRouter.post('/member-release', async (req: Request, res: Response) =>
     }
 
     const frontdesk = await isFrontdeskSession();
+    let alreadyReleased = false;
+
     if (frontdesk) {
-      const tok = await resolvePublicSessionTokenForLocker(targetLockerId, lockerDocData);
-      if (!tok) {
-        res.status(400).json({ error: 'Cannot release locker without an active PIN session in frontdesk mode.' });
+      const tok =
+        directTok ||
+        (targetLockerId ? await resolvePublicSessionTokenForLocker(targetLockerId, lockerDocData) : null);
+
+      if (!targetLockerId && !tok) {
+        res.status(404).json({ error: 'No assigned locker found to release.' });
         return;
       }
-      await lockerApiRequest('/api/public/session/release', {
-        method: 'POST',
-        body: { token: tok },
-        isPublic: true,
-      });
+
+      if (tok) {
+        try {
+          await lockerApiRequest('/api/public/session/release', {
+            method: 'POST',
+            body: { token: tok },
+            isPublic: true,
+          });
+        } catch (relErr: any) {
+          const msg = String(relErr?.message || '');
+          if (
+            (relErr?.status === 404 || relErr?.status === 400) &&
+            /not found|expired|inactive|invalid|already/i.test(msg)
+          ) {
+            alreadyReleased = true;
+          } else {
+            throw relErr;
+          }
+        }
+      } else {
+        const fdSnap = await fetchLockerSnapshotData();
+        const hw = (fdSnap.lockers || []).find((l: any) => Number(l.id) === Number(targetLockerId));
+        if (!hw || (String(hw.status || '').toLowerCase() === 'available' && !hw.has_assignment)) {
+          alreadyReleased = true;
+        } else {
+          res.status(400).json({ error: 'Cannot release locker without an active PIN session in frontdesk mode.' });
+          return;
+        }
+      }
     } else {
+      if (!targetLockerId) {
+        res.status(404).json({ error: 'No assigned locker found to release.' });
+        return;
+      }
       await lockerApiRequest(`/api/lockers/${targetLockerId}/unassign`, {
         method: 'POST',
       });
     }
 
-    await inzanDb
-      .collection('lockers')
-      .doc(String(targetLockerId))
-      .set(
-        {
-          status: 'Available',
-          hardwareStatus: 'available',
-          assignedTo: '',
-          assignedToName: '',
-          code: '',
-          sessionToken: '',
-          hardwareUserId: null,
-          expiresAt: null,
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true }
-      );
+    if (targetLockerId) {
+      await inzanDb
+        .collection('lockers')
+        .doc(String(targetLockerId))
+        .set(
+          {
+            status: 'Available',
+            hardwareStatus: 'available',
+            assignedTo: '',
+            assignedToName: '',
+            code: '',
+            sessionToken: '',
+            hardwareUserId: null,
+            expiresAt: null,
+            updatedAt: new Date().toISOString(),
+          },
+          { merge: true }
+        );
+    }
 
-    res.json({ ok: true });
+    clearMemberStatusCache(resolvedClientId);
+    if (lockerDocData?.assignedTo && String(lockerDocData.assignedTo) !== resolvedClientId) {
+      clearMemberStatusCache(String(lockerDocData.assignedTo));
+    }
+
+    res.json({ ok: true, ...(alreadyReleased ? { alreadyReleased: true } : {}) });
   } catch (err: any) {
     console.error('[API] [InzanLockers] POST /member-release error:', err);
     res.status(err.status || 500).json({ error: err.message || 'Failed to release locker' });
@@ -3798,6 +3926,8 @@ inzanLockerRouter.post('/:lockerId/assign', async (req: Request, res: Response) 
       `Assigned locker ${updatedLocker?.name || lockerId} to ${displayName}`
     );
 
+    clearMemberStatusCache(clientId ? String(clientId) : resolvedUser?.gym_id ? String(resolvedUser.gym_id) : null);
+
     res.json({
       ok: true,
       locker: updatedLocker,
@@ -3864,6 +3994,7 @@ inzanLockerRouter.post('/:lockerId/unassign', async (req: Request, res: Response
       );
 
     await writeLockerAuditLog(caller, 'UPDATE', String(lockerId), `Unassigned locker #${lockerId}`);
+    clearMemberStatusCache(null);
 
     res.json({ ok: true, locker: data?.locker || data });
   } catch (err: any) {
