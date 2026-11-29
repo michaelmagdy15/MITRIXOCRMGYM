@@ -2111,6 +2111,14 @@ def redgits_next_job():
     return None
 
 
+def make_redgits_opener(cookie_jar, verify=True):
+    ctx = SSL_CTX if verify else SSL_UNVERIFIED_CTX
+    return urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(cookie_jar),
+        urllib.request.HTTPSHandler(context=ctx),
+    )
+
+
 def redgits_request(opener, url, data=None, referer=None, xhr=False):
     headers = {
         "User-Agent": REDGITS_UA,
@@ -2137,9 +2145,16 @@ def run_redgits_job(job):
         return
 
     cookie_jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookie_jar))
+    opener = make_redgits_opener(cookie_jar, verify=True)
 
-    _, login_page = redgits_request(opener, f"{REDGITS_ORIGIN}/admin/login")
+    try:
+        _, login_page = redgits_request(opener, f"{REDGITS_ORIGIN}/admin/login")
+    except urllib.error.URLError as ssl_err:
+        if "CERTIFICATE_VERIFY_FAILED" not in str(ssl_err):
+            raise
+        log("[RedGITS Agent] SSL verification failed for RedGITS; retrying with unverified TLS context")
+        opener = make_redgits_opener(cookie_jar, verify=False)
+        _, login_page = redgits_request(opener, f"{REDGITS_ORIGIN}/admin/login")
     fake_names = re.findall(r'name="(fake_[a-zA-Z0-9_]+)"', login_page.decode("utf-8", errors="replace"))
     install_id = str(uuid.uuid4()).upper()
     fp_src = "|".join(["", "", "", "", "", "1920x1080", "1", "24", "Africa/Cairo", "Win32", "8", "", "en-US, en", "0", "Google Inc."])

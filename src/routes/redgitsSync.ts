@@ -424,74 +424,90 @@ class RedgitsHttpError extends Error {
   }
 }
 
+export interface RunRedgitsSyncOptions {
+  mode?: 'fast' | 'full';
+  caller: { email: string; name?: string };
+  username?: string;
+  password?: string;
+  bypassAgent?: boolean;
+  checkInFromDateOverride?: string; // YYYY-MM-DD
+  persistCredentials?: boolean;
+}
+
 /**
- * POST /api/inzan/redgits-sync
- * Authenticates directly against https://inzan.redgits.com (or dispatches to the on-site Mac bridge),
- * and upserts into `inzan-crm-spark-26`. Supports async `202 Accepted` execution when
- * `async=1` / `REDGITS_DEFAULT_ASYNC=true`.
+ * Core RedGITS -> Inzan Firestore (`inzan-crm-spark-26`) sync runner.
+ * Reused by POST /api/inzan/redgits-sync and operational CLI scripts so schema & counters never drift.
  */
-redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
+export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promise<SyncStats> {
   const startTimeMs = Date.now();
   const startedAt = new Date().toISOString();
-  const isAsync =
-    req.query.async === '1' ||
-    req.query.async === 'true' ||
-    req.body?.async === true ||
-    process.env.REDGITS_DEFAULT_ASYNC === 'true';
+  const mode: 'fast' | 'full' = options.mode === 'full' ? 'full' : 'fast';
+  const caller = {
+    email: String(options.caller?.email || 'system@inzanathletics.com'),
+    name: String(options.caller?.name || options.caller?.email || 'System Sync'),
+  };
+  const inzanDb = getInzanFirestore();
+  const statusRef = inzanDb.collection('settings').doc('redgits_sync_status');
+
+  const prevStatusSnap = await statusRef.get();
+  const prevStatus = prevStatusSnap.exists ? prevStatusSnap.data() : null;
+  const previousLastSyncAt = String(prevStatus?.lastSyncAt || prevStatus?.completedAt || '').trim();
+
+  // Compute dynamic check-in window from last successful sync (clamped 10-30 days in fast mode, 45 in full mode)
+  const validOverrideFrom =
+    options.checkInFromDateOverride && /^\d{4}-\d{2}-\d{2}$/.test(options.checkInFromDateOverride.trim())
+      ? options.checkInFromDateOverride.trim()
+      : '';
+  let checkInDaysBack = mode === 'full' ? 45 : 10;
+  if (!validOverrideFrom && mode === 'fast' && previousLastSyncAt) {
+    const prevMs = Date.parse(previousLastSyncAt);
+    if (!Number.isNaN(prevMs) && prevMs < startTimeMs) {
+      const elapsedDays = Math.ceil((startTimeMs - prevMs) / 86400000) + 1;
+      checkInDaysBack = Math.max(10, Math.min(30, elapsedDays));
+    }
+  }
+  const checkInFromDate =
+    validOverrideFrom || new Date(startTimeMs - checkInDaysBack * 86400000).toISOString().slice(0, 10);
+  const checkInToDate = new Date(startTimeMs + 86400000).toISOString().slice(0, 10);
+
+  // Cutoff date for smart expired-member delta in fast mode (1 day before lastSyncAt, or 14 days back)
+  let expiredDeltaCutoffDate = new Date(startTimeMs - 14 * 86400000).toISOString().slice(0, 10);
+  if (previousLastSyncAt) {
+    const prevMs = Date.parse(previousLastSyncAt);
+    if (!Number.isNaN(prevMs) && prevMs < startTimeMs) {
+      expiredDeltaCutoffDate = new Date(prevMs - 86400000).toISOString().slice(0, 10);
+    }
+  }
+
+  await statusRef.set(
+    {
+      status: 'running',
+      mode,
+      startedAt,
+      lastSyncBy: caller.name || caller.email,
+      error: null,
+    },
+    { merge: true }
+  );
+
+  const recordSyncFailure = async (err: any) => {
+    try {
+      await statusRef.set(
+        {
+          status: 'failed',
+          mode,
+          startedAt,
+          completedAt: new Date().toISOString(),
+          error: err?.message || 'Failed to sync live data from RedGITS',
+        },
+        { merge: true }
+      );
+    } catch (statusErr) {
+      console.error('[RedGITS Sync] Failed to persist failure status:', statusErr);
+    }
+  };
 
   try {
-    // 1. Verify Tenant Isolation & Auth
-    const hostname = getRequestHostname(req);
-    const { config: tenantConfig } = await getTenantInfoForHost(hostname);
-    const isLocalhost = hostname.includes('localhost') || hostname.includes('127.0.0.1');
-    if (!isLocalhost && tenantConfig?.tenantId && tenantConfig.tenantId !== 'inzanathletics') {
-      res.status(403).json({ error: 'RedGITS sync is strictly isolated to the Inzan Athletics tenant.' });
-      return;
-    }
-
-    const caller = await authenticateCallerForInzan(req);
-    if (!caller) {
-      res.status(403).json({ error: 'Forbidden: Only Inzan Athletics Managers or Admins can trigger RedGITS sync.' });
-      return;
-    }
-
-    const mode: 'fast' | 'full' = req.body?.mode === 'full' ? 'full' : 'fast';
-    const inzanDb = getInzanFirestore();
-
-    // Concurrency guard: prevent duplicate simultaneous runs in 512 MB gateway
-    const statusRef = inzanDb.collection('settings').doc('redgits_sync_status');
-    const currentStatusSnap = await statusRef.get();
-    const currentStatus = currentStatusSnap.exists ? currentStatusSnap.data() : null;
-    if (
-      currentStatus?.status === 'running' &&
-      currentStatus?.startedAt &&
-      Date.now() - Date.parse(String(currentStatus.startedAt)) < 320_000
-    ) {
-      if (isAsync) {
-        res.status(202).json({
-          ok: true,
-          status: 'running',
-          mode: currentStatus.mode || mode,
-          startedAt: currentStatus.startedAt,
-        });
-        return;
-      }
-      res.status(409).json({ error: 'A RedGITS sync is already running. Please wait for it to complete.' });
-      return;
-    }
-
-    await statusRef.set(
-      {
-        status: 'running',
-        mode,
-        startedAt,
-        lastSyncBy: caller.name || caller.email,
-        error: null,
-      },
-      { merge: true }
-    );
-
-    const runSyncWork = async (): Promise<SyncStats> => {
     let storedUser = '';
     let storedPass = '';
     let storedFallbackUser = '';
@@ -506,8 +522,8 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
         storedFallbackPass = String(cData?.fallbackPassword || '');
       }
     } catch {}
-    const primaryUsername = String(req.body?.username || process.env.REDGITS_USERNAME || storedUser || DEFAULT_REDGITS_USER).trim();
-    const primaryPassword = String(req.body?.password || process.env.REDGITS_PASSWORD || storedPass || DEFAULT_REDGITS_PASS);
+    const primaryUsername = String(options.username || process.env.REDGITS_USERNAME || storedUser || DEFAULT_REDGITS_USER).trim();
+    const primaryPassword = String(options.password || process.env.REDGITS_PASSWORD || storedPass || DEFAULT_REDGITS_PASS);
 
     const candidateAccounts: Array<{ username: string; password: string }> = [];
     const addCandidate = (u: string, p: string) => {
@@ -611,15 +627,15 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
     let authenticatedPassword = '';
     let agentPayload: AgentPayload = null;
     let agentSyncId = '';
+    let bridgeFailureError = '';
 
-    // 2a. Prefer the on-site macOS bridge agent whenever the bridge is online.
-    const bridgeState = await isInzanBridgeOnline().catch(() => ({ online: false, lastSeenIso: null }));
+    // 2a. Prefer the on-site macOS bridge agent whenever the bridge is online (unless bypassed).
+    const bridgeState = options.bypassAgent
+      ? { online: false, lastSeenIso: null }
+      : await isInzanBridgeOnline().catch(() => ({ online: false, lastSeenIso: null }));
     if (bridgeState.online) {
       const enqueuedAtMs = Date.now();
       const guestReportFromDate = mode === 'full' ? '2025-01-01' : new Date(enqueuedAtMs - 120 * 86400000).toISOString().slice(0, 10);
-      const checkInDaysBack = mode === 'full' ? 45 : 10;
-      const checkInFromDate = new Date(enqueuedAtMs - checkInDaysBack * 86400000).toISOString().slice(0, 10);
-      const checkInToDate = new Date(enqueuedAtMs + 86400000).toISOString().slice(0, 10);
       const dtBody = (maxRows: number) =>
         new URLSearchParams({
           draw: '1',
@@ -632,6 +648,7 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
       const fetches: RedgitsAgentFetchSpec[] = [
         { key: 'html:/admin/packages/show', url: `${REDGITS_ORIGIN}/admin/packages/show`, referer: `${REDGITS_ORIGIN}/admin` },
         { key: 'dt:active', url: `${REDGITS_ORIGIN}/admin/member_data/active`, body: dtBody(50000), referer: `${REDGITS_ORIGIN}/admin/members` },
+        { key: 'dt:expiredmember', url: `${REDGITS_ORIGIN}/admin/member_data/expiredmember`, body: dtBody(10000), referer: `${REDGITS_ORIGIN}/admin/members` },
         { key: 'html:/admin/packagelist', url: `${REDGITS_ORIGIN}/admin/packagelist`, referer: `${REDGITS_ORIGIN}/admin/members` },
         { key: 'html:/admin/reports/nationalMembers', url: `${REDGITS_ORIGIN}/admin/reports/nationalMembers`, referer: `${REDGITS_ORIGIN}/admin` },
         { key: 'dt:guest', url: `${REDGITS_ORIGIN}/admin/member_data/guest`, body: dtBody(450), referer: `${REDGITS_ORIGIN}/admin/members` },
@@ -640,9 +657,6 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
         { key: 'html:guest_report', url: `${REDGITS_ORIGIN}/admin/reports/guest_member?salesID=&from=${encodeURIComponent(guestReportFromDate)}&to=${encodeURIComponent('2026-12-31')}&trainer=&comefrom=&source=`, referer: `${REDGITS_ORIGIN}/admin/reports/guestmembers` },
         { key: 'html:activities', url: `${REDGITS_ORIGIN}/admin/check/getactivitesday?fromdate=${encodeURIComponent(`${checkInFromDate} 00:00:00`)}&todate=${encodeURIComponent(`${checkInToDate} 23:59:59`)}&gender=&all=&note=`, referer: `${REDGITS_ORIGIN}/admin/check/memberactivities` },
       ];
-      if (mode === 'full') {
-        fetches.splice(2, 0, { key: 'dt:expiredmember', url: `${REDGITS_ORIGIN}/admin/member_data/expiredmember`, body: dtBody(10000), referer: `${REDGITS_ORIGIN}/admin/members` });
-      }
 
       const syncId = `sync_${enqueuedAtMs}_${Math.random().toString(36).slice(2, 8)}`;
       agentSyncId = syncId;
@@ -677,7 +691,7 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
 
       // Cloud Run caps requests at 300s (dialog aborts slightly under it) — wait at most 210s.
       const agentDeadline = Date.now() + 210_000;
-      while (Date.now() < agentDeadline && !agentPayload) {
+      while (Date.now() < agentDeadline && !agentPayload && !bridgeFailureError) {
         await new Promise((r) => setTimeout(r, 2000));
         try {
           const jobSnap = await inzanDb.collection('redgitsAgentJobs').doc(syncId).get();
@@ -696,26 +710,24 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
             }
             console.log(`[RedGITS Sync] Received on-site agent payloads: dt=${Object.keys(agentPayload.dt).length} html=${Object.keys(agentPayload.html).length}.`);
           } else if (jobStatus === 'failed') {
-            const failMsg = String((jobSnap.data() as any)?.lastError || 'On-site agent scrape failed.');
-            console.error(`[RedGITS Sync] On-site agent job ${syncId} failed: ${failMsg}`);
+            bridgeFailureError = String((jobSnap.data() as any)?.lastError || 'On-site agent scrape failed.');
+            console.warn(`[RedGITS Sync] On-site agent job ${syncId} failed (${bridgeFailureError}); falling back to direct HTTPS scrape.`);
             void inzanDb.collection('redgitsAgentJobs').doc(syncId).delete().catch(() => {});
-            throw new RedgitsHttpError(502, `RedGITS on-site scrape failed: ${failMsg}`);
+            agentSyncId = '';
+            break;
           }
         } catch (pollErr: any) {
-          if (pollErr instanceof RedgitsHttpError) throw pollErr;
           console.warn('[RedGITS Sync] Job poll error:', pollErr?.message || pollErr);
         }
       }
       if (agentPayload) {
         authenticatedAccount = candidateAccounts[0]?.username || 'onsite-agent';
         authenticatedPassword = candidateAccounts[0]?.password || '';
-      } else {
-        console.error(`[RedGITS Sync] On-site agent did not deliver job ${syncId} in time.`);
+      } else if (!bridgeFailureError) {
+        bridgeFailureError = 'On-site RedGITS agent (reception Mac) did not respond in time.';
+        console.warn(`[RedGITS Sync] ${bridgeFailureError} Falling back to direct HTTPS scrape for job ${syncId}.`);
         void inzanDb.collection('redgitsAgentJobs').doc(syncId).delete().catch(() => {});
-        throw new RedgitsHttpError(
-          504,
-          'On-site RedGITS agent (reception Mac) did not respond in time. Verify the Mac bridge agent was re-installed after this release.'
-        );
+        agentSyncId = '';
       }
     }
 
@@ -800,6 +812,12 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
     const redgitsPassword = authenticatedPassword || primaryPassword;
 
     if (!authenticatedAccount) {
+      if (bridgeFailureError) {
+        throw new RedgitsHttpError(
+          502,
+          `RedGITS on-site scrape failed (${bridgeFailureError}) and direct HTTPS login also failed.`
+        );
+      }
       throw new RedgitsHttpError(
         401,
         'Failed to authenticate with inzan.redgits.com. Please verify RedGITS username and password.'
@@ -979,12 +997,9 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
     const staffRows = await fetchHtmlTable('/admin/staff/show');
     const guestReportFromDate = mode === 'full' ? '2025-01-01' : new Date(Date.now() - 120 * 86400000).toISOString().slice(0, 10);
     const guestReportByRedgitsId = await fetchGuestReportMap(guestReportFromDate, '2026-12-31');
-    const expiredRows = mode === 'full' ? await fetchDataTableJson('expiredmember', 10000) : [];
+    const expiredRows = await fetchDataTableJson('expiredmember', 10000);
 
-    // Fetch live Check-ins from /admin/check/getactivitesday (last 10 days in fast mode, last 45 days in full mode)
-    const checkInDaysBack = mode === 'full' ? 45 : 10;
-    const checkInFromDate = new Date(Date.now() - checkInDaysBack * 86400000).toISOString().slice(0, 10);
-    const checkInToDate = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    // Fetch live Check-ins from /admin/check/getactivitesday (dynamic window from checkInFromDate to checkInToDate)
     const liveCheckInRecords: Array<{
       redgitsId: string;
       clientDocId: string;
@@ -1090,7 +1105,12 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
 
     // 4. Persist updated credentials only if explicitly supplied AND those exact credentials authenticated
     const nowIso = new Date().toISOString();
-    if (req.body?.username && req.body?.password && authenticatedAccount === String(req.body.username).trim()) {
+    if (
+      options.persistCredentials !== false &&
+      options.username &&
+      options.password &&
+      authenticatedAccount === String(options.username).trim()
+    ) {
       try {
         await inzanDb.collection('settings').doc('redgits_credentials').set({
           username: redgitsUsername,
@@ -1461,16 +1481,30 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
       }
     }
 
-    // 9. Process Active Members, Expired Members (if full), and Recent Leads
+    // 9. Process Active Members, Expired Members (smart delta in fast mode, all in full mode), and Recent Leads
     const listByRedgitsId = new Map<string, { rowType: 'active' | 'expired' | 'lead'; row: string[] }>();
 
+    let expiredDeltaMatched = 0;
     for (const row of expiredRows) {
       if (!Array.isArray(row) || row.length < 6) continue;
       const idMatch = row.join(' ').match(/\[ID:(\d+)\]/);
       const rId = idMatch?.[1] ? idMatch[1] : /^\d+$/.test(row[0] || '') ? String(row[0]) : '';
       if (!rId) continue;
+      if (mode !== 'full') {
+        const existingC = existingClientDataByDocId.get(`redgits-${rId}`);
+        const expDateRaw = String(row[5] || row[4] || '').trim().slice(0, 10);
+        const isRecentlyExpired = /^\d{4}-\d{2}-\d{2}$/.test(expDateRaw) && expDateRaw >= expiredDeltaCutoffDate;
+        const transitionedFromNonExpired = Boolean(existingC && existingC.status !== 'Expired');
+        if (existingC && !transitionedFromNonExpired && !isRecentlyExpired) {
+          continue;
+        }
+      }
+      expiredDeltaMatched++;
       listByRedgitsId.set(rId, { rowType: 'expired', row });
     }
+    console.log(
+      `[RedGITS Sync] Expired rows evaluated=${expiredRows.length}, queued=${expiredDeltaMatched} (mode=${mode}, cutoff=${expiredDeltaCutoffDate}).`
+    );
 
     for (const row of activeRows) {
       if (!Array.isArray(row) || row.length < 6) continue;
@@ -1525,7 +1559,7 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
       // A wall-clock budget keeps the HTTP request well under Cloud Run / proxy timeouts; any IDs not
       // reached stay un-flagged (redgitsMobileChecked unset) and are picked up by the next sync.
       const MOBILE_CONCURRENCY = 2;
-      const mobileDeadlineMs = Date.now() + (mode === 'full' ? 75_000 : 30_000);
+      const mobileDeadlineMs = Date.now() + (mode === 'full' ? 75_000 : options.bypassAgent ? 60_000 : 30_000);
       let mIdx = 0;
       let sessionLost = false;
       const fetchMobileWorker = async () => {
@@ -2007,12 +2041,36 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
     const packageDocs = Array.from(packageDocsMap.values());
     const paymentDocs = Array.from(paymentDocsMap.values());
 
+    // Deduplicate strictly historical check-ins already saved in Firestore (preserve today's upserts for checkout/note updates)
+    const existingAttIds = new Set<string>();
+    try {
+      const existingAttSnap = await inzanDb
+        .collection('attendance')
+        .where('sessionDate', '>=', checkInFromDate)
+        .select('sessionDate')
+        .get();
+      const todayYmd = nowIso.slice(0, 10);
+      for (const d of existingAttSnap.docs) {
+        const sDate = String(d.data()?.sessionDate || '');
+        if (sDate && sDate < todayYmd) {
+          existingAttIds.add(d.id);
+        }
+      }
+    } catch (e) {
+      console.warn('[RedGITS Sync] Could not pre-check existing attendance IDs:', e);
+    }
+
     // Build top-level `attendance` docs and `clients/{id}/attendance_history` writes from liveCheckInRecords
     const attendanceDocsMap = new Map<string, { id: string; data: Record<string, any> }>();
     const subColAttWrites: Array<{ ref: FirebaseFirestore.DocumentReference; data: Record<string, any> }> = [];
+    let skippedExistingCheckIns = 0;
     for (const cRec of liveCheckInRecords) {
       const timeClean = cRec.checkInTime.replace(/:/g, '');
       const attDocId = `redgits-checkin-${cRec.redgitsId}-${cRec.dateStr}_${timeClean}`;
+      if (existingAttIds.has(attDocId)) {
+        skippedExistingCheckIns++;
+        continue;
+      }
       const combinedNotes = [
         cRec.locker ? `Locker: ${cRec.locker}` : '',
         cRec.checkOutTime ? `Out: ${cRec.checkOutTime}` : '',
@@ -2074,6 +2132,26 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
       });
     }
     const attendanceDocs = Array.from(attendanceDocsMap.values());
+
+    const plannedWrites =
+      userDocs.length +
+      packageDocs.length +
+      coachDocs.length +
+      nutritionProfileDocs.length +
+      clientDocs.length +
+      paymentDocs.length +
+      inviteDocs.length +
+      attendanceDocs.length +
+      subColAttWrites.length;
+    console.log(
+      `[RedGITS Sync] Committing Firestore writes: users=${userDocs.length} packages=${packageDocs.length} coaches=${coachDocs.length} nutrition=${nutritionProfileDocs.length} clients=${clientDocs.length} payments=${paymentDocs.length} invites=${inviteDocs.length} attendance=${attendanceDocs.length} attHistory=${subColAttWrites.length} (skippedHistoricalAtt=${skippedExistingCheckIns}) totalWrites=${plannedWrites}`
+    );
+    if (plannedWrites > 18500) {
+      throw new RedgitsHttpError(
+        429,
+        `RedGITS sync write budget (${plannedWrites} writes) exceeds Spark safety threshold (18,500 writes/day). Aborted before writing.`
+      );
+    }
 
     // 11. Commit all batches to `db-inzanathletics`
     await commitDocsInBatches(inzanDb, 'users', userDocs);
@@ -2141,7 +2219,7 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
         staff: coachDocs.length,
         salesReps: userDocs.length,
         invitations: inviteDocs.length,
-        checkIns: attendanceDocs.length,
+        checkIns: liveCheckInRecords.length,
         unmaskedPhonesFetched,
       },
     };
@@ -2153,29 +2231,80 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
     }
 
     return syncStats;
-    };
+  } catch (err: any) {
+    await recordSyncFailure(err);
+    throw err;
+  }
+}
 
-    const recordSyncFailure = async (err: any) => {
-      try {
-        await statusRef.set(
-          {
-            status: 'failed',
-            mode,
-            startedAt,
-            completedAt: new Date().toISOString(),
-            error: err?.message || 'Failed to sync live data from RedGITS',
-          },
-          { merge: true }
-        );
-      } catch (statusErr) {
-        console.error('[RedGITS Sync] Failed to persist failure status:', statusErr);
+/**
+ * POST /api/inzan/redgits-sync
+ * Authenticates directly against https://inzan.redgits.com (or dispatches to the on-site Mac bridge),
+ * and upserts into `inzan-crm-spark-26`. Supports async `202 Accepted` execution when
+ * `async=1` / `REDGITS_DEFAULT_ASYNC=true`.
+ */
+redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
+  const startedAt = new Date().toISOString();
+  const isAsync =
+    req.query.async === '1' ||
+    req.query.async === 'true' ||
+    req.body?.async === true ||
+    process.env.REDGITS_DEFAULT_ASYNC === 'true';
+
+  try {
+    // 1. Verify Tenant Isolation & Auth
+    const hostname = getRequestHostname(req);
+    const { config: tenantConfig } = await getTenantInfoForHost(hostname);
+    const isLocalhost = hostname.includes('localhost') || hostname.includes('127.0.0.1');
+    if (!isLocalhost && tenantConfig?.tenantId && tenantConfig.tenantId !== 'inzanathletics') {
+      res.status(403).json({ error: 'RedGITS sync is strictly isolated to the Inzan Athletics tenant.' });
+      return;
+    }
+
+    const caller = await authenticateCallerForInzan(req);
+    if (!caller) {
+      res.status(403).json({ error: 'Forbidden: Only Inzan Athletics Managers or Admins can trigger RedGITS sync.' });
+      return;
+    }
+
+    const mode: 'fast' | 'full' = req.body?.mode === 'full' ? 'full' : 'fast';
+    const inzanDb = getInzanFirestore();
+
+    // Concurrency guard: prevent duplicate simultaneous runs in 512 MB gateway
+    const statusRef = inzanDb.collection('settings').doc('redgits_sync_status');
+    const currentStatusSnap = await statusRef.get();
+    const currentStatus = currentStatusSnap.exists ? currentStatusSnap.data() : null;
+    if (
+      currentStatus?.status === 'running' &&
+      currentStatus?.startedAt &&
+      Date.now() - Date.parse(String(currentStatus.startedAt)) < 320_000
+    ) {
+      if (isAsync) {
+        res.status(202).json({
+          ok: true,
+          status: 'running',
+          mode: currentStatus.mode || mode,
+          startedAt: currentStatus.startedAt,
+        });
+        return;
       }
+      res.status(409).json({ error: 'A RedGITS sync is already running. Please wait for it to complete.' });
+      return;
+    }
+
+    const syncOptions: RunRedgitsSyncOptions = {
+      mode,
+      caller: { email: caller.email, name: caller.name },
+      username: req.body?.username ? String(req.body.username) : undefined,
+      password: req.body?.password ? String(req.body.password) : undefined,
+      bypassAgent: req.body?.bypassAgent === true,
+      checkInFromDateOverride: req.body?.checkInFromDate ? String(req.body.checkInFromDate) : undefined,
+      persistCredentials: true,
     };
 
     if (isAsync) {
-      void runSyncWork().catch(async (err: any) => {
+      void runInzanRedgitsSync(syncOptions).catch((err: any) => {
         console.error('[RedGITS Sync] Background sync error:', err);
-        await recordSyncFailure(err);
       });
       res.status(202).json({
         ok: true,
@@ -2186,16 +2315,11 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
       return;
     }
 
-    try {
-      const syncStats = await runSyncWork();
-      res.json({
-        ok: true,
-        ...syncStats,
-      });
-    } catch (err: any) {
-      await recordSyncFailure(err);
-      throw err;
-    }
+    const syncStats = await runInzanRedgitsSync(syncOptions);
+    res.json({
+      ok: true,
+      ...syncStats,
+    });
   } catch (err: any) {
     console.error('[RedGITS Sync] Fatal error:', err);
     if (err instanceof RedgitsHttpError) {
