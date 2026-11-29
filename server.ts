@@ -2253,6 +2253,7 @@ async function startServer() {
 
     let brandName = isInzan ? 'INZAN Athletics' : isStrike ? 'STRIKE' : 'Mitrixo GYM';
     let replyTo: string | undefined;
+    let customHttpsLogoUrl: string | null = null;
     try {
       const brandingSnap = await db.collection('settings').doc('branding').get();
       const bData = brandingSnap.data();
@@ -2262,6 +2263,10 @@ async function startServer() {
       }
       if (bData?.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(bData.email).trim())) {
         replyTo = String(bData.email).trim();
+      }
+      const rawLogoUrl = String(bData?.logoUrl || '').trim();
+      if (/^https:\/\//i.test(rawLogoUrl)) {
+        customHttpsLogoUrl = rawLogoUrl;
       }
     } catch {
       // Fallback to host-resolved brandName
@@ -2276,8 +2281,14 @@ async function startServer() {
         ? 'https://strike-egy.com'
         : 'https://admin.inzanathletics.com';
 
+    const logoUrl = isInzan
+      ? 'https://admin.inzanathletics.com/inzanlogo_white.png'
+      : isStrike
+      ? 'https://strike-egy.com/strikelogo_white.png'
+      : customHttpsLogoUrl;
+
     const senderEmail = isStrike ? 'noreply@strikeboxing-eg.pro' : 'noreply@inzanathletics.com';
-    return { brandName, portalUrl, replyTo, senderEmail };
+    return { brandName, portalUrl, replyTo, senderEmail, logoUrl };
   };
 
   // Send branded Welcome & Login Details email immediately after member sign-up ($0/mo Brevo free tier)
@@ -2294,7 +2305,7 @@ async function startServer() {
 
       const db = await getDbForRequest(req);
       const authClient = await getAuthForRequest(req);
-      const { brandName, portalUrl, replyTo, senderEmail } = await resolveAuthEmailBranding(req, db);
+      const { brandName, portalUrl, replyTo, senderEmail, logoUrl } = await resolveAuthEmailBranding(req, db);
 
       let memberName = String(req.body?.name || caller?.name || '').trim();
       let memberId = String(req.body?.memberId || '').trim();
@@ -2324,6 +2335,7 @@ async function startServer() {
         email: toEmail,
         portalUrl,
         verifyLink,
+        logoUrl,
       });
 
       const sendResult = await sendBrevoTransactionalEmail({
@@ -2361,7 +2373,7 @@ async function startServer() {
     try {
       const db = await getDbForRequest(req);
       const authClient = await getAuthForRequest(req);
-      const { brandName, portalUrl, replyTo, senderEmail } = await resolveAuthEmailBranding(req, db);
+      const { brandName, portalUrl, replyTo, senderEmail, logoUrl } = await resolveAuthEmailBranding(req, db);
 
       let userRecord: admin.auth.UserRecord;
       try {
@@ -2394,6 +2406,7 @@ async function startServer() {
         memberId: memberId || undefined,
         email,
         resetLink,
+        logoUrl,
       });
 
       const sendResult = await sendBrevoTransactionalEmail({
@@ -2461,7 +2474,7 @@ async function startServer() {
       if (targetEmail) {
         try {
           const authClient = await getAuthForRequest(req);
-          const { brandName, portalUrl, replyTo, senderEmail } = await resolveAuthEmailBranding(req, db);
+          const { brandName, portalUrl, replyTo, senderEmail, logoUrl } = await resolveAuthEmailBranding(req, db);
           let targetUid = String(clientData.portalUserId || '').trim();
 
           if (targetUid) {
@@ -2513,6 +2526,7 @@ async function startServer() {
             memberId: preferredCode,
             email: targetEmail,
             resetLink,
+            logoUrl,
           });
           const sendResult = await sendBrevoTransactionalEmail({
             db,
