@@ -332,6 +332,7 @@ export default function Users() {
       case 'super_admin': return <Badge className="bg-red-500"><Shield className="w-3 h-3 mr-1" /> Super Admin</Badge>;
       case 'crm_admin': return <Badge className="bg-emerald-500"><Shield className="w-3 h-3 mr-1" /> CRM Admin</Badge>;
       case 'fitness_manager': return <Badge className="bg-amber-600 text-white"><Shield className="w-3 h-3 mr-1" /> Fitness Manager</Badge>;
+      case 'studio_manager': return <Badge className="bg-cyan-600 text-white"><Shield className="w-3 h-3 mr-1" /> Studio Manager</Badge>;
       case 'coach': return <Badge className="bg-indigo-600 text-white">Coach</Badge>;
       case 'rep': return <Badge variant="secondary">Sales / Rep</Badge>;
       default: return <Badge variant="outline">{role}</Badge>;
@@ -514,6 +515,7 @@ export default function Users() {
                                 <SelectItem value="rep">Sales / Rep</SelectItem>
                                 <SelectItem value="manager">Manager</SelectItem>
                                 <SelectItem value="fitness_manager">Fitness Manager</SelectItem>
+                                <SelectItem value="studio_manager">Studio Manager</SelectItem>
                                 <SelectItem value="coach">Coach</SelectItem>
                                 <SelectItem value="kitchen">Kitchen (Earth's Kitchen)</SelectItem>
                                 {canInviteUsers && (
@@ -1006,6 +1008,7 @@ export default function Users() {
                                 <SelectItem value="rep">Sales / Rep</SelectItem>
                                 <SelectItem value="manager">Manager</SelectItem>
                                 <SelectItem value="fitness_manager">Fitness Manager</SelectItem>
+                                <SelectItem value="studio_manager">Studio Manager</SelectItem>
                                 <SelectItem value="coach">Coach</SelectItem>
                                 <SelectItem value="admin">Admin</SelectItem>
                                 <SelectItem value="crm_admin">CRM Admin</SelectItem>

@@ -14,8 +14,9 @@ import {
   Sparkles, Calendar, CheckCircle2, Trophy, Activity, Dumbbell, Award, Users, 
   ShoppingBag, Bell, Clock, Flame, ChevronRight, MapPin, Zap, User, 
   TrendingUp, Star, Timer, Target, Coins, AlertCircle, Lock, Maximize2, Minimize2, CalendarPlus,
-  BellRing, Download, Smartphone, X, Megaphone, ExternalLink, Camera
+  BellRing, Download, Smartphone, X, Megaphone, ExternalLink, Camera, MessageCircle
 } from 'lucide-react';
+import { openWhatsAppChat } from '../utils/whatsappTemplates';
 import { useTheme } from '../contexts/ThemeContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogTrigger } from '@/components/ui/dialog';
@@ -25,6 +26,7 @@ import { EmptyState } from './components/EmptyState';
 import { Skeleton, SkeletonCard } from './components/Skeleton';
 import { MemberAccountLinkCard } from './components/MemberAccountLinkCard';
 import { MemberBenefitsWallet } from '../components/member/MemberBenefitsWallet';
+import { SessionRatingDialog } from './components/SessionRatingDialog';
 import { getPreferredMemberCode } from '../constants';
 import { resolveMemberPhotoUrl, getMemberPhotoFallbackUrl } from '../services/storageService';
 
@@ -164,6 +166,9 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
   const [currentAnnouncementIndex, setCurrentAnnouncementIndex] = useState(0);
   const [upcomingSessions, setUpcomingSessions] = useState<any[]>([]);
   const [assignedWorkouts, setAssignedWorkouts] = useState<any[]>([]);
+  const [assignedCoachProfile, setAssignedCoachProfile] = useState<any | null>(null);
+  const [recentUnratedSession, setRecentUnratedSession] = useState<any | null>(null);
+  const [ratingDialogSession, setRatingDialogSession] = useState<any | null>(null);
   const [activeAnnouncementModal, setActiveAnnouncementModal] = useState<Announcement | null>(null);
   const [isPushPromptDismissed, setIsPushPromptDismissed] = useState(() => {
     try {
@@ -331,7 +336,41 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
     return () => unsub();
   }, []);
 
-  // ─── Fetch upcoming bookings for "Export All Upcoming" ───
+  // ─── Live listener on Assigned Coach public profile ───
+  useEffect(() => {
+    const coachRefId = client?.assignedCoachId || (client as any)?.staffAssignments?.coach?.uid || client?.assignedTo || '';
+    const coachCustomId = (client as any)?.assignedCoachCustomId || '';
+    const coachNameLower = String(client?.assignedCoachName || (client as any)?.trainerName || (client as any)?.coach || '').trim().toLowerCase();
+
+    if (!coachRefId && !coachCustomId && !coachNameLower) {
+      setAssignedCoachProfile(null);
+      return;
+    }
+
+    const unsub = onSnapshot(
+      collection(db, 'coaches'),
+      (snap) => {
+        const match = snap.docs.find((d) => {
+          const c = d.data() as any;
+          if (coachRefId && (d.id === coachRefId || c.userId === coachRefId || c.coachId === coachRefId)) return true;
+          if (coachCustomId && (c.coachId === coachCustomId || c.customId === coachCustomId || d.id === coachCustomId)) return true;
+          if (coachNameLower && String(c.name || '').trim().toLowerCase() === coachNameLower) return true;
+          return false;
+        });
+        if (match) {
+          setAssignedCoachProfile({ id: match.id, ...match.data() });
+        } else if (client?.assignedCoachName) {
+          setAssignedCoachProfile({ name: client.assignedCoachName, headline: 'Personal Trainer' });
+        } else {
+          setAssignedCoachProfile(null);
+        }
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [client?.assignedCoachId, client?.assignedTo, (client as any)?.assignedCoachCustomId, client?.assignedCoachName]);
+
+  // ─── Fetch upcoming bookings for "Export All Upcoming" (live listeners) ───
   useEffect(() => {
     if (!client?.id) {
       setUpcomingSessions([]);
@@ -349,47 +388,55 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
       return ['scheduled', 'confirmed', 'approved', 'booked', 'pending'].includes(st);
     };
 
-    // PT sessions for this member
-    getDocs(query(collection(db, 'sessions'), where('clientId', '==', client.id)))
-      .then((snapshot) => {
-        const list = snapshot.docs
-          .map(d => ({ id: d.id, kind: 'session' as const, ...d.data() }))
+    let ptList: any[] = [];
+    let classList: any[] = [];
+    const mergeAndSet = () => {
+      const seen = new Set<string>();
+      const combined = [...ptList, ...classList].filter((item) => {
+        if (seen.has(item.id)) return false;
+        seen.add(item.id);
+        return true;
+      });
+      combined.sort((a: any, b: any) => String(a.date || '').localeCompare(String(b.date || '')));
+      setUpcomingSessions(combined);
+    };
+
+    const unsubPt = onSnapshot(
+      query(collection(db, 'sessions'), where('clientId', '==', client.id)),
+      (snapshot) => {
+        const docs = snapshot.docs.map(d => ({ id: d.id, kind: 'session' as const, ...d.data() } as any));
+        ptList = docs
           .filter((s: any) => isUpcomingStatus(s))
           .filter((s: any) => {
             const dateStr = s.date || '';
             return dateStr >= todayStr && dateStr <= horizonStr;
-          })
-          .sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)));
+          });
+        const unratedAttended = docs
+          .filter((s: any) => (s.status === 'Attended' || s.status === 'Completed') && !(typeof s.rating === 'number' && s.rating > 0))
+          .sort((a: any, b: any) => String(b.date || '').localeCompare(String(a.date || '')));
+        setRecentUnratedSession(unratedAttended[0] || null);
+        mergeAndSet();
+      },
+      () => {}
+    );
 
-        setUpcomingSessions(list);
-      })
-      .catch((err) => {
-        console.warn("Could not load upcoming sessions:", err.code || err.message);
-        setUpcomingSessions([]);
-      });
-
-    // Class bookings for this member within the export horizon
-    getDocs(query(
-      collection(db, 'classSchedules'),
-      where('date', '>=', todayStr),
-      where('date', '<=', horizonStr)
-    ))
-      .then((snapshot) => {
-        const memberIds = [client.id, client.memberId, client.portalUserId].filter(Boolean) as string[];
+    const memberIds = [client.id, client.memberId, client.portalUserId].filter(Boolean) as string[];
+    const unsubClasses = onSnapshot(
+      query(collection(db, 'classSchedules'), where('date', '>=', todayStr), where('date', '<=', horizonStr)),
+      (snapshot) => {
         if (memberIds.length === 0) return;
-        const booked = snapshot.docs
+        classList = snapshot.docs
           .map(d => ({ id: d.id, kind: 'class' as const, ...d.data() }))
           .filter((c: any) => Array.isArray(c.attendees) && c.attendees.some((a: string) => memberIds.includes(a)));
-        if (booked.length === 0) return;
-        setUpcomingSessions(prev => {
-          const seen = new Set(prev.map(s => s.id));
-          return [...prev, ...booked.filter(c => !seen.has(c.id))]
-            .sort((a: any, b: any) => String(a.date || '').localeCompare(String(b.date || '')));
-        });
-      })
-      .catch((err) => {
-        console.warn("Could not load upcoming class bookings:", err.code || err.message);
-      });
+        mergeAndSet();
+      },
+      () => {}
+    );
+
+    return () => {
+      unsubPt();
+      unsubClasses();
+    };
   }, [client?.id, client?.memberId, client?.portalUserId]);
 
   // ─── Auto-rotate announcements ───
@@ -925,6 +972,87 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
       {/* ─── Member Entitlements & Benefits Wallet ─── */}
       <MemberBenefitsWallet client={client} clubName={branding?.companyName} />
 
+      {/* ─── Live Assigned Coach Card ─── */}
+      {assignedCoachProfile && (
+        <Card className="border border-emerald-500/30 bg-gradient-to-br from-emerald-500/5 via-card to-background rounded-2xl shadow-xs overflow-hidden">
+          <CardContent className="p-4 space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="h-12 w-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 overflow-hidden flex items-center justify-center font-black text-base text-emerald-500 shrink-0">
+                  {assignedCoachProfile.photoURL ? (
+                    <img src={assignedCoachProfile.photoURL} alt={assignedCoachProfile.name} className="h-full w-full object-cover" referrerPolicy="no-referrer" />
+                  ) : (
+                    (assignedCoachProfile.name || 'C').charAt(0).toUpperCase()
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-500">Your Personal Coach</span>
+                    {assignedCoachProfile.coachId && (
+                      <Badge variant="outline" className="text-[9px] font-mono px-1.5 py-0 border-emerald-500/30 text-emerald-600 dark:text-emerald-400">
+                        {assignedCoachProfile.coachId}
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="text-base font-black text-foreground truncate">{assignedCoachProfile.name}</p>
+                  <p className="text-xs text-muted-foreground truncate">
+                    {assignedCoachProfile.headline || assignedCoachProfile.specialty || 'Certified Strength & Fitness Coach'}
+                    {assignedCoachProfile.yearsExperience ? ` • ${assignedCoachProfile.yearsExperience} yrs exp` : ''}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {assignedCoachProfile.bio && (
+              <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
+                {assignedCoachProfile.bio}
+              </p>
+            )}
+
+            {((Array.isArray(assignedCoachProfile.specialties) && assignedCoachProfile.specialties.length > 0) ||
+              (Array.isArray(assignedCoachProfile.certifications) && assignedCoachProfile.certifications.length > 0)) && (
+              <div className="flex flex-wrap gap-1.5">
+                {(assignedCoachProfile.specialties || []).slice(0, 3).map((sp: string) => (
+                  <Badge key={sp} variant="secondary" className="text-[10px] font-semibold px-2 py-0.5">{sp}</Badge>
+                ))}
+                {(assignedCoachProfile.certifications || []).slice(0, 2).map((cert: string) => (
+                  <Badge key={cert} variant="outline" className="text-[10px] font-semibold px-2 py-0.5 border-amber-500/30 text-amber-600 dark:text-amber-400">{cert}</Badge>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 pt-1">
+              <Button
+                size="sm"
+                className="flex-1 h-9 rounded-xl text-xs font-bold"
+                onClick={() => onNavigate?.('booking-pt')}
+              >
+                <Calendar className="h-3.5 w-3.5 mr-1.5" /> Book PT Session
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-9 rounded-xl text-xs font-bold"
+                onClick={() => onNavigate?.('workouts')}
+              >
+                <Dumbbell className="h-3.5 w-3.5 mr-1.5" /> Workouts
+              </Button>
+              {assignedCoachProfile.phone && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => openWhatsAppChat({ phone: String(assignedCoachProfile.phone) })}
+                  className="h-9 px-3 rounded-xl text-xs font-bold border-emerald-500/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
+                  title="WhatsApp Coach"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                </Button>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       {/* ─── Coach Assigned Workout Quick Card ─── */}
       {assignedWorkouts.length > 0 && (
         <Card className="border border-primary/40 bg-gradient-to-br from-primary/10 via-card to-background rounded-2xl shadow-xs overflow-hidden">
@@ -966,7 +1094,7 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
             <Button
               size="sm"
               className="w-full h-9 rounded-xl text-xs font-bold bg-primary text-primary-foreground hover:bg-primary/90"
-              onClick={() => onNavigate?.('progress')}
+              onClick={() => onNavigate?.('workouts')}
             >
               <Dumbbell className="h-3.5 w-3.5 mr-1.5" /> Open Full Workout & Exercise Demos
             </Button>
@@ -974,7 +1102,39 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
         </Card>
       )}
 
+      {/* ─── Private Post-Session Rating Prompt ─── */}
+      {recentUnratedSession && (
+        <div className="p-3.5 rounded-2xl border border-amber-500/35 bg-amber-500/10 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="h-9 w-9 rounded-xl bg-amber-500/20 text-amber-500 flex items-center justify-center shrink-0">
+              <Star className="h-4 w-4 fill-amber-500" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-foreground truncate">
+                Rate Your Recent Session {recentUnratedSession.coachName ? `with ${recentUnratedSession.coachName}` : ''}
+              </p>
+              <p className="text-[11px] text-muted-foreground truncate">
+                Private to Management &amp; Fitness Manager — never shown to your coach.
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            onClick={() => setRatingDialogSession(recentUnratedSession)}
+            className="h-8 text-xs font-bold bg-amber-500 hover:bg-amber-400 text-zinc-950 shrink-0 rounded-xl"
+          >
+            Rate Now
+          </Button>
+        </div>
+      )}
+
       {/* ─── Upcoming Bookings + Calendar Export ─── */}
+      <SessionRatingDialog
+        session={ratingDialogSession}
+        client={client ? { id: client.id, name: client.name } : null}
+        onSubmitted={() => setRecentUnratedSession(null)}
+        onOpenChange={(open) => { if (!open) setRatingDialogSession(null); }}
+      />
       {upcomingSessions.length > 0 && (
         <Card className="border border-border/60 rounded-2xl shadow-xs">
           <CardHeader className="pb-2">

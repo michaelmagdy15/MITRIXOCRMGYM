@@ -16,7 +16,7 @@ export interface UpdatePTSessionOptions {
  */
 export async function updatePTSessionStatus(
   sessionId: string,
-  newStatus: 'Scheduled' | 'Attended' | 'No Show' | 'Cancelled' | 'Rescheduled',
+  newStatus: 'Scheduled' | 'Attended' | 'No Show' | 'Coach No Show' | 'Cancelled' | 'Rescheduled',
   options: UpdatePTSessionOptions = {}
 ): Promise<{ actionTaken: string; reason: string }> {
   const sessionRef = doc(db, 'sessions', sessionId);
@@ -79,11 +79,17 @@ export async function updatePTSessionStatus(
       sessionUpdates.attendedAt = nowIso;
     } else if (newStatus === 'No Show') {
       sessionUpdates.noShowAt = nowIso;
+    } else if (newStatus === 'Coach No Show') {
+      sessionUpdates.coachNoShowAt = nowIso;
+      sessionUpdates.coachNoShowCompensatedDays = 7;
     } else if (newStatus === 'Cancelled') {
       sessionUpdates.cancelledAt = nowIso;
       if (options.reason) {
         sessionUpdates.cancellationReason = options.reason;
       }
+    }
+    if (newStatus !== 'Coach No Show' && Number(sessionData.coachNoShowCompensatedDays || 0) > 0) {
+      sessionUpdates.coachNoShowCompensatedDays = 0;
     }
 
     transaction.update(sessionRef, cleanData(sessionUpdates));

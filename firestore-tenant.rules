@@ -66,11 +66,18 @@ service cloud.firestore {
       );
     }
 
+    function isStudioManager() {
+      return isAuthenticated() && (
+        (request.auth.token.keys().hasAny(['role']) && request.auth.token.role == 'studio_manager') ||
+        (userExists() && getUserRole() == 'studio_manager')
+      );
+    }
+
     function isTenantStaff() {
       return isTenantAdmin() || (
         isAuthenticated() && (
-          (request.auth.token.keys().hasAny(['role']) && request.auth.token.role in ['rep', 'sales_rep', 'coach', 'trainer', 'fitness_manager', 'staff', 'sales', 'frontdesk', 'receptionist']) ||
-          (userExists() && getUserRole() in ['rep', 'sales_rep', 'coach', 'trainer', 'fitness_manager', 'staff', 'sales', 'frontdesk', 'receptionist'])
+          (request.auth.token.keys().hasAny(['role']) && request.auth.token.role in ['rep', 'sales_rep', 'coach', 'trainer', 'fitness_manager', 'studio_manager', 'staff', 'sales', 'frontdesk', 'receptionist']) ||
+          (userExists() && getUserRole() in ['rep', 'sales_rep', 'coach', 'trainer', 'fitness_manager', 'studio_manager', 'staff', 'sales', 'frontdesk', 'receptionist'])
         )
       );
     }
@@ -197,7 +204,13 @@ service cloud.firestore {
     }
 
     function isSafeUserSelfEdit() {
-      let allowed = ['name', 'lastSeen', 'photoURL', 'clientDocId', 'dismissedNotifications', 'expoPushToken', 'fcmToken', 'lastTokenUpdate', 'mustChangePassword', 'updatedAt'];
+      let allowed = [
+        'name', 'lastSeen', 'photoURL', 'phone', 'bio', 'headline', 'specialties',
+        'certifications', 'languages', 'yearsExperience', 'instagramHandle',
+        'notificationPreferences', 'hasSeenOnboarding', 'coachDocId',
+        'clientDocId', 'dismissedNotifications', 'readNotifications',
+        'expoPushToken', 'fcmToken', 'lastTokenUpdate', 'mustChangePassword', 'updatedAt'
+      ];
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowed) &&
              (!('mustChangePassword' in request.resource.data) || request.resource.data.mustChangePassword is bool) &&
              (!('clientDocId' in request.resource.data) || 
@@ -508,7 +521,13 @@ service cloud.firestore {
 
     match /coaches/{coachId} {
       allow read: if true;
-      allow write: if isTenantAdmin();
+      allow create: if isTenantAdmin() || (isTenantStaff() && (coachId == request.auth.uid || request.resource.data.userId == request.auth.uid));
+      allow update: if isTenantAdmin() || (
+        isTenantStaff() &&
+        (coachId == request.auth.uid || (resource != null && resource.data.userId == request.auth.uid) || request.resource.data.userId == request.auth.uid) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['salary', 'commissionRate', 'isFitnessManager', 'role', 'kpiPenaltyPercent', 'kpiEffectiveCommissionRate'])
+      );
+      allow delete: if isTenantAdmin();
     }
 
     match /coachSchedules/{coachId} {
@@ -549,7 +568,7 @@ service cloud.firestore {
     }
 
     match /payoutRecords/{payoutId} {
-      allow read: if isTenantStaff() || (isAuthenticated() && resource.data.coachId == request.auth.uid);
+      allow read: if isTenantAdmin() || (isAuthenticated() && resource.data.coachId == request.auth.uid);
       allow write: if isTenantAdmin();
     }
 
@@ -883,6 +902,13 @@ service cloud.firestore {
     match /corporateCompanies/{companyId} {
       allow read: if isAuthenticated();
       allow write: if isTenantStaff();
+    }
+
+    // CONFIDENTIAL SESSION & CLASS FEEDBACK (Admin/FM only; Studio Manager sees class-only feedback; never readable by regular coaches)
+    match /sessionFeedback/{feedbackId} {
+      allow read: if isTenantAdmin() || (isStudioManager() && resource.data.sessionType == 'class');
+      allow create: if isTenantStaff() || (isAuthenticated() && request.resource.data.clientId != null && isOwnClientRecord(request.resource.data.clientId));
+      allow update, delete: if isTenantAdmin();
     }
 
     // ===============================================================

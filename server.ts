@@ -1706,10 +1706,37 @@ async function startServer() {
         coachIdTerm = `COACH-${parts[1]!.padStart(3, '0')}`;
       }
 
+      const isCoachPortalRole = (u: any) =>
+        Boolean(
+          u?.isFitnessManager ||
+          ['coach', 'fitness_manager', 'studio_manager', 'manager', 'admin', 'super_admin', 'crm_admin'].includes(String(u?.role || '').toLowerCase())
+        );
+
+      const buildEgyptPhoneVariants = (input: string): string[] => {
+        const digits = String(input || '').replace(/\D/g, '');
+        if (digits.length < 8) return [];
+        const variants = new Set<string>([input.trim(), digits]);
+        let local01 = digits;
+        if (digits.startsWith('2001') && digits.length === 13) local01 = digits.slice(2);
+        else if (digits.startsWith('201') && (digits.length === 12 || digits.length === 11)) local01 = '0' + digits.slice(2);
+        else if (digits.startsWith('1') && digits.length === 10) local01 = '0' + digits;
+        if (local01.startsWith('01') && local01.length === 11) {
+          variants.add(local01);
+          variants.add(`+2${local01}`);
+          variants.add(`2${local01}`);
+          variants.add(local01.slice(1));
+        }
+        return Array.from(variants);
+      };
+
+      const phoneVariants = buildEgyptPhoneVariants(cleanTerm);
+
       let resolvedEmail = '';
       let resolvedCoachId = '';
       let resolvedName = '';
       let resolvedUid = '';
+      let matchedCoachDocRef: FirebaseFirestore.DocumentReference | null = null;
+      let matchedCoachData: any = null;
 
       // 1. Direct email match in users collection
       const usersByEmail = await db.collection("users")
@@ -1719,9 +1746,9 @@ async function startServer() {
 
       if (!usersByEmail.empty) {
         const u = usersByEmail.docs[0]!.data();
-        if (u.role === 'coach' || u.role === 'fitness_manager' || u.isFitnessManager) {
+        if (isCoachPortalRole(u)) {
           resolvedEmail = u.email;
-          resolvedCoachId = u.coachId || '';
+          resolvedCoachId = u.coachId || u.customId || '';
           resolvedName = u.name || '';
           resolvedUid = usersByEmail.docs[0]!.id;
         }
@@ -1735,9 +1762,12 @@ async function startServer() {
           .get();
 
         if (!coachesByEmail.empty) {
-          const c = coachesByEmail.docs[0]!.data();
-          resolvedEmail = c.email;
-          resolvedCoachId = c.coachId || '';
+          const d = coachesByEmail.docs[0]!;
+          const c = d.data();
+          matchedCoachDocRef = d.ref;
+          matchedCoachData = c;
+          resolvedEmail = c.email || '';
+          resolvedCoachId = c.coachId || c.customId || '';
           resolvedName = c.name || '';
           resolvedUid = c.userId || '';
         }
@@ -1752,7 +1782,7 @@ async function startServer() {
 
         if (!usersByCoachId.empty) {
           const u = usersByCoachId.docs[0]!.data();
-          if (u.email && (u.role === 'coach' || u.role === 'fitness_manager' || u.isFitnessManager)) {
+          if (u.email && isCoachPortalRole(u)) {
             resolvedEmail = u.email;
             resolvedCoachId = u.coachId;
             resolvedName = u.name;
@@ -1762,67 +1792,97 @@ async function startServer() {
       }
 
       // 4. Search in coaches collection by coachId
-      if (!resolvedEmail) {
+      if (!resolvedEmail && !matchedCoachData) {
         const coachesByCoachId = await db.collection("coaches")
           .where("coachId", "==", coachIdTerm)
           .limit(1)
           .get();
 
         if (!coachesByCoachId.empty) {
-          const c = coachesByCoachId.docs[0]!.data();
+          const d = coachesByCoachId.docs[0]!;
+          const c = d.data();
+          matchedCoachDocRef = d.ref;
+          matchedCoachData = c;
+          resolvedCoachId = c.coachId || c.customId || '';
+          resolvedName = c.name || '';
+          resolvedUid = c.userId || '';
           if (c.email) {
             resolvedEmail = c.email;
-            resolvedCoachId = c.coachId;
-            resolvedName = c.name;
-            resolvedUid = c.userId || '';
           } else if (c.userId) {
             const uDoc = await db.collection("users").doc(c.userId).get();
             if (uDoc.exists && uDoc.data()?.email) {
               resolvedEmail = uDoc.data()!.email;
-              resolvedCoachId = c.coachId;
-              resolvedName = c.name;
-              resolvedUid = c.userId;
             }
           }
         }
       }
 
-      // 5. Search by phone number
-      if (!resolvedEmail) {
-        const usersByPhone = await db.collection("users")
-          .where("phone", "==", cleanTerm)
-          .limit(1)
-          .get();
-        if (!usersByPhone.empty) {
-          const u = usersByPhone.docs[0]!.data();
-          if (u.role === 'coach' || u.role === 'fitness_manager' || u.isFitnessManager) {
-            resolvedEmail = u.email;
-            resolvedCoachId = u.coachId || '';
-            resolvedName = u.name || '';
-            resolvedUid = usersByPhone.docs[0]!.id;
+      // 5. Search by phone number (all Egyptian variants across users & coaches)
+      if (!resolvedEmail && phoneVariants.length > 0) {
+        const phoneSet = new Set(phoneVariants.map((v) => v.toLowerCase()));
+        const allUsersSnap = await db.collection("users").get();
+        for (const d of allUsersSnap.docs) {
+          const u = d.data();
+          if (!isCoachPortalRole(u)) continue;
+          const uPhones = [u.phone, u.mobile, u.normalized_phone].filter(Boolean).map((p: any) => String(p).trim().toLowerCase());
+          const uDigits = uPhones.map((p) => p.replace(/\D/g, ''));
+          if (uPhones.some((p) => phoneSet.has(p)) || phoneVariants.some((v) => uDigits.includes(v.replace(/\D/g, '')))) {
+            if (u.email) {
+              resolvedEmail = u.email;
+              resolvedCoachId = u.coachId || u.customId || '';
+              resolvedName = u.name || '';
+              resolvedUid = d.id;
+              break;
+            }
           }
         }
       }
 
+      if (!resolvedEmail && phoneVariants.length > 0) {
+        const allCoachesSnap = await db.collection("coaches").get();
+        const phoneSet = new Set(phoneVariants.map((v) => v.toLowerCase()));
+        for (const d of allCoachesSnap.docs) {
+          const c = d.data();
+          const cPhones = [c.phone, c.mobile, c.normalized_phone].filter(Boolean).map((p: any) => String(p).trim().toLowerCase());
+          const cDigits = cPhones.map((p) => p.replace(/\D/g, ''));
+          const isPhoneMatch = cPhones.some((p) => phoneSet.has(p)) || phoneVariants.some((v) => cDigits.includes(v.replace(/\D/g, '')));
+          if (!isPhoneMatch) continue;
+          matchedCoachDocRef = d.ref;
+          matchedCoachData = c;
+          resolvedCoachId = c.coachId || c.customId || d.id;
+          resolvedName = c.name || 'Coach';
+          resolvedUid = c.userId || '';
+          if (c.email) {
+            resolvedEmail = c.email;
+          } else if (c.userId) {
+            const uDoc = await db.collection("users").doc(c.userId).get();
+            if (uDoc.exists && uDoc.data()?.email) {
+              resolvedEmail = uDoc.data()!.email;
+            }
+          }
+          if (resolvedEmail) break;
+        }
+      }
+
       // 6. Search coaches collection by name (case-insensitive)
-      if (!resolvedEmail) {
+      if (!resolvedEmail && !matchedCoachData) {
         const allCoachesSnap = await db.collection("coaches").get();
         for (const d of allCoachesSnap.docs) {
           const c = d.data();
           if (c.name && c.name.toLowerCase() === lowerTerm) {
+            matchedCoachDocRef = d.ref;
+            matchedCoachData = c;
+            resolvedCoachId = c.coachId || c.customId || '';
+            resolvedName = c.name;
+            resolvedUid = c.userId || '';
             if (c.email) {
               resolvedEmail = c.email;
-              resolvedCoachId = c.coachId;
-              resolvedName = c.name;
-              resolvedUid = c.userId || '';
               break;
             } else if (c.userId) {
               const uDoc = await db.collection("users").doc(c.userId).get();
               if (uDoc.exists && uDoc.data()?.email) {
                 resolvedEmail = uDoc.data()!.email;
                 resolvedCoachId = uDoc.data()!.coachId || c.coachId;
-                resolvedName = c.name;
-                resolvedUid = c.userId;
                 break;
               }
             }
@@ -1835,15 +1895,48 @@ async function startServer() {
         const allUsersSnap = await db.collection("users").get();
         for (const d of allUsersSnap.docs) {
           const u = d.data();
-          if ((u.role === 'coach' || u.role === 'fitness_manager' || u.isFitnessManager) && u.name && u.name.toLowerCase() === lowerTerm) {
+          if (isCoachPortalRole(u) && u.name && u.name.toLowerCase() === lowerTerm) {
             if (u.email) {
               resolvedEmail = u.email;
-              resolvedCoachId = u.coachId;
+              resolvedCoachId = u.coachId || u.customId || '';
               resolvedName = u.name;
               resolvedUid = d.id;
               break;
             }
           }
+        }
+      }
+
+      // 7b. Auto-provision Firebase Auth account if matched a RedGITS/synced coach lacking an Auth/email login
+      if (!resolvedEmail && matchedCoachData && matchedCoachDocRef) {
+        const slug = String(matchedCoachData.coachId || matchedCoachDocRef.id)
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '') || 'staff';
+        const syntheticEmail = `coach.${slug}@mitrixogymcrm-coach.local`;
+        const initialPass = (req.body && typeof req.body.password === 'string' && req.body.password.length >= 6)
+          ? req.body.password
+          : '12345678';
+        try {
+          let userRec;
+          try {
+            userRec = await authClient.getUserByEmail(syntheticEmail);
+          } catch {
+            userRec = await authClient.createUser({
+              email: syntheticEmail,
+              password: initialPass,
+              displayName: matchedCoachData.name || 'Coach',
+            });
+          }
+          resolvedEmail = userRec.email || syntheticEmail;
+          resolvedUid = userRec.uid;
+          await matchedCoachDocRef.set({
+            email: resolvedEmail,
+            userId: resolvedUid,
+            updatedAt: new Date().toISOString(),
+          }, { merge: true });
+        } catch (provErr) {
+          console.warn("[API] Auto-provision coach auth warning:", provErr);
         }
       }
 
@@ -1858,7 +1951,7 @@ async function startServer() {
       }
 
       if (!resolvedEmail) {
-        return res.status(404).json({ error: "Coach ID, Email, or Name not found. Please check and try again." });
+        return res.status(404).json({ error: "Phone number, Coach ID, or Email not found. Please check and try again." });
       }
 
       // Ensure the coach's users/{uid} document exists and has the right role/name/coachId

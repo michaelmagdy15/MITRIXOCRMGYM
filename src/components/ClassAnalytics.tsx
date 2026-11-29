@@ -84,6 +84,7 @@ export const ClassAnalytics: React.FC = () => {
   const classNoShowsSum = classes.reduce((sum, c) => sum + (c.noShows?.length || 0), 0);
   const bookingsNoShowsCount = bookings.filter(b => b.status === 'no-show').length;
   const totalNoShows = Math.max(classNoShowsSum, bookingsNoShowsCount);
+  const instructorNoShowCount = classes.filter(c => Boolean(c.instructorNoShow)).length;
   
   const attendanceRate = totalBookings > 0 ? Math.round((totalAttended / totalBookings) * 100) : 0;
 
@@ -140,6 +141,7 @@ export const ClassAnalytics: React.FC = () => {
 
     const totalCap = instClasses.reduce((sum, c) => sum + (c.capacity || 15), 0);
     const avgFillRate = totalCap > 0 ? Math.round((attendedCount / totalCap) * 100) : 0;
+    const noShowCount = instClasses.filter(c => Boolean(c.instructorNoShow)).length;
     
     const basePay = instClasses.length * (defaultPayoutRates.freeClassRate || 0);
     const bonusPay = attendedCount * (defaultPayoutRates.paidClassFixedRate || 0);
@@ -150,6 +152,7 @@ export const ClassAnalytics: React.FC = () => {
       name: inst.name,
       classCount: instClasses.length,
       attendedCount,
+      noShowCount,
       avgFillRate,
       totalPayout
     };
@@ -161,8 +164,8 @@ export const ClassAnalytics: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* 4 Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <Card className="border shadow-sm">
           <CardContent className="p-5 flex items-center justify-between">
             <div>
@@ -205,11 +208,24 @@ export const ClassAnalytics: React.FC = () => {
         <Card className="border shadow-sm">
           <CardContent className="p-5 flex items-center justify-between">
             <div>
-              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">No-Shows</p>
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Member No-Shows</p>
               <p className="text-2xl font-bold mt-1 text-rose-600">{totalNoShows}</p>
               <p className="text-[11px] text-muted-foreground mt-0.5">Unverified members</p>
             </div>
             <div className="h-11 w-11 rounded-xl bg-rose-500/10 flex items-center justify-center text-rose-600">
+              <AlertTriangle className="h-5 w-5" />
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="border shadow-sm">
+          <CardContent className="p-5 flex items-center justify-between">
+            <div>
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Instructor No-Shows</p>
+              <p className="text-2xl font-bold mt-1 text-amber-600">{instructorNoShowCount}</p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">Flagged by Studio Mgr</p>
+            </div>
+            <div className="h-11 w-11 rounded-xl bg-amber-500/10 flex items-center justify-center text-amber-600">
               <AlertTriangle className="h-5 w-5" />
             </div>
           </CardContent>
@@ -349,6 +365,7 @@ export const ClassAnalytics: React.FC = () => {
                   <th className="h-10 px-4 text-left align-middle font-medium text-muted-foreground">Instructor</th>
                   <th className="h-10 px-4 text-center align-middle font-medium text-muted-foreground">Classes Taught</th>
                   <th className="h-10 px-4 text-center align-middle font-medium text-muted-foreground">Total Attendance</th>
+                  <th className="h-10 px-4 text-center align-middle font-medium text-muted-foreground">Inst. No-Shows</th>
                   <th className="h-10 px-4 text-center align-middle font-medium text-muted-foreground">Avg Fill Rate</th>
                   <th className="h-10 px-4 text-right align-middle font-medium text-muted-foreground">Est. Payout</th>
                 </tr>
@@ -356,7 +373,7 @@ export const ClassAnalytics: React.FC = () => {
               <tbody className="[&_tr:last-child]:border-0 divide-y">
                 {instructorStats.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="p-8 text-center text-muted-foreground">No instructor class history found yet.</td>
+                    <td colSpan={6} className="p-8 text-center text-muted-foreground">No instructor class history found yet.</td>
                   </tr>
                 ) : (
                   instructorStats.map(stat => (
@@ -369,6 +386,15 @@ export const ClassAnalytics: React.FC = () => {
                       </td>
                       <td className="p-4 align-middle text-center text-sm font-medium">
                         {stat.attendedCount}
+                      </td>
+                      <td className="p-4 align-middle text-center text-sm">
+                        {stat.noShowCount > 0 ? (
+                          <Badge className="bg-amber-500/15 text-amber-600 border-amber-500/30 text-xs">
+                            {stat.noShowCount}
+                          </Badge>
+                        ) : (
+                          <span className="text-muted-foreground">0</span>
+                        )}
                       </td>
                       <td className="p-4 align-middle text-center">
                         <Badge variant="outline" className="text-xs">

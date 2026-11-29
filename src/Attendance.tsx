@@ -830,9 +830,10 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
   const [alreadyCheckedInToday, setAlreadyCheckedInToday] = useState<any | null>(null);
   const [autoCheckInOnScan, setAutoCheckInOnScan] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('mitrixo_desk_auto_checkin') === 'true';
+      const saved = localStorage.getItem('mitrixo_desk_auto_checkin');
+      return saved === null ? true : saved === 'true';
     } catch {
-      return false;
+      return true;
     }
   });
   const toggleAutoCheckInOnScan = () => {

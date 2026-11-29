@@ -771,6 +771,21 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
     'reports.view_basic': true,
     'reports.view_user_performance': true
   },
+  studio_manager: {
+    ...ALL_PERMISSIONS_FALSE,
+    'classes.view': true,
+    'classes.view_roster': true,
+    'classes.manage_schedule': true,
+    'classes.cancel_class': true,
+    'classes.mark_attendance': true,
+    'classes.book_member': true,
+    'classes.cancel_booking': true,
+    'classes.override_capacity': true,
+    'coaches.view': true,
+    'members.view': true,
+    'attendance.view': true,
+    'reports.view_basic': true
+  },
   coach: {
     ...ALL_PERMISSIONS_FALSE,
     'classes.view': true,
@@ -986,6 +1001,27 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
       'packages.view': true,
       'reports.view_basic': true,
       'reports.view_user_performance': true
+    }
+  },
+  {
+    name: 'Studio Manager',
+    description: 'Manages Group Classes schedule, rosters, instructor no-show tracking, class analytics, and confidential class feedback under Fitness Manager oversight.',
+    isSystem: true,
+    baseRole: 'studio_manager',
+    permissions: {
+      ...ALL_PERMISSIONS_FALSE,
+      'classes.view': true,
+      'classes.view_roster': true,
+      'classes.manage_schedule': true,
+      'classes.cancel_class': true,
+      'classes.mark_attendance': true,
+      'classes.book_member': true,
+      'classes.cancel_booking': true,
+      'classes.override_capacity': true,
+      'coaches.view': true,
+      'members.view': true,
+      'attendance.view': true,
+      'reports.view_basic': true
     }
   },
   {
@@ -1495,6 +1531,16 @@ export function isFitnessManagerUser(user: User | null | undefined): boolean {
     return true;
   }
   return false;
+}
+
+/**
+ * Checks if user is a Studio Manager (dedicated group classes & studio operations lead under Fitness Manager).
+ */
+export function isStudioManagerUser(user: User | null | undefined): boolean {
+  if (!user) return false;
+  if (user.role === 'studio_manager') return true;
+  const title = (user.jobTitle || '').trim().toLowerCase();
+  return title.includes('studio manager');
 }
 
 /**

@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Users, CheckCircle, XCircle, Search, Calendar } from 'lucide-react';
 import { safeFormatDate, safeIsSameDay, toValidDate } from '../utils/dateUtils';
 import { Input } from '@/components/ui/input';
-import { isFitnessManagerUser } from '../utils/permissions';
+import { isFitnessManagerUser, isStudioManagerUser } from '../utils/permissions';
 import { ClassManager } from '../components/ClassManager';
 
 export default function CoachClassPortal() {
@@ -18,7 +18,8 @@ export default function CoachClassPortal() {
   const isFitnessManager = Boolean(
     currentUser?.isFitnessManager ||
       currentUser?.role === 'fitness_manager' ||
-      isFitnessManagerUser(currentUser)
+      isFitnessManagerUser(currentUser) ||
+      isStudioManagerUser(currentUser)
   );
   const [viewMode, setViewMode] = useState<'manage' | 'my_classes'>(
     isFitnessManager ? 'manage' : 'my_classes'

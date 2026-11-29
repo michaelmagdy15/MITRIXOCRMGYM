@@ -794,25 +794,80 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
 
-    // Resolve the coach email server-side (uses admin SDK, works pre-auth)
-    const res = await fetch(`/api/coach/resolve-email?tenant=${tenantId}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-tenant-id': tenantId
-      },
-      body: JSON.stringify({ term, tenantId, password })
-    });
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error || 'Coach ID, Email, or Name not found. Please check and try again.');
-    }
-    const data = await res.json();
+    // Resolve coach email: try backend API first, then fallback to direct Firestore `coaches` lookup
+    // (critical on Cloudflare Pages static hosting where /api/* routes are not proxied).
+    let resolvedEmail = '';
     try {
-      await signInWithEmail(data.email, password);
+      const res = await fetch(`/api/coach/resolve-email?tenant=${tenantId}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-tenant-id': tenantId
+        },
+        body: JSON.stringify({ term, tenantId, password })
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        if (data?.email) resolvedEmail = String(data.email);
+      } else if (res.status !== 404 && res.status !== 405 && contentType.includes('application/json')) {
+        const errData = await res.json().catch(() => ({}));
+        if (errData?.error) throw new Error(errData.error);
+      }
+    } catch (apiErr: any) {
+      if (apiErr?.message && !String(apiErr.message).toLowerCase().includes('fetch')) {
+        // Ignore network/404 static errors and try Firestore coaches lookup below
+      }
+    }
+
+    if (!resolvedEmail) {
+      const cleanTerm = term.trim();
+      const lowerTerm = cleanTerm.toLowerCase();
+      let coachIdTerm = cleanTerm.toUpperCase();
+      if (/^\d{1,4}$/.test(cleanTerm)) {
+        coachIdTerm = `COACH-${cleanTerm.padStart(3, '0')}`;
+      } else if (/^COACH-\d+$/i.test(cleanTerm)) {
+        const parts = cleanTerm.split('-');
+        coachIdTerm = `COACH-${(parts[1] || '').padStart(3, '0')}`;
+      }
+
+      const digits = cleanTerm.replace(/\D/g, '');
+      const phoneVariants = digits.length >= 8 ? getEgyptPhoneVariants(cleanTerm) : [];
+      const phoneSet = new Set(phoneVariants.map((p) => p.toLowerCase()));
+      const phoneDigitsSet = new Set(phoneVariants.map((p) => p.replace(/\D/g, '')));
+
+      const coachesSnap = await getDocs(collection(db, 'coaches'));
+      for (const cDoc of coachesSnap.docs) {
+        const c = cDoc.data() as any;
+        const cEmail = String(c.email || '').trim().toLowerCase();
+        const cCoachId = String(c.coachId || c.customId || '').trim().toUpperCase();
+        const cName = String(c.name || '').trim().toLowerCase();
+        const cPhones = [c.phone, c.mobile, c.normalized_phone].filter(Boolean).map((p) => String(p).trim().toLowerCase());
+        const cDigits = cPhones.map((p) => p.replace(/\D/g, ''));
+
+        const matchesEmail = cEmail && cEmail === lowerTerm;
+        const matchesId = cCoachId && cCoachId === coachIdTerm;
+        const matchesName = cName && cName === lowerTerm;
+        const matchesPhone = phoneSet.size > 0 && (
+          cPhones.some((p) => phoneSet.has(p)) || cDigits.some((d) => d && phoneDigitsSet.has(d))
+        );
+
+        if ((matchesEmail || matchesId || matchesName || matchesPhone) && cEmail) {
+          resolvedEmail = cEmail;
+          break;
+        }
+      }
+    }
+
+    if (!resolvedEmail) {
+      throw new Error('Phone number, Coach ID, or Email not found. Please check and try again.');
+    }
+
+    try {
+      await signInWithEmail(resolvedEmail, password);
       if (isMobileDevice()) {
         saveMobileAuthSession({
-          email: data.email,
+          email: resolvedEmail,
           coachId: term,
           password,
           tenantId,

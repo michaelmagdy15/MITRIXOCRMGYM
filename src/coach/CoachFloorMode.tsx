@@ -220,6 +220,7 @@ export interface WorkoutExercise {
 
 interface CoachFloorModeProps {
   initialClient?: Client | null;
+  initialClients?: Client[];
   initialSession?: Session | null;
   onExit: () => void;
 }
@@ -251,12 +252,17 @@ function playChime() {
   }
 }
 
-export default function CoachFloorMode({ initialClient, initialSession, onExit }: CoachFloorModeProps) {
+export default function CoachFloorMode({ initialClient, initialClients, initialSession, onExit }: CoachFloorModeProps) {
   const { currentUser } = useAuth();
 
+  const seededClients = (initialClients && initialClients.length > 0)
+    ? initialClients.slice(0, 6)
+    : (initialClient ? [initialClient] : []);
+  const startingClient = initialClient || seededClients[0] || null;
+
   // ALL useState declarations FIRST (prevents TDZ on minification)
-  const [selectedClient, setSelectedClient] = useState<Client | null>(initialClient || null);
-  const [activeFloorClients, setActiveFloorClients] = useState<Client[]>(initialClient ? [initialClient] : []);
+  const [selectedClient, setSelectedClient] = useState<Client | null>(startingClient);
+  const [activeFloorClients, setActiveFloorClients] = useState<Client[]>(seededClients);
   const [floorSessionMap, setFloorSessionMap] = useState<Record<string, {
     exercises: WorkoutExercise[];
     sessionNotes: string;
@@ -267,7 +273,7 @@ export default function CoachFloorMode({ initialClient, initialSession, onExit }
   const [selectedClientPerfLogs, setSelectedClientPerfLogs] = useState<any[]>([]);
   const [activeSession] = useState<Session | null>(initialSession || null);
   const [clients, setClients] = useState<Client[]>([]);
-  const [clientPickerOpen, setClientPickerOpen] = useState(!initialClient);
+  const [clientPickerOpen, setClientPickerOpen] = useState(!startingClient);
   const [clientSearch, setClientSearch] = useState('');
 
   // Workout Session Stopwatch (Elapsed Time)
@@ -333,6 +339,39 @@ export default function CoachFloorMode({ initialClient, initialSession, onExit }
   } | null>(null);
 
   const restTimerRef = useRef<any>(null);
+  const swipeTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const cycleFloorClient = (direction: -1 | 1) => {
+    if (activeFloorClients.length <= 1) return;
+    const curIdx = activeFloorClients.findIndex((c) => c.id === selectedClient?.id);
+    const nextIdx = curIdx < 0
+      ? 0
+      : (curIdx + direction + activeFloorClients.length) % activeFloorClients.length;
+    const target = activeFloorClients[nextIdx];
+    if (target) {
+      handleSwitchFloorClient(target);
+      toast.success(`Switched to ${target.name} (${nextIdx + 1}/${activeFloorClients.length})`, { duration: 1500 });
+    }
+  };
+
+  const handleFloorTouchStart = (e: React.TouchEvent) => {
+    const t = e.touches[0];
+    if (!t) return;
+    swipeTouchStartRef.current = { x: t.clientX, y: t.clientY };
+  };
+
+  const handleFloorTouchEnd = (e: React.TouchEvent) => {
+    const start = swipeTouchStartRef.current;
+    swipeTouchStartRef.current = null;
+    if (!start || activeFloorClients.length <= 1) return;
+    const t = e.changedTouches[0];
+    if (!t) return;
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dx) >= 60 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      cycleFloorClient(dx < 0 ? 1 : -1);
+    }
+  };
 
   // Sync assignClientId when selectedClient changes
   useEffect(() => {
@@ -369,6 +408,10 @@ export default function CoachFloorMode({ initialClient, initialSession, onExit }
 
   // Add or switch a client from the picker modal
   const handlePickClientFromModal = (pickedClient: Client) => {
+    if (clientPickerMode === 'add' && !activeFloorClients.some(c => c.id === pickedClient.id) && activeFloorClients.length >= 6) {
+      toast.error('Floor Mode supports up to 6 simultaneous athletes. Remove one before adding another.');
+      return;
+    }
     setActiveFloorClients(prev =>
       prev.some(c => c.id === pickedClient.id) ? prev : [...prev, pickedClient]
     );
@@ -1252,7 +1295,11 @@ export default function CoachFloorMode({ initialClient, initialSession, onExit }
   };
 
   return (
-    <div className="space-y-4 pb-12 animate-in fade-in duration-300">
+    <div
+      className="space-y-4 pb-12 animate-in fade-in duration-300"
+      onTouchStart={handleFloorTouchStart}
+      onTouchEnd={handleFloorTouchEnd}
+    >
       {/* Top Navigation & Live Header */}
       <div className="bg-card border rounded-2xl p-3.5 sm:p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 sticky top-[calc(3.75rem+var(--safe-top)+0.25rem)] z-30 backdrop-blur-md bg-opacity-95">
         <div className="flex items-center gap-3">
@@ -1385,14 +1432,55 @@ export default function CoachFloorMode({ initialClient, initialSession, onExit }
           <div className="flex items-center gap-2">
             <Users className="h-4 w-4 text-primary" />
             <span className="text-xs font-extrabold uppercase tracking-wider text-foreground">
-              Active Floor Clients ({activeFloorClients.length})
+              Active Floor Clients ({activeFloorClients.length}/6)
             </span>
+            {activeFloorClients.length > 1 && (
+              <div className="inline-flex items-center gap-1 ml-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => cycleFloorClient(-1)}
+                  className="h-6 w-6 p-0 text-xs font-bold rounded-lg"
+                  title="Previous Athlete (or swipe right)"
+                >
+                  ◀
+                </Button>
+                <span className="text-[10px] font-mono px-1 text-muted-foreground">
+                  {Math.max(1, activeFloorClients.findIndex((c) => c.id === selectedClient?.id) + 1)}/{activeFloorClients.length}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => cycleFloorClient(1)}
+                  className="h-6 w-6 p-0 text-xs font-bold rounded-lg"
+                  title="Next Athlete (or swipe left)"
+                >
+                  ▶
+                </Button>
+              </div>
+            )}
             <span className="text-[11px] text-muted-foreground hidden sm:inline">
-              Switch tabs to log sets for multiple clients simultaneously
+              Swipe left/right or tap tabs to coach simultaneously
             </span>
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap">
+            {/* Quick 1-Tap Rest Timer Presets */}
+            <div className="hidden sm:inline-flex items-center gap-1 mr-1 border rounded-lg px-1.5 py-0.5 bg-muted/40">
+              <Timer className="h-3 w-3 text-primary" />
+              {[45, 60, 90, 120].map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  onClick={() => startRestTimer(sec)}
+                  className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded hover:bg-primary hover:text-primary-foreground transition-colors"
+                >
+                  {sec}s
+                </button>
+              ))}
+            </div>
             {activeFloorClients.length > 1 && exercises.length > 0 && (
               <Button
                 type="button"

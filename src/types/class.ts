@@ -53,6 +53,10 @@ export interface ClassSchedule {
   cancelledAt?: string;
   cancelledBy?: string;
   cancelReason?: string;
+  instructorNoShow?: boolean;
+  instructorNoShowMarkedAt?: string;
+  instructorNoShowMarkedBy?: string;
+  instructorNoShowReason?: string;
 }
 
 export type BookingStatus = 'booked' | 'waitlisted' | 'waitlist' | 'cancelled' | 'no-show' | 'attended';

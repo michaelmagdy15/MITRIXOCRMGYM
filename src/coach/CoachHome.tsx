@@ -5,8 +5,9 @@ import { Button } from '@/components/ui/button';
 import { 
   Calendar, Users, Dumbbell, User, Clock, Flame, ChevronRight, 
   Activity, Award, CheckCircle, ArrowRight, DollarSign, Bell, MessageSquare,
-  AlertTriangle, RefreshCw
+  AlertTriangle, RefreshCw, Star, Sparkles
 } from 'lucide-react';
+import { COACH_POSITION_MIN_ATHLETES } from '../utils/inzanCoachRules';
 import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { db } from '../firebase';
@@ -17,7 +18,7 @@ import { openWhatsAppChat } from '../utils/whatsappTemplates';
 import { ClassSchedule } from '../types/class';
 import { Session, Assessment, Client } from '../types';
 
-type CoachTab = 'home' | 'classes' | 'schedule' | 'members' | 'sessions' | 'earnings' | 'profile';
+type CoachTab = 'home' | 'triage' | 'classes' | 'schedule' | 'members' | 'library' | 'sessions' | 'earnings' | 'profile' | 'floor';
 
 interface TodayAgendaItem {
   id: string;
@@ -51,7 +52,7 @@ export default function CoachHome({
   onStartFloor 
 }: { 
   onNavigate: (tab: CoachTab) => void;
-  onStartFloor?: (client?: any, session?: any) => void;
+  onStartFloor?: (client?: any, session?: any, clients?: Client[]) => void;
 }) {
   const { currentUser } = useAuth();
   const { branding } = useSettings();
@@ -64,6 +65,8 @@ export default function CoachHome({
     totalSessionsAllTime: 0,
   });
   const [todayAgenda, setTodayAgenda] = useState<TodayAgendaItem[]>([]);
+  const [currentHourClients, setCurrentHourClients] = useState<Client[]>([]);
+  const [avgRating, setAvgRating] = useState<{ avg: number; count: number } | null>(null);
   const [pendingAssessments, setPendingAssessments] = useState<Assessment[]>([]);
   const [assignedClientAlerts, setAssignedClientAlerts] = useState<any[]>([]);
   const [lowBalanceClients, setLowBalanceClients] = useState<RadarClientItem[]>([]);
@@ -376,6 +379,35 @@ export default function CoachHome({
           }
         });
 
+        // Numeric star rating average ONLY (written feedback comments remain confidential to management)
+        const ratedSessions = mySessions.filter((s) => typeof s.rating === 'number' && s.rating >= 1 && s.rating <= 5);
+        if (ratedSessions.length > 0) {
+          const sumRating = ratedSessions.reduce((acc, s) => acc + Number(s.rating || 0), 0);
+          setAvgRating({ avg: Number((sumRating / ratedSessions.length).toFixed(1)), count: ratedSessions.length });
+        } else {
+          setAvgRating(null);
+        }
+
+        // Detect athletes scheduled around this hour (within -1h to +2h, fallback all today's scheduled PT clients, max 6)
+        const nowHour = now.getHours();
+        const hourWindowClientsMap = new Map<string, Client>();
+        const todayPtClientsMap = new Map<string, Client>();
+        mySessionsToday.forEach((s) => {
+          if (s.status !== 'Scheduled' && s.status !== 'Rescheduled') return;
+          const cObj = clientMap.get(s.clientId);
+          if (!cObj) return;
+          todayPtClientsMap.set(cObj.id, cObj);
+          const timeStr = s.startTime || (s.date?.includes('T') ? s.date.split('T')[1]?.slice(0, 5) : '');
+          const sessHour = timeStr ? Number(String(timeStr).split(':')[0]) : NaN;
+          if (!isNaN(sessHour) && sessHour >= nowHour - 1 && sessHour <= nowHour + 2) {
+            hourWindowClientsMap.set(cObj.id, cObj);
+          }
+        });
+        const pickedFloorClients = hourWindowClientsMap.size > 0
+          ? Array.from(hourWindowClientsMap.values()).slice(0, 6)
+          : Array.from(todayPtClientsMap.values()).slice(0, 6);
+        setCurrentHourClients(pickedFloorClients);
+
         setLowBalanceClients(lowBalList);
         setAtRiskClients(atRiskList);
 
@@ -408,47 +440,119 @@ export default function CoachHome({
     onNavigate('sessions');
   };
 
+  const resolvedJobTitle = String(currentUser?.jobTitle || currentUser?.trainerType || '');
+  const positionTier = resolvedJobTitle.toLowerCase().includes('part')
+    ? 'Part-Time Trainer'
+    : resolvedJobTitle.toLowerCase().includes('senior')
+    ? 'Senior Trainer'
+    : resolvedJobTitle.toLowerCase().includes('head') || resolvedJobTitle.toLowerCase().includes('zone')
+    ? 'Zone Head'
+    : resolvedJobTitle.toLowerCase().includes('junior')
+    ? 'Junior Trainer'
+    : 'Full-Time Trainer';
+  const minAthleteTarget = Number(
+    currentUser?.minAthletesTarget ?? COACH_POSITION_MIN_ATHLETES[positionTier]
+  );
+  const needsProfileDetails = !currentUser?.bio || !currentUser?.phone || !(currentUser?.specialties && currentUser.specialties.length > 0);
+
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-300">
       {/* ─── Inzan Hero Greeting (Sleek Carbon & Silver) ─── */}
       <div className="relative overflow-hidden rounded-2xl bg-zinc-950 text-white border border-zinc-800 shadow-2xl p-6">
-        {/* Subtle metallic linear highlights */}
         <div className="absolute top-0 right-0 w-64 h-64 bg-gradient-to-bl from-zinc-700/10 via-zinc-800/5 to-transparent rounded-full -translate-y-20 translate-x-20 pointer-events-none" />
         <div className="absolute bottom-0 left-0 w-40 h-40 bg-zinc-800/10 rounded-full translate-y-12 -translate-x-12 pointer-events-none" />
         
-        <div className="relative z-10">
-          <div className="flex items-center justify-between gap-4 mb-4">
-            <div className="flex items-center gap-3.5">
-              {/* Metallic Silver Avatar */}
-              <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-zinc-100 via-zinc-300 to-zinc-400 text-zinc-950 font-black text-2xl flex items-center justify-center shadow-lg border border-white/40">
-                {(currentUser?.name || 'C').charAt(0).toUpperCase()}
+        <div className="relative z-10 space-y-4">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-zinc-100 via-zinc-300 to-zinc-400 text-zinc-950 font-black text-2xl flex items-center justify-center shadow-lg border border-white/40 overflow-hidden shrink-0">
+                {currentUser?.photoURL ? (
+                  <img src={currentUser.photoURL} alt={currentUser.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                ) : (
+                  (currentUser?.name || 'C').charAt(0).toUpperCase()
+                )}
               </div>
-              <div>
+              <div className="min-w-0">
                 <p className="text-xs font-medium text-zinc-400 tracking-wide">{greeting}</p>
-                <h2 className="text-2xl font-black tracking-tight text-zinc-100">{currentUser?.name || 'Coach'}</h2>
-                <div className="flex items-center gap-2 mt-1">
+                <h2 className="text-2xl font-black tracking-tight text-zinc-100 truncate">{currentUser?.name || 'Coach'}</h2>
+                <div className="flex items-center gap-2 mt-1 flex-wrap">
                   <Badge variant="outline" className="text-[9px] font-mono font-bold uppercase tracking-widest bg-zinc-900/80 text-zinc-300 border-zinc-700">
                     {clubTitleUpper} TRAINER
                   </Badge>
                   {currentUser?.coachId && (
                     <span className="text-[10px] font-mono text-zinc-400">#{currentUser.coachId}</span>
                   )}
+                  {avgRating && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-400">
+                      <Star className="h-3 w-3 fill-amber-400" /> {avgRating.avg} ({avgRating.count})
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
 
-            <div className="hidden sm:block text-right">
+            <div className="hidden sm:block text-right shrink-0">
               <p className="text-xs font-medium text-zinc-400">{format(new Date(), 'EEEE')}</p>
               <p className="text-sm font-black text-zinc-200">{format(new Date(), 'MMM d, yyyy')}</p>
             </div>
           </div>
+
+          {/* 1-Tap Launch Floor Mode CTA */}
+          {onStartFloor && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-white/5 border border-white/10">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <Flame className="h-4 w-4 text-amber-400 fill-amber-400 shrink-0" />
+                  {currentHourClients.length > 0
+                    ? `${currentHourClients.length} Athlete${currentHourClients.length === 1 ? '' : 's'} Ready for Floor Mode`
+                    : 'Ready to Coach on the Floor'}
+                </p>
+                <p className="text-[11px] text-zinc-400 truncate mt-0.5">
+                  {currentHourClients.length > 0
+                    ? currentHourClients.map((c) => c.name).join(' • ')
+                    : 'Open Floor Mode to log sets, rest timers, or swipe between up to 6 simultaneous athletes.'}
+                </p>
+              </div>
+              <Button
+                size="sm"
+                onClick={() =>
+                  currentHourClients.length > 0
+                    ? onStartFloor(currentHourClients[0], undefined, currentHourClients)
+                    : onStartFloor()
+                }
+                className="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-black text-xs h-9 px-4 rounded-xl shrink-0 shadow-md"
+              >
+                <Flame className="h-3.5 w-3.5 mr-1.5 fill-current" />
+                {currentHourClients.length > 0
+                  ? `Start Floor (${currentHourClients.length})`
+                  : 'Launch Floor Mode'}
+              </Button>
+            </div>
+          )}
           
           <div className="pt-2 border-t border-zinc-800/80 flex items-center justify-between text-xs text-zinc-400">
             <span>{clubTitleUpper} COACHING PORTAL</span>
-            <span className="font-mono text-zinc-300">SYSTEM OPERATIONAL</span>
+            <span className="font-mono text-zinc-300">
+              KPI TARGET: {stats.totalClients}/{minAthleteTarget} ATHLETES
+            </span>
           </div>
         </div>
       </div>
+
+      {/* ─── Profile Completeness Nudge ─── */}
+      {needsProfileDetails && (
+        <div className="rounded-2xl border border-primary/25 bg-primary/5 p-3.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Sparkles className="h-4 w-4 text-primary shrink-0" />
+            <p className="text-xs font-medium text-foreground truncate">
+              Add your bio, specialties & phone so your assigned members see your full coach card.
+            </p>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => onNavigate('profile')} className="h-8 text-xs font-bold shrink-0 rounded-xl">
+            Complete Profile
+          </Button>
+        </div>
+      )}
 
       {/* ─── New Assigned PT Clients Alert ─── */}
       {assignedClientAlerts.length > 0 && (
@@ -527,10 +631,10 @@ export default function CoachHome({
       {/* ─── Stats Grid (Monochrome Silver, White & Black) ─── */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {[
-          { label: 'My Clients', count: stats.totalClients, icon: <Users className="h-4 w-4" /> },
-          { label: "Today's Schedule", count: stats.todayCount, icon: <Activity className="h-4 w-4" /> },
-          { label: 'Completed This Week', count: stats.sessionsThisWeek, icon: <Flame className="h-4 w-4" /> },
-          { label: 'Total All Time', count: stats.totalSessionsAllTime, icon: <Award className="h-4 w-4" /> }
+          { label: `Active Athletes (Target ${minAthleteTarget})`, count: `${stats.totalClients}`, icon: <Users className="h-4 w-4" /> },
+          { label: "Today's Schedule", count: `${stats.todayCount}`, icon: <Activity className="h-4 w-4" /> },
+          { label: 'Completed This Week', count: `${stats.sessionsThisWeek}`, icon: <Flame className="h-4 w-4" /> },
+          { label: avgRating ? `Star Rating (${avgRating.count})` : 'Total All Time', count: avgRating ? `${avgRating.avg} ★` : `${stats.totalSessionsAllTime}`, icon: avgRating ? <Star className="h-4 w-4 text-amber-500 fill-amber-500" /> : <Award className="h-4 w-4" /> }
         ].map((item, idx) => (
           <div 
             key={idx} 

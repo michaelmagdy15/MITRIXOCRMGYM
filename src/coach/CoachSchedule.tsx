@@ -71,8 +71,9 @@ const STATUS_STYLES: Record<SessionStatus, { badge: string; icon: React.ReactNod
   Scheduled:   { badge: 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-200/50', icon: <Clock className="h-3 w-3" /> },
   Completed:   { badge: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-200/50', icon: <CheckCircle2 className="h-3 w-3" /> },
   Attended:    { badge: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-200/50', icon: <CheckCircle2 className="h-3 w-3" /> },
-  'No Show':   { badge: 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-200/50 line-through', icon: <XCircle className="h-3 w-3" /> },
-  Rescheduled: { badge: 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-200/50', icon: <Clock className="h-3 w-3" /> },
+  'No Show':       { badge: 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-200/50 line-through', icon: <XCircle className="h-3 w-3" /> },
+  'Coach No Show': { badge: 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30', icon: <Ban className="h-3 w-3" /> },
+  Rescheduled:     { badge: 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-200/50', icon: <Clock className="h-3 w-3" /> },
   Cancelled:   { badge: 'bg-zinc-500/10 text-zinc-500 border-zinc-200/50', icon: <Ban className="h-3 w-3" /> },
 };
 
@@ -2084,6 +2085,16 @@ export default function CoachSchedule({
                     className="h-8 text-xs font-bold text-amber-600 border-amber-200 hover:bg-amber-50 dark:hover:bg-amber-950/30 gap-1"
                   >
                     <XCircle className="h-3.5 w-3.5" /> Mark No-Show
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleUpdateSessionStatus('Coach No Show')}
+                    disabled={isUpdatingSession || selectedSession.status === 'Coach No Show'}
+                    className="h-8 text-xs font-bold text-rose-600 border-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30 gap-1"
+                    title="Coach missed session: refunds token and extends member package +7 days"
+                  >
+                    <Ban className="h-3.5 w-3.5" /> Coach No Show (+7d)
                   </Button>
                   <Button
                     size="sm"

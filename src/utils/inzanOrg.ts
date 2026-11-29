@@ -68,6 +68,7 @@ export const INZAN_SUPERVISOR_TITLES: Record<InzanJobTitle, InzanJobTitle | null
   'Experience Manager': 'General Manager',
   'Front Desk': 'Experience Manager',
   'Fitness Manager': 'General Manager',
+  'Studio Manager': 'Fitness Manager',
   'Nutritionist': 'Fitness Manager',
   'SGF Academy Owner': 'General Manager',
   'Zone Head': 'Fitness Manager',
@@ -98,6 +99,8 @@ export const getSystemRoleForJobTitle = (title: InzanJobTitle): UserRole => {
       return 'manager';
     case 'Fitness Manager':
       return 'fitness_manager';
+    case 'Studio Manager':
+      return 'studio_manager';
     case 'Kitchen':
       return 'kitchen';
     case 'Full-Time Trainer':

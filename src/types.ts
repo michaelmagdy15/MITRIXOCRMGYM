@@ -4,7 +4,7 @@ export type LeadCategory = 'Out of area zone' | 'Social class' | 'Price' | 'No a
 export type LeadSource = 'Call in' | 'Walk-in' | 'Word Of Mouth' | 'Instagram' | 'ADS' | 'Facebook' | 'Website' | 'Google' | 'WhatsApp' | 'TikTok' | 'Other';
 export type LeadStage = 'New' | 'Contacted' | 'Qualified' | 'Trial' | 'Trial/Visit' | 'Proposal' | 'Won' | 'Converted' | 'Lost' | 'Follow Up';
 export type PackageType = 'Private' | 'Group';
-export type UserRole = 'manager' | 'rep' | 'admin' | 'super_admin' | 'crm_admin' | 'coach' | 'fitness_manager' | 'kitchen' | 'client';
+export type UserRole = 'manager' | 'rep' | 'admin' | 'super_admin' | 'crm_admin' | 'coach' | 'fitness_manager' | 'studio_manager' | 'kitchen' | 'client';
 
 // INZAN Athletics Commercial Gym Departmental Taxonomy
 export type InzanDepartment = 'Executive' | 'Operations' | 'Marketing' | 'Experience' | 'Fitness' | 'Finance' | 'Sales';
@@ -13,7 +13,7 @@ export type InzanJobTitle =
   | 'Operations Manager' | 'Floor Manager I' | 'Floor Manager II' | 'Maintenance' | 'Male Housekeeping' | 'Female Housekeeping' | 'Housekeeping' | 'Kitchen'
   | 'Marketing Manager' | 'Content Creator' | 'Graphic Designer'
   | 'Experience Manager' | 'Front Desk'
-  | 'Fitness Manager' | 'Nutritionist' | 'SGF Academy Owner' | 'Zone Head' | 'Full-Time Trainer' | 'Part-Time Trainer'
+  | 'Fitness Manager' | 'Studio Manager' | 'Nutritionist' | 'SGF Academy Owner' | 'Zone Head' | 'Full-Time Trainer' | 'Part-Time Trainer'
   | 'Financial Manager' | 'Accountant'
   | 'Sales Manager' | 'Assistant Sales Manager' | 'Client Relationship Manager';
 export type InteractionType = 'Call' | 'WhatsApp' | 'Email' | 'Visit';
@@ -156,7 +156,7 @@ export const PT_CAPACITY_LIMITS: Record<SessionType, { min: number; max: number 
   'Class': { min: 1, max: 30 },
   'Nutrition': { min: 1, max: 1 }
 };
-export type SessionStatus = 'Scheduled' | 'Completed' | 'Attended' | 'No Show' | 'Rescheduled' | 'Cancelled';
+export type SessionStatus = 'Scheduled' | 'Completed' | 'Attended' | 'No Show' | 'Coach No Show' | 'Rescheduled' | 'Cancelled';
 
 export interface CoachSlotRule {
   type: SessionType | 'Break' | 'Any';
@@ -193,7 +193,9 @@ export interface Session {
   branch?: Branch;
   createdAt: string;
   rating?: number;
+  ratedAt?: string;
   feedback?: string;
+  coachNoShowCompensatedDays?: number;
   cancellationRequest?: {
     status: 'Pending' | 'Approved' | 'Rejected';
     requestedBy: string;
@@ -325,6 +327,22 @@ export interface User {
   trainerType?: 'Full-Time' | 'Part-Time';
   reportsTo?: string; // userId of supervisor/manager
   notificationPreferences?: NotificationPreferences;
+  // Rich Coach Profile fields
+  bio?: string;
+  headline?: string;
+  specialties?: string[];
+  certifications?: string[];
+  languages?: string[];
+  yearsExperience?: number;
+  instagramHandle?: string;
+  customId?: string;
+  coachDocId?: string;
+  // Coach KPI & Commission Step-down fields
+  minAthletesTarget?: number;
+  kpiConsecutiveLowMonths?: number;
+  kpiLastEvaluatedMonth?: string;
+  kpiPenaltyPercent?: number;
+  kpiEffectiveCommissionRate?: number;
 }
 
 export interface NotificationPreferences {
@@ -593,6 +611,8 @@ export interface Client {
   salesRep?: string;
   assignedCoachId?: string;
   assignedCoachName?: string;
+  assignedCoachCustomId?: string;
+  assignedCoachUpdatedAt?: string;
   
   // Gamified Fitness & AI Health Profile
   gender?: Gender;

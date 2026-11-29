@@ -28,6 +28,7 @@ const STATUS_STYLES: Record<string, { badge: string; icon: React.ReactNode }> = 
   Completed:   { badge: 'bg-zinc-900 text-white border-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-300 font-bold', icon: <CheckCircle className="h-3.5 w-3.5" /> },
   Attended:    { badge: 'bg-zinc-900 text-white border-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-300 font-bold', icon: <CheckCircle className="h-3.5 w-3.5" /> },
   'No Show':   { badge: 'bg-zinc-200 text-zinc-600 border-zinc-300 dark:bg-zinc-900 dark:text-zinc-400 dark:border-zinc-800 line-through', icon: <XCircle className="h-3.5 w-3.5" /> },
+  'Coach No Show': { badge: 'bg-amber-500/15 text-amber-600 border-amber-500/30 dark:text-amber-400 font-bold', icon: <Ban className="h-3.5 w-3.5" /> },
   Rescheduled: { badge: 'bg-zinc-100 text-zinc-700 border-zinc-300 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700', icon: <Clock className="h-3.5 w-3.5" /> },
   Cancelled:   { badge: 'bg-zinc-100 text-zinc-400 border-zinc-200 dark:bg-zinc-900 dark:text-zinc-500 dark:border-zinc-800', icon: <Ban className="h-3.5 w-3.5" /> },
 };
@@ -293,6 +294,7 @@ export default function CoachSessions() {
                 <SelectItem value="Scheduled">Scheduled</SelectItem>
                 <SelectItem value="Attended">Attended</SelectItem>
                 <SelectItem value="No Show">No Show</SelectItem>
+                <SelectItem value="Coach No Show">Coach No Show</SelectItem>
                 <SelectItem value="Cancelled">Cancelled</SelectItem>
               </SelectContent>
             </Select>
@@ -384,7 +386,7 @@ export default function CoachSessions() {
                           <Button size="sm" variant="outline" className="gap-1 text-zinc-500 border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 h-8" onClick={() => handleStatusUpdate(session.id, 'No Show')}>
                             <XCircle className="h-3.5 w-3.5" /> No Show
                           </Button>
-                          <Button size="sm" variant="ghost" className="gap-1 text-muted-foreground hover:text-foreground h-8" onClick={() => canDirectlyCancelSession ? handleStatusUpdate(session.id, 'Cancelled') : handleRequestCancelSession(session)}>
+                          <Button size="sm" variant="outline" className="gap-1 text-amber-600 border-amber-500/40 hover:bg-amber-500/10 h-8" onClick={() => handleStatusUpdate(session.id, 'Coach No Show')}><Ban className="h-3.5 w-3.5" /> Coach No Show (+7d)</Button> <Button size="sm" variant="ghost" className="gap-1 text-muted-foreground hover:text-foreground h-8" onClick={() => canDirectlyCancelSession ? handleStatusUpdate(session.id, 'Cancelled') : handleRequestCancelSession(session)}>
                             {canDirectlyCancelSession ? 'Cancel' : (session.cancellationRequest?.status === 'Pending' ? 'Cancel Pending FM' : 'Request Cancel (FM Approval)')}
                           </Button>
                         </div>

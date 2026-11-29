@@ -19,18 +19,23 @@ import CoachFloorMode from './CoachFloorMode';
 import CoachFitnessManagerView from './CoachFitnessManagerView';
 import ExerciseLibraryHub from '../components/ExerciseLibraryHub';
 import { Client, Session } from '../types';
+import { isStudioManagerUser } from '../utils/permissions';
 
 export type CoachTab = 'home' | 'triage' | 'classes' | 'schedule' | 'members' | 'sessions' | 'library' | 'earnings' | 'profile' | 'floor';
 
 const BASE_NAV_ITEMS: { tab: CoachTab; label: string; icon: React.ReactNode }[] = [
   { tab: 'home',     label: 'Home',     icon: <Home className="h-5 w-5" /> },
-  { tab: 'classes',  label: 'Classes',  icon: <Flame className="h-5 w-5" /> },
   { tab: 'schedule', label: 'Schedule', icon: <Calendar className="h-5 w-5" /> },
-  { tab: 'members',  label: 'Members',  icon: <Users className="h-5 w-5" /> },
-  { tab: 'library',  label: 'Library',  icon: <BookOpen className="h-5 w-5" /> },
-  { tab: 'sessions', label: 'Sessions', icon: <Dumbbell className="h-5 w-5" /> },
-  { tab: 'earnings', label: 'Earnings', icon: <DollarSign className="h-5 w-5" /> },
+  { tab: 'floor',    label: 'Floor',    icon: <Flame className="h-5 w-5" /> },
+  { tab: 'members',  label: 'Athletes', icon: <Users className="h-5 w-5" /> },
   { tab: 'profile',  label: 'Profile',  icon: <User className="h-5 w-5" /> },
+];
+
+const SECONDARY_TOOL_PILLS: { tab: CoachTab; label: string }[] = [
+  { tab: 'sessions', label: 'PT Sessions' },
+  { tab: 'library',  label: 'Workouts' },
+  { tab: 'classes',  label: 'Classes' },
+  { tab: 'earnings', label: 'Earnings' },
 ];
 
 export default function CoachPortal() {
@@ -61,8 +66,10 @@ export default function CoachPortal() {
     );
   }, [isInzan, currentUser]);
 
+  const isStudioManager = useMemo(() => isStudioManagerUser(currentUser), [currentUser]);
+
   const [activeTab, setActiveTab] = useState<CoachTab>('home');
-  const [floorContext, setFloorContext] = useState<{ client?: Client | null; session?: Session | null } | null>(null);
+  const [floorContext, setFloorContext] = useState<{ client?: Client | null; clients?: Client[]; session?: Session | null } | null>(null);
   const [coachNotifications, setCoachNotifications] = useState<any[]>([]);
   const [notifOpen, setNotifOpen] = useState(false);
   const hasLoadedInitialNotifs = useRef(false);
@@ -108,26 +115,35 @@ export default function CoachPortal() {
   }, [currentUser?.id, currentUser?.coachId, currentUser?.name]);
 
   useEffect(() => {
-    if (canAccessFitnessManagerBoard && (String(currentUser?.role || '').toLowerCase() === 'fitness_manager' || currentUser?.isFitnessManager)) {
+    if (isStudioManager && !canAccessFitnessManagerBoard) {
+      setActiveTab('classes');
+    } else if (canAccessFitnessManagerBoard && (String(currentUser?.role || '').toLowerCase() === 'fitness_manager' || currentUser?.isFitnessManager)) {
       setActiveTab('triage');
     }
-  }, [canAccessFitnessManagerBoard, currentUser?.role, currentUser?.isFitnessManager]);
+  }, [isStudioManager, canAccessFitnessManagerBoard, currentUser?.role, currentUser?.isFitnessManager]);
 
   const navItems = useMemo(() => {
-    const baseFiltered = BASE_NAV_ITEMS.filter((item) => {
-      if (item.tab === 'library' && features?.workoutLibrary === false) return false;
-      return true;
-    });
-    if (!canAccessFitnessManagerBoard || features?.fitnessAssessmentQueue === false) return baseFiltered;
-    return [
-      baseFiltered[0]!,
-      { tab: 'triage' as CoachTab, label: 'FM Triage', icon: <UserCheck className="h-5 w-5" /> },
-      ...baseFiltered.slice(1),
-    ];
-  }, [canAccessFitnessManagerBoard, features?.workoutLibrary, features?.fitnessAssessmentQueue]);
+    if (isStudioManager && !canAccessFitnessManagerBoard) {
+      return [
+        { tab: 'classes' as CoachTab, label: 'Studio Ops', icon: <Flame className="h-5 w-5" /> },
+        { tab: 'triage' as CoachTab,  label: 'Feedback',   icon: <UserCheck className="h-5 w-5" /> },
+        { tab: 'profile' as CoachTab, label: 'Profile',    icon: <User className="h-5 w-5" /> },
+      ];
+    }
+    return BASE_NAV_ITEMS;
+  }, [isStudioManager, canAccessFitnessManagerBoard]);
 
-  const handleStartFloor = (client?: Client | null, session?: Session | null) => {
-    setFloorContext({ client: client || null, session: session || null });
+  const secondaryTools = useMemo(() => {
+    if (isStudioManager && !canAccessFitnessManagerBoard) return [];
+    const list = SECONDARY_TOOL_PILLS.filter((item) => !(item.tab === 'library' && features?.workoutLibrary === false));
+    if (canAccessFitnessManagerBoard && features?.fitnessAssessmentQueue !== false) {
+      return [{ tab: 'triage' as CoachTab, label: 'FM Hub' }, ...list];
+    }
+    return list;
+  }, [isStudioManager, canAccessFitnessManagerBoard, features?.workoutLibrary, features?.fitnessAssessmentQueue]);
+
+  const handleStartFloor = (client?: Client | null, session?: Session | null, clients?: Client[]) => {
+    setFloorContext({ client: client || null, clients: clients || undefined, session: session || null });
     setActiveTab('floor');
   };
 
@@ -253,9 +269,34 @@ export default function CoachPortal() {
         </div>
       </header>
 
+      {secondaryTools.length > 0 && activeTab !== 'floor' && (
+        <div className="border-b bg-muted/30 px-3 sm:px-6 py-1.5 overflow-x-auto no-scrollbar">
+          <div className="container mx-auto max-w-6xl flex items-center gap-1.5">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mr-1 shrink-0 hidden sm:inline">Quick Tools:</span>
+            {secondaryTools.map((tool) => {
+              const active = activeTab === tool.tab;
+              return (
+                <button
+                  key={tool.tab}
+                  type="button"
+                  onClick={() => setActiveTab(tool.tab)}
+                  className={`px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap transition-all border ${
+                    active
+                      ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                      : 'bg-card hover:bg-muted text-muted-foreground hover:text-foreground border-border/70'
+                  }`}
+                >
+                  {tool.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <main className="flex-1 container mx-auto px-3 sm:px-4 py-5 pb-[calc(6.5rem+var(--safe-bottom))] max-w-6xl">
         {activeTab === 'home'     && <CoachHome onNavigate={setActiveTab} onStartFloor={handleStartFloor} />}
-        {activeTab === 'triage'   && canAccessFitnessManagerBoard && <CoachFitnessManagerView />}
+        {activeTab === 'triage'   && (canAccessFitnessManagerBoard || isStudioManager) && <CoachFitnessManagerView />}
         {activeTab === 'classes'  && <CoachClassPortal />}
         {activeTab === 'schedule' && <CoachSchedule onStartFloor={handleStartFloor} />}
         {activeTab === 'members'  && <CoachClients onStartFloor={handleStartFloor} />}
@@ -266,6 +307,7 @@ export default function CoachPortal() {
         {activeTab === 'floor'    && (
           <CoachFloorMode 
             initialClient={floorContext?.client} 
+            initialClients={floorContext?.clients}
             initialSession={floorContext?.session} 
             onExit={() => setActiveTab('home')} 
           />

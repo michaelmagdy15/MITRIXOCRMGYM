@@ -669,7 +669,7 @@ export const ClassManager: React.FC = () => {
         toast.info(`No-show removed for ${client?.name || attendeeId}`);
       } else {
         const filteredCheckedIn = (rosterClass.checkedIn || []).filter(id => !matchedIds.includes(String(id)));
-        const nextNoShows = Array.from(new Set([...(rosterClass.noShows || []), attendeeId]));
+        const isPaidClass = Number(rosterClass.price || 0) > 0 || rosterClass.classType === 'Paid'; if (isPaidClass && client?.id && typeof client.sessionsRemaining === 'number' && client.sessionsRemaining > 0) { updateDoc(doc(db, 'clients', client.id), { sessionsRemaining: Math.max(0, client.sessionsRemaining - 1), updatedAt: new Date().toISOString() }).catch(() => {}); } addAuditLog('UPDATE', 'CLASS', rosterClass.id, `Marked ${client?.name || attendeeId} as No-Show in ${rosterClass.name}${isPaidClass ? ' (Paid credit deducted)' : ''}`, currentUser?.name).catch(() => {}); const nextNoShows = Array.from(new Set([...(rosterClass.noShows || []), attendeeId]));
         await updateDoc(classRef, {
           noShows: nextNoShows,
           checkedIn: filteredCheckedIn
@@ -682,13 +682,41 @@ export const ClassManager: React.FC = () => {
             updatedAt: new Date().toISOString()
           }).catch(() => {});
         }
-        toast.warning(`Marked ${client?.name || attendeeId} as No-Show`);
+        toast.warning(isPaidClass ? `Marked ${client?.name || attendeeId} as No-Show (Paid credit deducted)` : `Marked ${client?.name || attendeeId} as No-Show`);
       }
     } catch (err) {
       console.error("Error toggling no-show:", err);
       toast.error("Failed to update no-show status.");
     } finally {
       setActionLoadingId(null);
+    }
+  };
+
+  const handleToggleInstructorNoShow = async (cls: ClassSchedule) => {
+    const nextVal = !cls.instructorNoShow;
+    try {
+      const nowIso = new Date().toISOString();
+      await updateDoc(doc(db, 'classSchedules', cls.id), {
+        instructorNoShow: nextVal,
+        instructorNoShowMarkedAt: nextVal ? nowIso : null,
+        instructorNoShowMarkedBy: nextVal ? (currentUser?.name || currentUser?.id || 'Studio Manager') : null,
+        updatedAt: nowIso
+      });
+      await addAuditLog(
+        'UPDATE',
+        'CLASS',
+        cls.id,
+        `${nextVal ? 'Marked Instructor No-Show' : 'Cleared Instructor No-Show'} for class "${cls.name}" (Instructor: ${cls.instructorName || 'Unknown'})`,
+        currentUser?.name
+      ).catch(() => {});
+      toast[nextVal ? 'warning' : 'success'](
+        nextVal
+          ? `Instructor No-Show recorded for ${cls.name} (${cls.instructorName || 'Coach'})`
+          : `Cleared Instructor No-Show flag for ${cls.name}`
+      );
+    } catch (err) {
+      console.error('Error toggling instructor no-show:', err);
+      toast.error('Failed to update Instructor No-Show status.');
     }
   };
 
@@ -1450,6 +1478,11 @@ export const ClassManager: React.FC = () => {
                             {/* Instructor */}
                             <td className="p-4 align-middle text-xs font-semibold text-foreground">
                               {cls.instructorName || 'Coach'}
+                              {cls.instructorNoShow && (
+                                <Badge className="ml-1.5 bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-[9px] px-1.5 py-0 h-4 font-bold">
+                                  INST. NO-SHOW
+                                </Badge>
+                              )}
                             </td>
 
                             {/* Date & Time */}
@@ -1533,6 +1566,16 @@ export const ClassManager: React.FC = () => {
                                       {attendeesCount}
                                     </span>
                                   )}
+                                </Button>
+                                <Button
+                                  variant={cls.instructorNoShow ? 'default' : 'outline'}
+                                  size="sm"
+                                  className={`h-8 px-2 text-[11px] font-bold gap-1 ${cls.instructorNoShow ? 'bg-rose-600 hover:bg-rose-700 text-white' : 'border-rose-500/30 text-rose-600 hover:bg-rose-500/10'}`}
+                                  onClick={() => handleToggleInstructorNoShow(cls)}
+                                  title="Track Instructor No-Show"
+                                >
+                                  <UserX className="h-3.5 w-3.5" />
+                                  <span className="hidden lg:inline">{cls.instructorNoShow ? 'Inst. NS' : 'No-Show'}</span>
                                 </Button>
                                 <Button 
                                   variant="ghost" 

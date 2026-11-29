@@ -20,6 +20,7 @@ import {
   doc,
   updateDoc,
   where,
+  getDocs,
 } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { useAppContext } from '../context';
@@ -53,6 +54,8 @@ import {
   Flame,
   Filter,
   TrendingUp,
+  MessageSquare,
+  Edit,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import AthletePerformanceDashboard from '../member/components/AthletePerformanceDashboard';
@@ -91,6 +94,23 @@ interface TemplateExerciseItem {
   instructions?: string[];
 }
 
+interface PeerReviewMessage {
+  senderId: string;
+  senderName: string;
+  text: string;
+  createdAt: string;
+}
+
+interface WorkoutTemplatePeerReview {
+  status: 'open' | 'sent_back' | 'resolved';
+  requestedById: string;
+  requestedByName: string;
+  reviewerId: string;
+  reviewerName: string;
+  messages: PeerReviewMessage[];
+  updatedAt: string;
+}
+
 interface WorkoutTemplateDoc {
   id: string;
   name: string;
@@ -103,6 +123,7 @@ interface WorkoutTemplateDoc {
   createdByName?: string;
   createdAt?: string;
   isSystem?: boolean;
+  peerReview?: WorkoutTemplatePeerReview;
   items: TemplateExerciseItem[];
 }
 
@@ -159,6 +180,35 @@ export default function ExerciseLibraryHub({
 
   // Quick staging tray when browsing the library in staff mode
   const [stagedItems, setStagedItems] = useState<TemplateExerciseItem[]>([]);
+  const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
+  const [staffColleagues, setStaffColleagues] = useState<{ id: string; name: string; roleLabel?: string }[]>([]);
+  const [showPeerReviewsOnly, setShowPeerReviewsOnly] = useState(false);
+  const [reviewModalTemplate, setReviewModalTemplate] = useState<WorkoutTemplateDoc | null>(null);
+  const [selectedReviewerId, setSelectedReviewerId] = useState('');
+  const [reviewMessageInput, setReviewMessageInput] = useState('');
+  const [isSendingReview, setIsSendingReview] = useState(false);
+
+  useEffect(() => {
+    if (mode !== 'staff') return;
+    Promise.all([getDocs(collection(db, 'coaches')), getDocs(collection(db, 'users'))])
+      .then(([coachesSnap, usersSnap]) => {
+        const map = new Map<string, { id: string; name: string; roleLabel?: string }>();
+        coachesSnap.docs.forEach((d) => {
+          const data = d.data() as any;
+          if (data.status === 'Inactive' || data.active === false) return;
+          const uid = data.userId || d.id;
+          map.set(uid, { id: uid, name: data.name || 'Coach', roleLabel: data.jobTitle || data.specialty || 'Coach' });
+        });
+        usersSnap.docs.forEach((d) => {
+          const data = d.data() as any;
+          if (['coach', 'fitness_manager', 'studio_manager', 'admin', 'manager'].includes(String(data.role || ''))) {
+            map.set(d.id, { id: d.id, name: data.name || 'Staff', roleLabel: data.jobTitle || data.role });
+          }
+        });
+        setStaffColleagues(Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name)));
+      })
+      .catch(() => {});
+  }, [mode]);
 
   useEffect(() => {
     setVisibleCount(36);
@@ -322,9 +372,18 @@ export default function ExerciseLibraryHub({
     return counts;
   }, [allTemplates]);
 
+  const activePeerReviewsCount = useMemo(
+    () =>
+      allTemplates.filter(
+        (tpl) => tpl.peerReview && tpl.peerReview.status !== 'resolved'
+      ).length,
+    [allTemplates]
+  );
+
   const filteredTemplates = useMemo(() => {
     const q = templateSearch.trim().toLowerCase();
     return allTemplates.filter((tpl) => {
+      if (showPeerReviewsOnly && !tpl.peerReview) return false;
       const cat = tpl.programCategory || tpl.category || 'Trending Splits';
       if (selectedProgramCategory !== 'All' && cat !== selectedProgramCategory) return false;
       if (!q) return true;
@@ -336,7 +395,7 @@ export default function ExerciseLibraryHub({
         tpl.items.some((i) => i.name.toLowerCase().includes(q))
       );
     });
-  }, [allTemplates, selectedProgramCategory, templateSearch]);
+  }, [allTemplates, selectedProgramCategory, templateSearch, showPeerReviewsOnly]);
 
   const filteredClients = useMemo(() => {
     const active = (clients || []).filter((c) => c.status !== 'Lead');
@@ -414,11 +473,118 @@ export default function ExerciseLibraryHub({
   };
 
   const openNewTemplateModal = () => {
+    setEditingTemplateId(null);
     setBuilderMode('template');
     setBuilderTitle('');
     setBuilderDescription('');
     setBuilderExercises(stagedItems.length > 0 ? [...stagedItems] : []);
     setBuilderOpen(true);
+  };
+
+  const openEditTemplateModal = (tpl: WorkoutTemplateDoc) => {
+    setEditingTemplateId(tpl.id);
+    setBuilderMode('template');
+    setBuilderTitle(tpl.name);
+    setBuilderDescription(tpl.description || '');
+    setBuilderExercises(tpl.items.map((i) => ({ ...i })));
+    setBuilderOpen(true);
+  };
+
+  const handleOpenPeerReview = (tpl: WorkoutTemplateDoc) => {
+    setReviewModalTemplate(tpl);
+    setSelectedReviewerId(
+      tpl.peerReview?.reviewerId ||
+      staffColleagues.find((c) => c.id !== currentUser?.id)?.id ||
+      ''
+    );
+    setReviewMessageInput('');
+  };
+
+  const handleSubmitPeerReview = async (nextStatus: 'open' | 'sent_back' | 'resolved') => {
+    if (!reviewModalTemplate || !currentUser) return;
+    const existing = reviewModalTemplate.peerReview;
+    const chosenId = selectedReviewerId || existing?.reviewerId || '';
+    const reviewerObj = staffColleagues.find((c) => c.id === chosenId);
+    const reviewerName = reviewerObj?.name || existing?.reviewerName || 'Colleague';
+
+    if (!existing && !chosenId) {
+      toast.error('Please pick a colleague to review this template.');
+      return;
+    }
+
+    const msgText = reviewMessageInput.trim();
+    if (nextStatus !== 'resolved' && !msgText) {
+      toast.error('Enter a review note or message for your colleague.');
+      return;
+    }
+
+    setIsSendingReview(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const newMessages: PeerReviewMessage[] = [
+        ...(existing?.messages || []),
+        ...(msgText
+          ? [{
+              senderId: currentUser.id,
+              senderName: currentUser.name || 'Coach',
+              text: msgText,
+              createdAt: nowIso,
+            }]
+          : []),
+      ];
+
+      const updatedReview: WorkoutTemplatePeerReview = {
+        status: nextStatus,
+        requestedById: existing?.requestedById || currentUser.id,
+        requestedByName: existing?.requestedByName || currentUser.name || 'Coach',
+        reviewerId: chosenId || existing?.reviewerId || '',
+        reviewerName,
+        messages: newMessages,
+        updatedAt: nowIso,
+      };
+
+      await updateDoc(doc(db, 'workoutTemplates', reviewModalTemplate.id), {
+        peerReview: updatedReview,
+        updatedAt: nowIso,
+      });
+
+      const notifyRecipientId =
+        currentUser.id === updatedReview.reviewerId
+          ? updatedReview.requestedById
+          : updatedReview.reviewerId;
+      if (notifyRecipientId) {
+        await addDoc(collection(db, 'notifications'), {
+          type: 'workout_peer_review',
+          title:
+            nextStatus === 'resolved'
+              ? `Workout Review Resolved: ${reviewModalTemplate.name}`
+              : nextStatus === 'sent_back'
+              ? `Workout Sent Back: ${reviewModalTemplate.name}`
+              : `Workout Review Request: ${reviewModalTemplate.name}`,
+          body: msgText || `${currentUser.name || 'Coach'} updated "${reviewModalTemplate.name}".`,
+          recipientUid: notifyRecipientId,
+          recipientId: notifyRecipientId,
+          coachName: currentUser.id === updatedReview.reviewerId ? updatedReview.requestedByName : updatedReview.reviewerName,
+          read: false,
+          createdAt: nowIso,
+        }).catch(() => {});
+      }
+
+      setReviewModalTemplate({ ...reviewModalTemplate, peerReview: updatedReview });
+      setReviewMessageInput('');
+      toast.success(
+        nextStatus === 'resolved'
+          ? 'Peer review marked resolved!'
+          : nextStatus === 'sent_back'
+          ? 'Sent back with your notes & edits!'
+          : `Sent to ${reviewerName} for review!`
+      );
+    } catch (err) {
+      console.error('Error updating peer review:', err);
+      toast.error('Failed to send review update.');
+    } finally {
+      setIsSendingReview(false);
+    }
   };
 
   const handleSaveBuilder = async () => {
@@ -449,15 +615,26 @@ export default function ExerciseLibraryHub({
       });
 
       if (builderMode === 'template') {
-        await addDoc(collection(db, 'workoutTemplates'), {
-          name: builderTitle.trim(),
-          description: builderDescription.trim() || `${sanitizedItems.length} exercises`,
-          items: sanitizedItems,
-          createdById: currentUser?.id || '',
-          createdByName: currentUser?.name || 'Coach',
-          createdAt: new Date().toISOString(),
-        });
-        toast.success(`Saved workout template "${builderTitle.trim()}"!`);
+        if (editingTemplateId) {
+          await updateDoc(doc(db, 'workoutTemplates', editingTemplateId), {
+            name: builderTitle.trim(),
+            description: builderDescription.trim() || `${sanitizedItems.length} exercises`,
+            items: sanitizedItems,
+            updatedAt: new Date().toISOString(),
+          });
+          toast.success(`Updated workout template "${builderTitle.trim()}"!`);
+        } else {
+          await addDoc(collection(db, 'workoutTemplates'), {
+            name: builderTitle.trim(),
+            description: builderDescription.trim() || `${sanitizedItems.length} exercises`,
+            items: sanitizedItems,
+            createdById: currentUser?.id || '',
+            createdByName: currentUser?.name || 'Coach',
+            createdAt: new Date().toISOString(),
+          });
+          toast.success(`Saved workout template "${builderTitle.trim()}"!`);
+        }
+        setEditingTemplateId(null);
         setStagedItems([]);
         setBuilderOpen(false);
         setActiveSubView('templates');
@@ -991,6 +1168,24 @@ export default function ExerciseLibraryHub({
             </div>
 
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar scroll-touch py-0.5">
+              {mode === 'staff' && (
+                <button
+                  type="button"
+                  data-compact="true"
+                  onClick={() => setShowPeerReviewsOnly((v) => !v)}
+                  className={`shrink-0 h-9 px-3.5 rounded-full text-xs font-extrabold whitespace-nowrap transition-all flex items-center gap-1.5 border ${
+                    showPeerReviewsOnly
+                      ? 'bg-amber-500 text-zinc-950 border-amber-500 shadow-sm'
+                      : 'bg-background hover:bg-muted text-amber-600 dark:text-amber-400 border-amber-500/40'
+                  }`}
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  <span>Peer Reviews</span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-black/15">
+                    {activePeerReviewsCount}
+                  </span>
+                </button>
+              )}
               {PROGRAM_CATEGORIES.map((cat) => {
                 const active = selectedProgramCategory === cat;
                 return (
@@ -1039,6 +1234,21 @@ export default function ExerciseLibraryHub({
                       {tpl.difficulty && (
                         <Badge variant="outline" className="text-[10px] font-semibold">
                           {tpl.difficulty}
+                        </Badge>
+                      )}
+                      {tpl.peerReview && (
+                        <Badge
+                          className={`text-[10px] font-bold ${
+                            tpl.peerReview.status === 'resolved'
+                              ? 'bg-emerald-500/15 text-emerald-600 border-emerald-500/30'
+                              : 'bg-amber-500/15 text-amber-600 border-amber-500/30'
+                          }`}
+                        >
+                          {tpl.peerReview.status === 'resolved'
+                            ? 'Review Resolved'
+                            : tpl.peerReview.status === 'sent_back'
+                            ? `Sent Back (${tpl.peerReview.reviewerName})`
+                            : `In Review (${tpl.peerReview.reviewerName})`}
                         </Badge>
                       )}
                       {tpl.programSource && (
@@ -1095,9 +1305,32 @@ export default function ExerciseLibraryHub({
                             onClick={() => openAssignFromTemplate(tpl)}
                             className="flex-1 h-9 rounded-xl text-xs font-bold gap-1.5"
                           >
-                            <Send className="h-3.5 w-3.5" /> Assign to Client
+                            <Send className="h-3.5 w-3.5" /> Assign
                           </Button>
-                          {!tpl.isSystem && (
+                          {!tpl.isSystem && !(tpl.id || '').startsWith('builtin_') && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => handleOpenPeerReview(tpl)}
+                                className="h-9 px-2.5 rounded-xl text-xs font-bold gap-1 border-amber-500/40 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10"
+                                title="Send to a colleague for peer review & feedback"
+                              >
+                                <MessageSquare className="h-3.5 w-3.5" />
+                                <span>{tpl.peerReview ? 'Thread' : 'Review'}</span>
+                              </Button>
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                onClick={() => openEditTemplateModal(tpl)}
+                                className="h-9 w-9 rounded-xl"
+                                title="Edit template exercises"
+                              >
+                                <Edit className="h-4 w-4" />
+                              </Button>
+                            </>
+                          )}
+                          {!tpl.isSystem && !(tpl.id || '').startsWith('builtin_') && (
                             <Button
                               size="icon"
                               variant="ghost"
@@ -1663,6 +1896,140 @@ export default function ExerciseLibraryHub({
                 </>
               )}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Open Peer-to-Peer Workout Review Dialog */}
+      <Dialog open={!!reviewModalTemplate} onOpenChange={(open) => { if (!open) setReviewModalTemplate(null); }}>
+        <DialogContent className="sm:max-w-[520px]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <MessageSquare className="h-5 w-5 text-amber-500" />
+              Peer Workout Review: {reviewModalTemplate?.name}
+            </DialogTitle>
+            <DialogDescription>
+              Collaborate freely with any colleague. Templates stay usable without blocking gates.
+            </DialogDescription>
+          </DialogHeader>
+
+          {reviewModalTemplate && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/40 p-3">
+                <div className="text-xs">
+                  <span className="text-muted-foreground">Author: </span>
+                  <span className="font-bold">{reviewModalTemplate.createdByName || 'Coach'}</span>
+                  {reviewModalTemplate.peerReview && (
+                    <>
+                      <span className="text-muted-foreground"> &rarr; Reviewer: </span>
+                      <span className="font-bold">{reviewModalTemplate.peerReview.reviewerName}</span>
+                    </>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const tpl = reviewModalTemplate;
+                    setReviewModalTemplate(null);
+                    openEditTemplateModal(tpl);
+                  }}
+                  className="h-7 text-xs font-bold gap-1"
+                >
+                  <Edit className="h-3 w-3" /> Edit Exercises ({reviewModalTemplate.items.length})
+                </Button>
+              </div>
+
+              {!reviewModalTemplate.peerReview && (
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold">Choose Colleague Reviewer</label>
+                  <select
+                    value={selectedReviewerId}
+                    onChange={(e) => setSelectedReviewerId(e.target.value)}
+                    className="w-full h-9 rounded-lg border bg-background px-3 text-xs font-medium"
+                  >
+                    <option value="">Select coach or manager...</option>
+                    {staffColleagues.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}{c.roleLabel ? ` (${c.roleLabel})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="max-h-56 overflow-y-auto space-y-2 rounded-xl border p-3 bg-muted/20">
+                {(!reviewModalTemplate.peerReview || reviewModalTemplate.peerReview.messages.length === 0) ? (
+                  <p className="text-xs text-muted-foreground text-center py-4">
+                    No review messages yet. Write a quick note below to send to your colleague.
+                  </p>
+                ) : (
+                  reviewModalTemplate.peerReview.messages.map((m, idx) => (
+                    <div
+                      key={idx}
+                      className={`p-2.5 rounded-xl text-xs ${
+                        m.senderId === currentUser?.id
+                          ? 'bg-primary text-primary-foreground ml-6'
+                          : 'bg-card border mr-6'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[10px] opacity-80 mb-0.5">
+                        <span className="font-bold">{m.senderName}</span>
+                        <span>{new Date(m.createdAt).toLocaleString()}</span>
+                      </div>
+                      <p className="leading-relaxed">{m.text}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <Input
+                  value={reviewMessageInput}
+                  onChange={(e) => setReviewMessageInput(e.target.value)}
+                  placeholder="Write feedback, suggested tweaks, or confirmation..."
+                  className="text-xs h-10"
+                />
+              </div>
+            </div>
+          )}
+
+          <DialogFooter className="flex-wrap gap-2">
+            <Button type="button" variant="outline" onClick={() => setReviewModalTemplate(null)}>
+              Close
+            </Button>
+            {reviewModalTemplate?.peerReview ? (
+              <>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={isSendingReview}
+                  onClick={() => handleSubmitPeerReview('sent_back')}
+                  className="text-xs font-bold"
+                >
+                  Send Back with Note
+                </Button>
+                <Button
+                  type="button"
+                  disabled={isSendingReview}
+                  onClick={() => handleSubmitPeerReview('resolved')}
+                  className="text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
+                >
+                  Mark Resolved
+                </Button>
+              </>
+            ) : (
+              <Button
+                type="button"
+                disabled={isSendingReview}
+                onClick={() => handleSubmitPeerReview('open')}
+                className="text-xs font-bold gap-1.5"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {isSendingReview ? 'Sending...' : 'Send for Review'}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

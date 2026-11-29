@@ -23,8 +23,9 @@ import CalendarSyncButton from '../components/CalendarSyncButton';
 const STATUS_STYLES: Record<string, { badge: string; text: string }> = {
   Scheduled:  { badge: 'bg-blue-500/10 text-blue-600 border-blue-200/50',   text: 'Scheduled' },
   Attended:   { badge: 'bg-emerald-500/10 text-emerald-600 border-emerald-200/50', text: 'Attended' },
-  'No Show':  { badge: 'bg-secondary text-muted-foreground border-border', text: 'No Show' },
-  Cancelled:  { badge: 'bg-zinc-500/10 text-zinc-500 border-zinc-200/50',   text: 'Cancelled' },
+  'No Show':       { badge: 'bg-secondary text-muted-foreground border-border', text: 'No Show' },
+  'Coach No Show': { badge: 'bg-emerald-500/15 text-emerald-600 border-emerald-500/30', text: 'Coach No Show (+7d Ext.)' },
+  Cancelled:       { badge: 'bg-zinc-500/10 text-zinc-500 border-zinc-200/50',   text: 'Cancelled' },
 };
 
 const DAYS_ORDER = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];

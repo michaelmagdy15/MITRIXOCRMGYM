@@ -10,6 +10,9 @@ import { Calendar, CheckCircle2, AlertTriangle, PlayCircle, PauseCircle, Package
 import { db } from '../firebase';
 import { collection, query, where, getDocs, addDoc } from 'firebase/firestore';
 import { toast } from 'sonner';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { validateFutureFreezeStartDate } from '../utils/inzanCoachRules';
 
 export default function MemberPackages({ client, onSwitchToStore, onBookSession }: { 
   client: Client | null; 
@@ -18,9 +21,11 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
 }) {
   if (!client) return null;
 
+  const todayYmd = new Date().toISOString().slice(0, 10);
   const [pendingRequests, setPendingRequests] = React.useState<any[]>([]);
   const [loadingPending, setLoadingPending] = React.useState(true);
   const [freezingPkgId, setFreezingPkgId] = React.useState<string | null>(null);
+  const [freezeStartDate, setFreezeStartDate] = React.useState<string>(todayYmd);
 
   React.useEffect(() => {
     if (!client?.id) {
@@ -52,6 +57,11 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
 
   const handleRequestFreeze = async (pkg: any) => {
     if (!client) return;
+    const validation = validateFutureFreezeStartDate(freezeStartDate);
+    if (!validation.valid) {
+      toast.error(validation.reason || 'Freeze start date cannot be in the past.');
+      return;
+    }
     setFreezingPkgId(pkg.id);
     try {
       await addDoc(collection(db, 'bookingRequests'), {
@@ -61,6 +71,7 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
         clientPhone: client.phone || '',
         packageId: pkg.id,
         packageName: pkg.packageName,
+        requestedStartDate: freezeStartDate,
         type: 'freeze',
         status: 'Pending',
         createdAt: new Date().toISOString()
@@ -147,7 +158,7 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
           </div>
 
           {pkg.status === 'Active' && !pkg.isOnHold && (
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               {onBookSession && (remaining > 0 || isUnlimited) && (
                 <Button 
                   size="sm" 
@@ -156,6 +167,19 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
                 >
                   <Calendar className="h-3 w-3" /> Book Session
                 </Button>
+              )}
+              {!(pendingRequests.some(r => r.packageId === pkg.id && r.type === 'freeze')) && (pkg.freezeCount || 0) === 0 && (
+                <div className="flex items-center gap-1.5">
+                  <Label className="text-[10px] text-muted-foreground whitespace-nowrap">Start:</Label>
+                  <Input
+                    type="date"
+                    min={todayYmd}
+                    value={freezeStartDate}
+                    onChange={(e) => setFreezeStartDate(e.target.value)}
+                    className="h-7 w-32 text-[10px] px-1.5"
+                    aria-label="Freeze start date"
+                  />
+                </div>
               )}
               <Button 
                 variant="outline" 

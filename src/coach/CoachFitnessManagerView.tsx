@@ -9,11 +9,18 @@ import {
   setDoc,
   deleteDoc,
   getDocs,
+  query,
+  where,
 } from 'firebase/firestore';
 import { Assessment, Client, User, Session, Payment } from '../types';
 import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
-import { isPaymentInRevenueScope } from '../utils/permissions';
+import { isPaymentInRevenueScope, isStudioManagerUser, isFitnessManagerUser } from '../utils/permissions';
+import {
+  COACH_POSITION_MIN_ATHLETES,
+  evaluateCoachMinAthleteKpi,
+  validateFutureFreezeStartDate,
+} from '../utils/inzanCoachRules';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -48,7 +55,11 @@ import {
   Coffee,
   Activity,
   Calendar,
+  Star,
+  AlertTriangle,
+  MessageSquare,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { safeFormatDate, toValidDate } from '../utils/dateUtils';
 import { openWhatsAppChat } from '../utils/whatsappTemplates';
 import { ClassManager } from '../components/ClassManager';
@@ -60,6 +71,7 @@ type FMCommandTab =
   | 'pt_controls'
   | 'session_approvals'
   | 'workouts'
+  | 'feedback'
   | 'services_revenue';
 
 export default function CoachFitnessManagerView() {
@@ -67,8 +79,12 @@ export default function CoachFitnessManagerView() {
   const { branding } = useSettings();
   const clubLabel = branding?.companyName || 'INZAN ATHLETICS';
   const currency = branding?.currencySymbol || 'EGP';
+  const isStudioMgrOnly =
+    isStudioManagerUser(currentUser) &&
+    !isFitnessManagerUser(currentUser) &&
+    !['admin', 'super_admin', 'crm_admin', 'manager'].includes(String(currentUser?.role || '').toLowerCase());
 
-  const [commandTab, setCommandTab] = useState<FMCommandTab>('triage');
+  const [commandTab, setCommandTab] = useState<FMCommandTab>(isStudioMgrOnly ? 'group_classes' : 'triage');
   const [assessments, setAssessments] = useState<Assessment[]>([]);
   const [coaches, setCoaches] = useState<User[]>([]);
   const [clientsMap, setClientsMap] = useState<Record<string, Client>>({});
@@ -94,13 +110,23 @@ export default function CoachFitnessManagerView() {
   const [newTrainerCommission, setNewTrainerCommission] = useState('15');
   const [creatingTrainer, setCreatingTrainer] = useState(false);
   const [coachEdits, setCoachEdits] = useState<
-    Record<string, { target: string; baseSalary: string; commissionPct: string; commissionApproved?: boolean }>
+    Record<string, { target: string; baseSalary: string; commissionPct: string; minAthletesTarget?: string; kpiConsecutiveLowMonths?: string; commissionApproved?: boolean }>
   >({});
   const [savingCoachId, setSavingCoachId] = useState<string | null>(null);
+  const [feedbackRecords, setFeedbackRecords] = useState<any[]>([]);
+  const [feedbackTypeFilter, setFeedbackTypeFilter] = useState<'all' | 'pt' | 'class'>(isStudioMgrOnly ? 'class' : 'all');
+  const [feedbackCoachFilter, setFeedbackCoachFilter] = useState<string>('all');
+  const [kpiPolicy, setKpiPolicy] = useState<{ lowSeasonExempt: boolean; lowSeasonLabel: string; penaltyStepPercent: number }>({
+    lowSeasonExempt: false,
+    lowSeasonLabel: 'Summer Low Season (Jul–Sep)',
+    penaltyStepPercent: 5,
+  });
+  const [savingKpiPolicy, setSavingKpiPolicy] = useState(false);
 
   // --- PT Controls & Freeze State ---
   const [memberSearch, setMemberSearch] = useState('');
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
+  const [ptFreezeStartDate, setPtFreezeStartDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [ptFreezeDays, setPtFreezeDays] = useState('14');
   const [ptFreezeReason, setPtFreezeReason] = useState('');
   const [selectedCoachForMember, setSelectedCoachForMember] = useState('');
@@ -174,6 +200,35 @@ export default function CoachFitnessManagerView() {
       (err) => console.error('Error listening to juiceBarOrders:', err)
     );
 
+    const feedbackQuery = isStudioMgrOnly
+      ? query(collection(db, 'sessionFeedback'), where('sessionType', '==', 'class'))
+      : collection(db, 'sessionFeedback');
+    const unsubFeedback = onSnapshot(
+      feedbackQuery,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() } as any))
+          .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+        setFeedbackRecords(list);
+      },
+      (err) => console.warn('sessionFeedback listener warning:', err)
+    );
+
+    const unsubKpiPolicy = onSnapshot(
+      doc(db, 'settings', 'coach_kpi_policy'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as any;
+          setKpiPolicy({
+            lowSeasonExempt: Boolean(data.lowSeasonExempt),
+            lowSeasonLabel: data.lowSeasonLabel || 'Summer Low Season (Jul–Sep)',
+            penaltyStepPercent: Number(data.penaltyStepPercent ?? 5),
+          });
+        }
+      },
+      () => {}
+    );
+
     const loadCoaches = async () => {
       try {
         const [coachesSnap, usersSnap] = await Promise.all([
@@ -222,12 +277,14 @@ export default function CoachFitnessManagerView() {
 
         const sorted = Array.from(coachListMap.values()).sort((a, b) => a.name.localeCompare(b.name));
         setCoaches(sorted);
-        const edits: Record<string, { target: string; baseSalary: string; commissionPct: string; commissionApproved?: boolean }> = {};
+        const edits: Record<string, { target: string; baseSalary: string; commissionPct: string; minAthletesTarget?: string; kpiConsecutiveLowMonths?: string; commissionApproved?: boolean }> = {};
         sorted.forEach((c: any) => {
           edits[c.id] = {
             target: String(c.salesTarget || 0),
             baseSalary: String(c.baseSalary || 0),
             commissionPct: String(c.commissionPct ?? 15),
+            minAthletesTarget: c.minAthletesTarget !== undefined ? String(c.minAthletesTarget) : '',
+            kpiConsecutiveLowMonths: String(c.kpiConsecutiveLowMonths ?? 0),
             commissionApproved: Boolean(c.commissionApproved),
           };
         });
@@ -246,8 +303,10 @@ export default function CoachFitnessManagerView() {
       unsubAssignedWorkouts();
       unsubPayments();
       unsubJuice();
+      unsubFeedback();
+      unsubKpiPolicy();
     };
-  }, [clubLabel]);
+  }, [clubLabel, isStudioMgrOnly]);
 
   const getClientEntitlementInfo = (assessment: any) => {
     const client = assessment.clientId ? clientsMap[assessment.clientId] : null;
@@ -343,7 +402,10 @@ export default function CoachFitnessManagerView() {
         try {
           await updateDoc(doc(db, 'clients', assessment.clientId), {
             assignedCoachId: chosenCoachId,
+            assignedTo: chosenCoachId,
             assignedCoachName: coachName,
+            assignedCoachCustomId: (coach as any)?.coachId || (coach as any)?.customId || '',
+            assignedCoachUpdatedAt: nowIso,
             trainerName: coachName,
             coach: coachName,
             staffAssignments: {
@@ -358,6 +420,34 @@ export default function CoachFitnessManagerView() {
             assignedByFitnessManagerAt: nowIso,
             updatedAt: nowIso,
           });
+          // Notify BOTH Coach & Member instantaneously
+          await Promise.all([
+            addDoc(collection(db, 'notifications'), {
+              type: 'coach_client_assigned',
+              title: `New Athlete Assigned: ${assessment.clientName}`,
+              body: `${currentUser?.name || 'Fitness Manager'} assigned ${assessment.clientName} to you.`,
+              recipientUid: chosenCoachId,
+              recipientId: chosenCoachId,
+              coachId: chosenCoachId,
+              coachCustomId: (coach as any)?.coachId || (coach as any)?.customId || '',
+              coachName,
+              clientDocId: assessment.clientId,
+              clientName: assessment.clientName,
+              read: false,
+              createdAt: nowIso,
+            }),
+            addDoc(collection(db, 'notifications'), {
+              type: 'coach_assigned',
+              title: `Coach Assigned: ${coachName}`,
+              body: `${coachName} is now your personal coach! View your coach card & book your sessions.`,
+              recipientId: assessment.clientId,
+              clientDocId: assessment.clientId,
+              coachId: chosenCoachId,
+              coachName,
+              read: false,
+              createdAt: nowIso,
+            }),
+          ]);
         } catch (clientErr) {
           console.warn('Could not update client document with assigned coach:', clientErr);
         }
@@ -447,6 +537,8 @@ export default function CoachFitnessManagerView() {
         monthlyTarget: Number(edits.target) || 0,
         baseSalary: Number(edits.baseSalary) || 0,
         commissionPct: Number(edits.commissionPct) || 0,
+        ...(edits.minAthletesTarget && edits.minAthletesTarget.trim() !== '' ? { minAthletesTarget: Number(edits.minAthletesTarget) } : {}),
+        ...(edits.kpiConsecutiveLowMonths !== undefined ? { kpiConsecutiveLowMonths: Math.max(0, Number(edits.kpiConsecutiveLowMonths) || 0) } : {}),
         commissionApproved: approveCommission ? true : Boolean(edits.commissionApproved),
         commissionApprovedBy: currentUser?.name || 'Fitness Manager',
         commissionApprovedAt: nowIso,
@@ -518,25 +610,136 @@ export default function CoachFitnessManagerView() {
   };
 
   const handleFreezePtPackage = async (client: Client) => {
+    const check = validateFutureFreezeStartDate(ptFreezeStartDate);
+    if (!check.valid) {
+      toast.error(check.reason || 'Freeze start date cannot be in the past.');
+      return;
+    }
     const days = Math.max(1, parseInt(ptFreezeDays, 10) || 14);
     try {
       const nowIso = new Date().toISOString();
-      const endFreeze = new Date();
-      endFreeze.setDate(endFreeze.getDate() + days);
+      const [fy = 2026, fm = 1, fd = 1] = ptFreezeStartDate.split('-').map(Number);
+      const endFreeze = new Date(Date.UTC(fy, fm - 1, fd + days));
 
       await updateDoc(doc(db, 'clients', client.id), {
         ptPackageFrozen: true,
-        ptFreezeStartDate: nowIso.slice(0, 10),
+        ptFreezeStartDate: ptFreezeStartDate,
         ptFreezeEndDate: endFreeze.toISOString().slice(0, 10),
         ptFreezeDays: days,
         ptFreezeReason: ptFreezeReason.trim() || 'Frozen by Fitness Manager',
+        ptFrozenBy: currentUser?.name || 'Fitness Manager',
         updatedAt: nowIso,
       });
+      await addDoc(collection(db, 'auditLogs'), {
+        action: 'UPDATE',
+        entityType: 'CLIENT',
+        entityId: client.id,
+        details: `Fitness Manager froze PT package for ${client.name} for ${days} days starting ${ptFreezeStartDate} (${ptFreezeReason || 'No reason'})`,
+        timestamp: nowIso,
+        userId: currentUser?.id || 'fitness_manager',
+        userName: currentUser?.name || 'Fitness Manager',
+      });
       setPtFreezeReason('');
-      alert(`PT Package frozen for ${client.name} for ${days} days.`);
+      toast.success(`PT Package frozen for ${client.name} for ${days} days starting ${ptFreezeStartDate}.`);
     } catch (err) {
       console.error('Error freezing PT package:', err);
-      alert('Failed to freeze PT package.');
+      toast.error('Failed to freeze PT package.');
+    }
+  };
+
+  const handleSaveKpiPolicy = async () => {
+    setSavingKpiPolicy(true);
+    try {
+      await setDoc(doc(db, 'settings', 'coach_kpi_policy'), {
+        lowSeasonExempt: Boolean(kpiPolicy.lowSeasonExempt),
+        lowSeasonLabel: kpiPolicy.lowSeasonLabel.trim() || 'Summer Low Season',
+        penaltyStepPercent: Math.max(0, Number(kpiPolicy.penaltyStepPercent) || 5),
+        updatedAt: new Date().toISOString(),
+        updatedBy: currentUser?.name || 'Fitness Manager',
+      }, { merge: true });
+      toast.success('Coach KPI & Low-Season Policy saved!');
+    } catch (err) {
+      console.error('Error saving KPI policy:', err);
+      toast.error('Failed to save KPI policy.');
+    } finally {
+      setSavingKpiPolicy(false);
+    }
+  };
+
+  const getActiveAthleteCountForCoach = (coach: any) => {
+    const cId = coach.id;
+    const cCustomId = coach.coachId || coach.customId || '';
+    const cNameLower = String(coach.name || '').trim().toLowerCase();
+    return Object.values(clientsMap).filter((cl: any) => {
+      const st = String(cl.status || '').toLowerCase();
+      if (st === 'expired' || st === 'lead' || st === 'merged' || cl.isDeleted) return false;
+      return (
+        cl.assignedCoachId === cId ||
+        cl.assignedTo === cId ||
+        (cCustomId && (cl.assignedCoachId === cCustomId || cl.assignedCoachCustomId === cCustomId)) ||
+        (cNameLower && String(cl.assignedCoachName || cl.trainerName || '').trim().toLowerCase() === cNameLower)
+      );
+    }).length;
+  };
+
+  const handleRunMonthlyKpiCheck = async () => {
+    const monthKey = new Date().toISOString().slice(0, 7);
+    const nowIso = new Date().toISOString();
+    try {
+      for (const coach of coaches) {
+        const edit = coachEdits[coach.id];
+        const activeCount = getActiveAthleteCountForCoach(coach);
+        const posLower = String((coach as any).jobTitle || (coach as any).trainerType || 'Full-Time Trainer').toLowerCase();
+        const tierKey = posLower.includes('part')
+          ? 'Part-Time Trainer'
+          : posLower.includes('senior')
+          ? 'Senior Trainer'
+          : posLower.includes('head') || posLower.includes('zone')
+          ? 'Zone Head'
+          : posLower.includes('junior')
+          ? 'Junior Trainer'
+          : 'Full-Time Trainer';
+        const resolvedMin = edit?.minAthletesTarget && edit.minAthletesTarget.trim() !== ''
+          ? Number(edit.minAthletesTarget)
+          : Number((coach as any).minAthletesTarget ?? COACH_POSITION_MIN_ATHLETES[tierKey]);
+        const baseComm = Number(edit?.commissionPct ?? (coach as any).commissionPct ?? 15);
+        const prevLow = Number(edit?.kpiConsecutiveLowMonths ?? (coach as any).kpiConsecutiveLowMonths ?? 0);
+        const nextLowMonths = kpiPolicy.lowSeasonExempt
+          ? prevLow
+          : activeCount > resolvedMin
+          ? 0
+          : prevLow + 1;
+
+        const evalRes = evaluateCoachMinAthleteKpi({
+          minAthletes: resolvedMin,
+          activeAthletesCount: activeCount,
+          consecutiveLowMonths: nextLowMonths,
+          baseCommissionPct: baseComm,
+          penaltyStepPct: kpiPolicy.penaltyStepPercent,
+          isLowSeason: kpiPolicy.lowSeasonExempt,
+        });
+
+        await Promise.all([
+          setDoc(doc(db, 'users', coach.id), {
+            kpiConsecutiveLowMonths: nextLowMonths,
+            kpiPenaltyPercent: evalRes.penaltyAppliedPct,
+            kpiEffectiveCommissionRate: evalRes.effectiveCommissionPct,
+            kpiLastEvaluatedMonth: monthKey,
+            updatedAt: nowIso,
+          }, { merge: true }).catch(() => {}),
+          setDoc(doc(db, 'coaches', coach.id), {
+            kpiConsecutiveLowMonths: nextLowMonths,
+            kpiPenaltyPercent: evalRes.penaltyAppliedPct,
+            kpiEffectiveCommissionRate: evalRes.effectiveCommissionPct,
+            kpiLastEvaluatedMonth: monthKey,
+            updatedAt: nowIso,
+          }, { merge: true }).catch(() => {}),
+        ]);
+      }
+      toast.success(`Monthly KPI check completed for ${coaches.length} trainers (${monthKey}).`);
+    } catch (err) {
+      console.error('Error running monthly KPI check:', err);
+      toast.error('Failed to run KPI evaluation.');
     }
   };
 
@@ -560,11 +763,50 @@ export default function CoachFitnessManagerView() {
       const nowIso = new Date().toISOString();
       await updateDoc(doc(db, 'clients', client.id), {
         assignedCoachId: coach.id,
+        assignedTo: coach.id,
         assignedCoachName: coach.name,
+        assignedCoachCustomId: (coach as any).coachId || (coach as any).customId || '',
+        assignedCoachUpdatedAt: nowIso,
         trainerName: coach.name,
+        coach: coach.name,
+        staffAssignments: {
+          coach: {
+            uid: coach.id,
+            staffId: coach.id,
+            name: coach.name,
+            staffName: coach.name,
+          },
+        },
         assignedByFitnessManagerAt: nowIso,
         updatedAt: nowIso,
       });
+      await Promise.all([
+        addDoc(collection(db, 'notifications'), {
+          type: 'coach_client_assigned',
+          title: `New Athlete Assigned: ${client.name}`,
+          body: `${currentUser?.name || 'Fitness Manager'} assigned ${client.name} to you.`,
+          recipientUid: coach.id,
+          recipientId: coach.id,
+          coachId: coach.id,
+          coachCustomId: (coach as any).coachId || (coach as any).customId || '',
+          coachName: coach.name,
+          clientDocId: client.id,
+          clientName: client.name,
+          read: false,
+          createdAt: nowIso,
+        }),
+        addDoc(collection(db, 'notifications'), {
+          type: 'coach_assigned',
+          title: `Coach Assigned: ${coach.name}`,
+          body: `${coach.name} is now your personal coach! View your coach card & book your sessions.`,
+          recipientId: client.id,
+          clientDocId: client.id,
+          coachId: coach.id,
+          coachName: coach.name,
+          read: false,
+          createdAt: nowIso,
+        }),
+      ]);
       alert(`Assigned ${client.name} to trainer ${coach.name}!`);
     } catch (err) {
       console.error('Error assigning trainer to member:', err);
@@ -924,21 +1166,27 @@ export default function CoachFitnessManagerView() {
       {/* Command Suite Navigation Tabs */}
       <div className="flex flex-wrap gap-2 border-b pb-3">
         {(
-          [
-            { id: 'triage', label: `Client Distribution (${unassignedCount})`, icon: <UserCheck className="h-3.5 w-3.5" /> },
-            { id: 'group_classes', label: 'Group Classes & Schedule', icon: <Calendar className="h-3.5 w-3.5" /> },
-            { id: 'trainers', label: `Trainers, Targets & Commissions (${coaches.length})`, icon: <Target className="h-3.5 w-3.5" /> },
-            { id: 'pt_controls', label: 'PT Freeze & Session (+/-) Controls', icon: <Snowflake className="h-3.5 w-3.5" /> },
-            { id: 'session_approvals', label: `Session Cancellations (${pendingCancelSessions.length})`, icon: <Clock className="h-3.5 w-3.5" /> },
-            { id: 'workouts', label: 'Approve Workouts', icon: <FileCheck className="h-3.5 w-3.5" /> },
-            { id: 'services_revenue', label: 'Services Revenue (PT / Classes / Nutrition / Kitchen)', icon: <DollarSign className="h-3.5 w-3.5" /> },
-          ] as const
+          isStudioMgrOnly
+            ? [
+                { id: 'group_classes', label: 'Group Classes & Studio Ops', icon: <Calendar className="h-3.5 w-3.5" /> },
+                { id: 'feedback', label: `Confidential Class Feedback (${feedbackRecords.length})`, icon: <Star className="h-3.5 w-3.5" /> },
+              ]
+            : [
+                { id: 'triage', label: `Client Distribution (${unassignedCount})`, icon: <UserCheck className="h-3.5 w-3.5" /> },
+                { id: 'group_classes', label: 'Group Classes & Schedule', icon: <Calendar className="h-3.5 w-3.5" /> },
+                { id: 'trainers', label: `Trainers, Targets & KPI (${coaches.length})`, icon: <Target className="h-3.5 w-3.5" /> },
+                { id: 'pt_controls', label: 'PT Freeze & Session (+/-) Controls', icon: <Snowflake className="h-3.5 w-3.5" /> },
+                { id: 'session_approvals', label: `Session Cancellations (${pendingCancelSessions.length})`, icon: <Clock className="h-3.5 w-3.5" /> },
+                { id: 'workouts', label: 'Approve Workouts', icon: <FileCheck className="h-3.5 w-3.5" /> },
+                { id: 'feedback', label: `Confidential Feedback (${feedbackRecords.length})`, icon: <Star className="h-3.5 w-3.5" /> },
+                { id: 'services_revenue', label: 'Services Revenue (PT / Classes / Nutrition / Kitchen)', icon: <DollarSign className="h-3.5 w-3.5" /> },
+              ] as const
         ).map((tab) => (
           <Button
             key={tab.id}
             size="sm"
             variant={commandTab === tab.id ? 'default' : 'outline'}
-            onClick={() => setCommandTab(tab.id)}
+            onClick={() => setCommandTab(tab.id as FMCommandTab)}
             className="text-xs font-bold gap-1.5 rounded-xl"
           >
             {tab.icon}
@@ -1160,6 +1408,52 @@ export default function CoachFitnessManagerView() {
       {/* TAB 2: TRAINERS, TARGETS, SALARIES & COMMISSIONS */}
       {commandTab === 'trainers' && (
         <div className="space-y-6">
+          <Card className="border border-cyan-500/30 bg-cyan-500/5">
+            <CardContent className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-cyan-600 dark:text-cyan-400">
+                    Minimum Athletes KPI &amp; 3-Month Commission Rule
+                  </span>
+                  {kpiPolicy.lowSeasonExempt && (
+                    <Badge className="bg-cyan-500 text-zinc-950 text-[10px] font-bold">
+                      LOW-SEASON EXEMPT ACTIVE
+                    </Badge>
+                  )}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Month 1 below min = Grace &bull; Month 2 = Warning &bull; Month 3+ = Commission step-down (&minus;{kpiPolicy.penaltyStepPercent}%). Enable Summer / Low-Season Exemption to pause penalties club-wide.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-end gap-2.5 shrink-0">
+                <label className="flex items-center gap-2 h-8 px-3 rounded-lg border bg-card cursor-pointer text-xs font-bold">
+                  <input
+                    type="checkbox"
+                    checked={kpiPolicy.lowSeasonExempt}
+                    onChange={(e) => setKpiPolicy((p) => ({ ...p, lowSeasonExempt: e.target.checked }))}
+                  />
+                  <span>Summer / Low-Season Exempt</span>
+                </label>
+                <div>
+                  <Label className="text-[10px] text-muted-foreground">Step-Down %</Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={50}
+                    value={kpiPolicy.penaltyStepPercent}
+                    onChange={(e) => setKpiPolicy((p) => ({ ...p, penaltyStepPercent: Number(e.target.value) || 0 }))}
+                    className="h-8 w-20 text-xs"
+                  />
+                </div>
+                <Button size="sm" variant="outline" disabled={savingKpiPolicy} onClick={handleSaveKpiPolicy} className="h-8 text-xs font-bold">
+                  {savingKpiPolicy ? 'Saving...' : 'Save Policy'}
+                </Button>
+                <Button size="sm" onClick={handleRunMonthlyKpiCheck} className="h-8 text-xs font-bold bg-cyan-600 hover:bg-cyan-700 text-white">
+                  Run Monthly KPI Check
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
           <Card className="border bg-card">
             <CardHeader className="pb-3">
               <CardTitle className="text-base font-bold flex items-center gap-2">
@@ -1235,17 +1529,57 @@ export default function CoachFitnessManagerView() {
                 target: '0',
                 baseSalary: '0',
                 commissionPct: '15',
+                minAthletesTarget: '',
+                kpiConsecutiveLowMonths: '0',
                 commissionApproved: false,
               };
+              const activeAthletes = getActiveAthleteCountForCoach(coach);
+              const posLower = String((coach as any).jobTitle || (coach as any).trainerType || 'Full-Time Trainer').toLowerCase();
+              const tierKey = posLower.includes('part')
+                ? 'Part-Time Trainer'
+                : posLower.includes('senior')
+                ? 'Senior Trainer'
+                : posLower.includes('head') || posLower.includes('zone')
+                ? 'Zone Head'
+                : posLower.includes('junior')
+                ? 'Junior Trainer'
+                : 'Full-Time Trainer';
+              const minAthletesReq = edit.minAthletesTarget && edit.minAthletesTarget.trim() !== ''
+                ? Number(edit.minAthletesTarget)
+                : Number((coach as any).minAthletesTarget ?? COACH_POSITION_MIN_ATHLETES[tierKey]);
+              const kpiEval = evaluateCoachMinAthleteKpi({
+                minAthletes: minAthletesReq,
+                activeAthletesCount: activeAthletes,
+                consecutiveLowMonths: Number(edit.kpiConsecutiveLowMonths || 0),
+                baseCommissionPct: Number(edit.commissionPct || 15),
+                penaltyStepPct: kpiPolicy.penaltyStepPercent,
+                isLowSeason: kpiPolicy.lowSeasonExempt,
+              });
               return (
                 <Card key={coach.id} className="border bg-card">
-                  <CardContent className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                    <div>
-                      <div className="flex items-center gap-2">
+                  <CardContent className="p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-bold text-sm">{coach.name}</span>
                         <Badge variant="outline" className="text-[10px] font-mono">
                           {coach.email || coach.id}
                         </Badge>
+                        <Badge variant="secondary" className="text-[10px] font-bold">
+                          {activeAthletes} / {minAthletesReq} Athletes
+                        </Badge>
+                        {kpiEval.status === 'low_season_exempt' ? (
+                          <Badge className="bg-cyan-500/15 text-cyan-600 border-cyan-500/30 text-[10px]">Low-Season Exempt</Badge>
+                        ) : kpiEval.penaltyAppliedPct > 0 ? (
+                          <Badge className="bg-rose-500/15 text-rose-600 border-rose-500/30 text-[10px]">
+                            {kpiEval.label} ({kpiEval.effectiveCommissionPct}%)
+                          </Badge>
+                        ) : kpiEval.status === 'month2_warning' ? (
+                          <Badge className="bg-amber-500/15 text-amber-600 border-amber-500/30 text-[10px]">Month 2 Warning</Badge>
+                        ) : kpiEval.status === 'month1_grace' ? (
+                          <Badge variant="outline" className="border-amber-500/40 text-amber-600 text-[10px]">Month 1 Grace</Badge>
+                        ) : (
+                          <Badge className="bg-emerald-500/15 text-emerald-600 border-emerald-500/30 text-[10px]">KPI Met</Badge>
+                        )}
                         {edit.commissionApproved && (
                           <Badge className="bg-emerald-500/20 text-emerald-500 border-emerald-500/30 text-[10px]">
                             ✓ Commission &amp; Salary Approved
@@ -1254,7 +1588,37 @@ export default function CoachFitnessManagerView() {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
+                    <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 items-end">
+                      <div>
+                        <Label className="text-[10px] text-muted-foreground">Min Athletes</Label>
+                        <Input
+                          type="number"
+                          placeholder={String(minAthletesReq)}
+                          className="h-8 text-xs"
+                          value={edit.minAthletesTarget ?? ''}
+                          onChange={(e) =>
+                            setCoachEdits((prev) => ({
+                              ...prev,
+                              [coach.id]: { ...edit, minAthletesTarget: e.target.value },
+                            }))
+                          }
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-[10px] text-muted-foreground">Low Months</Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          className="h-8 text-xs"
+                          value={edit.kpiConsecutiveLowMonths ?? '0'}
+                          onChange={(e) =>
+                            setCoachEdits((prev) => ({
+                              ...prev,
+                              [coach.id]: { ...edit, kpiConsecutiveLowMonths: e.target.value },
+                            }))
+                          }
+                        />
+                      </div>
                       <div>
                         <Label className="text-[10px] text-muted-foreground">Target ({currency})</Label>
                         <Input
@@ -1455,9 +1819,19 @@ export default function CoachFitnessManagerView() {
                         </Badge>
                       )}
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
                       <div>
-                        <Label className="text-[10px]">Freeze Duration (Days)</Label>
+                        <Label className="text-[10px] text-muted-foreground">Start Date (Future Only)</Label>
+                        <Input
+                          type="date"
+                          min={new Date().toISOString().slice(0, 10)}
+                          value={ptFreezeStartDate}
+                          onChange={(e) => setPtFreezeStartDate(e.target.value)}
+                          className="h-8 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-[10px] text-muted-foreground">Freeze Duration (Days)</Label>
                         <Input
                           type="number"
                           value={ptFreezeDays}
@@ -1648,6 +2022,90 @@ export default function CoachFitnessManagerView() {
                   </div>
                 ))
               )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB 6B: CONFIDENTIAL MEMBER FEEDBACK (ADMIN & FM ONLY; CLASS-ONLY FOR STUDIO MANAGER) */}
+      {commandTab === 'feedback' && (
+        <div className="space-y-4">
+          <Card className="border border-emerald-500/30 bg-emerald-500/5">
+            <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-extrabold flex items-center gap-2">
+                  <Star className="h-4 w-4 text-amber-500 fill-amber-500" /> Confidential Member Ratings &amp; Reviews
+                </h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Written comments submitted after PT sessions &amp; Group Classes. Strictly restricted from coaches.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {!isStudioMgrOnly && (
+                  <div className="flex items-center gap-1 bg-card border rounded-lg p-0.5">
+                    {(['all', 'pt', 'class'] as const).map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => setFeedbackTypeFilter(t)}
+                        className={`px-2.5 py-1 rounded-md text-xs font-bold uppercase ${
+                          feedbackTypeFilter === t ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        {t === 'all' ? 'All' : t === 'pt' ? 'PT' : 'Classes'}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <Select value={feedbackCoachFilter} onValueChange={setFeedbackCoachFilter}>
+                  <SelectTrigger className="h-8 w-44 text-xs bg-card">
+                    <SelectValue placeholder="Filter Coach" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Coaches / Instructors</SelectItem>
+                    {coaches.map((c) => (
+                      <SelectItem key={c.id} value={c.name}>{c.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card className="border">
+            <CardContent className="p-4 divide-y">
+              {(() => {
+                const visibleFeedback = feedbackRecords.filter((f) => {
+                  if (feedbackTypeFilter !== 'all' && f.sessionType !== feedbackTypeFilter) return false;
+                  if (feedbackCoachFilter !== 'all' && String(f.coachName || '').toLowerCase() !== feedbackCoachFilter.toLowerCase()) return false;
+                  return true;
+                });
+                if (visibleFeedback.length === 0) {
+                  return <p className="text-xs text-muted-foreground py-8 text-center">No confidential member feedback matches the selected filters.</p>;
+                }
+                return visibleFeedback.map((fb) => (
+                  <div key={fb.id} className="py-3 flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Badge variant="outline" className="text-[10px] font-bold uppercase">
+                          {fb.sessionType === 'class' ? 'Group Class' : 'PT Session'}
+                        </Badge>
+                        <span className="font-bold text-sm">{fb.coachName || 'Coach'}</span>
+                        <span className="text-xs text-muted-foreground">&bull; {fb.sessionTitle || ''}</span>
+                        <span className="text-xs text-amber-500 font-bold flex items-center gap-0.5">
+                          <Star className="h-3.5 w-3.5 fill-amber-500" /> {fb.rating}/5
+                        </span>
+                      </div>
+                      <p className="text-xs text-foreground leading-relaxed">
+                        {fb.comment ? `"${fb.comment}"` : <span className="italic text-muted-foreground">Star rating only — no written comment</span>}
+                      </p>
+                      <p className="text-[10px] text-muted-foreground">
+                        From Member: {fb.clientName || 'Anonymous'} &bull; {safeFormatDate(fb.sessionDate || fb.createdAt, 'dd MMM yyyy', '')}
+                      </p>
+                    </div>
+                  </div>
+                ));
+              })()}
             </CardContent>
           </Card>
         </div>

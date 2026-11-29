@@ -5,11 +5,12 @@ import { collection, query, where, onSnapshot, getDocs, doc, writeBatch } from '
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Calendar, Clock, MapPin, Users as UsersIcon, CheckCircle2, AlertTriangle, Sparkles, ShoppingBag } from 'lucide-react';
+import { Calendar, Clock, MapPin, Users as UsersIcon, CheckCircle2, AlertTriangle, Sparkles, ShoppingBag, Star } from 'lucide-react';
 import { format, addDays, parseISO, isToday, isSameDay, startOfDay } from 'date-fns';
 
 import { ClassSchedule } from '../types/class';
 import { ClassBookingDialog } from './components/ClassBookingDialog';
+import { SessionRatingDialog, ClassRatingTarget } from './components/SessionRatingDialog';
 import { isSessionTierAllowed, isSessionBranchAllowed, getMemberCategory, normalizeBranchName } from '../utils/memberCategories';
 import { getTenantId } from '../firebase';
 import { useSettings } from '../contexts/SettingsContext';
@@ -25,6 +26,8 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
   const [selectedDate, setSelectedDate] = useState<Date>(startOfDay(new Date()));
   const [selectedBookingClass, setSelectedBookingClass] = useState<ClassSchedule | null>(null);
   const [isBookingDialogOpen, setIsBookingDialogOpen] = useState(false);
+  const [ratingClassTarget, setRatingClassTarget] = useState<ClassRatingTarget | null>(null);
+  const [ratedClassIds, setRatedClassIds] = useState<Record<string, number>>({});
   const [viewMode, setViewMode] = useState<'calendar' | 'timetable'>('calendar');
   const dateScrollRef = useRef<HTMLDivElement>(null);
 
@@ -733,6 +736,27 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
                           </Button>
                         ) : isBooked || isWaitlisted ? (
                           <div className="flex items-center gap-2">
+                            {isBooked && (isCutoff || (gymClass.checkedIn || []).includes(client?.id || '')) && !ratedClassIds[gymClass.id] && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-8 text-xs font-bold rounded-xl border-amber-500/40 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 gap-1"
+                                onClick={() => setRatingClassTarget({
+                                  id: gymClass.id,
+                                  name: gymClass.name,
+                                  instructorId: gymClass.instructorId,
+                                  instructorName: (gymClass as any).coachName || gymClass.instructorName,
+                                  date: gymClass.date || String(gymClass.startTime || '').slice(0, 10),
+                                })}
+                              >
+                                <Star className="h-3.5 w-3.5" /> Rate Class
+                              </Button>
+                            )}
+                            {isBooked && ratedClassIds[gymClass.id] && (
+                              <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-500 gap-1 px-2 py-1">
+                                <Star className="h-3 w-3 fill-amber-500" /> {ratedClassIds[gymClass.id]}/5 Rated
+                              </Badge>
+                            )}
                             {isBooked && (
                               <CalendarSyncButton
                                 size="sm"
@@ -793,6 +817,20 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
         gymClass={selectedBookingClass}
         client={client}
         onSwitchToStore={onSwitchToStore}
+      />
+
+      {/* ─── Confidential Class Rating Dialog ─── */}
+      <SessionRatingDialog
+        classTarget={ratingClassTarget}
+        client={client ? { id: client.id, name: client.name } : null}
+        onSubmitted={(score) => {
+          if (ratingClassTarget?.id) {
+            setRatedClassIds((prev) => ({ ...prev, [ratingClassTarget.id]: score }));
+          }
+        }}
+        onOpenChange={(open) => {
+          if (!open) setRatingClassTarget(null);
+        }}
       />
     </div>
   );

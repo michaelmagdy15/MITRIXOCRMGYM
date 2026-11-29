@@ -776,16 +776,17 @@ export default function Login({ onSwitchToMemberStore, isSuperAdmin = false }: L
                 <TabsContent value="coach" className="m-0">
                   <form onSubmit={handleCoachLogin} className="space-y-4">
                     <div className="space-y-1.5">
-                      <Label htmlFor="coach-id" className="text-xs sm:text-[13px] font-medium text-foreground/90">Coach / Fitness Manager ID or Email</Label>
+                      <Label htmlFor="coach-id" className="text-xs sm:text-[13px] font-medium text-foreground/90">Phone Number, Coach ID, or Email</Label>
                       <Input
                         id="coach-id"
-                        placeholder="e.g. COACH-001 or coach@inzanathletics.com"
+                        placeholder="e.g. 01151714366, COACH-011, or coach@inzanathletics.com"
                         value={coachId}
                         onChange={e => setCoachId(e.target.value)}
                         className={AUTH_INPUT_CLASS}
                         autoComplete="username"
                         required
                       />
+                      <p className="text-[11px] text-muted-foreground">Works with your mobile number, Coach ID, name, or work email.</p>
                     </div>
                     <div className="space-y-1.5">
                       <Label htmlFor="coach-password" className="text-xs sm:text-[13px] font-medium text-foreground/90">Password</Label>

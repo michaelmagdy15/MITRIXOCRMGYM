@@ -1156,7 +1156,7 @@ function AppContent() {
     );
   }
 
-  if (currentUser.role === 'coach' || currentUser.role === 'fitness_manager' || currentUser.isFitnessManager) {
+  if (currentUser.role === 'coach' || currentUser.role === 'fitness_manager' || currentUser.role === 'studio_manager' || currentUser.isFitnessManager) {
     if (isStrike) {
       return (
         <React.Suspense fallback={<PortalLoadingFallback />}>

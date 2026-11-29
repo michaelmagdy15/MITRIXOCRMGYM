@@ -61,7 +61,7 @@ const baseClient: ClientPTSnapshot = {
   console.log('  ✓ Scheduled -> No Show deducted 1 token');
 })();
 
-// 3. Scheduled -> Advance Cancellation (> 12h notice, token preserved)
+// 3. Scheduled -> Advance Cancellation (> 24h notice, token preserved)
 (() => {
   const session: PTSessionSnapshot = {
     id: 'sess_1',
@@ -71,15 +71,15 @@ const baseClient: ClientPTSnapshot = {
     status: 'Scheduled'
   };
 
-  // Now is 2026-10-08 (more than 12h before)
+  // Now is 2026-10-08 (more than 24h before)
   const now = new Date('2026-10-08T10:00:00');
   const result = calculatePTBalanceTransition(session, 'Cancelled', baseClient, now);
   assert.strictEqual(result.action, 'unchanged');
   assert.strictEqual(Object.keys(result.clientUpdates).length, 0);
-  console.log('  ✓ Advance cancellation (>12h) preserved token unchanged');
+  console.log('  ✓ Advance cancellation (>24h) preserved token unchanged');
 })();
 
-// 4. Scheduled -> Late Cancellation (< 12h notice, token forfeited)
+// 4. Scheduled -> Late Cancellation (< 24h notice, e.g. 18h before -> token forfeited)
 (() => {
   const session: PTSessionSnapshot = {
     id: 'sess_1',
@@ -89,13 +89,13 @@ const baseClient: ClientPTSnapshot = {
     status: 'Scheduled'
   };
 
-  // Now is 2026-10-10 11:00 (only 3h notice)
-  const now = new Date('2026-10-10T11:00:00');
+  // Now is 2026-10-09 20:00 (only 18h notice)
+  const now = new Date('2026-10-09T20:00:00');
   const result = calculatePTBalanceTransition(session, 'Cancelled', baseClient, now);
   assert.strictEqual(result.action, 'forfeited_late_cancel');
   assert.strictEqual(result.clientUpdates.sessionsRemaining, 9);
   assert.strictEqual(result.clientUpdates.usedSessions, 3);
-  console.log('  ✓ Late cancellation (<12h) forfeited 1 token');
+  console.log('  ✓ Late cancellation (<24h) forfeited 1 token');
 })();
 
 // 5. Attended -> Revert to Scheduled (Token restored)
@@ -187,7 +187,52 @@ const baseClient: ClientPTSnapshot = {
   );
   assert.strictEqual(advanceCancelRes.action, 'restored');
   assert.strictEqual(advanceCancelRes.clientUpdates.sessionsRemaining, 11);
-  console.log('  ✓ deductedOnBook prevents double deduction on Attended and restores on >12h Cancel');
+  console.log('  ✓ deductedOnBook prevents double deduction on Attended and restores on >24h Cancel');
+})();
+
+// 8. Scheduled -> Coach No Show (Never deducts, extends membership & PT expiry by +7 days, reverses if corrected)
+(() => {
+  const clientWithExpiry: ClientPTSnapshot = {
+    ...baseClient,
+    membershipExpiry: '2026-11-10',
+    packages: [
+      {
+        ...baseClient.packages![0]!,
+        endDate: '2026-11-10'
+      }
+    ]
+  };
+  const session: PTSessionSnapshot = {
+    id: 'sess_cns',
+    clientId: 'client_123',
+    date: '2026-11-01',
+    time: '14:00',
+    status: 'Scheduled',
+    deductedOnBook: true
+  };
+  const now = new Date('2026-11-01T15:00:00Z');
+  const cnsRes = calculatePTBalanceTransition(session, 'Coach No Show', clientWithExpiry, now);
+  assert.strictEqual(cnsRes.action, 'restored');
+  assert.strictEqual(cnsRes.compensateExpiryDays, 7);
+  assert.strictEqual(cnsRes.clientUpdates.sessionsRemaining, 11);
+  assert.strictEqual(cnsRes.clientUpdates.membershipExpiry, '2026-11-17');
+  assert.strictEqual(cnsRes.clientUpdates.packages?.[0]?.endDate, '2026-11-17');
+
+  const revertedRes = calculatePTBalanceTransition(
+    { ...session, status: 'Coach No Show', coachNoShowCompensatedDays: 7, deductedOnBook: false },
+    'Attended',
+    {
+      ...clientWithExpiry,
+      membershipExpiry: '2026-11-17',
+      packages: [{ ...clientWithExpiry.packages![0]!, endDate: '2026-11-17' }]
+    },
+    now
+  );
+  assert.strictEqual(revertedRes.action, 'deducted');
+  assert.strictEqual(revertedRes.compensateExpiryDays, -7);
+  assert.strictEqual(revertedRes.clientUpdates.membershipExpiry, '2026-11-10');
+  assert.strictEqual(revertedRes.clientUpdates.packages?.[0]?.endDate, '2026-11-10');
+  console.log('  ✓ Coach No Show refunds/preserves token, adds +7d expiry compensation, and reverses cleanly');
 })();
 
 console.log('All PT Attendance & Deduction unit tests passed successfully! ✅');
