@@ -232,7 +232,7 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
 
   // Navigation handler for quick shortcuts from MemberHome and MemberProfile
   const handleNavigate = (target: string) => {
-    const isPendingOnboarding = String(activeClient?.status || '').toUpperCase() === 'PENDING_ONBOARDING';
+    const isPendingOnboarding = Boolean(activeClient?.onboardingPending) || String(activeClient?.status || '').toUpperCase() === 'PENDING_ONBOARDING';
     if (isPendingOnboarding && target.startsWith('booking')) {
       setActiveTab('home');
       return;
@@ -646,7 +646,7 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
     };
   }, [activeClient?.id, activeClient?.name, activeClient?.memberId, activeClient?.phone, activeClient?.status, currentUser?.id]);
 
-  const isPendingOnboarding = String(activeClient?.status || primaryClient?.status || '').toUpperCase() === 'PENDING_ONBOARDING';
+  const isPendingOnboarding = Boolean(activeClient?.onboardingPending || primaryClient?.onboardingPending) || String(activeClient?.status || primaryClient?.status || '').toUpperCase() === 'PENDING_ONBOARDING';
   const visibleNavItems = isPendingOnboarding
     ? filteredNavItems.filter(item => item.tab !== 'booking')
     : filteredNavItems;

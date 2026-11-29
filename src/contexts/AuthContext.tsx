@@ -102,6 +102,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [previewRole, setPreviewRole] = useState<UserRole | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const mobileRestoreAttemptedRef = useRef(false);
+  const signupInProgressRef = useRef(false);
 
   const issueMobileDeviceToken = async (fbUser: { getIdToken: () => Promise<string>; email: string | null }) => {
     if (!isMobileDevice()) return;
@@ -158,6 +159,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (firebaseUser) {
+        if (signupInProgressRef.current) {
+          return;
+        }
         const userId = firebaseUser.uid as UserId;
         const userDocRef = doc(db, 'users', userId);
         try {
@@ -1296,105 +1300,122 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Wait, createFirebaseUser sets a password and creates the user, but we'll use standard createUserWithEmailAndPassword here if we can,
     // or just the same flow as createClientAccount but capturing password.
     // Let's implement it inside the hook directly.
-    const { createUserWithEmailAndPassword, updateProfile } = await import('firebase/auth');
-    const userCred = await createUserWithEmailAndPassword(auth, email, password);
-    await updateProfile(userCred.user, { displayName: profileData.name });
-
-    const uid = userCred.user.uid;
-
-    // 2. Generate a member ID (e.g., MEM-001) via the shared counters doc —
-    //    scanning the clients collection is permission-denied for brand-new
-    //    users (no users doc yet), so we use an atomic counter instead.
-    let newMemberId = '';
+    signupInProgressRef.current = true;
     try {
-      const counterRef = doc(db, 'counters', 'memberIds');
-      const nextId = await runTransaction(db, async (transaction) => {
-        const counterDoc = await transaction.get(counterRef);
-        let next = 1000;
-        if (counterDoc.exists()) {
-          next = (counterDoc.data().lastId || 999) + 1;
-        }
-        transaction.set(counterRef, { lastId: next }, { merge: true });
-        return next;
-      });
-      newMemberId = `MEM-${String(nextId).padStart(3, '0')}`;
-    } catch (err) {
-      console.error('Error generating member ID:', err);
-      newMemberId = `MEM-${Date.now().toString(36).toUpperCase()}`;
-    }
+      const { createUserWithEmailAndPassword, updateProfile } = await import('firebase/auth');
+      const userCred = await createUserWithEmailAndPassword(auth, email, password);
+      await updateProfile(userCred.user, { displayName: profileData.name });
 
-    // 3. Create Client record (use schema-valid 'Lead' status so self-signup passes Firestore rules)
-    const normalizedPhone = normalizeEgyptPhone(profileData.phone || '') || String(profileData.phone || '').trim();
-    const cleanEmail = email.trim().toLowerCase();
-    const clientRef = doc(collection(db, 'clients'));
-    const newClient = {
-      id: clientRef.id,
-      name: profileData.name.trim(),
-      phone: normalizedPhone,
-      normalized_phone: normalizeEgyptPhone(profileData.phone || ''),
-      email: cleanEmail,
-      authEmail: cleanEmail,
-      status: 'Lead',
-      onboardingPending: true,
-      stage: 'New',
-      memberId: newMemberId,
-      portalUserId: uid,
-      points: 100, // Welcome points
-      aiTokens: 50, // Welcome tokens for AI chat
-      gender: profileData.gender || 'Prefer not to say',
-      height: profileData.height || 0,
-      weight: profileData.weight || 0,
-      activityLevel: profileData.activityLevel || 'Moderately Active',
-      workoutTimes: profileData.workoutTimes || [],
-      fitnessTarget: profileData.fitnessTarget || 'Improve Lifestyle',
-      dateOfBirth: profileData.age || '', // Storing age here for now
-      referralCode: `REF-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-      registeredAt: new Date().toISOString(),
-      createdAt: new Date().toISOString()
-    };
-    await setDoc(clientRef, newClient, { merge: true });
+      const uid = userCred.user.uid;
 
-    // 4. Create User record
-    const newUser: User = {
-      id: uid,
-      name: profileData.name.trim(),
-      email: cleanEmail,
-      role: 'client',
-      clientRecordId: newMemberId,
-      clientDocId: clientRef.id,
-    };
-    await setDoc(doc(db, 'users', uid), newUser, { merge: true });
+      // 2. Generate a member ID (e.g., MEM-1001) via the shared counters doc —
+      //    scanning the clients collection is permission-denied for brand-new
+      //    users (no users doc yet), so we use an atomic counter instead.
+      let newMemberId = '';
+      try {
+        const counterRef = doc(db, 'counters', 'memberIds');
+        const nextId = await runTransaction(db, async (transaction) => {
+          const counterDoc = await transaction.get(counterRef);
+          let next = 1000;
+          if (counterDoc.exists()) {
+            next = (counterDoc.data().lastId || 999) + 1;
+          }
+          transaction.set(counterRef, { lastId: next }, { merge: true });
+          return next;
+        });
+        newMemberId = `MEM-${String(nextId).padStart(3, '0')}`;
+      } catch (err) {
+        console.error('Error generating member ID:', err);
+        newMemberId = `MEM-${Date.now().toString(36).toUpperCase()}`;
+      }
 
-    // 5. Non-blocking branded welcome + verification email via Brevo free tier
-    try {
-      const idToken = await userCred.user.getIdToken();
-      void fetch('/api/auth/send-welcome-email', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          memberId: newMemberId,
-          name: profileData.name.trim(),
-          email: cleanEmail,
-        }),
-      }).catch((mailErr) => {
+      // 3. Create Client record (use schema-valid 'Lead' status so self-signup passes Firestore rules)
+      const normalizedPhone = normalizeEgyptPhone(profileData.phone || '') || String(profileData.phone || '').trim();
+      const cleanEmail = email.trim().toLowerCase();
+      const clientRef = doc(collection(db, 'clients'));
+      const newClient = {
+        id: clientRef.id,
+        name: profileData.name.trim(),
+        phone: normalizedPhone,
+        normalized_phone: normalizeEgyptPhone(profileData.phone || ''),
+        email: cleanEmail,
+        authEmail: cleanEmail,
+        status: 'Lead',
+        onboardingPending: true,
+        stage: 'New',
+        memberId: newMemberId,
+        portalUserId: uid,
+        points: 100, // Welcome points
+        aiTokens: 50, // Welcome tokens for AI chat
+        gender: profileData.gender || 'Prefer not to say',
+        height: profileData.height || 0,
+        weight: profileData.weight || 0,
+        activityLevel: profileData.activityLevel || 'Moderately Active',
+        workoutTimes: profileData.workoutTimes || [],
+        fitnessTarget: profileData.fitnessTarget || 'Improve Lifestyle',
+        dateOfBirth: profileData.age || '', // Storing age here for now
+        referralCode: `REF-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+        registeredAt: new Date().toISOString(),
+        createdAt: new Date().toISOString()
+      };
+      await setDoc(clientRef, newClient, { merge: true });
+
+      // 4. Create User record before triggering email or transitioning auth state
+      const newUser: User = {
+        id: uid,
+        name: profileData.name.trim(),
+        email: cleanEmail,
+        phone: normalizedPhone,
+        role: 'client',
+        clientRecordId: newMemberId,
+        clientDocId: clientRef.id,
+        isPending: false,
+        authActivated: true,
+      };
+      await setDoc(doc(db, 'users', uid), newUser, { merge: true });
+
+      // 5. Branded welcome + verification email via Brevo free tier
+      try {
+        const idToken = await userCred.user.getIdToken();
+        await fetch('/api/auth/send-welcome-email', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            memberId: newMemberId,
+            name: profileData.name.trim(),
+            email: cleanEmail,
+          }),
+          signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(6000) : undefined,
+        });
+      } catch (mailErr) {
         console.warn('[SignUp] Welcome email request failed:', mailErr);
-      });
-    } catch (tokErr) {
-      console.warn('[SignUp] Could not get token for welcome email:', tokErr);
-    }
+      }
 
-    // Auto-login happens automatically by Firebase onAuthStateChanged
-    return clientRef.id;
+      setCurrentUser(newUser);
+      setAuthError(null);
+      setIsAuthReady(true);
+      return clientRef.id;
+    } finally {
+      signupInProgressRef.current = false;
+    }
   };
 
   const activateFromPending = async (clientId: string, updates: Partial<Client> = {}) => {
     if (!clientId) throw new Error('Missing client id.');
+    const cleanUpdates: Record<string, any> = {};
+    for (const [k, v] of Object.entries(updates || {})) {
+      if (v !== undefined) {
+        cleanUpdates[k] = v;
+      }
+    }
     await updateDoc(doc(db, 'clients', clientId), {
-      ...updates,
+      ...cleanUpdates,
       status: 'Active',
+      onboardingPending: false,
+      stage: 'Converted',
       activatedAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     });

@@ -540,6 +540,7 @@ export interface Client {
   name: string;
   phone: string;
   status: ClientStatus;
+  onboardingPending?: boolean;
   assignedTo?: string; // userId
   assignedAt?: string; // ISO timestamp when lead was assigned to current rep
   transferredAt?: string; // ISO timestamp when lead was most recently transferred/assigned

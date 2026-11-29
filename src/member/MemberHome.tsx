@@ -539,7 +539,7 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
   const displayMemberCode = getPreferredMemberCode(client);
   const memberQrValue = displayMemberCode || client.id;
   const normalizedStatus = String(client.status || '').toUpperCase();
-  const isPendingOnboarding = normalizedStatus === 'PENDING_ONBOARDING';
+  const isPendingOnboarding = Boolean(client.onboardingPending) || normalizedStatus === 'PENDING_ONBOARDING';
 
   if (isPendingOnboarding) {
     return (

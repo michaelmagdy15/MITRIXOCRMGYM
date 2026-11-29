@@ -1,4 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { db } from './firebase';
 import {
   Clock,
   PackageCheck,
@@ -37,6 +39,27 @@ export default function PendingApprovals() {
   const [search, setSearch] = useState('');
   const [selectedPackages, setSelectedPackages] = useState<Record<string, string>>({});
   const [activatingId, setActivatingId] = useState<string | null>(null);
+  const [liveOnboardingClients, setLiveOnboardingClients] = useState<Client[]>([]);
+
+  useEffect(() => {
+    const q = query(
+      collection(db, 'clients'),
+      where('onboardingPending', '==', true),
+      limit(100)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setLiveOnboardingClients(
+          snap.docs.map((d) => ({ ...d.data(), id: d.id } as Client))
+        );
+      },
+      (err) => {
+        console.warn('[PendingApprovals] Live onboarding query error:', err);
+      }
+    );
+    return () => unsub();
+  }, []);
 
   // Photo moderation state
   const [actionInProgressId, setActionInProgressId] = useState<string | null>(null);
@@ -46,16 +69,25 @@ export default function PendingApprovals() {
 
   const clubName = branding?.companyName || 'Inzan Athletics';
 
-  // 1. Pending Signup Onboarding
+  // 1. Pending Signup Onboarding (supports both onboardingPending=true Leads and legacy PENDING_ONBOARDING status)
   const pendingClients = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return clients
-      .filter(c => String(c.status || '').toUpperCase() === 'PENDING_ONBOARDING')
-      .filter(c => {
-        if (!q) return true;
-        return [c.name, c.phone, c.memberId, c.email].filter(Boolean).join(' ').toLowerCase().includes(q);
-      });
-  }, [clients, search]);
+    const byId = new Map<string, Client>();
+    for (const c of liveOnboardingClients) {
+      if (String(c.status || '').toLowerCase() !== 'active') {
+        byId.set(c.id, c);
+      }
+    }
+    for (const c of clients) {
+      if (c.onboardingPending === true || String(c.status || '').toUpperCase() === 'PENDING_ONBOARDING') {
+        byId.set(c.id, c);
+      }
+    }
+    return Array.from(byId.values()).filter((c) => {
+      if (!q) return true;
+      return [c.name, c.phone, c.memberId, c.email].filter(Boolean).join(' ').toLowerCase().includes(q);
+    });
+  }, [liveOnboardingClients, clients, search]);
 
   // 2. Pending Photo Approvals
   const pendingPhotoClients = useMemo(() => {
@@ -83,23 +115,24 @@ export default function PendingApprovals() {
     setActivatingId(clientId);
     try {
       const now = new Date();
-      const packagePayload = pkg ? [{
-        id: pkg.id,
-        packageId: pkg.id,
-        packageName: pkg.name,
-        name: pkg.name,
-        sessionsTotal: pkg.sessions,
-        sessionsRemaining: pkg.sessions,
-        price: pkg.price,
-        status: 'Active',
-        startDate: now.toISOString(),
-      }] : undefined;
+      const updates: Partial<Client> = {};
+      if (pkg) {
+        updates.packageType = pkg.name;
+        updates.sessionsRemaining = pkg.sessions;
+        updates.packages = [{
+          id: pkg.id,
+          packageId: pkg.id,
+          packageName: pkg.name,
+          name: pkg.name,
+          sessionsTotal: pkg.sessions,
+          sessionsRemaining: pkg.sessions,
+          price: pkg.price,
+          status: 'Active',
+          startDate: now.toISOString(),
+        }] as any;
+      }
 
-      await activateFromPending(clientId, {
-        packageType: pkg?.name,
-        sessionsRemaining: pkg?.sessions,
-        packages: packagePayload as any,
-      } as any);
+      await activateFromPending(clientId, updates);
       toast.success('Member activated successfully.');
     } catch (err: any) {
       toast.error(err?.message || 'Failed to activate member.');
@@ -266,7 +299,7 @@ export default function PendingApprovals() {
                       <div>
                         <CardTitle className="text-base">{client.name}</CardTitle>
                         <p className="text-xs text-muted-foreground">
-                          {client.memberId ? `#${client.memberId}` : 'No member ID'} · {client.phone || 'No phone'}
+                          {[client.memberId ? `#${client.memberId}` : 'No member ID', client.phone || 'No phone', client.email].filter(Boolean).join(' · ')}
                         </p>
                       </div>
                       <Badge className="bg-amber-500/10 text-amber-600 border border-amber-500/20">Pending</Badge>
@@ -307,7 +340,7 @@ export default function PendingApprovals() {
                         className="gap-2 font-bold"
                       >
                         <PackageCheck className="h-4 w-4" />
-                        {activatingId === client.id ? 'Activating...' : 'Assign Package & Activate'}
+                        {activatingId === client.id ? 'Activating...' : selectedPackages[client.id] ? 'Assign Package & Activate' : 'Activate Member'}
                       </Button>
                     </div>
                   </CardContent>

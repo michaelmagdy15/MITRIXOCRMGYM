@@ -51,7 +51,11 @@ export default function SignupWizard({ onBack }: SignupWizardProps) {
       });
       setIsPendingSuccess(true);
     } catch (err: any) {
-      setError(err.message || 'Failed to register account.');
+      if (err?.code === 'auth/email-already-in-use' || String(err?.message || '').includes('email-already-in-use')) {
+        setError('An account with this email already exists. Go back to Sign In or use Forgot Password to reset it.');
+      } else {
+        setError(err.message || 'Failed to register account.');
+      }
     } finally {
       setIsLoading(false);
     }
