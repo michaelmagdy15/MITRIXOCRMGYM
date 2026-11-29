@@ -171,9 +171,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (userDoc.exists()) {
             userData = userDoc.data() as User;
             userData.id = userId;
-            if (userData.status === 'nonworking') {
+            if (
+              userData.status === 'nonworking' ||
+              String((userData as any).status || '') === 'Deleted' ||
+              (userData as any).accountDeleted === true
+            ) {
               setCurrentUser(null);
-              setAuthError("This account has been deactivated.");
+              setAuthError('This account has been deactivated or deleted.');
               await logOut();
               clearTimeout(safetyTimeout);
               setIsAuthReady(true);

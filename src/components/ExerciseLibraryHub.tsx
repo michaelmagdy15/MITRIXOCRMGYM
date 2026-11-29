@@ -523,83 +523,99 @@ export default function ExerciseLibraryHub({
     toast.success(`Completed "${w.title}"!`);
   };
 
+  const catalogCountLabel = FULL_EXERCISE_CATALOG.length.toLocaleString();
+  const hasActiveLibraryFilters = Boolean(searchQuery.trim()) || selectedCategory !== 'All' || selectedEquipment !== 'All';
+
   return (
-    <div className="space-y-5">
+    <div className={mode === 'member' ? 'space-y-4 pb-24 sm:pb-6' : 'space-y-5'}>
       {/* Top Hero Header */}
-      <div className="rounded-2xl border bg-gradient-to-br from-card via-card to-primary/5 p-4 sm:p-6 shadow-sm">
+      <div className="rounded-2xl border bg-gradient-to-br from-card via-card to-primary/5 p-4 sm:p-5 shadow-sm">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <div className="h-9 w-9 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <div className="h-9 w-9 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0">
                 <Dumbbell className="h-5 w-5" />
               </div>
-              <h2 className="text-xl sm:text-2xl font-black tracking-tight text-foreground">
-                Exercise Library & Workout Hub
-              </h2>
-              <Badge variant="outline" className="text-[10px] font-extrabold uppercase tracking-wider border-primary/30 text-primary">
-                {FULL_EXERCISE_CATALOG.length.toLocaleString()} Animated GIF Exercises
-              </Badge>
+              <div className="min-w-0">
+                <h2 className="text-lg sm:text-2xl font-black tracking-tight text-foreground leading-tight">
+                  Exercise Library & Workout Hub
+                </h2>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-primary mt-0.5">
+                  {catalogCountLabel} Animated GIF Exercises • {allTemplates.length} Programs
+                </p>
+              </div>
             </div>
-            <p className="text-xs sm:text-sm text-muted-foreground">
+            <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
               {mode === 'member'
-                ? 'View your coach-assigned workouts and browse 1,585 gym & calisthenics exercises with animated GIF demonstrations.'
+                ? `View your coach-assigned workouts and browse ${catalogCountLabel} gym & calisthenics exercises with animated GIF demonstrations.`
                 : 'Full ExerciseDB + Calisthenics & Gymnastics library with animated GIF demos, custom coach workout templates, and 1-click client workout assignment.'}
             </p>
           </div>
 
           {/* Sub-view Switcher + Actions */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex p-1 rounded-xl bg-muted/70 border border-border/60">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">
+            <div className="grid grid-cols-2 sm:inline-flex gap-1.5 sm:gap-1 p-1.5 rounded-2xl bg-muted/60 border border-border/60 w-full sm:w-auto">
               <button
                 type="button"
+                data-compact="true"
                 onClick={() => setActiveSubView('library')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                className={`h-10 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center sm:justify-start gap-1.5 whitespace-nowrap ${
                   activeSubView === 'library'
-                    ? 'bg-background text-foreground shadow-xs'
+                    ? 'bg-background text-foreground shadow-xs border border-border/60'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                <BookOpen className="h-3.5 w-3.5" />
-                <span>GIF Library ({FULL_EXERCISE_CATALOG.length})</span>
+                <BookOpen className="h-3.5 w-3.5 shrink-0" />
+                <span>GIF Library</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground font-semibold">
+                  {FULL_EXERCISE_CATALOG.length}
+                </span>
               </button>
               <button
                 type="button"
+                data-compact="true"
                 onClick={() => setActiveSubView('templates')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                className={`h-10 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center sm:justify-start gap-1.5 whitespace-nowrap ${
                   activeSubView === 'templates'
-                    ? 'bg-background text-foreground shadow-xs'
+                    ? 'bg-background text-foreground shadow-xs border border-border/60'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                <Layers className="h-3.5 w-3.5" />
-                <span>Trending Templates ({allTemplates.length})</span>
+                <Layers className="h-3.5 w-3.5 shrink-0" />
+                <span>Templates</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground font-semibold">
+                  {allTemplates.length}
+                </span>
               </button>
               <button
                 type="button"
+                data-compact="true"
                 onClick={() => setActiveSubView('assigned')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                className={`h-10 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center sm:justify-start gap-1.5 whitespace-nowrap ${
                   activeSubView === 'assigned'
-                    ? 'bg-background text-foreground shadow-xs'
+                    ? 'bg-background text-foreground shadow-xs border border-border/60'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                <Calendar className="h-3.5 w-3.5" />
-                <span>
-                  {mode === 'member' ? 'My Workouts' : 'Assigned'} ({assignedWorkouts.length})
+                <Calendar className="h-3.5 w-3.5 shrink-0" />
+                <span>{mode === 'member' ? 'My Workouts' : 'Assigned'}</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground font-semibold">
+                  {assignedWorkouts.length}
                 </span>
               </button>
               {mode === 'member' && memberClient && (
                 <button
                   type="button"
+                  data-compact="true"
                   onClick={() => setActiveSubView('stats')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                  className={`h-10 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center sm:justify-start gap-1.5 whitespace-nowrap ${
                     activeSubView === 'stats'
-                      ? 'bg-background text-primary shadow-xs'
+                      ? 'bg-background text-primary shadow-xs border border-border/60'
                       : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  <TrendingUp className="h-3.5 w-3.5" />
-                  <span>Athlete Stats & 1RM</span>
+                  <TrendingUp className="h-3.5 w-3.5 shrink-0" />
+                  <span>1RM & Stats</span>
                 </button>
               )}
             </div>
@@ -679,33 +695,51 @@ export default function ExerciseLibraryHub({
         <div className="space-y-4">
           {/* Search + Category + Equipment Filters */}
           <div className="rounded-2xl border bg-card p-3.5 sm:p-4 space-y-3 shadow-xs">
-            <div className="flex flex-col sm:flex-row gap-2.5">
-              <div className="relative flex-1">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <Input
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search 1,585 exercises by name, muscle (lats, chest, abs, glutes), or skill (planche, muscle-up, squat)..."
-                  className="pl-9 h-10 rounded-xl bg-background"
-                />
-                {searchQuery && (
+            <div className="relative">
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={`Search ${catalogCountLabel} exercises, muscles, or skills...`}
+                className="pl-10 pr-10 h-11 rounded-xl bg-background"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  data-compact="true"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-full text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between px-0.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                  <Filter className="h-3 w-3" /> Equipment
+                </span>
+                {selectedEquipment !== 'All' && (
                   <button
                     type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    data-compact="true"
+                    onClick={() => setSelectedEquipment('All')}
+                    className="text-[11px] font-semibold text-primary hover:underline"
                   >
-                    <X className="h-4 w-4" />
+                    Reset
                   </button>
                 )}
               </div>
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0">
-                <Filter className="h-3.5 w-3.5 text-muted-foreground shrink-0 hidden sm:block mr-1" />
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar scroll-touch py-0.5">
                 {EQUIPMENTS.map((eq) => (
                   <button
                     key={eq}
                     type="button"
+                    data-compact="true"
                     onClick={() => setSelectedEquipment(eq)}
-                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap border transition-all ${
+                    className={`shrink-0 h-9 px-3.5 rounded-full text-xs font-bold whitespace-nowrap border transition-all ${
                       selectedEquipment === eq
                         ? 'bg-primary text-primary-foreground border-primary shadow-xs'
                         : 'bg-muted/40 text-muted-foreground border-border/60 hover:text-foreground'
@@ -718,37 +752,73 @@ export default function ExerciseLibraryHub({
             </div>
 
             {/* Category Pills */}
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
-              {CATEGORIES.map((cat) => {
-                const active = selectedCategory === cat;
-                return (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between px-0.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                  Muscle & Skill
+                </span>
+                {selectedCategory !== 'All' && (
                   <button
-                    key={cat}
                     type="button"
-                    onClick={() => setSelectedCategory(cat)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap transition-all flex items-center gap-1.5 border ${
-                      active
-                        ? 'bg-primary text-primary-foreground border-primary shadow-sm'
-                        : 'bg-background hover:bg-muted text-muted-foreground hover:text-foreground border-border/70'
-                    }`}
+                    data-compact="true"
+                    onClick={() => setSelectedCategory('All')}
+                    className="text-[11px] font-semibold text-primary hover:underline"
                   >
-                    {cat === 'Calisthenics' && <Flame className="h-3.5 w-3.5 text-amber-500" />}
-                    <span>{cat}</span>
-                    <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${active ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground'}`}>
-                      {categoryCounts[cat] || 0}
-                    </span>
+                    Reset
                   </button>
-                );
-              })}
+                )}
+              </div>
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar scroll-touch py-0.5">
+                {CATEGORIES.map((cat) => {
+                  const active = selectedCategory === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      data-compact="true"
+                      onClick={() => setSelectedCategory(cat)}
+                      className={`shrink-0 h-9 px-3.5 rounded-full text-xs font-extrabold whitespace-nowrap transition-all flex items-center gap-1.5 border ${
+                        active
+                          ? 'bg-primary text-primary-foreground border-primary shadow-sm'
+                          : 'bg-background hover:bg-muted text-muted-foreground hover:text-foreground border-border/70'
+                      }`}
+                    >
+                      {cat === 'Calisthenics' && <Flame className="h-3.5 w-3.5 text-amber-500 shrink-0" />}
+                      <span>{cat}</span>
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded-full ${
+                          active ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground'
+                        }`}
+                      >
+                        {categoryCounts[cat] || 0}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
           {/* Results Count */}
-          <div className="flex items-center justify-between px-1">
+          <div className="flex items-center justify-between gap-2 px-1">
             <p className="text-xs font-semibold text-muted-foreground">
               Showing <span className="text-foreground font-bold">{visibleExercises.length}</span> of{' '}
               <span className="text-foreground font-bold">{filteredExercises.length.toLocaleString()}</span> matching exercises
             </p>
+            {hasActiveLibraryFilters && (
+              <button
+                type="button"
+                data-compact="true"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSelectedCategory('All');
+                  setSelectedEquipment('All');
+                }}
+                className="text-xs font-bold text-primary hover:underline shrink-0"
+              >
+                Clear filters
+              </button>
+            )}
           </div>
 
           {/* Responsive Visual GIF Grid (1 col mobile -> 2 col sm -> 3 col lg -> 4 col xl) */}
@@ -763,10 +833,11 @@ export default function ExerciseLibraryHub({
                   }`}
                 >
                   <div>
-                    {/* Animated GIF Preview Header */}
+                    {/* Studio Animated GIF Preview Stage */}
                     <div
+                      data-gif-stage="true"
                       onClick={() => setDetailExercise(ex)}
-                      className="relative h-44 w-full bg-white flex items-center justify-center overflow-hidden cursor-pointer border-b"
+                      className="relative h-48 sm:h-44 mx-3 mt-3 rounded-xl bg-white flex items-center justify-center overflow-hidden cursor-pointer ring-1 ring-border/40"
                     >
                       {ex.gifUrl ? (
                         <img
@@ -779,29 +850,38 @@ export default function ExerciseLibraryHub({
                         <Dumbbell className="h-10 w-10 text-zinc-300" />
                       )}
                       <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                        <Badge className="bg-zinc-900/85 text-white hover:bg-zinc-900 text-[10px] font-bold backdrop-blur-xs">
+                        <span
+                          className="px-2.5 py-0.5 rounded-full text-[10px] font-bold tracking-wide backdrop-blur-xs shadow-xs"
+                          style={{ backgroundColor: 'rgba(19, 19, 21, 0.86)', color: '#f4f4f5' }}
+                        >
                           {ex.category}
-                        </Badge>
+                        </span>
                       </div>
                       <div className="absolute top-2.5 right-2.5">
-                        <Badge variant="outline" className="bg-white/90 text-zinc-800 border-zinc-300 text-[10px] font-semibold">
+                        <span
+                          className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold border shadow-xs"
+                          style={{ backgroundColor: 'rgba(244, 244, 245, 0.92)', color: '#18181b', borderColor: 'rgba(24, 24, 27, 0.14)' }}
+                        >
                           {ex.equipment}
-                        </Badge>
+                        </span>
                       </div>
-                      <div className="absolute bottom-2 right-2 bg-zinc-900/75 text-white rounded-lg px-2 py-0.5 text-[10px] font-bold flex items-center gap-1 opacity-90 group-hover:opacity-100">
+                      <div
+                        className="absolute bottom-2.5 right-2.5 rounded-full px-2.5 py-1 text-[10px] font-bold flex items-center gap-1 shadow-xs"
+                        style={{ backgroundColor: 'rgba(19, 19, 21, 0.84)', color: '#f4f4f5' }}
+                      >
                         <Info className="h-3 w-3" /> Steps & Form
                       </div>
                     </div>
 
                     {/* Exercise Info */}
-                    <div className="p-3.5 space-y-2">
+                    <div className="px-3.5 pt-3 pb-2 space-y-2">
                       <h3
                         onClick={() => setDetailExercise(ex)}
-                        className="font-bold text-sm text-foreground leading-snug cursor-pointer hover:text-primary line-clamp-2"
+                        className="font-bold text-[15px] text-foreground leading-snug cursor-pointer hover:text-primary line-clamp-2"
                       >
                         {ex.name}
                       </h3>
-                      <div className="flex flex-wrap items-center gap-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {ex.target && (
                           <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-md bg-primary/10 text-primary">
                             Target: {ex.target}
@@ -820,15 +900,15 @@ export default function ExerciseLibraryHub({
                   </div>
 
                   {/* Card Footer Actions */}
-                  <div className="px-3.5 pb-3.5 pt-1 flex items-center gap-2">
+                  <div className="px-3.5 pb-3.5 pt-1.5 flex items-center gap-2">
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
                       onClick={() => setDetailExercise(ex)}
-                      className="flex-1 h-8 text-xs font-bold rounded-xl"
+                      className="flex-1 h-10 text-xs font-bold rounded-xl"
                     >
-                      View Demo
+                      View Demo & Steps
                     </Button>
                     {mode === 'staff' && (
                       <Button
@@ -836,7 +916,7 @@ export default function ExerciseLibraryHub({
                         variant={isStaged ? 'default' : 'secondary'}
                         size="sm"
                         onClick={() => handleToggleStageExercise(ex)}
-                        className="flex-1 h-8 text-xs font-bold rounded-xl gap-1"
+                        className="flex-1 h-10 text-xs font-bold rounded-xl gap-1"
                       >
                         {isStaged ? (
                           <>
@@ -910,15 +990,16 @@ export default function ExerciseLibraryHub({
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar scroll-touch py-0.5">
               {PROGRAM_CATEGORIES.map((cat) => {
                 const active = selectedProgramCategory === cat;
                 return (
                   <button
                     key={cat}
                     type="button"
+                    data-compact="true"
                     onClick={() => setSelectedProgramCategory(cat)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap transition-all flex items-center gap-1.5 border ${
+                    className={`shrink-0 h-9 px-3.5 rounded-full text-xs font-extrabold whitespace-nowrap transition-all flex items-center gap-1.5 border ${
                       active
                         ? 'bg-primary text-primary-foreground border-primary shadow-sm'
                         : 'bg-background hover:bg-muted text-muted-foreground hover:text-foreground border-border/70'
@@ -926,7 +1007,7 @@ export default function ExerciseLibraryHub({
                   >
                     <span>{cat}</span>
                     <span
-                      className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                      className={`text-[10px] px-1.5 py-0.5 rounded-full ${
                         active ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground'
                       }`}
                     >
@@ -985,6 +1066,7 @@ export default function ExerciseLibraryHub({
                             <div className="flex items-center gap-2 min-w-0">
                               {gif && (
                                 <img
+                                  data-gif-stage="true"
                                   src={gif}
                                   alt={item.name}
                                   loading="lazy"
@@ -1156,6 +1238,7 @@ export default function ExerciseLibraryHub({
                             <div className="flex items-center gap-2.5 min-w-0">
                               {gif && (
                                 <img
+                                  data-gif-stage="true"
                                   src={gif}
                                   alt={ex.name}
                                   className="h-11 w-11 rounded-lg object-contain bg-white border p-0.5 shrink-0"
@@ -1252,7 +1335,10 @@ export default function ExerciseLibraryHub({
 
               <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
                 {detailExercise.gifUrl && (
-                  <div className="md:col-span-5 rounded-2xl border bg-white p-4 flex items-center justify-center h-72 sm:h-80 overflow-hidden">
+                  <div
+                    data-gif-stage="true"
+                    className="md:col-span-5 rounded-2xl border bg-white p-4 flex items-center justify-center h-72 sm:h-80 overflow-hidden"
+                  >
                     <img
                       src={detailExercise.gifUrl}
                       alt={detailExercise.name}

@@ -11,7 +11,8 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { db, auth, getTenantId } from '../firebase';
 import { deleteUser, EmailAuthProvider, reauthenticateWithCredential } from 'firebase/auth';
-import { doc, getDoc, updateDoc, collection, query, where, getDocs, addDoc, writeBatch, limit } from 'firebase/firestore';
+import { doc, getDoc, updateDoc, deleteDoc, collection, query, where, getDocs, addDoc, writeBatch, limit } from 'firebase/firestore';
+import { clearMobileAuthSession } from '../utils/nativeBridge';
 import { getPreferredMemberCode, getMemberCodeSearchVariants } from '../constants';
 import { uploadTenantAsset, resolveMemberPhotoUrl, getMemberPhotoFallbackUrl } from '../services/storageService';
 import { Sun, Moon, ShieldCheck, UserCheck, KeyRound, CheckCircle2, AlertCircle, Users, CalendarDays, Calendar, Flame, Trophy, Camera, Loader2, Bell, Dumbbell, LogOut, Trash2 } from 'lucide-react';
@@ -1029,35 +1030,81 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
                     await reauthenticateWithCredential(user, cred);
                   }
 
-                  // Record audit trail for facility records (best-effort)
+                  let deletedViaServer = false;
                   try {
-                    await addDoc(collection(db, 'passwordResetRequests'), {
-                      type: 'ACCOUNT_DELETION',
-                      clientId: client?.id || '',
-                      clientName: client?.name || '',
-                      memberId: client?.memberId || '',
-                      email: currentUser?.email || user.email || '',
-                      phone: client?.phone || '',
-                      status: 'completed',
-                      requestedAt: new Date().toISOString(),
+                    const idToken = await user.getIdToken(true);
+                    const resp = await fetch('/api/member/delete-account', {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${idToken}`,
+                      },
                     });
-                  } catch (auditErr) {
-                    console.warn('[AccountDeletion] Audit record skipped:', auditErr);
-                  }
-
-                  // Detach portal linkage on client profile (best-effort within member Firestore rules)
-                  if (client?.id) {
-                    try {
-                      await updateDoc(doc(db, 'clients', client.id), {
-                        portalUserId: '',
-                        updatedAt: new Date().toISOString(),
-                      });
-                    } catch (unlinkErr) {
-                      console.warn('[AccountDeletion] Client unlink skipped:', unlinkErr);
+                    if (resp.ok) {
+                      deletedViaServer = true;
+                    } else if (resp.status !== 404) {
+                      const errBody = await resp.json().catch(() => ({}));
+                      console.warn('[AccountDeletion] Server endpoint error, falling back to direct cleanup:', errBody?.error || resp.status);
                     }
+                  } catch (apiErr) {
+                    console.warn('[AccountDeletion] Server endpoint unreachable, falling back to direct cleanup:', apiErr);
                   }
 
-                  await deleteUser(user);
+                  if (!deletedViaServer) {
+                    const nowIso = new Date().toISOString();
+                    // Record audit trail for facility records (best-effort)
+                    try {
+                      await addDoc(collection(db, 'passwordResetRequests'), {
+                        type: 'ACCOUNT_DELETION',
+                        uid: user.uid,
+                        clientId: client?.id || '',
+                        clientName: client?.name || '',
+                        memberId: client?.memberId || '',
+                        email: currentUser?.email || user.email || '',
+                        phone: client?.phone || '',
+                        status: 'completed',
+                        requestedAt: nowIso,
+                        deletedAt: nowIso,
+                      });
+                    } catch (auditErr) {
+                      console.warn('[AccountDeletion] Audit record skipped:', auditErr);
+                    }
+
+                    // Scrub PII & mark client profile permanently deleted so resolve-email never resurrects it
+                    if (client?.id) {
+                      await updateDoc(doc(db, 'clients', client.id), {
+                        accountDeleted: true,
+                        deletedAt: nowIso,
+                        deletedMemberId: String(client.memberId || ''),
+                        status: 'Deleted',
+                        onboardingPending: false,
+                        portalUserId: '',
+                        email: '',
+                        authEmail: '',
+                        phone: '',
+                        normalized_phone: '',
+                        memberId: '',
+                        barcode: '',
+                        secondaryBarcodes: [],
+                        expoPushToken: '',
+                        fcmToken: '',
+                        updatedAt: nowIso,
+                      });
+                    }
+
+                    // Remove users/{uid} portal doc and Firebase Auth credentials
+                    const userDocSnap = await getDoc(doc(db, 'users', user.uid));
+                    if (userDocSnap.exists()) {
+                      await deleteDoc(doc(db, 'users', user.uid));
+                    }
+                    await deleteUser(user);
+                  }
+
+                  clearMobileAuthSession();
+                  try {
+                    localStorage.removeItem('mitrixo_saved_login_email');
+                    localStorage.removeItem('mitrixo_saved_login_member_id');
+                  } catch {}
                   toast.success('Your account has been permanently deleted.');
                   setIsDeleteDialogOpen(false);
                   await logout();

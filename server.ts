@@ -2015,6 +2015,9 @@ async function startServer() {
       const cleanId = rawTerm.toLowerCase().replace(/^mem-/, '');
       const chosenTarget = (selectedMemberId || childId || '').toString().replace(/^#/, '').trim();
 
+      const isDeletedClientRecord = (d: any): boolean =>
+        Boolean(d?.accountDeleted === true || String(d?.status || '').toLowerCase() === 'deleted');
+
       // Search queries against clients collection
       let clientData: any = null;
       let clientDocId = '';
@@ -2046,8 +2049,10 @@ async function startServer() {
         const phoneSnaps = await Promise.all(phoneQueries);
         const matchedMap = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
         for (const snap of phoneSnaps) {
-          for (const doc of snap.docs) {
-            matchedMap.set(doc.id, doc);
+          for (const d of snap.docs) {
+            if (!isDeletedClientRecord(d.data())) {
+              matchedMap.set(d.id, d);
+            }
           }
         }
 
@@ -2114,7 +2119,7 @@ async function startServer() {
         }
       }
 
-      if (!clientData) {
+      if (!clientData || isDeletedClientRecord(clientData)) {
         return res.status(404).json({ error: "Member ID or phone not found. Please verify your details or contact the front desk." });
       }
 
@@ -2218,6 +2223,126 @@ async function startServer() {
     } catch (error) {
       console.error("[API] Error resolving member email:", error);
       return res.status(500).json({ error: (error as Error).message });
+    }
+  });
+
+  // Self-service permanent member account deletion (Apple Guideline 5.1.1(v))
+  app.post("/api/member/delete-account", async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader?.startsWith("Bearer ")) {
+        return res.status(401).json({ error: "Authentication required." });
+      }
+      const token = authHeader.split("Bearer ")[1];
+      if (!token) {
+        return res.status(401).json({ error: "Authentication required." });
+      }
+
+      const db = await getDbForRequest(req);
+      const authClient = await getAuthForRequest(req);
+      const decoded = await authClient.verifyIdToken(token);
+      const uid = decoded.uid;
+      const email = String(decoded.email || "").trim().toLowerCase();
+
+      const userRef = db.collection("users").doc(uid);
+      const userSnap = await userRef.get();
+      const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+      const role = String(userData.role || (decoded as any).role || "client").toLowerCase();
+      const staffRoles = new Set(["admin", "crm_admin", "super_admin", "manager", "coach", "trainer", "fitness_manager", "rep", "sales_rep", "staff"]);
+      if (staffRoles.has(role)) {
+        return res.status(403).json({ error: "Staff accounts must be deactivated by an administrator." });
+      }
+
+      const clientRefs = new Map<string, FirebaseFirestore.DocumentReference>();
+      if (userData.clientDocId) {
+        clientRefs.set(String(userData.clientDocId), db.collection("clients").doc(String(userData.clientDocId)));
+      }
+      const [byPortalUid, byEmail] = await Promise.all([
+        db.collection("clients").where("portalUserId", "==", uid).get(),
+        email ? db.collection("clients").where("email", "==", email).get() : Promise.resolve(null),
+      ]);
+      byPortalUid.docs.forEach((d) => clientRefs.set(d.id, d.ref));
+      byEmail?.docs.forEach((d) => clientRefs.set(d.id, d.ref));
+
+      const nowIso = new Date().toISOString();
+      const primaryClientSnap = clientRefs.size > 0 ? await Array.from(clientRefs.values())[0]!.get() : null;
+      const primaryClientData = primaryClientSnap?.exists ? (primaryClientSnap.data() || {}) : {};
+
+      // Record facility audit trail before scrubbing PII
+      try {
+        await db.collection("passwordResetRequests").add({
+          type: "ACCOUNT_DELETION",
+          uid,
+          clientId: primaryClientSnap?.id || "",
+          clientName: String(primaryClientData.name || userData.name || ""),
+          memberId: String(primaryClientData.memberId || userData.clientRecordId || ""),
+          email,
+          phone: String(primaryClientData.phone || userData.phone || ""),
+          status: "completed",
+          requestedAt: nowIso,
+          deletedAt: nowIso,
+        });
+      } catch (auditErr) {
+        console.warn("[AccountDeletion] Failed to write audit log:", auditErr);
+      }
+
+      // Scrub PII and mark linked client docs Deleted so login/resolve-email never resurrects them
+      await Promise.all(
+        Array.from(clientRefs.values()).map(async (ref) => {
+          const snap = await ref.get();
+          const cData = snap.exists ? (snap.data() || {}) : {};
+          await ref.set(
+            {
+              accountDeleted: true,
+              deletedAt: nowIso,
+              deletedMemberId: String(cData.memberId || cData.deletedMemberId || ""),
+              status: "Deleted",
+              onboardingPending: false,
+              portalUserId: "",
+              email: "",
+              authEmail: "",
+              phone: "",
+              normalized_phone: "",
+              memberId: "",
+              barcode: "",
+              secondaryBarcodes: [],
+              expoPushToken: "",
+              fcmToken: "",
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          );
+        })
+      );
+
+      // Delete primary + stale client users docs for this UID / email
+      const usersToDelete = new Map<string, FirebaseFirestore.DocumentReference>();
+      usersToDelete.set(uid, userRef);
+      if (email) {
+        const dupUsers = await db.collection("users").where("email", "==", email).get();
+        dupUsers.docs.forEach((d) => {
+          const dRole = String(d.data()?.role || "client").toLowerCase();
+          if (dRole === "client" || d.id === uid) {
+            usersToDelete.set(d.id, d.ref);
+          }
+        });
+      }
+      await Promise.all(Array.from(usersToDelete.values()).map((r) => r.delete()));
+
+      // Finally delete Firebase Auth user
+      try {
+        await authClient.deleteUser(uid);
+      } catch (authDelErr: any) {
+        if (authDelErr?.code !== "auth/user-not-found") {
+          throw authDelErr;
+        }
+      }
+
+      console.log(`[AccountDeletion] Permanently deleted member UID=${uid} email=${email || "none"} clients=${clientRefs.size}`);
+      return res.json({ ok: true, deleted: true });
+    } catch (error: any) {
+      console.error("[API] Error deleting member account:", error);
+      return res.status(500).json({ error: error?.message || "Failed to delete account." });
     }
   });
 

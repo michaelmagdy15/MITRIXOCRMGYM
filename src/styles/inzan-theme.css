@@ -82,8 +82,8 @@ html.dark[data-tenant-theme="inzanathletics"] body {
   color: var(--inzan-text);
 }
 
-/* ── Legacy light-mode surfaces which predate semantic tokens. QR canvases/SVGs stay intact. ── */
-html.dark[data-tenant-theme="inzanathletics"] :is(.bg-white, .bg-zinc-50, .bg-gray-50, .bg-slate-50, .bg-neutral-50) {
+/* ── Legacy light-mode surfaces which predate semantic tokens. QR canvases, SVGs, and studio GIF stages stay intact. ── */
+html.dark[data-tenant-theme="inzanathletics"] :is(.bg-white, .bg-zinc-50, .bg-gray-50, .bg-slate-50, .bg-neutral-50):not([data-gif-stage="true"]) {
   background-color: var(--inzan-surface);
   color: var(--inzan-text);
 }

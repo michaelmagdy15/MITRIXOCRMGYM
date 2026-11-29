@@ -126,6 +126,22 @@ service cloud.firestore {
              (!('portalUserId' in resource.data) || resource.data.portalUserId == request.auth.uid);
     }
 
+    function isSafeClientSelfDelete() {
+      let allowed = [
+        'portalUserId', 'email', 'authEmail', 'phone', 'normalized_phone',
+        'memberId', 'barcode', 'secondaryBarcodes', 'expoPushToken', 'fcmToken',
+        'onboardingPending', 'status', 'accountDeleted', 'deletedAt', 'deletedMemberId', 'updatedAt'
+      ];
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowed) &&
+             request.resource.data.accountDeleted == true &&
+             request.resource.data.status == 'Deleted' &&
+             (!('portalUserId' in request.resource.data) || request.resource.data.portalUserId == '') &&
+             (!('email' in request.resource.data) || request.resource.data.email == '') &&
+             (!('authEmail' in request.resource.data) || request.resource.data.authEmail == '') &&
+             (!('phone' in request.resource.data) || request.resource.data.phone == '') &&
+             (!('memberId' in request.resource.data) || request.resource.data.memberId == '');
+    }
+
     function canDeletePayments() {
       return isPlatformSuperAdmin() || (
         isAuthenticated() && userExists() && (
@@ -316,7 +332,7 @@ service cloud.firestore {
       allow read: if isOwner(userId) || isTenantStaff();
       allow create: if isTenantAdmin() || (isOwner(userId) && request.resource.data.role == 'client');
       allow update: if isTenantAdmin() || (isOwner(userId) && isSafeUserSelfEdit());
-      allow delete: if isTenantSuperAdmin();
+      allow delete: if isTenantSuperAdmin() || (isOwner(userId) && resource.data.role == 'client');
     }
 
     match /targets/{targetId} {
@@ -376,7 +392,7 @@ service cloud.firestore {
       ));
       allow create: if (isTenantStaff() || (isAuthenticated() && request.resource.data.portalUserId == request.auth.uid)) && isValidClient(request.resource.data);
       allow update: if isTenantStaff() || 
-                    (isOwnClientRecord(clientId) && isSafeClientSelfEdit()) ||
+                    (isOwnClientRecord(clientId) && (isSafeClientSelfEdit() || isSafeClientSelfDelete())) ||
                     (
                       isAuthenticated() &&
                       exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
