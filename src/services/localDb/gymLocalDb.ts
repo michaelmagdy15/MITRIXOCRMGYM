@@ -1,4 +1,5 @@
 import { openDB, deleteDB, type IDBPDatabase, type StoreNames } from 'idb';
+import { matchMemberAccountInfo } from '../../utils/memberSearch';
 import {
   LOCAL_DB_VERSION,
   getDbNameForTenant,
@@ -186,6 +187,23 @@ export async function searchMembersLocal(tenantId: string, searchTerm: string): 
 
     return false;
   });
+}
+
+/**
+ * Broad member/lead lookup against local IndexedDB across all account fields
+ * (Member ID, Lead ID, Phone substrings >= 3 digits, Email, Packages, Name, Notes).
+ * Retains the non-letter guard on numeric phone matching so "P20" never matches "+20".
+ */
+export async function searchMembersLocalBroad(tenantId: string, searchTerm: string): Promise<any[]> {
+  const rawTerm = searchTerm?.trim() ?? '';
+  if (!rawTerm) return [];
+  const db = await getLocalDb(tenantId);
+  const allMembers = await db.getAll('members');
+  return allMembers
+    .map((m) => ({ member: m, match: matchMemberAccountInfo(m, rawTerm) }))
+    .filter((entry) => entry.match.matched)
+    .sort((a, b) => b.match.score - a.match.score)
+    .map((entry) => entry.member);
 }
 
 // ============================================================================

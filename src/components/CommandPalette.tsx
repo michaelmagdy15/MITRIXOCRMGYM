@@ -1,11 +1,34 @@
-import { matchesPhoneSearch } from '../utils/phoneUtils';
-import { scoreNameMatch } from '../utils/fuzzyNameSearch';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useAppContext } from '../context';
-import { useLanguage } from '../contexts/LanguageContext';
-import { 
-  Search, BarChart3, Users, Activity, DollarSign, 
-  Calendar, Shield, Settings, FileText, CornerDownLeft, X, Sparkles, Package, Bell
+import { matchMemberAccountInfo } from '../utils/memberSearch';
+import {
+  Search,
+  BarChart3,
+  Users,
+  Activity,
+  DollarSign,
+  Calendar,
+  Shield,
+  Settings,
+  FileText,
+  CornerDownLeft,
+  X,
+  Sparkles,
+  Package,
+  Bell,
+  Dumbbell,
+  Building2,
+  ClipboardList,
+  QrCode,
+  Phone,
+  MessageSquare,
+  CheckSquare,
+  Coffee,
+  Target,
+  Clock,
+  CreditCard,
+  ShieldAlert,
+  UserPlus,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -15,9 +38,23 @@ interface CommandPaletteProps {
   onClose: () => void;
 }
 
+type PaletteEntry =
+  | { kind: 'nav'; key: string; item: { id: string; name: string; description: string; icon: React.ComponentType<{ className?: string }> } }
+  | { kind: 'client'; key: string; client: any; matchReason: string; matchedValue: string }
+  | { kind: 'coach'; key: string; coach: any }
+  | { kind: 'package'; key: string; pkg: any }
+  | { kind: 'payment'; key: string; payment: any };
+
 export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
-  const { clients, setActiveTab, setActiveClientId } = useAppContext();
-  const { t } = useLanguage();
+  const {
+    clients,
+    coaches,
+    packages,
+    payments,
+    setActiveTab,
+    setActiveClientId,
+  } = useAppContext();
+
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -37,66 +74,174 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
     };
   }, [isOpen]);
 
-  const navigationItems = [
-    { id: 'dashboard', name: 'Go to Dashboard', description: 'View gym statistics, active member counts, and sales metrics', icon: BarChart3 },
-    { id: 'notifications', name: 'Go to Notifications & History', description: 'View all active notifications and saved history of dismissed alerts', icon: Bell },
-    { id: 'clients', name: 'Go to Members List', description: 'View client database, check active packages, and manage records', icon: Users },
-    { id: 'leads', name: 'Go to Leads Pipeline', description: 'Track leads, trial sessions, and customer follow-up actions', icon: Activity },
-    { id: 'payments', name: 'Go to Payments & Ledger', description: 'Record transactions, print receipts, and track gym revenue', icon: DollarSign },
-    { id: 'packages', name: 'Go to Packages Management', description: 'Configure memberships, PT tiers, categories, benefits, and hierarchy', icon: Package },
-    { id: 'bookings', name: 'Go to Bookings', description: 'Manage group training classes and private training bookings', icon: Calendar },
-    { id: 'coaches', name: 'Go to Coaches', description: 'Directory of personal trainers and class instructors', icon: Shield },
-    { id: 'settings', name: 'Go to Settings', description: 'Manage gym branches, membership packages, and user access roles', icon: Settings },
-    { id: 'audit', name: 'Go to Audit Logs', description: 'Monitor system events, database updates, and action logs', icon: FileText }
-  ];
-
-  // Filter navigation items
-  const filteredNav = navigationItems.filter(item => 
-    item.name.toLowerCase().includes(query.toLowerCase()) || 
-    item.description.toLowerCase().includes(query.toLowerCase())
+  const navigationItems = useMemo(
+    () => [
+      { id: 'dashboard', name: 'Go to Dashboard', description: 'KPIs, revenue summary, attendance & trainer overview', icon: BarChart3 },
+      { id: 'notifications', name: 'Go to Notifications', description: 'Active alerts and dismissed notification history', icon: Bell },
+      { id: 'clients', name: 'Go to Members Directory', description: 'View and manage active, hold, expired & lead profiles', icon: Users },
+      { id: 'leads', name: 'Go to Leads Pipeline', description: 'Track leads, trials, and sales follow-ups', icon: UserPlus },
+      { id: 'attendance', name: 'Go to Check-in Desk', description: 'Scan QR codes and check members in for workouts/sessions', icon: QrCode },
+      { id: 'calendar', name: 'Go to Calendar', description: 'Schedule and manage PT sessions & group classes', icon: Calendar },
+      { id: 'class-manager', name: 'Go to Class Manager', description: 'Class schedules, rosters, capacity & waitlists', icon: Target },
+      { id: 'bookings', name: 'Go to Bookings Center', description: 'Group class bookings, 1-on-1 PT & store requests', icon: ClipboardList },
+      { id: 'workout-library', name: 'Go to Workout Library', description: 'Exercises, workout plans & peer review feedback', icon: Dumbbell },
+      { id: 'nutrition', name: 'Go to Nutrition', description: 'Nutrition consultations, plans & body tracking', icon: Activity },
+      { id: 'operations', name: 'Go to Club Operations', description: 'Kitchen / Juice Bar, Smart Lockers & shift handover', icon: Coffee },
+      { id: 'packages', name: 'Go to Packages Management', description: 'Configure memberships, PT tiers, benefits & pricing', icon: Package },
+      { id: 'payments', name: 'Go to Payments & Ledger', description: 'Record payments, receipts, refunds & revenue tracking', icon: DollarSign },
+      { id: 'requests', name: 'Go to Requests Queue', description: 'Assessments, package freeze requests & approvals', icon: ClipboardList },
+      { id: 'pending-approvals', name: 'Go to Pending Approvals', description: 'Approve portal sign-ups and pending requests', icon: Clock },
+      { id: 'tasks', name: 'Go to Tasks', description: 'Staff follow-ups, daily checklists & task assignments', icon: CheckSquare },
+      { id: 'corporate-accounts', name: 'Go to Corporate Deals', description: 'Corporate gym agreements & company memberships', icon: Building2 },
+      { id: 'reports', name: 'Go to Reports Hub', description: 'Interactive charts & 18 detailed club reports', icon: BarChart3 },
+      { id: 'quotes', name: 'Go to Quote Generator', description: 'Generate custom membership & corporate proposals', icon: FileText },
+      { id: 'call-center', name: 'Go to Call Center', description: 'Outbound/inbound call logs and follow-ups', icon: Phone },
+      { id: 'complaints', name: 'Go to Complaints', description: 'Member feedback and complaint tickets', icon: MessageSquare },
+      { id: 'settings', name: 'Go to Settings & Staff / Coaches', description: 'Branches, coaches directory, staff accounts & roles', icon: Settings },
+      { id: 'admin-hub', name: 'Go to Admin Hub', description: 'Feature toggles, booking cutoff & tenant admin controls', icon: ShieldAlert },
+      { id: 'audit', name: 'Go to Audit Logs', description: 'System events, database changes & staff action logs', icon: FileText },
+    ],
+    []
   );
 
-  // Filter clients/members with fuzzy/phonetic scoring (limit to top 10, ranked Exact > Phonetic > Fuzzy)
   const trimmedQuery = query.trim();
-  const cleanIdQuery = trimmedQuery.replace(/^#/, '');
-  const filteredClients = trimmedQuery
-    ? clients
-        .map(c => {
-          const nameRes = scoreNameMatch(c.name, trimmedQuery);
-          if (nameRes.matched) return { client: c, score: nameRes.score };
-          if (
-            matchesPhoneSearch(c.phone, trimmedQuery) ||
-            matchesPhoneSearch((c as any).parentPhone, trimmedQuery) ||
-            (c.memberId && c.memberId.toString().includes(cleanIdQuery))
-          ) {
-            return { client: c, score: 100 };
-          }
-          if (c.packageType && c.packageType.toLowerCase().includes(trimmedQuery.toLowerCase())) {
-            return { client: c, score: 75 };
-          }
-          return null;
-        })
-        .filter((entry): entry is { client: typeof clients[number]; score: number } => entry !== null)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 10)
-        .map(entry => entry.client)
-    : [];
+  const lowerQuery = trimmedQuery.toLowerCase();
 
-  const totalResults = filteredNav.length + filteredClients.length;
+  const filteredNav = useMemo(() => {
+    if (!lowerQuery) return navigationItems.slice(0, 10);
+    return navigationItems.filter(
+      (item) =>
+        item.name.toLowerCase().includes(lowerQuery) ||
+        item.description.toLowerCase().includes(lowerQuery) ||
+        item.id.toLowerCase().includes(lowerQuery)
+    );
+  }, [navigationItems, lowerQuery]);
 
-  // Handle select action
-  const handleSelect = (item: any, isClient: boolean = false) => {
-    if (!isClient) {
-      // Navigation item
-      setActiveTab(item.id);
-      onClose();
-    } else {
-      // Client item
-      setActiveTab('clients');
-      setActiveClientId(item.id);
-      onClose();
+  const filteredClients = useMemo(() => {
+    if (!trimmedQuery) return [];
+    const seen = new Set<string>();
+    const out: Array<{ client: any; score: number; matchReason: string; matchedValue: string }> = [];
+    for (const c of clients) {
+      if (!c) continue;
+      const canonicalId = (c as any).mergedInto || c.id;
+      if (seen.has(canonicalId)) continue;
+      const res = matchMemberAccountInfo(c, trimmedQuery);
+      if (res.matched) {
+        seen.add(canonicalId);
+        out.push({ client: c, score: res.score, matchReason: res.matchReason, matchedValue: res.matchedValue });
+      }
     }
-  };
+    return out.sort((a, b) => b.score - a.score).slice(0, 8);
+  }, [clients, trimmedQuery]);
+
+  const filteredCoaches = useMemo(() => {
+    if (!lowerQuery) return [];
+    return (coaches || [])
+      .filter((coach) => {
+        const hay = [
+          coach.name,
+          coach.coachId,
+          coach.phone,
+          coach.email,
+          ...(Array.isArray(coach.specialties) ? coach.specialties : []),
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(lowerQuery);
+      })
+      .slice(0, 5);
+  }, [coaches, lowerQuery]);
+
+  const filteredPackages = useMemo(() => {
+    if (!lowerQuery) return [];
+    return (packages || [])
+      .filter((pkg) => !pkg.archivedAt)
+      .filter((pkg) => {
+        const hay = [pkg.name, pkg.category, pkg.branch, pkg.type, pkg.tier].filter(Boolean).join(' ').toLowerCase();
+        return hay.includes(lowerQuery);
+      })
+      .slice(0, 5);
+  }, [packages, lowerQuery]);
+
+  const filteredPayments = useMemo(() => {
+    if (!lowerQuery) return [];
+    return (payments || [])
+      .filter((p) => !(p as any).deleted_at)
+      .filter((p) => {
+        const hay = [
+          p.id,
+          p.client_name,
+          p.clientName,
+          p.guestName,
+          p.memberId,
+          p.packageType,
+          p.method,
+          p.instapayRef,
+          p.branch,
+          p.salesName,
+          String(p.amount_paid ?? p.amount ?? ''),
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(lowerQuery);
+      })
+      .slice(0, 5);
+  }, [payments, lowerQuery]);
+
+  const flatItems: PaletteEntry[] = useMemo(() => {
+    const items: PaletteEntry[] = [];
+    for (const item of filteredNav) {
+      items.push({ kind: 'nav', key: `nav_${item.id}`, item });
+    }
+    for (const entry of filteredClients) {
+      items.push({
+        kind: 'client',
+        key: `client_${entry.client.id}`,
+        client: entry.client,
+        matchReason: entry.matchReason,
+        matchedValue: entry.matchedValue,
+      });
+    }
+    for (const coach of filteredCoaches) {
+      items.push({ kind: 'coach', key: `coach_${coach.id}`, coach });
+    }
+    for (const pkg of filteredPackages) {
+      items.push({ kind: 'package', key: `pkg_${pkg.id}`, pkg });
+    }
+    for (const payment of filteredPayments) {
+      items.push({ kind: 'payment', key: `pay_${payment.id}`, payment });
+    }
+    return items;
+  }, [filteredNav, filteredClients, filteredCoaches, filteredPackages, filteredPayments]);
+
+  const indexByKey = useMemo(() => {
+    const map = new Map<string, number>();
+    flatItems.forEach((entry, idx) => map.set(entry.key, idx));
+    return map;
+  }, [flatItems]);
+
+  const totalResults = flatItems.length;
+
+  const handleSelectEntry = useCallback(
+    (entry: PaletteEntry) => {
+      if (entry.kind === 'nav') {
+        setActiveTab(entry.item.id);
+      } else if (entry.kind === 'client') {
+        setActiveTab('clients');
+        setActiveClientId((entry.client as any).mergedInto || entry.client.id);
+      } else if (entry.kind === 'coach') {
+        setActiveTab('settings');
+      } else if (entry.kind === 'package') {
+        setActiveTab('packages');
+      } else if (entry.kind === 'payment') {
+        setActiveTab('payments');
+      }
+      onClose();
+    },
+    [setActiveTab, setActiveClientId, onClose]
+  );
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -107,29 +252,21 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
         onClose();
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setSelectedIndex(prev => (prev + 1) % (totalResults || 1));
+        setSelectedIndex((prev) => (prev + 1) % (totalResults || 1));
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setSelectedIndex(prev => (prev - 1 + totalResults) % (totalResults || 1));
+        setSelectedIndex((prev) => (prev - 1 + (totalResults || 1)) % (totalResults || 1));
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        // Determine which item is selected
-        if (selectedIndex < filteredNav.length) {
-          handleSelect(filteredNav[selectedIndex], false);
-        } else {
-          const clientIdx = selectedIndex - filteredNav.length;
-          if (filteredClients[clientIdx]) {
-            handleSelect(filteredClients[clientIdx], true);
-          }
-        }
+        const chosen = flatItems[selectedIndex];
+        if (chosen) handleSelectEntry(chosen);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, selectedIndex, filteredNav, filteredClients, totalResults]);
+  }, [isOpen, selectedIndex, flatItems, totalResults, handleSelectEntry, onClose]);
 
-  // Scroll active item into view
   useEffect(() => {
     if (listRef.current) {
       const activeEl = listRef.current.querySelector('[data-active="true"]');
@@ -144,7 +281,7 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
   return (
     <div className="fixed inset-0 z-[1000] flex items-start justify-center pt-[10vh] px-4 md:px-0">
       {/* Backdrop */}
-      <div 
+      <div
         className="fixed inset-0 bg-background/80 backdrop-blur-md transition-opacity duration-300"
         onClick={onClose}
       />
@@ -158,7 +295,7 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
             ref={inputRef}
             type="text"
             className="flex-1 bg-transparent border-none text-sm placeholder:text-muted-foreground focus:outline-none h-full text-foreground"
-            placeholder="Search members, packages, navigation tabs... (e.g. 'Mivida', 'Dashboard')"
+            placeholder="Search entire system: members, leads, IDs, phones, coaches, packages, payments, pages..."
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -168,7 +305,12 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
           <kbd className="hidden md:inline-flex h-5 select-none items-center gap-0.5 rounded border bg-background px-1.5 font-mono text-[10px] font-medium text-muted-foreground ml-2">
             ESC
           </kbd>
-          <Button variant="ghost" size="icon" className="h-8 w-8 ml-2 text-muted-foreground hover:text-foreground shrink-0 md:hidden" onClick={onClose}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 ml-2 text-muted-foreground hover:text-foreground shrink-0 md:hidden"
+            onClick={onClose}
+          >
             <X className="h-4 w-4" />
           </Button>
         </div>
@@ -177,7 +319,7 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
         <div ref={listRef} className="flex-1 overflow-y-auto p-2 space-y-4 no-scrollbar">
           {totalResults === 0 && (
             <div className="py-12 text-center text-sm text-muted-foreground">
-              No results found for "{query}"
+              No system results found for &ldquo;{query}&rdquo;
             </div>
           )}
 
@@ -187,34 +329,36 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
               <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground px-3 py-1.5">
                 Navigation Shortcuts
               </p>
-              {filteredNav.map((item, idx) => {
+              {filteredNav.map((item) => {
+                const idx = indexByKey.get(`nav_${item.id}`) ?? -1;
                 const isSelected = selectedIndex === idx;
                 const IconComponent = item.icon;
                 return (
                   <button
                     key={item.id}
+                    type="button"
                     data-active={isSelected}
                     className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left transition-all ${
-                      isSelected 
-                        ? 'bg-primary text-primary-foreground shadow-md scale-[1.01]' 
+                      isSelected
+                        ? 'bg-primary text-primary-foreground shadow-md scale-[1.01]'
                         : 'hover:bg-muted/50 text-foreground'
                     }`}
-                    onClick={() => handleSelect(item, false)}
-                    onMouseEnter={() => setSelectedIndex(idx)}
+                    onClick={() => handleSelectEntry({ kind: 'nav', key: `nav_${item.id}`, item })}
+                    onMouseEnter={() => idx >= 0 && setSelectedIndex(idx)}
                   >
-                    <div className="flex items-center gap-3">
-                      <div className={`p-2 rounded-lg ${isSelected ? 'bg-primary-foreground/10 text-primary-foreground' : 'bg-muted text-muted-foreground'}`}>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className={`p-2 rounded-lg shrink-0 ${isSelected ? 'bg-primary-foreground/10 text-primary-foreground' : 'bg-muted text-muted-foreground'}`}>
                         <IconComponent className="h-4 w-4" />
                       </div>
-                      <div>
-                        <p className="text-xs font-bold">{item.name}</p>
-                        <p className={`text-[10px] ${isSelected ? 'text-primary-foreground/75' : 'text-muted-foreground'} mt-0.5`}>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold truncate">{item.name}</p>
+                        <p className={`text-[10px] truncate ${isSelected ? 'text-primary-foreground/75' : 'text-muted-foreground'} mt-0.5`}>
                           {item.description}
                         </p>
                       </div>
                     </div>
                     {isSelected && (
-                      <span className="flex items-center gap-0.5 text-[9px] font-mono opacity-80 mr-1 bg-primary-foreground/10 px-1 rounded">
+                      <span className="flex items-center gap-0.5 text-[9px] font-mono opacity-80 mr-1 bg-primary-foreground/10 px-1 rounded shrink-0">
                         enter <CornerDownLeft className="h-2.5 w-2.5" />
                       </span>
                     )}
@@ -224,54 +368,175 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
             </div>
           )}
 
-          {/* Members/Clients Section */}
+          {/* Members & Leads Section */}
           {filteredClients.length > 0 && (
             <div className="space-y-1">
               <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground px-3 py-1.5 flex items-center gap-1">
-                Members Directory <Sparkles className="h-3 w-3 text-amber-500" />
+                Members &amp; Leads <Sparkles className="h-3 w-3 text-amber-500" />
               </p>
-              {filteredClients.map((client, idx) => {
-                const globalIdx = filteredNav.length + idx;
-                const isSelected = selectedIndex === globalIdx;
+              {filteredClients.map(({ client, matchReason, matchedValue }) => {
+                const idx = indexByKey.get(`client_${client.id}`) ?? -1;
+                const isSelected = selectedIndex === idx;
+                const code = client.memberId || (client as any).leadId || (client as any).accountNumber || 'N/A';
                 return (
                   <button
                     key={client.id}
+                    type="button"
                     data-active={isSelected}
-                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left transition-all ${
-                      isSelected 
-                        ? 'bg-primary text-primary-foreground shadow-md scale-[1.01]' 
+                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left transition-all gap-2 ${
+                      isSelected
+                        ? 'bg-primary text-primary-foreground shadow-md scale-[1.01]'
                         : 'hover:bg-muted/50 text-foreground'
                     }`}
-                    onClick={() => handleSelect(client, true)}
-                    onMouseEnter={() => setSelectedIndex(globalIdx)}
+                    onClick={() => handleSelectEntry({ kind: 'client', key: `client_${client.id}`, client, matchReason, matchedValue })}
+                    onMouseEnter={() => idx >= 0 && setSelectedIndex(idx)}
                   >
-                    <div className="flex items-center gap-3">
-                      <div className={`h-8 w-8 rounded-full flex items-center justify-center font-bold text-xs ${
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className={`h-8 w-8 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${
                         isSelected ? 'bg-primary-foreground/15 text-primary-foreground' : 'bg-primary/10 text-primary'
                       }`}>
-                        {client.name.split(' ').map(n => n[0]).slice(0, 2).join('').toUpperCase()}
+                        {String(client.name || '?').split(' ').map((n: string) => n[0]).slice(0, 2).join('').toUpperCase()}
                       </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <p className="text-xs font-bold">{client.name}</p>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="text-xs font-bold truncate">{client.name}</p>
                           <Badge className={`text-[9px] font-normal leading-none ${
-                            client.status === 'Active' 
-                              ? 'bg-green-500/10 text-green-500 border-green-500/20' 
+                            client.status === 'Active'
+                              ? 'bg-green-500/10 text-green-500 border-green-500/20'
+                              : client.status === 'Lead'
+                              ? 'bg-sky-500/10 text-sky-500 border-sky-500/20'
                               : 'bg-amber-500/10 text-amber-500 border-amber-500/20'
                           }`}>
-                            ID: {client.memberId || 'N/A'} • {client.status}
+                            #{code} • {client.status}
+                          </Badge>
+                          <Badge variant="outline" className="text-[9px] px-1.5 py-0 h-4">
+                            {matchReason}: {matchedValue}
                           </Badge>
                         </div>
-                        <p className={`text-[10px] ${isSelected ? 'text-primary-foreground/75' : 'text-muted-foreground'} mt-0.5`}>
-                          📞 {client.phone} {client.packageType && `• 📦 ${client.packageType}`}
+                        <p className={`text-[10px] truncate ${isSelected ? 'text-primary-foreground/75' : 'text-muted-foreground'} mt-0.5`}>
+                          {client.phone || 'No phone'} {client.packageType ? `• ${client.packageType}` : ''}
                         </p>
                       </div>
                     </div>
                     {isSelected && (
-                      <span className="flex items-center gap-0.5 text-[9px] font-mono opacity-80 mr-1 bg-primary-foreground/10 px-1 rounded">
-                        view member <CornerDownLeft className="h-2.5 w-2.5" />
+                      <span className="flex items-center gap-0.5 text-[9px] font-mono opacity-80 mr-1 bg-primary-foreground/10 px-1 rounded shrink-0">
+                        open <CornerDownLeft className="h-2.5 w-2.5" />
                       </span>
                     )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Coaches Section */}
+          {filteredCoaches.length > 0 && (
+            <div className="space-y-1">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground px-3 py-1.5 flex items-center gap-1">
+                Coaches <Shield className="h-3 w-3 text-primary" />
+              </p>
+              {filteredCoaches.map((coach) => {
+                const idx = indexByKey.get(`coach_${coach.id}`) ?? -1;
+                const isSelected = selectedIndex === idx;
+                return (
+                  <button
+                    key={coach.id}
+                    type="button"
+                    data-active={isSelected}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-left transition-all ${
+                      isSelected
+                        ? 'bg-primary text-primary-foreground shadow-md scale-[1.01]'
+                        : 'hover:bg-muted/50 text-foreground'
+                    }`}
+                    onClick={() => handleSelectEntry({ kind: 'coach', key: `coach_${coach.id}`, coach })}
+                    onMouseEnter={() => idx >= 0 && setSelectedIndex(idx)}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <p className="text-xs font-bold truncate">{coach.name}</p>
+                        {coach.coachId && (
+                          <Badge variant="outline" className="text-[9px] px-1.5 py-0 h-4 font-mono">
+                            {coach.coachId}
+                          </Badge>
+                        )}
+                      </div>
+                      <p className={`text-[10px] truncate ${isSelected ? 'text-primary-foreground/75' : 'text-muted-foreground'}`}>
+                        {coach.phone || coach.email || 'Coach'}
+                        {Array.isArray(coach.specialties) && coach.specialties.length > 0 ? ` • ${coach.specialties.join(', ')}` : ''}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Packages Section */}
+          {filteredPackages.length > 0 && (
+            <div className="space-y-1">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground px-3 py-1.5 flex items-center gap-1">
+                Packages <Package className="h-3 w-3 text-primary" />
+              </p>
+              {filteredPackages.map((pkg) => {
+                const idx = indexByKey.get(`pkg_${pkg.id}`) ?? -1;
+                const isSelected = selectedIndex === idx;
+                return (
+                  <button
+                    key={pkg.id}
+                    type="button"
+                    data-active={isSelected}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-left transition-all ${
+                      isSelected
+                        ? 'bg-primary text-primary-foreground shadow-md scale-[1.01]'
+                        : 'hover:bg-muted/50 text-foreground'
+                    }`}
+                    onClick={() => handleSelectEntry({ kind: 'package', key: `pkg_${pkg.id}`, pkg })}
+                    onMouseEnter={() => idx >= 0 && setSelectedIndex(idx)}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold truncate">{pkg.name}</p>
+                      <p className={`text-[10px] truncate ${isSelected ? 'text-primary-foreground/75' : 'text-muted-foreground'}`}>
+                        {pkg.category || pkg.type} • {pkg.branch} • {Number(pkg.price || 0).toLocaleString()} LE
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Payments Section */}
+          {filteredPayments.length > 0 && (
+            <div className="space-y-1">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground px-3 py-1.5 flex items-center gap-1">
+                Payments &amp; Receipts <CreditCard className="h-3 w-3 text-primary" />
+              </p>
+              {filteredPayments.map((payment) => {
+                const idx = indexByKey.get(`pay_${payment.id}`) ?? -1;
+                const isSelected = selectedIndex === idx;
+                const amt = Number(payment.amount_paid ?? payment.amount ?? 0);
+                return (
+                  <button
+                    key={payment.id}
+                    type="button"
+                    data-active={isSelected}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-left transition-all ${
+                      isSelected
+                        ? 'bg-primary text-primary-foreground shadow-md scale-[1.01]'
+                        : 'hover:bg-muted/50 text-foreground'
+                    }`}
+                    onClick={() => handleSelectEntry({ kind: 'payment', key: `pay_${payment.id}`, payment })}
+                    onMouseEnter={() => idx >= 0 && setSelectedIndex(idx)}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold truncate">
+                        {payment.client_name || payment.clientName || payment.guestName || 'Payment'} — {amt.toLocaleString()} LE
+                      </p>
+                      <p className={`text-[10px] truncate ${isSelected ? 'text-primary-foreground/75' : 'text-muted-foreground'}`}>
+                        {payment.packageType} • {payment.method}
+                        {payment.instapayRef ? ` • Ref ${payment.instapayRef}` : ''}
+                      </p>
+                    </div>
                   </button>
                 );
               })}
@@ -287,7 +552,7 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
             <span>ESC Close</span>
           </div>
           <div className="font-semibold text-primary">
-            Spotlight Search
+            System-Wide Search
           </div>
         </div>
       </div>

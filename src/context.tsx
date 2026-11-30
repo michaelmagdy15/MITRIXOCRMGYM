@@ -22,6 +22,7 @@ import { useImportBatches } from './hooks/useImportBatches';
 import { usePTSessions } from './hooks/usePTSessions';
 import { useUserTargets } from './hooks/useUserTargets';
 import { toCanonical } from './constants';
+import { HeaderSearchScope, matchMemberIdOnly, matchMemberAccountInfo } from './utils/memberSearch';
 import { 
   Client, 
   User, 
@@ -90,6 +91,8 @@ export interface AppContextType {
   userTargets: UserSalesTarget[];
   searchQuery: string;
   setSearchQuery: (query: string) => void;
+  searchScope: HeaderSearchScope;
+  setSearchScope: (scope: HeaderSearchScope) => void;
   activeTab: string;
   setActiveTab: (tab: string) => void;
   activeClientId: string | null;
@@ -190,6 +193,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     updateBranding, 
     searchQuery, 
     setSearchQuery, 
+    searchScope,
+    setSearchScope,
     salesTarget, 
     updateSalesTarget,
     branches,
@@ -521,6 +526,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const visibleClients = useMemo(() => {
     if (!currentUser) return [];
     if (searchQuery) {
+      if (searchScope === 'id') {
+        return clients.filter(c => matchMemberIdOnly(c, searchQuery).matched);
+      }
+      if (searchScope === 'account') {
+        return clients.filter(c => matchMemberAccountInfo(c, searchQuery).matched);
+      }
       const q = searchQuery.toLowerCase().trim();
       const cleanId = q.replace(/^#/, '');
       const isPureIdQuery = /^\d{1,6}$/.test(cleanId) && !cleanId.startsWith('01');
@@ -585,7 +596,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       filtered = clients.filter(c => isClientAssignedToRep(c, currentUser.id, currentUser.name || ''));
     }
     return filtered;
-  }, [clients, currentUser, effectiveRole, searchQuery, can, isClientAssignedToRep]);
+  }, [clients, currentUser, effectiveRole, searchQuery, searchScope, can, isClientAssignedToRep]);
 
   const visiblePayments = useMemo(() => {
     if (!currentUser) return [];
@@ -723,6 +734,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     userTargets,
     searchQuery,
     setSearchQuery,
+    searchScope,
+    setSearchScope,
     activeTab,
     setActiveTab,
     activeClientId,
@@ -803,7 +816,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     loadingExpired, expiredLoaded, fetchExpiredMembers,
     salesStats, visiblePayments, loadingPayments, historicalPaymentsLoaded, loadingHistoricalPayments, fetchHistoricalPayments, ptPackageRecords,
     visibleTasks, allTasks, packages, loadingPackages,
-    coaches, importBatches, userTargets, searchQuery, activeTab, activeClientId, prefilledLeadData, isAuthReady, branding,
+    coaches, importBatches, userTargets, searchQuery, searchScope, activeTab, activeClientId, prefilledLeadData, isAuthReady, branding,
     features, updateFeatures, previewRole, attendances, canDeletePayments, canAccessSettings,
     canViewGlobalDashboard, canDeleteRecords, canAssignLeads,
     commissionRates, isManagerOrSama, branches, fetchClientDetails, createClientAccount,

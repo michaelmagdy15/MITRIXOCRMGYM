@@ -15,7 +15,13 @@ import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { getTenantId, auth, db } from './firebase';
 import { collection, query, where, getDocs, orderBy, startAt, endAt, limit, doc, getDoc } from 'firebase/firestore';
-import { searchMembersLocal } from './services/localDb/gymLocalDb';
+import { searchMembersLocal, searchMembersLocalBroad } from './services/localDb/gymLocalDb';
+import {
+  HeaderSearchScope,
+  matchMemberIdOnly,
+  matchMemberAccountInfo,
+  MemberMatchResult,
+} from './utils/memberSearch';
 import { startBackgroundSync } from './services/syncManager';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
@@ -23,7 +29,7 @@ import { BrowserRouter } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import Login from './Login';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
-import { Activity, Users, UserPlus, CreditCard, LogOut, Calendar as CalendarIcon, Shield, ShieldAlert, Settings as SettingsIcon, Eye, EyeOff, CheckSquare, Package, Search, Scan, History, BarChart3, LayoutDashboard, MoreHorizontal, X, Sun, Moon, Smartphone, FileText, Coffee, Menu, ChevronLeft, ChevronRight, AlertCircle, Clock, ShoppingCart, Phone, MessageSquare, Star, Target, ClipboardList, Bell, Dumbbell, Building2 } from 'lucide-react';
+import { Activity, Users, UserPlus, CreditCard, LogOut, Calendar as CalendarIcon, Shield, ShieldAlert, Settings as SettingsIcon, Eye, EyeOff, CheckSquare, Package, Search, Scan, History, BarChart3, LayoutDashboard, MoreHorizontal, X, Sun, Moon, Smartphone, FileText, Coffee, Menu, ChevronLeft, ChevronRight, AlertCircle, Clock, ShoppingCart, Phone, MessageSquare, Star, Target, ClipboardList, Bell, Dumbbell, Building2, Hash } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -223,9 +229,377 @@ const HeaderSearchInput: React.FC<HeaderSearchInputProps> = React.memo(({
 });
 HeaderSearchInput.displayName = 'HeaderSearchInput';
 
+interface InzanDualHeaderSearchProps {
+  clients: any[];
+  searchQuery: string;
+  searchScope: HeaderSearchScope;
+  setSearchQuery: (q: string) => void;
+  setSearchScope: (scope: HeaderSearchScope) => void;
+  onSelectClient: (clientId: string) => void;
+  onSubmitIdSearch: (q: string) => void;
+  onSubmitAccountSearch: (q: string) => void;
+  onOpenCommandPalette: () => void;
+  compact?: boolean;
+}
+
+const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo(({
+  clients,
+  searchQuery,
+  searchScope,
+  setSearchQuery,
+  setSearchScope,
+  onSelectClient,
+  onSubmitIdSearch,
+  onSubmitAccountSearch,
+  onOpenCommandPalette,
+  compact = false,
+}) => {
+  const [idInput, setIdInput] = React.useState(() => (searchScope === 'id' ? searchQuery : ''));
+  const [accountInput, setAccountInput] = React.useState(() => (searchScope === 'account' ? searchQuery : ''));
+  const [openDropdown, setOpenDropdown] = React.useState<'id' | 'account' | null>(null);
+  const [asyncMatches, setAsyncMatches] = React.useState<any[]>([]);
+  const containerRef = React.useRef<HTMLDivElement>(null);
+  const idDirtyRef = React.useRef(false);
+  const accountDirtyRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (searchScope === 'id') {
+      if (!idDirtyRef.current && idInput !== searchQuery) setIdInput(searchQuery);
+      if (!accountDirtyRef.current && accountInput !== '') setAccountInput('');
+    } else if (searchScope === 'account') {
+      if (!accountDirtyRef.current && accountInput !== searchQuery) setAccountInput(searchQuery);
+      if (!idDirtyRef.current && idInput !== '') setIdInput('');
+    } else if (!searchQuery) {
+      if (!idDirtyRef.current && idInput !== '') setIdInput('');
+      if (!accountDirtyRef.current && accountInput !== '') setAccountInput('');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchQuery, searchScope]);
+
+  React.useEffect(() => {
+    if (!idDirtyRef.current) return;
+    const timer = window.setTimeout(() => {
+      idDirtyRef.current = false;
+      setSearchScope(idInput.trim() ? 'id' : 'default');
+      setSearchQuery(idInput);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [idInput, setSearchQuery, setSearchScope]);
+
+  React.useEffect(() => {
+    if (!accountDirtyRef.current) return;
+    const timer = window.setTimeout(() => {
+      accountDirtyRef.current = false;
+      setSearchScope(accountInput.trim() ? 'account' : 'default');
+      setSearchQuery(accountInput);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [accountInput, setSearchQuery, setSearchScope]);
+
+  React.useEffect(() => {
+    const handlePointerDown = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpenDropdown(null);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => document.removeEventListener('mousedown', handlePointerDown);
+  }, []);
+
+  const activeQuery = openDropdown === 'id' ? idInput.trim() : openDropdown === 'account' ? accountInput.trim() : '';
+
+  React.useEffect(() => {
+    if (!openDropdown || !activeQuery) {
+      setAsyncMatches([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const tid = getTenantId();
+        if (!tid) return;
+        const rows =
+          openDropdown === 'account'
+            ? await searchMembersLocalBroad(tid, activeQuery)
+            : await searchMembersLocal(tid, activeQuery);
+        if (!cancelled) setAsyncMatches(rows || []);
+      } catch {
+        if (!cancelled) setAsyncMatches([]);
+      }
+    }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [openDropdown, activeQuery]);
+
+  const dropdownResults = React.useMemo(() => {
+    if (!openDropdown || !activeQuery) return { items: [] as Array<{ client: any; match: MemberMatchResult }>, total: 0 };
+
+    const mergedByKey = new Map<string, any>();
+    for (const c of clients) {
+      if (!c) continue;
+      const key = (c as any).mergedInto || c.id;
+      if (key && !mergedByKey.has(key)) mergedByKey.set(key, c);
+    }
+    for (const c of asyncMatches) {
+      if (!c) continue;
+      const key = (c as any).mergedInto || c.id;
+      if (key && !mergedByKey.has(key)) mergedByKey.set(key, c);
+    }
+
+    const matcher = openDropdown === 'id' ? matchMemberIdOnly : matchMemberAccountInfo;
+    const ranked: Array<{ client: any; match: MemberMatchResult }> = [];
+    for (const client of mergedByKey.values()) {
+      const match = matcher(client, activeQuery);
+      if (match.matched) {
+        ranked.push({ client, match });
+      }
+    }
+    ranked.sort((a, b) => b.match.score - a.match.score);
+    return {
+      items: ranked.slice(0, openDropdown === 'id' ? 6 : 8),
+      total: ranked.length,
+    };
+  }, [clients, asyncMatches, openDropdown, activeQuery]);
+
+  const showDropdown =
+    openDropdown !== null &&
+    (openDropdown === 'id' ? idInput.trim().length >= 1 : accountInput.trim().length >= 1);
+
+  const viewAllInMembers = () => {
+    if (!openDropdown) return;
+    if (openDropdown === 'id') {
+      idDirtyRef.current = false;
+      setSearchScope('id');
+      setSearchQuery(idInput);
+      setOpenDropdown(null);
+      onSubmitIdSearch(idInput);
+    } else {
+      accountDirtyRef.current = false;
+      setSearchScope('account');
+      setSearchQuery(accountInput);
+      setOpenDropdown(null);
+      setActiveTabJump('account', accountInput);
+    }
+  };
+
+  // Helper wired via props to avoid navigating stale filter queries
+  const setActiveTabJump = (scope: 'id' | 'account', q: string) => {
+    if (scope === 'account') {
+      onSubmitAccountSearch(q);
+    } else {
+      onSubmitIdSearch(q);
+    }
+  };
+
+  return (
+    <div ref={containerRef} className="relative w-full min-w-0">
+      <div className={`flex ${compact ? 'flex-col sm:flex-row' : 'items-center'} gap-2 w-full min-w-0`}>
+        {/* Bar 1: Explicit ID-Only Search */}
+        <div className={`relative ${compact ? 'w-full sm:w-[165px]' : 'w-[140px] lg:w-[168px]'} shrink-0`}>
+          <Hash className="absolute start-2.5 top-2.5 h-4 w-4 text-primary/80 pointer-events-none" />
+          <Input
+            type="search"
+            aria-label="Search explicitly by ID"
+            title="ID-only search (Member ID, Lead ID, Account #, Barcode)"
+            placeholder="ID only..."
+            className="w-full ps-8 pe-7 bg-muted/50 border border-border/50 font-mono text-xs sm:text-sm focus-visible:ring-1"
+            value={idInput}
+            onFocus={() => {
+              if (idInput.trim()) setOpenDropdown('id');
+            }}
+            onChange={(e) => {
+              const val = e.target.value;
+              idDirtyRef.current = true;
+              accountDirtyRef.current = false;
+              setIdInput(val);
+              if (accountInput) setAccountInput('');
+              setOpenDropdown(val.trim() ? 'id' : null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                idDirtyRef.current = false;
+                setOpenDropdown(null);
+                onSubmitIdSearch(idInput);
+              } else if (e.key === 'Escape') {
+                setOpenDropdown(null);
+              }
+            }}
+          />
+          {idInput && (
+            <button
+              type="button"
+              data-compact="true"
+              onClick={() => {
+                idDirtyRef.current = false;
+                setIdInput('');
+                setOpenDropdown(null);
+                setSearchScope('default');
+                setSearchQuery('');
+              }}
+              title="Clear ID search"
+              className="absolute end-1.5 top-1/2 -translate-y-1/2 h-6 w-6 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        {/* Bar 2: Broad Member Account Info Search + Ctrl+K Trigger */}
+        <div className="relative flex-1 min-w-0">
+          <Search className="absolute start-2.5 top-2.5 h-4 w-4 text-muted-foreground pointer-events-none" />
+          <Input
+            type="search"
+            aria-label="Search member account info"
+            title="Search anything on a member's account (name, phone, ID, lead #, email, package)"
+            placeholder="Search member info (name, phone, ID, lead...)"
+            className={`w-full ps-9 bg-muted/50 border border-border/50 text-xs sm:text-sm focus-visible:ring-1 ${accountInput ? 'pe-8' : 'pe-14'}`}
+            value={accountInput}
+            onFocus={() => {
+              if (accountInput.trim()) setOpenDropdown('account');
+            }}
+            onChange={(e) => {
+              const val = e.target.value;
+              accountDirtyRef.current = true;
+              idDirtyRef.current = false;
+              setAccountInput(val);
+              if (idInput) setIdInput('');
+              setOpenDropdown(val.trim() ? 'account' : null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                accountDirtyRef.current = false;
+                setOpenDropdown(null);
+                onSubmitAccountSearch(accountInput);
+              } else if (e.key === 'Escape') {
+                setOpenDropdown(null);
+              }
+            }}
+          />
+          {accountInput ? (
+            <button
+              type="button"
+              data-compact="true"
+              onClick={() => {
+                accountDirtyRef.current = false;
+                setAccountInput('');
+                setOpenDropdown(null);
+                setSearchScope('default');
+                setSearchQuery('');
+              }}
+              title="Clear member search"
+              className="absolute end-1.5 top-1/2 -translate-y-1/2 h-6 w-6 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-compact="true"
+              onClick={onOpenCommandPalette}
+              title="System-Wide Global Search (Ctrl/Cmd + K)"
+              className="hidden sm:inline-flex items-center rounded border border-border/80 bg-background/85 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-muted-foreground hover:text-foreground transition-colors absolute end-2 top-1/2 -translate-y-1/2"
+            >
+              ⌘K
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Live Dropdown Preview */}
+      {showDropdown && (
+        <div className="absolute left-0 right-0 top-full mt-1.5 z-[80] rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl overflow-hidden">
+          <div className="flex items-center justify-between px-3 py-1.5 border-b border-border/60 bg-muted/40 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <span>
+              {openDropdown === 'id'
+                ? 'ID-Only Matches (Member / Lead / Account / Barcode)'
+                : 'Account Info Matches (ID, Lead, Phone, Name, Email, Package)'}
+            </span>
+            <span>{dropdownResults.total} found</span>
+          </div>
+
+          {dropdownResults.items.length === 0 ? (
+            <div className="px-3 py-4 text-xs text-muted-foreground text-center">
+              No {openDropdown === 'id' ? 'ID' : 'account'} match for &ldquo;{activeQuery}&rdquo;. Press Enter to check cloud records.
+            </div>
+          ) : (
+            <div className="max-h-80 overflow-y-auto divide-y divide-border/40">
+              {dropdownResults.items.map(({ client, match }) => {
+                const targetId = (client as any).mergedInto || client.id;
+                const displayCode = client.memberId || (client as any).leadId || (client as any).accountNumber || '—';
+                const statusLabel = client.status || 'Active';
+                return (
+                  <button
+                    key={client.id}
+                    type="button"
+                    data-compact="true"
+                    onClick={() => {
+                      setOpenDropdown(null);
+                      onSelectClient(targetId);
+                    }}
+                    className="w-full px-3 py-2 text-left hover:bg-muted/60 transition-colors flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-semibold text-foreground truncate">{client.name || 'Unnamed'}</span>
+                        <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-4 font-mono shrink-0">
+                          #{displayCode}
+                        </Badge>
+                        <Badge
+                          variant="secondary"
+                          className={`text-[10px] px-1.5 py-0 h-4 shrink-0 ${
+                            String(statusLabel).toLowerCase() === 'active'
+                              ? 'bg-emerald-500/15 text-emerald-500'
+                              : String(statusLabel).toLowerCase() === 'lead'
+                              ? 'bg-sky-500/15 text-sky-500'
+                              : 'bg-amber-500/15 text-amber-500'
+                          }`}
+                        >
+                          {statusLabel}
+                        </Badge>
+                      </div>
+                      <div className="text-[11px] text-muted-foreground truncate mt-0.5">
+                        {client.phone || 'No phone'}
+                        {client.packageType ? ` • ${client.packageType}` : ''}
+                      </div>
+                    </div>
+                    <Badge
+                      variant="outline"
+                      className="text-[10px] px-1.5 py-0.5 h-auto shrink-0 border-primary/30 text-primary max-w-[165px] truncate"
+                      title={`${match.matchReason}: ${match.matchedValue}`}
+                    >
+                      {match.matchReason}: {match.matchedValue}
+                    </Badge>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {dropdownResults.total > 0 && (
+            <button
+              type="button"
+              data-compact="true"
+              onClick={viewAllInMembers}
+              className="w-full px-3 py-2 text-xs font-semibold text-primary hover:bg-muted/60 border-t border-border/60 flex items-center justify-between transition-colors"
+            >
+              <span>View all {dropdownResults.total} matching account{dropdownResults.total === 1 ? '' : 's'} in Members</span>
+              <span>↵</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+InzanDualHeaderSearch.displayName = 'InzanDualHeaderSearch';
+
 function AppContent() {
   const { currentUser: authUser } = useAuth();
-  const { currentUser, logout, isAuthReady, previewRole, setPreviewRole, effectiveRole, searchQuery, setSearchQuery, branding, canAccessSettings, canViewGlobalDashboard, canDeletePayments, isManagerOrSama, features, clients, activeTab, setActiveTab, activeClientId, setActiveClientId, setPrefilledLeadData, loadingClients, loadingPayments, loadingPackages, can, canAny } = useAppContext();
+  const { currentUser, logout, isAuthReady, previewRole, setPreviewRole, effectiveRole, searchQuery, setSearchQuery, searchScope, setSearchScope, branding, canAccessSettings, canViewGlobalDashboard, canDeletePayments, isManagerOrSama, features, clients, activeTab, setActiveTab, activeClientId, setActiveClientId, setPrefilledLeadData, loadingClients, loadingPayments, loadingPackages, can, canAny } = useAppContext();
   const canUseQuoteGenerator =
     QUOTE_GENERATOR_EMAILS.includes((authUser?.email || currentUser?.email || '').toLowerCase()) ||
     (authUser?.email || currentUser?.email || '').toLowerCase().endsWith('@inzan.com') ||
@@ -629,6 +1003,202 @@ function AppContent() {
   const triggerHeaderSearchSubmit = React.useCallback((q: string) => {
     void handleSearchSubmitRef.current(q);
   }, []);
+
+  const handleIdSearchSubmit = async (overrideQuery?: string) => {
+    const activeQ = (overrideQuery !== undefined ? overrideQuery : searchQuery).trim();
+    setSearchScope(activeQ ? 'id' : 'default');
+    if (overrideQuery !== undefined && overrideQuery !== searchQuery) {
+      setSearchQuery(overrideQuery);
+    }
+    if (!activeQ) return;
+
+    const scoredMatches = clients
+      .map((c) => ({ client: c, match: matchMemberIdOnly(c, activeQ) }))
+      .filter((entry) => entry.match.matched)
+      .sort((a, b) => b.match.score - a.match.score);
+
+    const exactMatches = scoredMatches.filter((e) => e.match.exact);
+    const matchesToCheck = exactMatches.length > 0 ? exactMatches : scoredMatches;
+    if (matchesToCheck.length > 0) {
+      const canonicalIds = Array.from(new Set(matchesToCheck.map((e) => (e.client as any).mergedInto || e.client.id)));
+      setActiveTab('clients');
+      setActiveClientId(canonicalIds.length === 1 && canonicalIds[0] ? canonicalIds[0] : null);
+      return;
+    }
+
+    // Async ID-only fallback: IndexedDB + live Firestore ID fields
+    const asyncMap = new Map<string, any>();
+    try {
+      const tid = getTenantId();
+      if (tid) {
+        const localMatches = await searchMembersLocal(tid, activeQ);
+        localMatches.forEach((m: any) => {
+          if (matchMemberIdOnly(m, activeQ).matched) asyncMap.set(m.id, m);
+        });
+      }
+    } catch {}
+
+    if (asyncMap.size === 0 && (typeof navigator === 'undefined' || navigator.onLine)) {
+      const cleanRaw = activeQ.replace(/^#/, '').trim();
+      const compactRaw = cleanRaw.replace(/\s|-/g, '');
+      const idVariants = Array.from(
+        new Set([cleanRaw, cleanRaw.toUpperCase(), cleanRaw.toLowerCase(), compactRaw, compactRaw.toUpperCase(), compactRaw.toLowerCase()].filter(Boolean))
+      ).slice(0, 10);
+      if (idVariants.length > 0) {
+        for (const field of ['memberId', 'accountNumber', 'leadId', 'barcode', 'redgitsId'] as const) {
+          try {
+            const snap = await getDocs(query(collection(db, 'clients'), where(field, 'in', idVariants), limit(10)));
+            snap.docs.forEach((d) => asyncMap.set(d.id, { ...d.data(), id: d.id }));
+          } catch {}
+        }
+        if (/^\d+$/.test(cleanRaw)) {
+          const numVal = Number(cleanRaw);
+          for (const field of ['memberId', 'accountNumber', 'leadId', 'redgitsId'] as const) {
+            try {
+              const snap = await getDocs(query(collection(db, 'clients'), where(field, '==', numVal), limit(10)));
+              snap.docs.forEach((d) => asyncMap.set(d.id, { ...d.data(), id: d.id }));
+            } catch {}
+          }
+        }
+      }
+    }
+
+    const canonicalIds = Array.from(
+      new Set(
+        Array.from(asyncMap.values())
+          .filter((d) => d && !d.isDeleted && String(d.status || '').toLowerCase().trim() !== 'merged')
+          .map((d) => d.mergedInto || d.id)
+          .filter(Boolean)
+      )
+    );
+    if (canonicalIds.length > 0) {
+      setActiveTab('clients');
+      setActiveClientId(canonicalIds.length === 1 && canonicalIds[0] ? canonicalIds[0] : null);
+      return;
+    }
+
+    setSearchFallbackOpen(true);
+  };
+
+  const handleAccountSearchSubmit = async (overrideQuery?: string) => {
+    const activeQ = (overrideQuery !== undefined ? overrideQuery : searchQuery).trim();
+    setSearchScope(activeQ ? 'account' : 'default');
+    if (overrideQuery !== undefined && overrideQuery !== searchQuery) {
+      setSearchQuery(overrideQuery);
+    }
+    if (!activeQ) return;
+
+    const scoredMatches = clients
+      .map((c) => ({ client: c, match: matchMemberAccountInfo(c, activeQ) }))
+      .filter((entry) => entry.match.matched)
+      .sort((a, b) => b.match.score - a.match.score);
+
+    const canonicalIds = Array.from(new Set(scoredMatches.map((e) => (e.client as any).mergedInto || e.client.id)));
+    if (canonicalIds.length === 1 && canonicalIds[0]) {
+      setActiveTab('clients');
+      setActiveClientId(canonicalIds[0]);
+      return;
+    }
+    if (canonicalIds.length > 1) {
+      setActiveTab('clients');
+      setActiveClientId(null);
+      return;
+    }
+
+    // Async broad fallback: IndexedDB + live Firestore
+    const asyncMap = new Map<string, any>();
+    try {
+      const tid = getTenantId();
+      if (tid) {
+        const localMatches = await searchMembersLocalBroad(tid, activeQ);
+        localMatches.forEach((m: any) => {
+          if (m?.id && !m.isDeleted) asyncMap.set(m.id, m);
+        });
+      }
+    } catch {}
+
+    if (asyncMap.size === 0 && (typeof navigator === 'undefined' || navigator.onLine)) {
+      const cleanRaw = activeQ.replace(/^#/, '').trim();
+      const compactRaw = cleanRaw.replace(/\s|-/g, '');
+      const phoneVariants = getEgyptPhoneVariants(activeQ);
+      const normPhone = normalizeEgyptPhone(activeQ);
+      const idVariants = Array.from(
+        new Set([cleanRaw, cleanRaw.toUpperCase(), cleanRaw.toLowerCase(), compactRaw, compactRaw.toUpperCase(), compactRaw.toLowerCase()].filter(Boolean))
+      ).slice(0, 10);
+
+      if (phoneVariants.length > 0 && cleanRaw.length >= 4) {
+        try {
+          const snap = await getDocs(query(collection(db, 'clients'), where('phone', 'in', phoneVariants.slice(0, 10)), limit(10)));
+          snap.docs.forEach((d) => asyncMap.set(d.id, { ...d.data(), id: d.id }));
+        } catch {}
+      }
+      if (normPhone && cleanRaw.length >= 4) {
+        try {
+          const snap = await getDocs(query(collection(db, 'clients'), where('normalized_phone', '==', normPhone), limit(10)));
+          snap.docs.forEach((d) => asyncMap.set(d.id, { ...d.data(), id: d.id }));
+        } catch {}
+      }
+      if (idVariants.length > 0) {
+        for (const field of ['memberId', 'accountNumber', 'leadId', 'barcode', 'redgitsId'] as const) {
+          try {
+            const snap = await getDocs(query(collection(db, 'clients'), where(field, 'in', idVariants), limit(10)));
+            snap.docs.forEach((d) => asyncMap.set(d.id, { ...d.data(), id: d.id }));
+          } catch {}
+        }
+        if (/^\d+$/.test(cleanRaw)) {
+          const numVal = Number(cleanRaw);
+          for (const field of ['memberId', 'accountNumber', 'leadId', 'redgitsId'] as const) {
+            try {
+              const snap = await getDocs(query(collection(db, 'clients'), where(field, '==', numVal), limit(10)));
+              snap.docs.forEach((d) => asyncMap.set(d.id, { ...d.data(), id: d.id }));
+            } catch {}
+          }
+        }
+      }
+      if (!/^\d+$/.test(cleanRaw) && activeQ.length >= 2) {
+        const cap = activeQ.charAt(0).toUpperCase() + activeQ.slice(1);
+        for (const prefix of Array.from(new Set([activeQ, cap, activeQ.toLowerCase()]))) {
+          try {
+            const snap = await getDocs(query(collection(db, 'clients'), orderBy('name'), startAt(prefix), endAt(prefix + '\uf8ff'), limit(10)));
+            snap.docs.forEach((d) => asyncMap.set(d.id, { ...d.data(), id: d.id }));
+          } catch {}
+        }
+      }
+    }
+
+    const resolvedIds = Array.from(
+      new Set(
+        Array.from(asyncMap.values())
+          .filter((d) => d && !d.isDeleted && String(d.status || '').toLowerCase().trim() !== 'merged')
+          .map((d) => d.mergedInto || d.id)
+          .filter(Boolean)
+      )
+    );
+    if (resolvedIds.length > 0) {
+      setActiveTab('clients');
+      setActiveClientId(resolvedIds.length === 1 && resolvedIds[0] ? resolvedIds[0] : null);
+      return;
+    }
+
+    setSearchFallbackOpen(true);
+  };
+
+  const handleIdSearchSubmitRef = React.useRef(handleIdSearchSubmit);
+  handleIdSearchSubmitRef.current = handleIdSearchSubmit;
+  const triggerIdSearchSubmit = React.useCallback((q: string) => {
+    void handleIdSearchSubmitRef.current(q);
+  }, []);
+
+  const handleAccountSearchSubmitRef = React.useRef(handleAccountSearchSubmit);
+  handleAccountSearchSubmitRef.current = handleAccountSearchSubmit;
+  const triggerAccountSearchSubmit = React.useCallback((q: string) => {
+    void handleAccountSearchSubmitRef.current(q);
+  }, []);
+
+  const handleSelectClientFromSearch = React.useCallback((clientId: string) => {
+    setActiveTab('clients');
+    setActiveClientId(clientId);
+  }, [setActiveTab, setActiveClientId]);
 
   // Monitor URL changes for kiosk mode
   React.useEffect(() => {
@@ -1720,15 +2290,31 @@ function AppContent() {
               </div>
 
               {/* Desktop search bar */}
-              <div className="hidden md:flex w-full max-w-sm">
-                <HeaderSearchInput
-                  searchQuery={searchQuery}
-                  setSearchQuery={setSearchQuery}
-                  onSubmitSearch={triggerHeaderSearchSubmit}
-                  placeholder={t('header.search_placeholder')}
-                  onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
-                />
-              </div>
+              {isInzan ? (
+                <div className="hidden md:flex items-center gap-2 flex-1 max-w-2xl min-w-0">
+                  <InzanDualHeaderSearch
+                    clients={clients}
+                    searchQuery={searchQuery}
+                    searchScope={searchScope}
+                    setSearchQuery={setSearchQuery}
+                    setSearchScope={setSearchScope}
+                    onSelectClient={handleSelectClientFromSearch}
+                    onSubmitIdSearch={triggerIdSearchSubmit}
+                    onSubmitAccountSearch={triggerAccountSearchSubmit}
+                    onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+                  />
+                </div>
+              ) : (
+                <div className="hidden md:flex w-full max-w-sm">
+                  <HeaderSearchInput
+                    searchQuery={searchQuery}
+                    setSearchQuery={setSearchQuery}
+                    onSubmitSearch={triggerHeaderSearchSubmit}
+                    placeholder={t('header.search_placeholder')}
+                    onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+                  />
+                </div>
+              )}
 
               {/* Preview role selector (desktop only) */}
               {currentUser.role === 'crm_admin' && (
@@ -1840,12 +2426,27 @@ function AppContent() {
 
           {/* Mobile search bar if toggled */}
           <div id="mobile-search" className="hidden md:hidden bg-card border-b p-2 flex-shrink-0">
-            <HeaderSearchInput
-              searchQuery={searchQuery}
-              setSearchQuery={setSearchQuery}
-              onSubmitSearch={triggerHeaderSearchSubmit}
-              placeholder={t('header.search_placeholder')}
-            />
+            {isInzan ? (
+              <InzanDualHeaderSearch
+                clients={clients}
+                searchQuery={searchQuery}
+                searchScope={searchScope}
+                setSearchQuery={setSearchQuery}
+                setSearchScope={setSearchScope}
+                onSelectClient={handleSelectClientFromSearch}
+                onSubmitIdSearch={triggerIdSearchSubmit}
+                onSubmitAccountSearch={triggerAccountSearchSubmit}
+                onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+                compact
+              />
+            ) : (
+              <HeaderSearchInput
+                searchQuery={searchQuery}
+                setSearchQuery={setSearchQuery}
+                onSubmitSearch={triggerHeaderSearchSubmit}
+                placeholder={t('header.search_placeholder')}
+              />
+            )}
           </div>
 
           {/* Main scrollable viewport */}

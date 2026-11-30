@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { BrandingSettings, SalesTarget, Branch, FeatureFlags, StorefrontConfig } from '../types';
 import { BookingWindowConfig, DEFAULT_BOOKING_WINDOW_CONFIG } from '../utils/bookingCutoff';
+import { HeaderSearchScope } from '../utils/memberSearch';
 import { PayoutConfig } from '../types/payout';
 import { auth, db, getTenantId } from '../firebase';
 import { addAuditLog } from '../services/auditService';
@@ -55,6 +56,8 @@ interface SettingsContextType {
   updateBranding: (branding: Partial<BrandingSettings>) => Promise<void>;
   searchQuery: string;
   setSearchQuery: (query: string) => void;
+  searchScope: HeaderSearchScope;
+  setSearchScope: (scope: HeaderSearchScope) => void;
   salesTarget: SalesTarget;
   updateSalesTarget: (target: number, ptTarget?: number, classesTarget?: number, membershipsTarget?: number) => Promise<void>;
   setSalesTarget: React.Dispatch<React.SetStateAction<SalesTarget>>;
@@ -78,6 +81,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode; isAuthentic
   const [branding, setBranding] = useState<BrandingSettings>(getInitialBranding);
   const [isBrandingLoaded, setIsBrandingLoaded] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchScope, setSearchScope] = useState<HeaderSearchScope>('default');
   const [salesTarget, setSalesTarget] = useState<SalesTarget>({
     targetAmount: 50000,
     currentAmount: 0,
@@ -474,6 +478,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode; isAuthentic
     updateBranding,
     searchQuery,
     setSearchQuery,
+    searchScope,
+    setSearchScope,
     salesTarget,
     setSalesTarget,
     updateSalesTarget,
@@ -489,7 +495,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode; isAuthentic
     updateStorefrontConfig,
     bookingWindow,
     updateBookingWindow,
-  }), [branding, searchQuery, salesTarget, branches, commissionRates, defaultPayoutRates, features, storefrontConfig, bookingWindow, updateBranding, updateSalesTarget, updateBranches, updateCommissionRates, updateDefaultPayoutRates, updateFeatures, updateStorefrontConfig, updateBookingWindow]);
+  }), [branding, searchQuery, searchScope, salesTarget, branches, commissionRates, defaultPayoutRates, features, storefrontConfig, bookingWindow, updateBranding, updateSalesTarget, updateBranches, updateCommissionRates, updateDefaultPayoutRates, updateFeatures, updateStorefrontConfig, updateBookingWindow]);
 
   const [isExiting, setIsExiting] = useState(false);
   const [isDone, setIsDone] = useState(false);

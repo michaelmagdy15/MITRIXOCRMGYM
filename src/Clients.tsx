@@ -12,6 +12,7 @@ import {
   INZAN_MEMBER_CODE_GROUPS,
   InzanMemberCodePrefix,
 } from './constants';
+import { matchMemberAccountInfo } from './utils/memberSearch';
 import { useOperationId } from './hooks/useOperationId';
 import CascadingPackageSelector from './components/CascadingPackageSelector';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -135,7 +136,7 @@ export const getMemberCategory = (client: Client): 'Kids Only' | 'Kids Pro' | 'J
 
 function Clients() {
   const { t } = useLanguage();
-  const { currentUser, users, coaches, payments, clients, allClients, addClient, updateClient, deleteClient, deleteMultipleClients, addComment, addInteraction, canViewGlobalDashboard, canDeleteRecords, recalculateAllPackages, isManagerOrSama, branches, branding, processPaymentTransaction, fetchClientDetails, createClientAccount, resetClientPortalPassword, activeClientId, setActiveClientId, features, attendances, loadingClients, fetchExpiredMembers, loadingExpired, expiredLoaded, can, packages, searchQuery, setSearchQuery } = useAppContext();
+  const { currentUser, users, coaches, payments, clients, allClients, addClient, updateClient, deleteClient, deleteMultipleClients, addComment, addInteraction, canViewGlobalDashboard, canDeleteRecords, recalculateAllPackages, isManagerOrSama, branches, branding, processPaymentTransaction, fetchClientDetails, createClientAccount, resetClientPortalPassword, activeClientId, setActiveClientId, features, attendances, loadingClients, fetchExpiredMembers, loadingExpired, expiredLoaded, can, packages, searchQuery, setSearchQuery, searchScope, setSearchScope } = useAppContext();
 
   const userByIdMap = React.useMemo(() => new Map(users.map(u => [u.id, u])), [users]);
 
@@ -693,20 +694,22 @@ function Clients() {
     const timer = window.setTimeout(() => {
       idSearchUserEditedRef.current = false;
       if (!searchTerm.trim()) {
+        setSearchScope(idSearchTerm.trim() ? 'id' : 'default');
         setSearchQuery(idSearchTerm);
       }
     }, 200);
     return () => window.clearTimeout(timer);
-  }, [idSearchTerm, searchTerm, setSearchQuery]);
+  }, [idSearchTerm, searchTerm, setSearchQuery, setSearchScope]);
 
   React.useEffect(() => {
     if (!searchUserEditedRef.current) return;
     const timer = window.setTimeout(() => {
       searchUserEditedRef.current = false;
+      setSearchScope(searchTerm.trim() ? (isInzanTenant ? 'account' : 'default') : 'default');
       setSearchQuery(searchTerm);
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [searchTerm, setSearchQuery]);
+  }, [searchTerm, setSearchQuery, setSearchScope, isInzanTenant]);
 
   React.useEffect(() => {
     setFullPageView(false);
@@ -2235,8 +2238,13 @@ function Clients() {
   // Wrapped getFilteredMembers logic in a useMemo hook to prevent expensive
   // O(n) filtering and sorting on large member arrays during unrelated re-renders.
   const filteredMembers = React.useMemo(() => {
-    const effectiveGeneralSearch = (deferredSearchTerm || deferredGlobalSearchQuery || '').trim();
-    const effectiveIdSearch = (deferredIdSearchTerm || (searchMode === 'id' ? effectiveGeneralSearch : '')).trim();
+    const globalQueryTrim = deferredGlobalSearchQuery.trim();
+    const localSearchTrim = deferredSearchTerm.trim();
+    const localIdTrim = deferredIdSearchTerm.trim();
+    const globalIsIdMode = !localSearchTrim && !localIdTrim && searchScope === 'id' && Boolean(globalQueryTrim);
+    const globalIsAccountMode = !localSearchTrim && !localIdTrim && searchScope === 'account' && Boolean(globalQueryTrim);
+    const effectiveGeneralSearch = globalIsIdMode ? '' : (localSearchTrim || globalQueryTrim);
+    const effectiveIdSearch = (localIdTrim || (globalIsIdMode ? globalQueryTrim : (searchMode === 'id' ? effectiveGeneralSearch : ''))).trim();
     const hasAnySearch = Boolean(effectiveGeneralSearch || effectiveIdSearch);
 
     let base: Client[] = [];
@@ -2313,52 +2321,63 @@ function Clients() {
     }
 
     if (effectiveGeneralSearch && searchMode !== 'id') {
-      const term = effectiveGeneralSearch.toLowerCase().trim();
-      const cleanId = term.replace(/^#/, '');
-      const isShortNumericIdQuery = isShortMemberIdSearchTerm(cleanId);
-
-      // Check if any member has an exact ID match for a short numeric or prefixed ID query (e.g., 3075, Q1648, C238, P21, O268)
-      const hasExactIdMatch = isShortNumericIdQuery && filtered.some(m => getIdMatchScore(m, cleanId) === 1000);
-
-      filtered = filtered.filter(m => {
-        const idScore = getIdMatchScore(m, cleanId);
-        if (idScore === 1000) {
-          searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + 1000);
-          return true;
-        }
-        // If searching a short Member ID like 3075 that matches an exact member ID, do not pollute results with phone substrings
-        if (hasExactIdMatch) {
-          if (idScore >= 500) {
-            searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + idScore);
+      if (globalIsAccountMode) {
+        filtered = filtered.filter(m => {
+          const res = matchMemberAccountInfo(m, effectiveGeneralSearch);
+          if (res.matched) {
+            searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + res.score);
             return true;
           }
           return false;
-        }
-        if (idScore > 0) {
-          searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + idScore);
-          return true;
-        }
-        const nameRes = scoreNameMatch(m.name, term);
-        if (nameRes.matched) {
-          searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + nameRes.score);
-          return true;
-        }
-        if (m.mergedClientIds && m.mergedClientIds.some(mid => mid.toLowerCase().includes(term))) {
-          searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + 90);
-          return true;
-        }
-        if (
-          !isShortNumericIdQuery &&
-          (matchesPhoneSearch(m.phone, term) ||
-            matchesPhoneSearch((m as any).normalized_phone, term) ||
-            matchesPhoneSearch((m as any).mobile, term) ||
-            matchesPhoneSearch((m as any).parentPhone, term))
-        ) {
-          searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + 80);
-          return true;
-        }
-        return false;
-      });
+        });
+      } else {
+        const term = effectiveGeneralSearch.toLowerCase().trim();
+        const cleanId = term.replace(/^#/, '');
+        const isShortNumericIdQuery = isShortMemberIdSearchTerm(cleanId);
+
+        // Check if any member has an exact ID match for a short numeric or prefixed ID query (e.g., 3075, Q1648, C238, P21, O268)
+        const hasExactIdMatch = isShortNumericIdQuery && filtered.some(m => getIdMatchScore(m, cleanId) === 1000);
+
+        filtered = filtered.filter(m => {
+          const idScore = getIdMatchScore(m, cleanId);
+          if (idScore === 1000) {
+            searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + 1000);
+            return true;
+          }
+          // If searching a short Member ID like 3075 that matches an exact member ID, do not pollute results with phone substrings
+          if (hasExactIdMatch) {
+            if (idScore >= 500) {
+              searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + idScore);
+              return true;
+            }
+            return false;
+          }
+          if (idScore > 0) {
+            searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + idScore);
+            return true;
+          }
+          const nameRes = scoreNameMatch(m.name, term);
+          if (nameRes.matched) {
+            searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + nameRes.score);
+            return true;
+          }
+          if (m.mergedClientIds && m.mergedClientIds.some(mid => mid.toLowerCase().includes(term))) {
+            searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + 90);
+            return true;
+          }
+          if (
+            !isShortNumericIdQuery &&
+            (matchesPhoneSearch(m.phone, term) ||
+              matchesPhoneSearch((m as any).normalized_phone, term) ||
+              matchesPhoneSearch((m as any).mobile, term) ||
+              matchesPhoneSearch((m as any).parentPhone, term))
+          ) {
+            searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + 80);
+            return true;
+          }
+          return false;
+        });
+      }
     }
 
     // Branch
@@ -2485,6 +2504,7 @@ function Clients() {
     deferredSearchTerm,
     deferredIdSearchTerm,
     deferredGlobalSearchQuery,
+    searchScope,
     searchMode,
     deferredFilterBranch,
     deferredFilterRep,
@@ -3660,18 +3680,18 @@ function Clients() {
                 <Input 
                   placeholder={searchMode === 'id' ? 'Enter Member ID, Account #, Barcode (e.g. 5615, P20, Q1496)...' : t('members.search_placeholder')} 
                   className="pl-9 pr-8 h-11 bg-muted/30 border-none focus-visible:ring-1"
-                  value={searchTerm || searchQuery}
+                  value={searchTerm || (searchScope === 'id' ? '' : searchQuery)}
                   onChange={(e) => {
                     searchUserEditedRef.current = true;
                     setSearchTerm(e.target.value);
                   }}
                   onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
                 />
-                {(searchTerm || searchQuery) && (
+                {(searchTerm || (searchScope !== 'id' && searchQuery)) && (
                   <button
                     type="button"
                     data-compact="true"
-                    onClick={() => { setSearchTerm(''); setSearchQuery(''); }}
+                    onClick={() => { setSearchTerm(''); setSearchQuery(''); setSearchScope('default'); }}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 h-6 w-6 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground"
                     title="Clear search"
                   >
@@ -3685,7 +3705,7 @@ function Clients() {
                   placeholder="ID # (3075, Q, C, P, O)"
                   title="Search by Member ID or Prefix Code: Q (SGF/Kickboxing), C (Cure Clinic), P (Partners/Family), O (Youth)"
                   className="pl-7 pr-8 h-11 bg-muted/30 border border-primary/20 focus-visible:ring-1 font-mono text-sm"
-                  value={idSearchTerm}
+                  value={idSearchTerm || (searchScope === 'id' ? searchQuery : '')}
                   onChange={(e) => {
                     const val = e.target.value;
                     idSearchUserEditedRef.current = true;
@@ -3693,14 +3713,17 @@ function Clients() {
                   }}
                   onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
                 />
-                {idSearchTerm && (
+                {(idSearchTerm || (searchScope === 'id' && searchQuery)) && (
                   <button
                     type="button"
                     data-compact="true"
                     onClick={() => {
                       idSearchUserEditedRef.current = false;
                       setIdSearchTerm('');
-                      if (!searchTerm.trim()) setSearchQuery('');
+                      if (!searchTerm.trim()) {
+                        setSearchQuery('');
+                        setSearchScope('default');
+                      }
                     }}
                     className="absolute right-2 top-1/2 -translate-y-1/2 h-6 w-6 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground"
                     title="Clear ID filter"

@@ -1,0 +1,325 @@
+import { matchesPhoneSearch, convertArabicNumerals } from './phoneUtils';
+import { scoreNameMatch } from './fuzzyNameSearch';
+
+export type HeaderSearchScope = 'default' | 'id' | 'account';
+
+export interface MemberMatchResult {
+  matched: boolean;
+  exact: boolean;
+  score: number;
+  matchReason: string;
+  matchedValue: string;
+}
+
+export interface MemberIdEntry {
+  label: string;
+  value: string;
+  lower: string;
+  compact: string;
+}
+
+const NO_MATCH: MemberMatchResult = {
+  matched: false,
+  exact: false,
+  score: 0,
+  matchReason: '',
+  matchedValue: '',
+};
+
+function isExcludedClientRecord(client: any): boolean {
+  if (!client) return true;
+  if (client.isDeleted) return true;
+  if (client.mergedInto) return true;
+  if (String(client.status || '').toLowerCase().trim() === 'merged') return true;
+  return false;
+}
+
+function makeIdEntry(label: string, raw: unknown): MemberIdEntry | null {
+  if (raw === undefined || raw === null) return null;
+  const value = String(raw).trim();
+  if (!value) return null;
+  const clean = value.replace(/^#/, '');
+  const lower = clean.toLowerCase();
+  const compact = lower.replace(/\s|-/g, '');
+  if (!lower) return null;
+  return { label, value: clean, lower, compact };
+}
+
+/**
+ * Collects every identifier associated with a member or lead profile.
+ * Always includes leadId alongside memberId/accountNumber/barcodes so lead numbers
+ * remain searchable in both strict ID search and broad account info search.
+ */
+export function getMemberIdEntries(client: any): MemberIdEntry[] {
+  if (!client) return [];
+  const entries: MemberIdEntry[] = [];
+  const push = (label: string, raw: unknown) => {
+    const entry = makeIdEntry(label, raw);
+    if (entry) entries.push(entry);
+  };
+
+  push('Member ID', client.memberId);
+  push('Account #', client.accountNumber);
+  push('Lead ID', client.leadId);
+  push('Legacy ID', client.redgitsId);
+  push('Barcode', client.barcode);
+
+  if (Array.isArray(client.secondaryBarcodes)) {
+    for (const code of client.secondaryBarcodes) {
+      push('Barcode', code);
+    }
+  }
+  if (Array.isArray(client.packages)) {
+    for (const pkg of client.packages) {
+      if (pkg?.barcode) push('Package Barcode', pkg.barcode);
+    }
+  }
+  if (Array.isArray(client.mergedClientIds)) {
+    for (const mid of client.mergedClientIds) {
+      push('Merged ID', mid);
+    }
+  }
+
+  return entries;
+}
+
+function scoreIdEntries(
+  entries: MemberIdEntry[],
+  cleanId: string,
+  compactId: string
+): { score: number; exact: boolean; entry: MemberIdEntry } | null {
+  if (!cleanId || entries.length === 0) return null;
+
+  // Single prefix letter search (Q, C, P, O) matches members whose code starts with that prefix
+  if (/^[qcpo]$/.test(compactId)) {
+    const regex = new RegExp(`^${compactId}\\s*-?\\s*\\d+$`, 'i');
+    for (const entry of entries) {
+      if (regex.test(entry.value)) {
+        return { score: 900, exact: false, entry };
+      }
+    }
+    return null;
+  }
+
+  let best: { score: number; exact: boolean; entry: MemberIdEntry } | null = null;
+  for (const entry of entries) {
+    if (entry.lower === cleanId || entry.compact === compactId) {
+      const candidate = { score: 1000, exact: true, entry };
+      if (!best || candidate.score > best.score) best = candidate;
+    } else if (entry.lower.startsWith(cleanId) || entry.compact.startsWith(compactId)) {
+      const candidate = { score: 500, exact: false, entry };
+      if (!best || candidate.score > best.score) best = candidate;
+    } else if (entry.lower.includes(cleanId) || entry.compact.includes(compactId)) {
+      const candidate = { score: 250, exact: false, entry };
+      if (!best || candidate.score > best.score) best = candidate;
+    }
+  }
+  return best;
+}
+
+/**
+ * Matches a client strictly by IDs (Member ID, Account #, Lead ID, Barcodes, Legacy ID).
+ * Never matches names, phone numbers, emails, or notes.
+ */
+export function matchMemberIdOnly(client: any, rawQuery: string): MemberMatchResult {
+  if (isExcludedClientRecord(client)) return NO_MATCH;
+  const q = convertArabicNumerals(rawQuery || '').toLowerCase().trim();
+  const cleanId = q.replace(/^#/, '').trim();
+  if (!cleanId) return NO_MATCH;
+
+  const compactId = cleanId.replace(/\s|-/g, '');
+  const entries = getMemberIdEntries(client);
+  const hit = scoreIdEntries(entries, cleanId, compactId);
+  if (!hit) return NO_MATCH;
+
+  return {
+    matched: true,
+    exact: hit.exact,
+    score: hit.score,
+    matchReason: hit.entry.label,
+    matchedValue: hit.entry.value,
+  };
+}
+
+/**
+ * Matches a client broadly across all account information: IDs, Lead IDs, Names,
+ * Phones (including 3+ digit pure-numeric substrings like "821"), Email, National ID,
+ * Packages, Sales Rep, Branch, Notes, and Dates.
+ * Keeps alphanumeric phone guard: queries containing letters (e.g. "P20") never match "+20" phone numbers.
+ */
+export function matchMemberAccountInfo(client: any, rawQuery: string): MemberMatchResult {
+  if (isExcludedClientRecord(client)) return NO_MATCH;
+  const trimmed = convertArabicNumerals(rawQuery || '').trim();
+  if (!trimmed) return NO_MATCH;
+
+  const lower = trimmed.toLowerCase();
+  const cleanId = lower.replace(/^#/, '').trim();
+  const compactId = cleanId.replace(/\s|-/g, '');
+  const hasLetters = /[a-z\u0600-\u06FF]/i.test(trimmed);
+  const digitsOnly = trimmed.replace(/\D/g, '');
+
+  let best: MemberMatchResult = NO_MATCH;
+  const consider = (candidate: MemberMatchResult) => {
+    if (candidate.matched && candidate.score > best.score) {
+      best = candidate;
+    }
+  };
+
+  // 1. Identifiers (Exact / Prefix / Substring)
+  const idEntries = getMemberIdEntries(client);
+  const idHit = scoreIdEntries(idEntries, cleanId, compactId);
+  if (idHit) {
+    const mappedScore = idHit.exact ? 950 : idHit.score === 500 ? 480 : idHit.score === 900 ? 850 : 360;
+    consider({
+      matched: true,
+      exact: idHit.exact,
+      score: mappedScore,
+      matchReason: idHit.entry.label,
+      matchedValue: idHit.entry.value,
+    });
+  }
+
+  // 2. Fuzzy / phonetic / substring Name match
+  if (client.name) {
+    const nameStr = String(client.name).trim();
+    if (nameStr) {
+      const nameRes = scoreNameMatch(nameStr, lower);
+      if (nameRes.matched) {
+        const mappedScore = nameRes.tier === 'exact' ? 920 : 180 + Math.round(nameRes.score * 5);
+        consider({
+          matched: true,
+          exact: nameRes.tier === 'exact',
+          score: mappedScore,
+          matchReason: 'Name',
+          matchedValue: nameStr,
+        });
+      }
+    }
+  }
+
+  // 3. Phone numbers (guard: alphanumeric strings like "P20" must NOT match "+20" phone digits)
+  const phoneFields = [
+    client.phone,
+    client.normalized_phone,
+    client.normalizedPhone,
+    client.mobile,
+    client.parentPhone,
+    client.emergencyPhone,
+  ].filter(Boolean);
+
+  for (const rawPhone of phoneFields) {
+    const phoneVal = String(rawPhone).trim();
+    if (!phoneVal) continue;
+    const phoneDigits = convertArabicNumerals(phoneVal).replace(/\D/g, '');
+    const matchedByHelper = !hasLetters && matchesPhoneSearch(phoneVal, trimmed);
+    const matchedByNumericSubstring = !hasLetters && digitsOnly.length >= 3 && phoneDigits.includes(digitsOnly);
+    const matchedExactString = phoneVal.toLowerCase().includes(lower) && !hasLetters;
+
+    if (matchedByHelper || matchedByNumericSubstring || matchedExactString) {
+      const exactPhone = digitsOnly.length >= 8 && phoneDigits.endsWith(digitsOnly);
+      consider({
+        matched: true,
+        exact: exactPhone,
+        score: exactPhone ? 900 : 420,
+        matchReason: 'Phone',
+        matchedValue: phoneVal,
+      });
+      break;
+    }
+  }
+
+  // 4. Email
+  if (client.email && String(client.email).toLowerCase().includes(lower)) {
+    consider({
+      matched: true,
+      exact: String(client.email).toLowerCase().trim() === lower,
+      score: 340,
+      matchReason: 'Email',
+      matchedValue: String(client.email).trim(),
+    });
+  }
+
+  // 5. National ID / SSN
+  const natId = client.nationalId || client.ssn;
+  if (natId && String(natId).toLowerCase().includes(cleanId)) {
+    consider({
+      matched: true,
+      exact: String(natId).toLowerCase().trim() === cleanId,
+      score: 320,
+      matchReason: 'National ID',
+      matchedValue: String(natId).trim(),
+    });
+  }
+
+  // 6. Package names
+  const packageNames = [
+    client.packageType,
+    ...(Array.isArray(client.packages)
+      ? client.packages.flatMap((p: any) => [p?.packageName, p?.name])
+      : []),
+  ].filter(Boolean);
+  for (const pkgName of packageNames) {
+    const pkgStr = String(pkgName).trim();
+    if (pkgStr.toLowerCase().includes(lower)) {
+      consider({
+        matched: true,
+        exact: false,
+        score: 260,
+        matchReason: 'Package',
+        matchedValue: pkgStr,
+      });
+      break;
+    }
+  }
+
+  // 7. Sales Rep
+  if (client.salesName && String(client.salesName).toLowerCase().includes(lower)) {
+    consider({
+      matched: true,
+      exact: false,
+      score: 220,
+      matchReason: 'Sales Rep',
+      matchedValue: String(client.salesName).trim(),
+    });
+  }
+
+  // 8. Branch
+  if (client.branch && String(client.branch).toLowerCase().includes(lower)) {
+    consider({
+      matched: true,
+      exact: false,
+      score: 200,
+      matchReason: 'Branch',
+      matchedValue: String(client.branch).trim(),
+    });
+  }
+
+  // 9. Notes
+  if (client.notes && String(client.notes).toLowerCase().includes(lower)) {
+    consider({
+      matched: true,
+      exact: false,
+      score: 180,
+      matchReason: 'Notes',
+      matchedValue: String(client.notes).trim().slice(0, 60),
+    });
+  }
+
+  // 10. Membership Dates
+  const dateCandidates = [client.startDate, client.membershipExpiry].filter(Boolean);
+  for (const d of dateCandidates) {
+    const dStr = String(d).trim();
+    if (dStr.toLowerCase().includes(lower)) {
+      consider({
+        matched: true,
+        exact: false,
+        score: 160,
+        matchReason: 'Dates',
+        matchedValue: dStr,
+      });
+      break;
+    }
+  }
+
+  return best;
+}
