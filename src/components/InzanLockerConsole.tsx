@@ -441,14 +441,21 @@ export default function InzanLockerConsole() {
   const handleLockerCommand = async (locker: InzanHardwareLocker, command: 'openlock' | 'maintenance' | 'normal') => {
     setActionBusy(`cmd-${locker.id}-${command}`);
     try {
-      await sendInzanLockerCommand(locker.id, command);
-      toast.success(
-        command === 'openlock'
-          ? `🔓 Locker ${locker.name} relay pulsed OPEN!`
-          : command === 'maintenance'
-          ? `Locker ${locker.name} placed in maintenance`
-          : `Locker ${locker.name} returned to normal service`
-      );
+      const res = await sendInzanLockerCommand(locker.id, command);
+      if (command === 'openlock' && res?.reissuedPin && res?.pin) {
+        if (selectedLockerId === locker.id) {
+          setDrawerPin(res.pin);
+        }
+        toast.success(`🔓 Locker ${locker.name} opened! (Updated PIN: ${res.pin})`);
+      } else {
+        toast.success(
+          command === 'openlock'
+            ? `🔓 Locker ${locker.name} relay pulsed OPEN!`
+            : command === 'maintenance'
+            ? `Locker ${locker.name} placed in maintenance`
+            : `Locker ${locker.name} returned to normal service`
+        );
+      }
       await loadOverview(true);
     } catch (err: any) {
       // Fallback: update Firestore status if maintenance/normal

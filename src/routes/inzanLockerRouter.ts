@@ -596,6 +596,179 @@ async function resolvePublicSessionTokenForLocker(
   return null;
 }
 
+async function reissueAndLinkFrontdeskSessionToken(
+  lockerId: number
+): Promise<{ token: string; pin: string } | null> {
+  try {
+    const reissueRes = await lockerApiRequest('/api/frontdesk/reissue-pin', {
+      method: 'POST',
+      body: { locker_id: lockerId },
+    });
+    const pin = String(reissueRes.data?.pin || '').trim();
+    if (!pin) return null;
+
+    const unlockRes = await lockerApiRequest('/api/public/unlock', {
+      method: 'POST',
+      body: { pin },
+      isPublic: true,
+    });
+    const token = String(unlockRes.data?.session?.token || '').trim();
+    if (!token) return null;
+
+    try {
+      await getInzanFirestore()
+        .collection('lockers')
+        .doc(String(lockerId))
+        .set({ code: pin, sessionToken: token, updatedAt: new Date().toISOString() }, { merge: true });
+    } catch (fsErr) {
+      console.warn(`[API] [InzanLockers] Mirror write skipped after reissue for #${lockerId}:`, (fsErr as any)?.message);
+    }
+
+    return { token, pin };
+  } catch (err: any) {
+    console.warn(`[API] [InzanLockers] Reissue & link failed for #${lockerId}:`, err?.message);
+    return null;
+  }
+}
+
+async function openLockerInFrontdeskMode(
+  lockerId: number,
+  existingDoc?: Record<string, any> | null
+): Promise<{ data: any; pin?: string; reissuedPin?: boolean; method: string }> {
+  // Tier 1: Try existing cached sessionToken or code (preserves member's current PIN)
+  const existingToken = await resolvePublicSessionTokenForLocker(lockerId, existingDoc);
+  if (existingToken) {
+    try {
+      const resOpen = await lockerApiRequest('/api/public/session/open', {
+        method: 'POST',
+        body: { token: existingToken },
+        isPublic: true,
+      });
+      return { data: resOpen.data, method: 'session_token' };
+    } catch (err: any) {
+      console.warn(`[API] [InzanLockers] Existing token open failed for #${lockerId} (${err?.message}), falling back to PIN reissue.`);
+    }
+  }
+
+  // Tier 2: Occupied/assigned locker without cached token (e.g. assigned at kiosk or expired token) -> reissue PIN + open
+  const reissued = await reissueAndLinkFrontdeskSessionToken(lockerId);
+  if (reissued?.token) {
+    try {
+      const resOpen = await lockerApiRequest('/api/public/session/open', {
+        method: 'POST',
+        body: { token: reissued.token },
+        isPublic: true,
+      });
+      return {
+        data: resOpen.data,
+        pin: reissued.pin,
+        reissuedPin: true,
+        method: 'reissued_pin_session',
+      };
+    } catch (err: any) {
+      console.warn(`[API] [InzanLockers] Reissued session open failed for #${lockerId}:`, err?.message);
+    }
+  }
+
+  // Tier 3: Try direct open endpoints in case hardware server permits frontdesk direct door pulse
+  for (const attempt of [
+    { path: '/api/frontdesk/open', body: { locker_id: lockerId } },
+    { path: `/api/lockers/${lockerId}/command`, body: { command: 'openlock' } },
+  ]) {
+    try {
+      const resCmd = await lockerApiRequest(attempt.path, {
+        method: 'POST',
+        body: attempt.body,
+      });
+      return { data: resCmd.data, method: 'direct_command' };
+    } catch (err: any) {
+      // Fall through if 403/404/405/400
+      if (err?.status && ![400, 403, 404, 405].includes(Number(err.status))) {
+        console.warn(`[API] [InzanLockers] Direct open (${attempt.path}) error for #${lockerId}:`, err?.message);
+      }
+    }
+  }
+
+  // Tier 4: Safe temporary session pulse ONLY for available/unassigned lockers (strictly verifies locker.id === lockerId)
+  try {
+    const snap = await fetchLockerSnapshotData();
+    const hwLocker = (snap.lockers || []).find((l: any) => Number(l.id) === Number(lockerId));
+    const hwStatus = String(hwLocker?.status || '').toLowerCase();
+    const isAvailable =
+      Boolean(hwLocker) &&
+      hwStatus === 'available' &&
+      hwLocker.has_assignment !== true;
+
+    const matchedGroup =
+      hwLocker?.group_id ||
+      hwLocker?.groupId ||
+      (snap.groups || []).find((g: any) => Array.isArray(g.locker_ids) && g.locker_ids.map(Number).includes(lockerId))?.id;
+
+    if (isAvailable && matchedGroup) {
+      let tempToken = '';
+      let assignedCorrectLocker = false;
+      try {
+        const assignRes = await lockerApiRequest('/api/frontdesk/assign', {
+          method: 'POST',
+          body: {
+            group_id: Number(matchedGroup),
+            locker_id: lockerId,
+            request_id: makeFrontdeskRequestId('open'),
+          },
+        });
+        const assignedLockerId = Number(assignRes.data?.locker?.id);
+        const tempPin = String(assignRes.data?.pin || '').trim();
+        if (tempPin) {
+          const unlockRes = await lockerApiRequest('/api/public/unlock', {
+            method: 'POST',
+            body: { pin: tempPin },
+            isPublic: true,
+          });
+          tempToken = String(unlockRes.data?.session?.token || '').trim();
+        }
+        if (assignedLockerId === lockerId && tempToken) {
+          assignedCorrectLocker = true;
+          const openRes = await lockerApiRequest('/api/public/session/open', {
+            method: 'POST',
+            body: { token: tempToken },
+            isPublic: true,
+          });
+          return { data: openRes.data, method: 'temp_session_pulse' };
+        }
+      } finally {
+        if (tempToken) {
+          try {
+            await lockerApiRequest('/api/public/session/release', {
+              method: 'POST',
+              body: { token: tempToken },
+              isPublic: true,
+            });
+          } catch (relErr: any) {
+            console.warn(`[API] [InzanLockers] Failed releasing temporary pulse session for #${lockerId}:`, relErr?.message);
+          }
+        }
+      }
+
+      if (!assignedCorrectLocker) {
+        const mismatchErr: any = new Error(
+          'Locker server is in frontdesk mode and cannot target an unassigned locker by ID. Assign a member first, or configure Admin credentials in Locker Settings for direct unassigned door pulses.'
+        );
+        mismatchErr.status = 400;
+        throw mismatchErr;
+      }
+    }
+  } catch (tier4Err: any) {
+    if (tier4Err?.status === 400) throw tier4Err;
+    console.warn(`[API] [InzanLockers] Tier 4 unassigned open failed for #${lockerId}:`, tier4Err?.message);
+  }
+
+  const finalErr: any = new Error(
+    'Remote unlock failed in frontdesk mode (no active PIN session and server rejected direct open). Assign a member first or configure Admin credentials in Locker Settings.'
+  );
+  finalErr.status = 400;
+  throw finalErr;
+}
+
 async function executeViaDirectHttp<T = any>(
   path: string,
   options: {
@@ -3459,6 +3632,16 @@ inzanLockerRouter.post('/member-open', async (req: Request, res: Response) => {
     }
 
     if (await isFrontdeskSession()) {
+      const reissued = await reissueAndLinkFrontdeskSessionToken(targetLockerId);
+      if (reissued?.token) {
+        await lockerApiRequest('/api/public/session/open', {
+          method: 'POST',
+          body: { token: reissued.token },
+          isPublic: true,
+        });
+        res.json({ ok: true, message: 'Locker unlocked' });
+        return;
+      }
       res.status(400).json({ error: 'Cannot unlock locker without an active PIN session in frontdesk mode.' });
       return;
     }
@@ -3748,6 +3931,8 @@ inzanLockerRouter.post('/:lockerId/command', async (req: Request, res: Response)
 
     const frontdesk = await isFrontdeskSession();
     let data: any = null;
+    let openPin: string | undefined;
+    let openReissuedPin = false;
     if (frontdesk) {
       if (command === 'maintenance' || command === 'normal') {
         const resCmd = await lockerApiRequest('/api/frontdesk/maintenance', {
@@ -3756,19 +3941,10 @@ inzanLockerRouter.post('/:lockerId/command', async (req: Request, res: Response)
         });
         data = resCmd.data;
       } else {
-        const tok = await resolvePublicSessionTokenForLocker(lockerId);
-        if (!tok) {
-          res.status(400).json({
-            error: 'Remote unlock requires an active member PIN session (or assign/reissue PIN first) in frontdesk mode.',
-          });
-          return;
-        }
-        const resOpen = await lockerApiRequest('/api/public/session/open', {
-          method: 'POST',
-          body: { token: tok },
-          isPublic: true,
-        });
-        data = resOpen.data;
+        const openResult = await openLockerInFrontdeskMode(lockerId);
+        data = openResult.data;
+        openPin = openResult.pin;
+        openReissuedPin = Boolean(openResult.reissuedPin);
       }
     } else {
       const resCmd = await lockerApiRequest(`/api/lockers/${lockerId}/command`, {
@@ -3778,20 +3954,30 @@ inzanLockerRouter.post('/:lockerId/command', async (req: Request, res: Response)
       data = resCmd.data;
     }
 
-    const inzanDb = getInzanFirestore();
-    const updateFields: Record<string, any> = { updatedAt: new Date().toISOString() };
-    if (command === 'maintenance') {
-      updateFields.status = 'Maintenance';
-      updateFields.hardwareStatus = 'maintenance';
-    } else if (command === 'normal') {
-      updateFields.status = 'Available';
-      updateFields.hardwareStatus = 'available';
+    try {
+      const inzanDb = getInzanFirestore();
+      const updateFields: Record<string, any> = { updatedAt: new Date().toISOString() };
+      if (command === 'maintenance') {
+        updateFields.status = 'Maintenance';
+        updateFields.hardwareStatus = 'maintenance';
+      } else if (command === 'normal') {
+        updateFields.status = 'Available';
+        updateFields.hardwareStatus = 'available';
+      }
+      await inzanDb.collection('lockers').doc(String(lockerId)).set(updateFields, { merge: true });
+      await writeLockerAuditLog(caller, 'OVERRIDE', String(lockerId), `Sent locker command "${command}" to locker #${lockerId}`);
+    } catch (fsErr: any) {
+      if (isFirestoreQuotaOrUnavailableError(fsErr)) {
+        markQuotaExhausted('inzanathletics', fsErr?.message);
+      }
+      console.warn(`[API] [InzanLockers] Post-command Firestore sync skipped for #${lockerId}:`, fsErr?.message);
     }
-    await inzanDb.collection('lockers').doc(String(lockerId)).set(updateFields, { merge: true });
 
-    await writeLockerAuditLog(caller, 'OVERRIDE', String(lockerId), `Sent locker command "${command}" to locker #${lockerId}`);
-
-    res.json({ ok: true, locker: data?.locker || data });
+    res.json({
+      ok: true,
+      locker: data?.locker || data,
+      ...(openPin ? { pin: openPin, reissuedPin: openReissuedPin } : {}),
+    });
   } catch (err: any) {
     console.error('[API] [InzanLockers] POST /:lockerId/command error:', err);
     res.status(err.status || 500).json({ error: err.message || 'Locker command failed' });
@@ -3969,19 +4155,34 @@ inzanLockerRouter.post('/:lockerId/unassign', async (req: Request, res: Response
     const frontdesk = await isFrontdeskSession();
     let data: any = null;
     if (frontdesk) {
-      const tok = await resolvePublicSessionTokenForLocker(lockerId);
-      if (!tok) {
-        res.status(400).json({
-          error: 'No active session token/PIN found for this locker. Use Reissue PIN then Release/Unassign, or release from keypad.',
-        });
-        return;
+      let tok = await resolvePublicSessionTokenForLocker(lockerId);
+      if (tok) {
+        try {
+          const resRel = await lockerApiRequest('/api/public/session/release', {
+            method: 'POST',
+            body: { token: tok },
+            isPublic: true,
+          });
+          data = resRel.data;
+        } catch {
+          tok = null;
+        }
       }
-      const resRel = await lockerApiRequest('/api/public/session/release', {
-        method: 'POST',
-        body: { token: tok },
-        isPublic: true,
-      });
-      data = resRel.data;
+      if (!tok) {
+        const reissued = await reissueAndLinkFrontdeskSessionToken(lockerId);
+        if (!reissued?.token) {
+          res.status(400).json({
+            error: 'No active session token/PIN found for this locker. Use Reissue PIN then Release/Unassign, or release from keypad.',
+          });
+          return;
+        }
+        const resRel = await lockerApiRequest('/api/public/session/release', {
+          method: 'POST',
+          body: { token: reissued.token },
+          isPublic: true,
+        });
+        data = resRel.data;
+      }
     } else {
       const resUnassign = await lockerApiRequest(`/api/lockers/${lockerId}/unassign`, {
         method: 'POST',
@@ -3989,26 +4190,33 @@ inzanLockerRouter.post('/:lockerId/unassign', async (req: Request, res: Response
       data = resUnassign.data;
     }
 
-    const inzanDb = getInzanFirestore();
-    await inzanDb
-      .collection('lockers')
-      .doc(String(lockerId))
-      .set(
-        {
-          status: 'Available',
-          hardwareStatus: 'available',
-          assignedTo: '',
-          assignedToName: '',
-          code: '',
-          sessionToken: '',
-          hardwareUserId: null,
-          expiresAt: null,
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true }
-      );
+    try {
+      const inzanDb = getInzanFirestore();
+      await inzanDb
+        .collection('lockers')
+        .doc(String(lockerId))
+        .set(
+          {
+            status: 'Available',
+            hardwareStatus: 'available',
+            assignedTo: '',
+            assignedToName: '',
+            code: '',
+            sessionToken: '',
+            hardwareUserId: null,
+            expiresAt: null,
+            updatedAt: new Date().toISOString(),
+          },
+          { merge: true }
+        );
 
-    await writeLockerAuditLog(caller, 'UPDATE', String(lockerId), `Unassigned locker #${lockerId}`);
+      await writeLockerAuditLog(caller, 'UPDATE', String(lockerId), `Unassigned locker #${lockerId}`);
+    } catch (fsErr: any) {
+      if (isFirestoreQuotaOrUnavailableError(fsErr)) {
+        markQuotaExhausted('inzanathletics', fsErr?.message);
+      }
+      console.warn(`[API] [InzanLockers] Post-unassign Firestore sync skipped for #${lockerId}:`, fsErr?.message);
+    }
     clearMemberStatusCache(null);
 
     res.json({ ok: true, locker: data?.locker || data });

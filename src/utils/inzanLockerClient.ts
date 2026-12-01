@@ -268,7 +268,7 @@ export async function fetchInzanLockerOverview(): Promise<InzanLockerOverviewRes
 export async function sendInzanLockerCommand(
   lockerId: number,
   command: 'openlock' | 'maintenance' | 'normal'
-): Promise<{ ok: boolean; locker?: InzanHardwareLocker }> {
+): Promise<{ ok: boolean; locker?: InzanHardwareLocker; pin?: string; reissuedPin?: boolean }> {
   return requestJson(`/api/inzan/lockers/${lockerId}/command`, {
     method: 'POST',
     body: JSON.stringify({ command }),
