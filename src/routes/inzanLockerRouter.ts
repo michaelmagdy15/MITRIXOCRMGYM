@@ -5,6 +5,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { getAdminAppForProject, getRequestHostname, getTenantInfoForHost } from '../utils/tenantDb.js';
 import { isFirestoreQuotaOrUnavailableError } from '../utils/firestoreQuota.js';
 import { isQuotaShieldActive, markQuotaExhausted, recordFirestoreReads } from '../utils/sparkQuotaShield.js';
+import { getCachedBackupSnapshot } from '../services/quotaBackupService.js';
 
 export const inzanLockerRouter = Router();
 
@@ -34,6 +35,7 @@ interface AuthenticatedCaller {
   isStaff: boolean;
   clientDocId: string | null;
   clientRecordId: string | null;
+  quotaDegraded?: boolean;
 }
 
 let cachedConfig: { config: LockerServerConfig; fetchedAt: number } | null = null;
@@ -42,6 +44,8 @@ let lastLockerConfigQuotaErrAt = 0;
 
 const inzanCallerCache = new Map<string, { caller: AuthenticatedCaller; expiresAt: number }>();
 const memberStatusCache = new Map<string, { payload: any; expiresAt: number }>();
+const inMemoryLockerDocsById = new Map<string, Record<string, any>>();
+const inMemoryUidToClientId = new Map<string, string>();
 const INZAN_CALLER_CACHE_TTL_MS = 15 * 60_000;
 const INZAN_CALLER_CACHE_MAX = 2000;
 
@@ -95,6 +99,208 @@ function stripUndefinedDeep<T>(val: T): T {
 function normalizePhoneDigits(raw?: string | null): string {
   if (!raw) return '';
   return String(raw).replace(/[^\d]/g, '');
+}
+
+export function extractLockerConfigFromSettingsDoc(data: any): {
+  baseUrl: string;
+  username: string;
+  password: string;
+  bridgeKey: string;
+} {
+  return {
+    baseUrl: String(data?.baseUrl || '').trim().replace(/\/+$/, ''),
+    username: String(data?.username || '').trim(),
+    password: String(data?.password || ''),
+    bridgeKey: String(data?.bridgeKey || '').trim(),
+  };
+}
+
+export function upsertInMemoryLockerDoc(lockerId: number | string, patch: Record<string, any>): void {
+  const key = String(lockerId);
+  const next = stripUndefinedDeep({
+    ...(inMemoryLockerDocsById.get(key) || {}),
+    ...patch,
+    id: key,
+  });
+  inMemoryLockerDocsById.set(key, next);
+  if (cachedFirestoreLockersMap) {
+    cachedFirestoreLockersMap.set(key, {
+      ...(cachedFirestoreLockersMap.get(key) || {}),
+      ...next,
+    });
+  }
+}
+
+async function safeMirrorLockerDoc(lockerId: number | string, patch: Record<string, any>): Promise<void> {
+  const key = String(lockerId);
+  upsertInMemoryLockerDoc(key, patch);
+  if (isQuotaShieldActive('inzanathletics')) {
+    return;
+  }
+  try {
+    const inzanDb = getInzanFirestore();
+    await inzanDb.collection('lockers').doc(key).set(stripUndefinedDeep(patch), { merge: true });
+  } catch (err: any) {
+    if (isFirestoreQuotaOrUnavailableError(err)) {
+      markQuotaExhausted('inzanathletics', err?.message);
+    }
+    console.warn(`[API] [InzanLockers] Mirror write skipped for locker #${key}:`, err?.message || err);
+  }
+}
+
+function matchesLockerLookup(
+  docData: Record<string, any> | null | undefined,
+  opts: {
+    clientId?: string | null;
+    sessionToken?: string | null;
+    lockerName?: string | null;
+    hardwareUserId?: number | null;
+  }
+): boolean {
+  if (!docData) return false;
+  if (opts.clientId && String(docData.assignedTo || '').trim() === opts.clientId) return true;
+  if (opts.sessionToken && String(docData.sessionToken || '').trim() === opts.sessionToken) return true;
+  if (opts.lockerName && String(docData.number || '').trim() === opts.lockerName) return true;
+  if (
+    opts.hardwareUserId !== undefined &&
+    opts.hardwareUserId !== null &&
+    Number(docData.hardwareUserId) === Number(opts.hardwareUserId)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export async function findLockerDocInMemoryOrBackup(opts: {
+  lockerId?: number | null;
+  clientId?: string | null;
+  sessionToken?: string | null;
+  lockerName?: string | null;
+  hardwareUserId?: number | null;
+}): Promise<{ id: number; data: Record<string, any> } | null> {
+  if (opts.lockerId) {
+    const mem = inMemoryLockerDocsById.get(String(opts.lockerId));
+    if (mem) return { id: Number(opts.lockerId), data: mem };
+  }
+  for (const [docId, docData] of inMemoryLockerDocsById.entries()) {
+    if (matchesLockerLookup(docData, opts)) {
+      return { id: Number(docId), data: docData };
+    }
+  }
+
+  if (cachedFirestoreLockersMap) {
+    if (opts.lockerId) {
+      const cachedDoc = cachedFirestoreLockersMap.get(String(opts.lockerId));
+      if (cachedDoc) return { id: Number(opts.lockerId), data: cachedDoc };
+    }
+    for (const [docId, docData] of cachedFirestoreLockersMap.entries()) {
+      if (matchesLockerLookup(docData, opts)) {
+        return { id: Number(docId), data: docData };
+      }
+    }
+  }
+
+  try {
+    const backup = await getCachedBackupSnapshot('inzanathletics');
+    const lockersMap = backup?.collections?.lockers;
+    if (lockersMap && typeof lockersMap === 'object') {
+      if (opts.lockerId && lockersMap[String(opts.lockerId)]) {
+        const docData = lockersMap[String(opts.lockerId)] as Record<string, any>;
+        return { id: Number(opts.lockerId), data: docData };
+      }
+      for (const [docId, docData] of Object.entries(lockersMap)) {
+        if (matchesLockerLookup(docData as Record<string, any>, opts)) {
+          return { id: Number(docId), data: docData as Record<string, any> };
+        }
+      }
+    }
+  } catch {
+    // ignore backup lookup error
+  }
+
+  return null;
+}
+
+async function safeReadLockerDoc(opts: {
+  lockerId?: number | null;
+  clientId?: string | null;
+  sessionToken?: string | null;
+  lockerName?: string | null;
+  hardwareUserId?: number | null;
+}): Promise<{ id: number; data: Record<string, any> } | null> {
+  if (opts.lockerId) {
+    const mem = inMemoryLockerDocsById.get(String(opts.lockerId));
+    if (mem) return { id: Number(opts.lockerId), data: mem };
+  } else {
+    for (const [docId, docData] of inMemoryLockerDocsById.entries()) {
+      if (matchesLockerLookup(docData, opts)) {
+        return { id: Number(docId), data: docData };
+      }
+    }
+  }
+
+  if (!isQuotaShieldActive('inzanathletics')) {
+    try {
+      const inzanDb = getInzanFirestore();
+      if (opts.lockerId) {
+        const snap = await inzanDb.collection('lockers').doc(String(opts.lockerId)).get();
+        recordFirestoreReads('inzanathletics', 1);
+        if (snap.exists) {
+          const d = snap.data() || {};
+          upsertInMemoryLockerDoc(opts.lockerId, d);
+          return { id: Number(opts.lockerId), data: d };
+        }
+      } else if (opts.clientId) {
+        const q = await inzanDb.collection('lockers').where('assignedTo', '==', opts.clientId).limit(1).get();
+        recordFirestoreReads('inzanathletics', Math.max(1, q.size));
+        if (!q.empty) {
+          const docSnap = q.docs[0]!;
+          const d = docSnap.data() || {};
+          upsertInMemoryLockerDoc(docSnap.id, d);
+          return { id: Number(docSnap.id), data: d };
+        }
+      } else if (opts.sessionToken) {
+        const q = await inzanDb.collection('lockers').where('sessionToken', '==', opts.sessionToken).limit(1).get();
+        recordFirestoreReads('inzanathletics', Math.max(1, q.size));
+        if (!q.empty) {
+          const docSnap = q.docs[0]!;
+          const d = docSnap.data() || {};
+          upsertInMemoryLockerDoc(docSnap.id, d);
+          return { id: Number(docSnap.id), data: d };
+        }
+      } else if (opts.lockerName) {
+        const q = await inzanDb.collection('lockers').where('number', '==', opts.lockerName).limit(1).get();
+        recordFirestoreReads('inzanathletics', Math.max(1, q.size));
+        if (!q.empty) {
+          const docSnap = q.docs[0]!;
+          const d = docSnap.data() || {};
+          upsertInMemoryLockerDoc(docSnap.id, d);
+          return { id: Number(docSnap.id), data: d };
+        }
+      } else if (opts.hardwareUserId !== undefined && opts.hardwareUserId !== null) {
+        const q = await inzanDb
+          .collection('lockers')
+          .where('hardwareUserId', '==', Number(opts.hardwareUserId))
+          .limit(1)
+          .get();
+        recordFirestoreReads('inzanathletics', Math.max(1, q.size));
+        if (!q.empty) {
+          const docSnap = q.docs[0]!;
+          const d = docSnap.data() || {};
+          upsertInMemoryLockerDoc(docSnap.id, d);
+          return { id: Number(docSnap.id), data: d };
+        }
+      }
+    } catch (err: any) {
+      if (isFirestoreQuotaOrUnavailableError(err)) {
+        markQuotaExhausted('inzanathletics', err?.message);
+      } else {
+        console.warn('[API] [InzanLockers] safeReadLockerDoc fallback triggered:', err?.message || err);
+      }
+    }
+  }
+
+  return findLockerDocInMemoryOrBackup(opts);
 }
 
 async function verifyInzanTenantRequest(req: Request, res: Response): Promise<boolean> {
@@ -183,6 +389,67 @@ async function authenticateInzanCaller(req: Request): Promise<AuthenticatedCalle
     });
   }
 
+  const resolveCallerFromBackup = async (): Promise<AuthenticatedCaller> => {
+    let userData: Record<string, any> | null = null;
+    let backupClients: Record<string, any> | undefined;
+    try {
+      const backup = await getCachedBackupSnapshot('inzanathletics');
+      const usersMap = backup?.collections?.users || {};
+      userData =
+        usersMap[decoded.uid] ||
+        (email
+          ? Object.values(usersMap).find(
+              (u: any) => String(u?.email || '').toLowerCase() === email
+            )
+          : null) ||
+        null;
+      backupClients = backup?.collections?.clients;
+    } catch {
+      // ignore backup error; degrade cleanly below
+    }
+
+    const role = String(
+      userData?.role ||
+        claimRole ||
+        (isSuperAdminEmail ? 'crm_admin' : 'client')
+    ).toLowerCase();
+    const isStaff = isSuperAdminEmail || staffRoles.has(role);
+
+    let clientDocId: string | null = userData?.clientDocId
+      ? String(userData.clientDocId)
+      : inMemoryUidToClientId.get(decoded.uid) || null;
+    let clientRecordId: string | null = userData?.clientRecordId
+      ? String(userData.clientRecordId)
+      : null;
+
+    if (!clientDocId && !isStaff && backupClients && typeof backupClients === 'object') {
+      const matchedClient = Object.values(backupClients).find(
+        (c: any) =>
+          c?.portalUserId === decoded.uid ||
+          (email && String(c?.email || '').toLowerCase() === email)
+      ) as Record<string, any> | undefined;
+      if (matchedClient) {
+        clientDocId = String(matchedClient.id || '').trim() || null;
+        clientRecordId = String(matchedClient.memberId || matchedClient.id || '').trim() || null;
+      }
+    }
+
+    return cacheCaller({
+      uid: decoded.uid,
+      email,
+      name: String(userData?.name || (decoded as any).name || email || 'User'),
+      role,
+      isStaff,
+      clientDocId,
+      clientRecordId,
+      quotaDegraded: !clientDocId && !isStaff,
+    });
+  };
+
+  if (isQuotaShieldActive('inzanathletics')) {
+    return resolveCallerFromBackup();
+  }
+
   try {
     const inzanDb = getInzanFirestore();
     const userSnap = await inzanDb.collection('users').doc(decoded.uid).get();
@@ -226,10 +493,7 @@ async function authenticateInzanCaller(req: Request): Promise<AuthenticatedCalle
   } catch (err) {
     if (isFirestoreQuotaOrUnavailableError(err)) {
       markQuotaExhausted('inzanathletics', (err as any)?.message);
-      const quotaErr: any = new Error('Database temporarily busy (quota exceeded). Please retry shortly.');
-      quotaErr.status = 503;
-      quotaErr.code = 'FIRESTORE_QUOTA_EXCEEDED';
-      throw quotaErr;
+      return resolveCallerFromBackup();
     }
     console.error('[API] [InzanLockers] Caller profile lookup error:', err);
     throw err;
@@ -296,18 +560,37 @@ async function getBridgeSnapshot(): Promise<LockerBridgeSnapshot | null> {
     return latestBridgeSnapshot;
   }
   latestBridgeSnapshotLoadedFromDb = true;
-  try {
-    const inzanDb = getInzanFirestore();
-    const doc = await inzanDb.collection('settings').doc('inzan_locker_bridge_state').get();
-    if (doc.exists) {
-      const d = doc.data() as LockerBridgeSnapshot;
-      if (d && typeof d.pushedAt === 'number') {
-        latestBridgeSnapshot = d;
-        return d;
+  if (!isQuotaShieldActive('inzanathletics')) {
+    try {
+      const inzanDb = getInzanFirestore();
+      const doc = await inzanDb.collection('settings').doc('inzan_locker_bridge_state').get();
+      recordFirestoreReads('inzanathletics', 1);
+      if (doc.exists) {
+        const d = doc.data() as LockerBridgeSnapshot;
+        if (d && typeof d.pushedAt === 'number') {
+          latestBridgeSnapshot = d;
+          return d;
+        }
       }
+    } catch (err) {
+      if (isFirestoreQuotaOrUnavailableError(err)) {
+        markQuotaExhausted('inzanathletics', (err as any)?.message);
+      }
+      console.warn('[API] [InzanLockers] Failed reading settings/inzan_locker_bridge_state:', err);
     }
-  } catch (err) {
-    console.warn('[API] [InzanLockers] Failed reading settings/inzan_locker_bridge_state:', err);
+  }
+
+  try {
+    const backup = await getCachedBackupSnapshot('inzanathletics');
+    const backupBridge = backup?.collections?.settings?.['inzan_locker_bridge_state'] as
+      | LockerBridgeSnapshot
+      | undefined;
+    if (backupBridge && typeof backupBridge.pushedAt === 'number') {
+      latestBridgeSnapshot = backupBridge;
+      return backupBridge;
+    }
+  } catch {
+    // ignore backup fallback failure
   }
   return latestBridgeSnapshot;
 }
@@ -449,38 +732,51 @@ async function executeViaMacosBridge<T = any>(
 
 async function getLockerServerConfig(forceRefresh = false): Promise<LockerServerConfig> {
   const now = Date.now();
-  if (!forceRefresh && cachedConfig && now - cachedConfig.fetchedAt < CONFIG_TTL_MS) {
+  if (!forceRefresh && cachedConfig && cachedConfig.config.password && now - cachedConfig.fetchedAt < CONFIG_TTL_MS) {
     return cachedConfig.config;
-  }
-  if ((lastLockerConfigQuotaErrAt > 0 && now - lastLockerConfigQuotaErrAt < 5 * 60_000) || isQuotaShieldActive('inzanathletics')) {
-    if (cachedConfig) return cachedConfig.config;
-    return {
-      baseUrl: (process.env.INZAN_LOCKER_URL || DEFAULT_LOCKER_BASE_URL).replace(/\/+$/, ''),
-      username: process.env.INZAN_LOCKER_USERNAME || DEFAULT_LOCKER_USERNAME,
-      password: process.env.INZAN_LOCKER_PASSWORD || '',
-    };
   }
 
   let storedBaseUrl = '';
   let storedUsername = '';
   let storedPassword = '';
 
-  try {
-    const inzanDb = getInzanFirestore();
-    const snap = await inzanDb.collection('settings').doc('inzan_locker_config').get();
-    recordFirestoreReads('inzanathletics', 1);
-    if (snap.exists) {
-      const data = snap.data();
-      storedBaseUrl = String(data?.baseUrl || '').trim();
-      storedUsername = String(data?.username || '').trim();
-      storedPassword = String(data?.password || '');
+  const skipFirestore =
+    (lastLockerConfigQuotaErrAt > 0 && now - lastLockerConfigQuotaErrAt < 5 * 60_000) ||
+    isQuotaShieldActive('inzanathletics');
+
+  if (!skipFirestore) {
+    try {
+      const inzanDb = getInzanFirestore();
+      const snap = await inzanDb.collection('settings').doc('inzan_locker_config').get();
+      recordFirestoreReads('inzanathletics', 1);
+      if (snap.exists) {
+        const extracted = extractLockerConfigFromSettingsDoc(snap.data());
+        storedBaseUrl = extracted.baseUrl;
+        storedUsername = extracted.username;
+        storedPassword = extracted.password;
+      }
+    } catch (err) {
+      if (isFirestoreQuotaOrUnavailableError(err)) {
+        lastLockerConfigQuotaErrAt = Date.now();
+        markQuotaExhausted('inzanathletics', (err as any)?.message);
+      }
+      console.error('[API] [InzanLockers] Failed reading settings/inzan_locker_config:', err);
     }
-  } catch (err) {
-    if (isFirestoreQuotaOrUnavailableError(err)) {
-      lastLockerConfigQuotaErrAt = Date.now();
-      markQuotaExhausted('inzanathletics', (err as any)?.message);
+  }
+
+  if (!storedPassword) {
+    try {
+      const backup = await getCachedBackupSnapshot('inzanathletics');
+      const backupCfg = backup?.collections?.settings?.['inzan_locker_config'];
+      if (backupCfg) {
+        const extracted = extractLockerConfigFromSettingsDoc(backupCfg);
+        if (!storedBaseUrl && extracted.baseUrl) storedBaseUrl = extracted.baseUrl;
+        if (!storedUsername && extracted.username) storedUsername = extracted.username;
+        if (!storedPassword && extracted.password) storedPassword = extracted.password;
+      }
+    } catch (backupErr) {
+      console.warn('[API] [InzanLockers] KV backup config fallback failed:', backupErr);
     }
-    console.error('[API] [InzanLockers] Failed reading settings/inzan_locker_config:', err);
   }
 
   const baseUrl = (process.env.INZAN_LOCKER_URL || storedBaseUrl || DEFAULT_LOCKER_BASE_URL).replace(/\/+$/, '');
@@ -488,7 +784,9 @@ async function getLockerServerConfig(forceRefresh = false): Promise<LockerServer
   const password = process.env.INZAN_LOCKER_PASSWORD || storedPassword || '';
 
   const config: LockerServerConfig = { baseUrl, username, password };
-  cachedConfig = { config, fetchedAt: Date.now() };
+  if (password) {
+    cachedConfig = { config, fetchedAt: Date.now() };
+  }
   return config;
 }
 
@@ -562,14 +860,10 @@ async function resolvePublicSessionTokenForLocker(
   lockerId: number,
   existingDoc?: Record<string, any> | null
 ): Promise<string | null> {
-  let docData = existingDoc || null;
+  let docData = existingDoc || inMemoryLockerDocsById.get(String(lockerId)) || null;
   if (!docData) {
-    try {
-      const snap = await getInzanFirestore().collection('lockers').doc(String(lockerId)).get();
-      if (snap.exists) docData = snap.data() || null;
-    } catch {
-      // ignore
-    }
+    const found = await safeReadLockerDoc({ lockerId });
+    if (found) docData = found.data;
   }
   if (docData?.sessionToken) {
     return String(docData.sessionToken).trim();
@@ -583,10 +877,7 @@ async function resolvePublicSessionTokenForLocker(
       });
       const tok = unlockRes.data?.session?.token ? String(unlockRes.data.session.token) : null;
       if (tok) {
-        await getInzanFirestore()
-          .collection('lockers')
-          .doc(String(lockerId))
-          .set({ sessionToken: tok, updatedAt: new Date().toISOString() }, { merge: true });
+        await safeMirrorLockerDoc(lockerId, { sessionToken: tok, updatedAt: new Date().toISOString() });
         return tok;
       }
     } catch {
@@ -616,10 +907,7 @@ async function reissueAndLinkFrontdeskSessionToken(
     if (!token) return null;
 
     try {
-      await getInzanFirestore()
-        .collection('lockers')
-        .doc(String(lockerId))
-        .set({ code: pin, sessionToken: token, updatedAt: new Date().toISOString() }, { merge: true });
+      await safeMirrorLockerDoc(lockerId, { code: pin, sessionToken: token, updatedAt: new Date().toISOString() });
     } catch (fsErr) {
       console.warn(`[API] [InzanLockers] Mirror write skipped after reissue for #${lockerId}:`, (fsErr as any)?.message);
     }
@@ -1127,16 +1415,47 @@ export async function syncHardwareLockersToFirestore(params: {
   firestoreMap: Map<string, Record<string, any>>;
 }> {
   const inzanDb = getInzanFirestore();
-  if (!cachedFirestoreLockersMap || lastMutationAt > lastLockersMapLoadedAt) {
-    const existingSnap = await inzanDb.collection('lockers').get();
+  if (!cachedFirestoreLockersMap || (lastMutationAt > lastLockersMapLoadedAt && !isQuotaShieldActive('inzanathletics'))) {
     const loadedMap = new Map<string, Record<string, any>>();
-    existingSnap.forEach((doc) => {
-      loadedMap.set(doc.id, doc.data());
-    });
+    let loadedFromFirestore = false;
+    if (!isQuotaShieldActive('inzanathletics')) {
+      try {
+        const existingSnap = await inzanDb.collection('lockers').get();
+        recordFirestoreReads('inzanathletics', Math.max(1, existingSnap.size));
+        existingSnap.forEach((doc) => {
+          loadedMap.set(doc.id, doc.data());
+        });
+        loadedFromFirestore = true;
+      } catch (err: any) {
+        if (isFirestoreQuotaOrUnavailableError(err)) {
+          markQuotaExhausted('inzanathletics', err?.message);
+        } else {
+          console.warn('[API] [InzanLockers] syncHardwareLockersToFirestore Firestore read skipped:', err?.message || err);
+        }
+      }
+    }
+    if (!loadedFromFirestore) {
+      try {
+        const backup = await getCachedBackupSnapshot('inzanathletics');
+        const backupLockers = backup?.collections?.lockers;
+        if (backupLockers && typeof backupLockers === 'object') {
+          for (const [docId, docData] of Object.entries(backupLockers)) {
+            if (docData && typeof docData === 'object') {
+              loadedMap.set(docId, docData as Record<string, any>);
+            }
+          }
+        }
+      } catch {
+        // ignore backup fallback error
+      }
+    }
     cachedFirestoreLockersMap = loadedMap;
     lastLockersMapLoadedAt = Date.now();
   }
   const firestoreMap = cachedFirestoreLockersMap;
+  for (const [memId, memDoc] of inMemoryLockerDocsById.entries()) {
+    firestoreMap.set(memId, { ...(firestoreMap.get(memId) || {}), ...memDoc });
+  }
 
   const userById = new Map<number, any>();
   const userByLockerId = new Map<number, any>();
@@ -1291,25 +1610,40 @@ export async function syncHardwareLockersToFirestore(params: {
     }
   }
 
-  for (const delId of docsToDelete) {
-    try {
-      await inzanDb.collection('lockers').doc(delId).delete();
-      firestoreMap.delete(delId);
-    } catch {
-      // ignore
+  if (!isQuotaShieldActive('inzanathletics')) {
+    for (const delId of docsToDelete) {
+      try {
+        await inzanDb.collection('lockers').doc(delId).delete();
+        firestoreMap.delete(delId);
+      } catch (err: any) {
+        if (isFirestoreQuotaOrUnavailableError(err)) {
+          markQuotaExhausted('inzanathletics', err?.message);
+          break;
+        }
+      }
     }
-  }
 
-  // Commit in batches of 400 (only changed documents!)
-  const BATCH_SIZE = 400;
-  for (let i = 0; i < docsToUpsert.length; i += BATCH_SIZE) {
-    const chunk = docsToUpsert.slice(i, i + BATCH_SIZE);
-    const batch = inzanDb.batch();
-    for (const item of chunk) {
-      const ref = inzanDb.collection('lockers').doc(item.id);
-      batch.set(ref, stripUndefinedDeep(item.data), { merge: true });
+    // Commit in batches of 400 (only changed documents!)
+    if (!isQuotaShieldActive('inzanathletics')) {
+      const BATCH_SIZE = 400;
+      for (let i = 0; i < docsToUpsert.length; i += BATCH_SIZE) {
+        const chunk = docsToUpsert.slice(i, i + BATCH_SIZE);
+        const batch = inzanDb.batch();
+        for (const item of chunk) {
+          const ref = inzanDb.collection('lockers').doc(item.id);
+          batch.set(ref, stripUndefinedDeep(item.data), { merge: true });
+        }
+        try {
+          await batch.commit();
+        } catch (err: any) {
+          if (isFirestoreQuotaOrUnavailableError(err)) {
+            markQuotaExhausted('inzanathletics', err?.message);
+            break;
+          }
+          console.warn('[API] [InzanLockers] Batch locker sync warning:', err?.message || err);
+        }
+      }
     }
-    await batch.commit();
   }
 
   return { enrichedLockers, firestoreMap };
@@ -1321,6 +1655,7 @@ async function writeLockerAuditLog(
   entityId: string,
   details: string
 ): Promise<void> {
+  if (isQuotaShieldActive('inzanathletics')) return;
   try {
     const inzanDb = getInzanFirestore();
     await inzanDb.collection('auditLogs').add({
@@ -1332,12 +1667,15 @@ async function writeLockerAuditLog(
       details,
       timestamp: new Date().toISOString(),
     });
-  } catch (err) {
+  } catch (err: any) {
+    if (isFirestoreQuotaOrUnavailableError(err)) {
+      markQuotaExhausted('inzanathletics', err?.message);
+    }
     console.error('[API] [InzanLockers] Failed writing audit log:', err);
   }
 }
 
-function canCallerAccessClientLocker(caller: AuthenticatedCaller, targetClientId?: string | null): boolean {
+export function canCallerAccessClientLocker(caller: AuthenticatedCaller, targetClientId?: string | null): boolean {
   if (caller.isStaff) return true;
   if (!targetClientId) return false;
   const normalizedTarget = String(targetClientId).trim();
@@ -1345,6 +1683,14 @@ function canCallerAccessClientLocker(caller: AuthenticatedCaller, targetClientId
   if (caller.uid === normalizedTarget) return true;
   if (caller.clientDocId && caller.clientDocId === normalizedTarget) return true;
   if (caller.clientRecordId && caller.clientRecordId === normalizedTarget) return true;
+  const boundTarget = inMemoryUidToClientId.get(caller.uid);
+  if (boundTarget) {
+    return boundTarget === normalizedTarget;
+  }
+  if (caller.quotaDegraded) {
+    inMemoryUidToClientId.set(caller.uid, normalizedTarget);
+    return true;
+  }
   return false;
 }
 
@@ -1456,16 +1802,35 @@ async function verifyBridgeKey(req: Request): Promise<boolean> {
     if (cachedBridgeKeys.keys.has(headerKey)) return true;
   }
 
+  const keys = new Set<string>();
+  if (cfg.password) keys.add(cfg.password);
+
+  if (!isQuotaShieldActive('inzanathletics')) {
+    try {
+      const inzanDb = getInzanFirestore();
+      const snap = await inzanDb.collection('settings').doc('inzan_locker_config').get();
+      recordFirestoreReads('inzanathletics', 1);
+      const data = snap.data();
+      if (data?.bridgeKey) keys.add(String(data.bridgeKey).trim());
+      if (data?.password) keys.add(String(data.password).trim());
+      cachedBridgeKeys = { keys, fetchedAt: Date.now() };
+      if (keys.has(headerKey)) return true;
+    } catch (err: any) {
+      if (isFirestoreQuotaOrUnavailableError(err)) {
+        markQuotaExhausted('inzanathletics', err?.message);
+      }
+    }
+  }
+
   try {
-    const inzanDb = getInzanFirestore();
-    const snap = await inzanDb.collection('settings').doc('inzan_locker_config').get();
-    const data = snap.data();
-    const keys = new Set<string>();
-    if (cfg.password) keys.add(cfg.password);
-    if (data?.bridgeKey) keys.add(String(data.bridgeKey).trim());
-    if (data?.password) keys.add(String(data.password).trim());
-    cachedBridgeKeys = { keys, fetchedAt: Date.now() };
-    if (keys.has(headerKey)) return true;
+    const backup = await getCachedBackupSnapshot('inzanathletics');
+    const backupCfg = backup?.collections?.settings?.['inzan_locker_config'];
+    if (backupCfg?.bridgeKey) keys.add(String(backupCfg.bridgeKey).trim());
+    if (backupCfg?.password) keys.add(String(backupCfg.password).trim());
+    if (keys.size > 0) {
+      cachedBridgeKeys = { keys, fetchedAt: Date.now() };
+      if (keys.has(headerKey)) return true;
+    }
   } catch {
     // ignore
   }
@@ -1693,9 +2058,13 @@ inzanLockerRouter.post('/bridge/push', async (req: Request, res: Response) => {
     if (snap.hostname) lastBridgeHostname = snap.hostname;
 
     const inzanDb = getInzanFirestore();
-    if (Boolean(body.forceSync) || now - lastBridgeStateFirestoreWriteAt > 10 * 60 * 1000) {
+    if (!isQuotaShieldActive('inzanathletics') && (Boolean(body.forceSync) || now - lastBridgeStateFirestoreWriteAt > 10 * 60 * 1000)) {
       lastBridgeStateFirestoreWriteAt = now;
-      await inzanDb.collection('settings').doc('inzan_locker_bridge_state').set(snap, { merge: true });
+      try {
+        await inzanDb.collection('settings').doc('inzan_locker_bridge_state').set(snap, { merge: true });
+      } catch (fsErr: any) {
+        if (isFirestoreQuotaOrUnavailableError(fsErr)) markQuotaExhausted('inzanathletics', fsErr?.message);
+      }
     }
 
     // If the macOS agent provides a live verified tunnel URL, update baseUrl ONLY when
@@ -1705,18 +2074,27 @@ inzanLockerRouter.post('/bridge/push', async (req: Request, res: Response) => {
       const pinnedToTailscale =
         /\.ts\.net(\/|$)/i.test(currentCfg.baseUrl || '') && /\.trycloudflare\.com/i.test(tunnelUrl);
       if (!pinnedToTailscale && currentCfg.baseUrl !== tunnelUrl) {
-        await inzanDb
-          .collection('settings')
-          .doc('inzan_locker_config')
-          .set(
-            {
-              baseUrl: tunnelUrl,
-              localUrl,
-              tunnelUpdatedAt: nowIso,
-            },
-            { merge: true }
-          );
-        cachedConfig = null;
+        if (!isQuotaShieldActive('inzanathletics')) {
+          try {
+            await inzanDb
+              .collection('settings')
+              .doc('inzan_locker_config')
+              .set(
+                {
+                  baseUrl: tunnelUrl,
+                  localUrl,
+                  tunnelUpdatedAt: nowIso,
+                },
+                { merge: true }
+              );
+          } catch (fsErr: any) {
+            if (isFirestoreQuotaOrUnavailableError(fsErr)) markQuotaExhausted('inzanathletics', fsErr?.message);
+          }
+        }
+        cachedConfig = {
+          config: { ...currentCfg, baseUrl: tunnelUrl },
+          fetchedAt: Date.now(),
+        };
         cachedJwt = null;
         lastDirectTunnelFailureAt = 0;
       }
@@ -1725,6 +2103,7 @@ inzanLockerRouter.post('/bridge/push', async (req: Request, res: Response) => {
     if (
       Array.isArray(snap.lockers) &&
       snap.lockers.length > 0 &&
+      !isQuotaShieldActive('inzanathletics') &&
       (Boolean(body.forceSync) || !prevSnap || now - prevSnap.pushedAt > 60_000)
     ) {
       await syncHardwareLockersToFirestore({
@@ -2639,28 +3018,21 @@ inzanLockerRouter.post('/assign-cardless', async (req: Request, res: Response) =
     }
 
     if (locker?.id) {
-      const inzanDb = getInzanFirestore();
-      await inzanDb
-        .collection('lockers')
-        .doc(String(locker.id))
-        .set(
-          stripUndefinedDeep({
-            id: String(locker.id),
-            hardwareId: Number(locker.id),
-            number: locker.name || String(locker.id),
-            branch: 'Garden 8',
-            status: 'Assigned',
-            hardwareStatus: 'occupied',
-            hardwareUserId: user?.id ?? null,
-            assignedTo: clientId || (user?.id ? `guest_${user.id}` : 'guest'),
-            assignedToName:
-              clientName || (user ? `${user.first_name || ''} ${user.last_name || ''}`.trim() : 'Guest'),
-            code: pin || '',
-            expiresAt,
-            updatedAt: new Date().toISOString(),
-          }),
-          { merge: true }
-        );
+      await safeMirrorLockerDoc(locker.id, {
+        id: String(locker.id),
+        hardwareId: Number(locker.id),
+        number: locker.name || String(locker.id),
+        branch: 'Garden 8',
+        status: 'Assigned',
+        hardwareStatus: 'occupied',
+        hardwareUserId: user?.id ?? null,
+        assignedTo: clientId || (user?.id ? `guest_${user.id}` : 'guest'),
+        assignedToName:
+          clientName || (user ? `${user.first_name || ''} ${user.last_name || ''}`.trim() : 'Guest'),
+        code: pin || '',
+        expiresAt,
+        updatedAt: new Date().toISOString(),
+      });
     }
 
     await writeLockerAuditLog(
@@ -2725,28 +3097,21 @@ inzanLockerRouter.post('/rfid-scan', async (req: Request, res: Response) => {
     const user = data?.user;
     const normalizedDecision = data?.decision || (locker?.id ? 'allocated-and-opened' : undefined);
     if (locker?.id && (!data?.decision || data?.decision === 'allocated-and-opened' || data?.decision === 'opened-assigned')) {
-      const inzanDb = getInzanFirestore();
-      await inzanDb
-        .collection('lockers')
-        .doc(String(locker.id))
-        .set(
-          stripUndefinedDeep({
-            id: String(locker.id),
-            hardwareId: Number(locker.id),
-            number: locker.name || String(locker.id),
-            branch: 'Garden 8',
-            status: 'Assigned',
-            hardwareStatus: 'occupied',
-            hardwareUserId: user?.id ?? null,
-            assignedTo: clientId || user?.gym_id || (user?.id ? `guest_${user.id}` : 'guest'),
-            assignedToName:
-              clientName || (user ? `${user.first_name || ''} ${user.last_name || ''}`.trim() : 'RFID Guest'),
-            code: data?.pin ? String(data.pin) : undefined,
-            expiresAt: data?.valid_until || user?.valid_until || null,
-            updatedAt: new Date().toISOString(),
-          }),
-          { merge: true }
-        );
+      await safeMirrorLockerDoc(locker.id, {
+        id: String(locker.id),
+        hardwareId: Number(locker.id),
+        number: locker.name || String(locker.id),
+        branch: 'Garden 8',
+        status: 'Assigned',
+        hardwareStatus: 'occupied',
+        hardwareUserId: user?.id ?? null,
+        assignedTo: clientId || user?.gym_id || (user?.id ? `guest_${user.id}` : 'guest'),
+        assignedToName:
+          clientName || (user ? `${user.first_name || ''} ${user.last_name || ''}`.trim() : 'RFID Guest'),
+        code: data?.pin ? String(data.pin) : undefined,
+        expiresAt: data?.valid_until || user?.valid_until || null,
+        updatedAt: new Date().toISOString(),
+      });
     }
 
     res.json({
@@ -2819,16 +3184,12 @@ inzanLockerRouter.put('/users/:userId/extend-expiry', async (req: Request, res: 
       body: { newExpiryDate },
     });
 
-    const inzanDb = getInzanFirestore();
     if (lockerId) {
-      await inzanDb
-        .collection('lockers')
-        .doc(String(lockerId))
-        .set({ expiresAt: newExpiryDate, updatedAt: new Date().toISOString() }, { merge: true });
+      await safeMirrorLockerDoc(lockerId, { expiresAt: newExpiryDate, updatedAt: new Date().toISOString() });
     } else {
-      const q = await inzanDb.collection('lockers').where('hardwareUserId', '==', userId).limit(1).get();
-      if (!q.empty) {
-        await q.docs[0]!.ref.set({ expiresAt: newExpiryDate, updatedAt: new Date().toISOString() }, { merge: true });
+      const found = await safeReadLockerDoc({ hardwareUserId: userId });
+      if (found) {
+        await safeMirrorLockerDoc(found.id, { expiresAt: newExpiryDate, updatedAt: new Date().toISOString() });
       }
     }
 
@@ -3169,38 +3530,14 @@ inzanLockerRouter.get('/member-status', async (req: Request, res: Response) => {
       return;
     }
 
-    if (isQuotaShieldActive('inzanathletics')) {
-      const stale = memberStatusCache.get(requestedClientId);
-      if (stale) {
-        res.setHeader('X-Mitrixo-Quota-Shield', 'active');
-        res.json(stale.payload);
-        return;
-      }
-      res.status(503).json({
-        error: 'Database temporarily busy (quota shield active). Please retry shortly.',
-        code: 'FIRESTORE_QUOTA_EXCEEDED',
-      });
-      return;
-    }
-
     const snapshot = await fetchLockerSnapshotData();
     const rawLockers: any[] = snapshot.lockers;
     const rawUsers: any[] = snapshot.users;
     const rawGroups: any[] = snapshot.groups;
     const unlockBaseUrl = snapshot.baseUrl;
 
-    const inzanDb = getInzanFirestore();
-    const fsQuery = await inzanDb
-      .collection('lockers')
-      .where('assignedTo', '==', requestedClientId)
-      .limit(5)
-      .get();
-    recordFirestoreReads('inzanathletics', Math.max(1, fsQuery.size));
-
-    let fsDoc: Record<string, any> | null = null;
-    if (!fsQuery.empty) {
-      fsDoc = fsQuery.docs[0]!.data();
-    }
+    const foundDoc = await safeReadLockerDoc({ clientId: requestedClientId });
+    const fsDoc: Record<string, any> | null = foundDoc ? foundDoc.data : null;
 
     const matchedUser =
       rawUsers.find((u) => u.gym_id && String(u.gym_id) === requestedClientId && u.locker_id) ||
@@ -3294,6 +3631,7 @@ inzanLockerRouter.post('/member-claim', async (req: Request, res: Response) => {
       res.status(403).json({ error: 'Forbidden: Cannot claim a locker for another member.' });
       return;
     }
+    inMemoryUidToClientId.set(caller.uid, resolvedClientId);
 
     let assignedLocker: any = null;
     let assignedUser: any = null;
@@ -3435,28 +3773,21 @@ inzanLockerRouter.post('/member-claim', async (req: Request, res: Response) => {
     }
 
     if (assignedLocker?.id) {
-      const inzanDb = getInzanFirestore();
-      await inzanDb
-        .collection('lockers')
-        .doc(String(assignedLocker.id))
-        .set(
-          stripUndefinedDeep({
-            id: String(assignedLocker.id),
-            hardwareId: Number(assignedLocker.id),
-            number: assignedLocker.name || String(assignedLocker.id),
-            branch: 'Garden 8',
-            status: 'Assigned',
-            hardwareStatus: 'occupied',
-            hardwareUserId: assignedUser?.id ?? null,
-            assignedTo: resolvedClientId,
-            assignedToName: resolvedClientName,
-            code: pin || '',
-            sessionToken: sessionToken || '',
-            expiresAt,
-            updatedAt: new Date().toISOString(),
-          }),
-          { merge: true }
-        );
+      await safeMirrorLockerDoc(assignedLocker.id, {
+        id: String(assignedLocker.id),
+        hardwareId: Number(assignedLocker.id),
+        number: assignedLocker.name || String(assignedLocker.id),
+        branch: 'Garden 8',
+        status: 'Assigned',
+        hardwareStatus: 'occupied',
+        hardwareUserId: assignedUser?.id ?? null,
+        assignedTo: resolvedClientId,
+        assignedToName: resolvedClientName,
+        code: pin || '',
+        sessionToken: sessionToken || '',
+        expiresAt,
+        updatedAt: new Date().toISOString(),
+      });
     }
 
     clearMemberStatusCache(resolvedClientId);
@@ -3500,32 +3831,24 @@ inzanLockerRouter.post('/public/unlock', async (req: Request, res: Response) => 
     let matchedLocker: any = null;
 
     if (session?.token && session?.locker_name) {
-      const inzanDb = getInzanFirestore();
-      const q = await inzanDb
-        .collection('lockers')
-        .where('number', '==', String(session.locker_name))
-        .limit(1)
-        .get();
+      const foundByName = await safeReadLockerDoc({ lockerName: String(session.locker_name) });
 
       const resolvedClientId = clientId || caller.clientDocId || caller.clientRecordId || caller.uid;
       const resolvedClientName = clientName || caller.name || 'Member';
+      inMemoryUidToClientId.set(caller.uid, String(resolvedClientId));
 
-      if (!q.empty) {
-        const docSnap = q.docs[0]!;
-        matchedLocker = { id: Number(docSnap.id), ...docSnap.data() };
-        await docSnap.ref.set(
-          stripUndefinedDeep({
-            status: 'Assigned',
-            hardwareStatus: 'occupied',
-            assignedTo: resolvedClientId,
-            assignedToName: resolvedClientName,
-            code: String(pin).trim(),
-            sessionToken: String(session.token),
-            expiresAt: session.expires_at || null,
-            updatedAt: new Date().toISOString(),
-          }),
-          { merge: true }
-        );
+      if (foundByName) {
+        matchedLocker = { id: foundByName.id, ...foundByName.data };
+        await safeMirrorLockerDoc(foundByName.id, {
+          status: 'Assigned',
+          hardwareStatus: 'occupied',
+          assignedTo: resolvedClientId,
+          assignedToName: resolvedClientName,
+          code: String(pin).trim(),
+          sessionToken: String(session.token),
+          expiresAt: session.expires_at || null,
+          updatedAt: new Date().toISOString(),
+        });
       }
       clearMemberStatusCache(resolvedClientId);
     }
@@ -3590,18 +3913,17 @@ inzanLockerRouter.post('/member-open', async (req: Request, res: Response) => {
     }
 
     // 2. Fallback to direct locker command after verifying ownership or staff
-    const inzanDb = getInzanFirestore();
     let targetLockerId: number | null = lockerId ? Number(lockerId) : null;
     let lockerDocData: Record<string, any> | null = null;
 
     if (targetLockerId) {
-      const snap = await inzanDb.collection('lockers').doc(String(targetLockerId)).get();
-      if (snap.exists) lockerDocData = snap.data() || null;
+      const found = await safeReadLockerDoc({ lockerId: targetLockerId });
+      if (found) lockerDocData = found.data;
     } else if (resolvedClientId) {
-      const q = await inzanDb.collection('lockers').where('assignedTo', '==', resolvedClientId).limit(1).get();
-      if (!q.empty) {
-        targetLockerId = Number(q.docs[0]!.id);
-        lockerDocData = q.docs[0]!.data();
+      const found = await safeReadLockerDoc({ clientId: resolvedClientId });
+      if (found) {
+        targetLockerId = found.id;
+        lockerDocData = found.data;
       }
     }
 
@@ -3669,19 +3991,18 @@ inzanLockerRouter.post('/member-extend', async (req: Request, res: Response) => 
 
     const { clientId, lockerId, userId, sessionToken } = req.body || {};
     const resolvedClientId = String(clientId || caller.clientDocId || caller.clientRecordId || caller.uid).trim();
-    const inzanDb = getInzanFirestore();
 
     let targetLockerId: number | null = lockerId ? Number(lockerId) : null;
     let lockerDocData: Record<string, any> | null = null;
 
     if (targetLockerId) {
-      const snap = await inzanDb.collection('lockers').doc(String(targetLockerId)).get();
-      if (snap.exists) lockerDocData = snap.data() || null;
+      const found = await safeReadLockerDoc({ lockerId: targetLockerId });
+      if (found) lockerDocData = found.data;
     } else if (resolvedClientId) {
-      const q = await inzanDb.collection('lockers').where('assignedTo', '==', resolvedClientId).limit(1).get();
-      if (!q.empty) {
-        targetLockerId = Number(q.docs[0]!.id);
-        lockerDocData = q.docs[0]!.data();
+      const found = await safeReadLockerDoc({ clientId: resolvedClientId });
+      if (found) {
+        targetLockerId = found.id;
+        lockerDocData = found.data;
       }
     }
 
@@ -3698,10 +4019,10 @@ inzanLockerRouter.post('/member-extend', async (req: Request, res: Response) => 
           isPublic: true,
         });
         if (targetLockerId && data?.expires_at) {
-          await inzanDb
-            .collection('lockers')
-            .doc(String(targetLockerId))
-            .set({ expiresAt: data.expires_at, updatedAt: new Date().toISOString() }, { merge: true });
+          await safeMirrorLockerDoc(targetLockerId, {
+            expiresAt: data.expires_at,
+            updatedAt: new Date().toISOString(),
+          });
         }
         clearMemberStatusCache(resolvedClientId);
         if (lockerDocData?.assignedTo && String(lockerDocData.assignedTo) !== resolvedClientId) {
@@ -3752,10 +4073,7 @@ inzanLockerRouter.post('/member-extend', async (req: Request, res: Response) => 
     });
 
     if (targetLockerId) {
-      await inzanDb
-        .collection('lockers')
-        .doc(String(targetLockerId))
-        .set({ expiresAt: newExpiryIso, updatedAt: new Date().toISOString() }, { merge: true });
+      await safeMirrorLockerDoc(targetLockerId, { expiresAt: newExpiryIso, updatedAt: new Date().toISOString() });
     }
 
     clearMemberStatusCache(resolvedClientId);
@@ -3786,35 +4104,34 @@ inzanLockerRouter.post('/member-release', async (req: Request, res: Response) =>
     const resolvedClientId = String(clientId || caller.clientDocId || caller.clientRecordId || caller.uid).trim();
     const directTok = String(sessionToken || '').trim();
     const cleanLockerName = String(lockerName || '').trim();
-    const inzanDb = getInzanFirestore();
 
     let targetLockerId: number | null = lockerId ? Number(lockerId) : null;
     let lockerDocData: Record<string, any> | null = null;
 
     if (targetLockerId) {
-      const snap = await inzanDb.collection('lockers').doc(String(targetLockerId)).get();
-      if (snap.exists) lockerDocData = snap.data() || null;
+      const found = await safeReadLockerDoc({ lockerId: targetLockerId });
+      if (found) lockerDocData = found.data;
     } else if (resolvedClientId) {
-      const q = await inzanDb.collection('lockers').where('assignedTo', '==', resolvedClientId).limit(1).get();
-      if (!q.empty) {
-        targetLockerId = Number(q.docs[0]!.id);
-        lockerDocData = q.docs[0]!.data();
+      const found = await safeReadLockerDoc({ clientId: resolvedClientId });
+      if (found) {
+        targetLockerId = found.id;
+        lockerDocData = found.data;
       }
     }
 
     if (!targetLockerId && directTok) {
-      const qTok = await inzanDb.collection('lockers').where('sessionToken', '==', directTok).limit(1).get();
-      if (!qTok.empty) {
-        targetLockerId = Number(qTok.docs[0]!.id);
-        lockerDocData = qTok.docs[0]!.data();
+      const found = await safeReadLockerDoc({ sessionToken: directTok });
+      if (found) {
+        targetLockerId = found.id;
+        lockerDocData = found.data;
       }
     }
 
     if (!targetLockerId && cleanLockerName) {
-      const qName = await inzanDb.collection('lockers').where('number', '==', cleanLockerName).limit(1).get();
-      if (!qName.empty) {
-        targetLockerId = Number(qName.docs[0]!.id);
-        lockerDocData = qName.docs[0]!.data();
+      const found = await safeReadLockerDoc({ lockerName: cleanLockerName });
+      if (found) {
+        targetLockerId = found.id;
+        lockerDocData = found.data;
       }
     }
 
@@ -3879,23 +4196,17 @@ inzanLockerRouter.post('/member-release', async (req: Request, res: Response) =>
     }
 
     if (targetLockerId) {
-      await inzanDb
-        .collection('lockers')
-        .doc(String(targetLockerId))
-        .set(
-          {
-            status: 'Available',
-            hardwareStatus: 'available',
-            assignedTo: '',
-            assignedToName: '',
-            code: '',
-            sessionToken: '',
-            hardwareUserId: null,
-            expiresAt: null,
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        );
+      await safeMirrorLockerDoc(targetLockerId, {
+        status: 'Available',
+        hardwareStatus: 'available',
+        assignedTo: '',
+        assignedToName: '',
+        code: '',
+        sessionToken: '',
+        hardwareUserId: null,
+        expiresAt: null,
+        updatedAt: new Date().toISOString(),
+      });
     }
 
     clearMemberStatusCache(resolvedClientId);
@@ -4097,28 +4408,21 @@ inzanLockerRouter.post('/:lockerId/assign', async (req: Request, res: Response) 
       }
     }
 
-    const inzanDb = getInzanFirestore();
-    await inzanDb
-      .collection('lockers')
-      .doc(String(lockerId))
-      .set(
-        stripUndefinedDeep({
-          id: String(lockerId),
-          hardwareId: lockerId,
-          number: updatedLocker?.name || String(lockerId),
-          branch: 'Garden 8',
-          status: 'Assigned',
-          hardwareStatus: 'occupied',
-          hardwareUserId: Number(resolvedUser.id),
-          assignedTo: clientId || resolvedUser.gym_id || `user_${resolvedUser.id}`,
-          assignedToName: displayName,
-          code: pin || '',
-          sessionToken,
-          expiresAt: resolvedExpiry,
-          updatedAt: new Date().toISOString(),
-        }),
-        { merge: true }
-      );
+    await safeMirrorLockerDoc(lockerId, {
+      id: String(lockerId),
+      hardwareId: lockerId,
+      number: updatedLocker?.name || String(lockerId),
+      branch: 'Garden 8',
+      status: 'Assigned',
+      hardwareStatus: 'occupied',
+      hardwareUserId: Number(resolvedUser.id),
+      assignedTo: clientId || resolvedUser.gym_id || `user_${resolvedUser.id}`,
+      assignedToName: displayName,
+      code: pin || '',
+      sessionToken,
+      expiresAt: resolvedExpiry,
+      updatedAt: new Date().toISOString(),
+    });
 
     await writeLockerAuditLog(
       caller,
@@ -4191,24 +4495,17 @@ inzanLockerRouter.post('/:lockerId/unassign', async (req: Request, res: Response
     }
 
     try {
-      const inzanDb = getInzanFirestore();
-      await inzanDb
-        .collection('lockers')
-        .doc(String(lockerId))
-        .set(
-          {
-            status: 'Available',
-            hardwareStatus: 'available',
-            assignedTo: '',
-            assignedToName: '',
-            code: '',
-            sessionToken: '',
-            hardwareUserId: null,
-            expiresAt: null,
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        );
+      await safeMirrorLockerDoc(lockerId, {
+        status: 'Available',
+        hardwareStatus: 'available',
+        assignedTo: '',
+        assignedToName: '',
+        code: '',
+        sessionToken: '',
+        hardwareUserId: null,
+        expiresAt: null,
+        updatedAt: new Date().toISOString(),
+      });
 
       await writeLockerAuditLog(caller, 'UPDATE', String(lockerId), `Unassigned locker #${lockerId}`);
     } catch (fsErr: any) {
@@ -4247,18 +4544,11 @@ inzanLockerRouter.post('/:lockerId/reissue-pin', async (req: Request, res: Respo
         });
 
     const pin = String(data?.pin || '');
-    const inzanDb = getInzanFirestore();
-    await inzanDb
-      .collection('lockers')
-      .doc(String(lockerId))
-      .set(
-        {
-          code: pin,
-          sessionToken: '',
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true }
-      );
+    await safeMirrorLockerDoc(lockerId, {
+      code: pin,
+      sessionToken: '',
+      updatedAt: new Date().toISOString(),
+    });
 
     await writeLockerAuditLog(caller, 'UPDATE', String(lockerId), `Re-issued PIN for locker #${lockerId}`);
 

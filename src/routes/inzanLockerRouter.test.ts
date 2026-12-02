@@ -4,6 +4,10 @@ import {
   isHardwareLockerUsable,
   isHardwareLockerAssignable,
   buildMemberGroupsSummary,
+  extractLockerConfigFromSettingsDoc,
+  canCallerAccessClientLocker,
+  upsertInMemoryLockerDoc,
+  findLockerDocInMemoryOrBackup,
 } from './inzanLockerRouter.js';
 
 console.log('--- Running Inzan Locker Helper Unit Tests ---');
@@ -204,5 +208,47 @@ assert.deepEqual(
     maintenanceCount: 14,
   }
 );
+
+// 5. extractLockerConfigFromSettingsDoc cleanly parses KV backup settings
+const parsedCfg = extractLockerConfigFromSettingsDoc({
+  baseUrl: ' https://inzan.tailaf3d90.ts.net/ ',
+  username: ' frontdesk ',
+  password: 'secret-pass',
+  bridgeKey: ' bridge-key-123 ',
+});
+assert.deepEqual(parsedCfg, {
+  baseUrl: 'https://inzan.tailaf3d90.ts.net',
+  username: 'frontdesk',
+  password: 'secret-pass',
+  bridgeKey: 'bridge-key-123',
+});
+
+// 6. canCallerAccessClientLocker binds a quotaDegraded member once and rejects mismatched IDs
+const degradedMember = {
+  uid: 'fb_uid_quota_test',
+  email: 'member@inzan.com',
+  name: 'Test Member',
+  role: 'client',
+  isStaff: false,
+  clientDocId: null,
+  clientRecordId: null,
+  quotaDegraded: true,
+};
+assert.equal(canCallerAccessClientLocker(degradedMember, 'client_abc_123'), true);
+assert.equal(canCallerAccessClientLocker(degradedMember, 'client_abc_123'), true);
+assert.equal(canCallerAccessClientLocker(degradedMember, 'client_other_999'), false);
+
+// 7. upsertInMemoryLockerDoc + findLockerDocInMemoryOrBackup resolve live PIN & token without Firestore
+upsertInMemoryLockerDoc(424, {
+  number: 'M01',
+  assignedTo: 'client_abc_123',
+  code: '987654',
+  sessionToken: 'sess_tok_live_424',
+});
+const foundByClient = await findLockerDocInMemoryOrBackup({ clientId: 'client_abc_123' });
+assert.ok(foundByClient);
+assert.equal(foundByClient.id, 424);
+assert.equal(foundByClient.data.code, '987654');
+assert.equal(foundByClient.data.sessionToken, 'sess_tok_live_424');
 
 console.log('✅ All Inzan Locker Helper Unit Tests Passed!');
