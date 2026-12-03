@@ -659,6 +659,13 @@ function AppContent() {
   } | null>(null);
   const { isCheckoutOpen, setIsCheckoutOpen } = useCart();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = React.useState(false);
+  const [dashboardResetNonce, setDashboardResetNonce] = React.useState(0);
+  const navigateToTab = React.useCallback((tabId: string) => {
+    setActiveTab(tabId);
+    if (tabId === 'dashboard') {
+      setDashboardResetNonce((n) => n + 1);
+    }
+  }, [setActiveTab]);
   const [visitedCoreTabs, setVisitedCoreTabs] = React.useState<Set<string>>(() => new Set([activeTab]));
   React.useEffect(() => {
     if (['dashboard', 'clients', 'attendance', 'payments', 'leads'].includes(activeTab)) {
@@ -1990,7 +1997,7 @@ function AppContent() {
               className={`flex items-center space-x-2 transition-all duration-300 absolute start-4 top-4 cursor-pointer hover:opacity-85 transition-opacity ${
                 isSidebarCollapsed ? 'opacity-0 ltr:-translate-x-4 rtl:translate-x-4 pointer-events-none' : 'opacity-100 translate-x-0'
               }`}
-              onClick={() => setActiveTab('dashboard')}
+              onClick={() => navigateToTab('dashboard')}
             >
               {branding.logoUrl && !logoLoadFailed ? (
                 <img 
@@ -2013,7 +2020,7 @@ function AppContent() {
                 className={`transition-all duration-300 absolute left-1/2 -translate-x-1/2 top-4 cursor-pointer hover:opacity-85 transition-opacity ${
                   isSidebarCollapsed ? 'opacity-100 scale-100' : 'opacity-0 scale-75 pointer-events-none'
                 }`}
-                onClick={() => setActiveTab('dashboard')}
+                onClick={() => navigateToTab('dashboard')}
               >
                 <img 
                   src={branding.logoUrl} 
@@ -2046,7 +2053,7 @@ function AppContent() {
                     return (
                       <button
                         key={item.id}
-                        onClick={() => setActiveTab(item.id)}
+                        onClick={() => navigateToTab(item.id)}
                         className={`flex items-center rounded-xl transition-all duration-200 text-left w-full h-10 px-3 relative border active:scale-[0.98] ${
                           isActive 
                             ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent' 
@@ -2194,7 +2201,7 @@ function AppContent() {
                       <button
                         key={item.id}
                         onClick={() => {
-                          setActiveTab(item.id);
+                          navigateToTab(item.id);
                           setIsMobileSidebarOpen(false);
                         }}
                         className={`flex items-center gap-3 rounded-xl transition-all duration-200 text-left w-full h-10 px-3 border active:scale-[0.98] ${
@@ -2297,7 +2304,7 @@ function AppContent() {
               {/* Show branding on mobile header only */}
               <div 
                 className="md:hidden flex items-center space-x-2 cursor-pointer hover:opacity-85 transition-opacity min-w-0"
-                onClick={() => setActiveTab('dashboard')}
+                onClick={() => navigateToTab('dashboard')}
               >
                 {branding.logoUrl && !logoLoadFailed ? (
                   <img 
@@ -2520,7 +2527,7 @@ function AppContent() {
               className={activeTab === 'dashboard' ? 'm-0 focus-visible:outline-none' : 'hidden'}
             >
               <React.Suspense fallback={<ModuleLoadingFallback />}>
-                <Dashboard />
+                <Dashboard resetNonce={dashboardResetNonce} />
               </React.Suspense>
             </TabsContent>
 
@@ -2773,7 +2780,7 @@ function AppContent() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => navigateToTab(item.id)}
               className={`relative flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-[10px] font-semibold transition-colors ${
                 isActive
                   ? 'text-primary bg-primary/10'

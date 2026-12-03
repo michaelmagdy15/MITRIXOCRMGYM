@@ -16,6 +16,7 @@ import { differenceInDays, isSameDay, parseISO, isAfter, isBefore, addDays, subD
 import { safeFormatDate, toValidDate, getGymDateString } from './utils/dateUtils';
 import { getEffectivePaymentCollected } from './utils/pricing';
 import { resolvePaymentBranch } from './utils/branchUtils';
+import { resolvePaymentCategory } from './utils/paymentCategories';
 import { useLanguage } from './contexts/LanguageContext';
 import { toast } from 'sonner';
 
@@ -62,6 +63,23 @@ export const isGroupPackage = (pkg: string) => {
   const lower = pkg.toLowerCase().trim();
   if (isPrivatePackage(pkg)) return false;
   return GROUP_PACKAGES.includes(lower) || lower.includes('group') || lower.includes('gt') || lower.includes('sgf');
+};
+
+const isNutritionPayment = (p: Payment) => {
+  const pkg = String(p.packageType || '');
+  const resolved = resolvePaymentCategory(pkg, (p as any).packageCategory);
+  return resolved === 'Nutrition' || /nutrition|diet|inbody|visbody/i.test(pkg);
+};
+
+const resolveMembershipTierLabel = (packageName?: string): 'Annual' | '6-Month' | 'Quarterly' | 'Monthly' | 'Drop-In' | 'Other' => {
+  const pkg = String(packageName || '').trim();
+  if (!pkg) return 'Other';
+  if (/\b(12\s*m|annual|yearly|year|1\s*y)\b/i.test(pkg)) return 'Annual';
+  if (/\b(6\s*m|semi[\s-]*annual|half\s*year)\b/i.test(pkg)) return '6-Month';
+  if (/\b(3\s*m|quarter|quarterly)\b/i.test(pkg)) return 'Quarterly';
+  if (/\b(1\s*m|month|monthly)\b/i.test(pkg)) return 'Monthly';
+  if (/\b(drop[\s-]*in|day\s*pass|single\s*visit|guest|1\s*day)\b/i.test(pkg)) return 'Drop-In';
+  return 'Other';
 };
 import { Target, Users, CalendarDays, AlertTriangle, Gift, Settings, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Trophy, Download, ArrowUpDown, UserCheck, UserPlus, Snowflake, Clock, Send, Megaphone } from 'lucide-react';
 import { BarChart, Bar, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
@@ -228,7 +246,7 @@ const SalesTargetDialog = React.memo(function SalesTargetDialog({
   );
 });
 
-function Dashboard() {
+function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
   const { salesTarget, updateSalesTarget, updateUserTarget, currentUser, userTargets, users, canViewGlobalDashboard, canAccessSettings, can, branches, branding, allClients: contextClients, payments: contextPayments, attendances, features, setActiveTab, setActiveClientId, updateClient } = useAppContext();
   const { t, language, isRtl } = useLanguage();
   // Use context data directly instead of creating duplicate Firestore listeners.
@@ -348,6 +366,16 @@ function Dashboard() {
     window.addEventListener('popstate', handleKpiPop);
     return () => window.removeEventListener('popstate', handleKpiPop);
   }, []);
+
+  const prevResetNonceRef = React.useRef(resetNonce);
+  React.useEffect(() => {
+    if (prevResetNonceRef.current !== resetNonce) {
+      prevResetNonceRef.current = resetNonce;
+      if (statDrilldown !== null) {
+        setStatDrilldown(null);
+      }
+    }
+  }, [resetNonce, statDrilldown, setStatDrilldown]);
 
   const handleSendAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -585,12 +613,30 @@ function Dashboard() {
   // Filtered statistics for rep performance view
   const selectedMonth = React.useMemo(() => subMonths(new Date(), selectedMonthOffset), [selectedMonthOffset]);
   const currentMonthStr = format(selectedMonth, 'yyyy-MM');
-  // Stable reference: previously a new array every render, which forced the
-  // leaderboard + rep comparison memos to recompute on every keystroke.
-  const reps = React.useMemo(
-    () => users.filter(u => u.role === 'rep' || (u.role as string) === 'sales_rep' || (u.role as string) === 'sales' || u.role === 'manager'),
-    [users]
+  // Stable reference: includes explicit sales roles, Sales department staff, and active reps credited this month.
+  const currentMonthStrForReps = format(
+    new Date(now.getFullYear(), now.getMonth() - selectedMonthOffset, 1),
+    'yyyy-MM'
   );
+  const reps = React.useMemo(() => {
+    const monthValidPayments = payments.filter(
+      p => isValidPayment(p) && !!p.date && getGymDateString(p.date).slice(0, 7) === currentMonthStrForReps
+    );
+    return users.filter(u => {
+      if (u.role === 'client') return false;
+      const roleStr = String(u.role || '').toLowerCase();
+      if (
+        roleStr === 'rep' ||
+        roleStr === 'sales_rep' ||
+        roleStr === 'sales' ||
+        roleStr === 'manager' ||
+        u.department === 'Sales'
+      ) {
+        return true;
+      }
+      return monthValidPayments.some(p => isPaymentAttributedToRep(p, u.id, u.name || ''));
+    });
+  }, [users, payments, currentMonthStrForReps, isPaymentAttributedToRep]);
 
   const handleSaveTarget = React.useCallback(async ({ targetAmount, ptTarget, classesTarget, membershipsTarget }: SalesTargetValues) => {
     if (canViewGlobalDashboard && effectiveRepId !== 'all') {
@@ -671,16 +717,34 @@ function Dashboard() {
     }
 
     const currentAmount = relevantPayments.reduce((acc, p) => acc + (getPaymentNet(p)), 0);
-    const privatePayments = relevantPayments.filter(p => isPrivatePackage(p.packageType));
-    const groupPayments = relevantPayments.filter(p => isGroupPackage(p.packageType));
-    const membershipPayments = relevantPayments.filter(p => !isPrivatePackage(p.packageType) && !isGroupPackage(p.packageType));
+    const nutritionPayments = relevantPayments.filter(p => isNutritionPayment(p));
+    const privatePayments = relevantPayments.filter(p => !isNutritionPayment(p) && isPrivatePackage(p.packageType));
+    const groupPayments = relevantPayments.filter(p => !isNutritionPayment(p) && isGroupPackage(p.packageType));
+    const membershipPayments = relevantPayments.filter(p => !isNutritionPayment(p) && !isPrivatePackage(p.packageType) && !isGroupPackage(p.packageType));
 
     const privateSessionsSold = privatePayments.length;
     const groupSessionsSold = groupPayments.length;
+    const nutritionSold = nutritionPayments.length;
     const membershipsSold = membershipPayments.length;
     const privateRevenue = privatePayments.reduce((acc, p) => acc + (getPaymentNet(p)), 0);
     const groupRevenue = groupPayments.reduce((acc, p) => acc + (getPaymentNet(p)), 0);
+    const nutritionRevenue = nutritionPayments.reduce((acc, p) => acc + (getPaymentNet(p)), 0);
     const membershipsRevenue = membershipPayments.reduce((acc, p) => acc + (getPaymentNet(p)), 0);
+    const fitnessRevenue = privateRevenue + groupRevenue + nutritionRevenue;
+
+    const tierMap: Record<'Annual' | '6-Month' | 'Quarterly' | 'Monthly' | 'Drop-In' | 'Other', { revenue: number; count: number }> = {
+      Annual: { revenue: 0, count: 0 },
+      '6-Month': { revenue: 0, count: 0 },
+      Quarterly: { revenue: 0, count: 0 },
+      Monthly: { revenue: 0, count: 0 },
+      'Drop-In': { revenue: 0, count: 0 },
+      Other: { revenue: 0, count: 0 },
+    };
+    for (const mp of membershipPayments) {
+      const tier = resolveMembershipTierLabel(mp.packageType);
+      tierMap[tier].revenue += getPaymentNet(mp);
+      tierMap[tier].count += 1;
+    }
     
     const cash = relevantPayments.filter(p => p.method === 'Cash').reduce((acc, p) => acc + (getPaymentNet(p)), 0);
     const visa = relevantPayments.filter(p => p.method === 'Credit Card').reduce((acc, p) => acc + (getPaymentNet(p)), 0);
@@ -694,10 +758,14 @@ function Dashboard() {
       currentAmount,
       privateSessionsSold,
       groupSessionsSold,
+      nutritionSold,
       membershipsSold,
       privateRevenue,
       groupRevenue,
+      nutritionRevenue,
+      fitnessRevenue,
       membershipsRevenue,
+      membershipTiers: tierMap,
       cash,
       visa,
       instapay,
@@ -1085,7 +1153,7 @@ function Dashboard() {
         </div>
       )}
 
-      <div className={`grid grid-cols-2 gap-3 md:grid-cols-2 ${hideFinancialTargetsForFrontDesk ? 'lg:grid-cols-4' : 'lg:grid-cols-5'}`}>
+      <div className={`grid grid-cols-2 gap-3 md:grid-cols-2 ${hideFinancialTargetsForFrontDesk ? 'lg:grid-cols-4' : isInzan && currentUser?.role !== 'admin' ? 'lg:grid-cols-3 xl:grid-cols-6' : 'lg:grid-cols-5'}`}>
         {!hideFinancialTargetsForFrontDesk && (currentUser?.role === 'admin' ? (
           <Card>
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
@@ -1109,6 +1177,118 @@ function Dashboard() {
               </div>
             </CardContent>
           </Card>
+        ) : isInzan ? (
+          <>
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-sm font-medium flex items-center gap-1">
+                  Membership Revenue
+                  <Button variant="ghost" size="icon" className="h-6 w-6" onClick={toggleTargetWidget} title={isTargetWidgetCollapsed ? 'Expand widget' : 'Collapse widget'}>
+                    {isTargetWidgetCollapsed ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
+                  </Button>
+                </CardTitle>
+                {!isTargetWidgetCollapsed && canAccessSettings && (
+                  <CardAction>
+                    <SalesTargetDialog initial={targetDialogInitial} onSave={handleSaveTarget} />
+                  </CardAction>
+                )}
+              </CardHeader>
+              {!isTargetWidgetCollapsed && (
+                <CardContent>
+                  <div className="text-2xl font-bold">{filteredSalesData.membershipsRevenue.toLocaleString()} LE</div>
+                  <p className="text-xs text-muted-foreground">
+                    {filteredSalesData.membershipsSold} membership{filteredSalesData.membershipsSold === 1 ? '' : 's'}
+                    {filteredSalesData.membershipsTarget > 0 ? ` • Target ${filteredSalesData.membershipsTarget.toLocaleString()} LE` : ''}
+                  </p>
+                  {filteredSalesData.membershipsTarget > 0 && (
+                    <div className="mt-3 h-1.5 w-full bg-secondary rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-purple-500"
+                        style={{ width: `${Math.min((filteredSalesData.membershipsRevenue / filteredSalesData.membershipsTarget) * 100, 100)}%` }}
+                      />
+                    </div>
+                  )}
+                  <div className="mt-3 pt-3 border-t space-y-2 text-xs">
+                    {(['Annual', '6-Month', 'Quarterly', 'Monthly', 'Drop-In', 'Other'] as const)
+                      .filter(tier => filteredSalesData.membershipTiers[tier].count > 0 || ['Annual', 'Quarterly', 'Monthly', 'Drop-In'].includes(tier))
+                      .map(tier => {
+                        const row = filteredSalesData.membershipTiers[tier];
+                        return (
+                          <div key={tier} className="flex items-center justify-between gap-2">
+                            <span className="text-muted-foreground">{tier}</span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-bold text-foreground">{row.revenue.toLocaleString()} LE</span>
+                              <Badge variant="outline" className="px-1.5 py-0 h-4 text-[10px] bg-purple-500/10 text-purple-500 border-purple-500/20">
+                                {row.count}
+                              </Badge>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                </CardContent>
+              )}
+            </Card>
+
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-sm font-medium">Fitness Revenue</CardTitle>
+              </CardHeader>
+              {!isTargetWidgetCollapsed && (
+                <CardContent>
+                  <div className="text-2xl font-bold">{filteredSalesData.fitnessRevenue.toLocaleString()} LE</div>
+                  <p className="text-xs text-muted-foreground">
+                    PT, Zone / Group &amp; Nutrition
+                  </p>
+                  <div className="mt-3 pt-3 border-t space-y-3 text-xs">
+                    <div className="space-y-1">
+                      <div className="flex justify-between items-center gap-2">
+                        <span className="text-muted-foreground">PT Packages</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold text-foreground">{filteredSalesData.privateRevenue.toLocaleString()} LE</span>
+                          <Badge variant="outline" className="px-1.5 py-0 h-4 text-[10px] bg-blue-500/10 text-blue-500 border-blue-500/20">
+                            {filteredSalesData.privateSessionsSold}
+                          </Badge>
+                        </div>
+                      </div>
+                      {filteredSalesData.ptTarget > 0 && (
+                        <div className="h-1 w-full bg-secondary rounded-full overflow-hidden">
+                          <div className="h-full bg-blue-500" style={{ width: `${Math.min((filteredSalesData.privateRevenue / filteredSalesData.ptTarget) * 100, 100)}%` }} />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex justify-between items-center gap-2">
+                        <span className="text-muted-foreground">Zone / SGF</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold text-foreground">{filteredSalesData.groupRevenue.toLocaleString()} LE</span>
+                          <Badge variant="outline" className="px-1.5 py-0 h-4 text-[10px] bg-emerald-500/10 text-emerald-500 border-emerald-500/20">
+                            {filteredSalesData.groupSessionsSold}
+                          </Badge>
+                        </div>
+                      </div>
+                      {filteredSalesData.classesTarget > 0 && (
+                        <div className="h-1 w-full bg-secondary rounded-full overflow-hidden">
+                          <div className="h-full bg-emerald-500" style={{ width: `${Math.min((filteredSalesData.groupRevenue / filteredSalesData.classesTarget) * 100, 100)}%` }} />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex justify-between items-center gap-2">
+                      <span className="text-muted-foreground">Nutrition</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-bold text-foreground">{filteredSalesData.nutritionRevenue.toLocaleString()} LE</span>
+                        <Badge variant="outline" className="px-1.5 py-0 h-4 text-[10px] bg-amber-500/10 text-amber-500 border-amber-500/20">
+                          {filteredSalesData.nutritionSold}
+                        </Badge>
+                      </div>
+                    </div>
+                  </div>
+                </CardContent>
+              )}
+            </Card>
+          </>
         ) : (
           <Card>
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
@@ -1645,6 +1825,159 @@ function Dashboard() {
         <div className="space-y-4">
           <h2 className="text-lg font-semibold tracking-tight">{t('dashboard.team_analytics')}</h2>
 
+          {/* Sales Race & Rep Leaderboard (Prominent Top Section) */}
+          <Card className="overflow-hidden border border-border shadow-lg bg-card">
+            <CardHeader className="flex flex-row items-center justify-between pb-4 border-b border-border bg-muted/30">
+              <div className="flex items-center gap-2">
+                <div className="p-2 bg-amber-500/15 rounded-lg">
+                  <Trophy className="h-5 w-5 text-amber-600 dark:text-amber-300" />
+                </div>
+                <div>
+                  <CardTitle className="text-xl font-bold text-foreground leading-none flex items-center gap-2">
+                    <span>{isInzan ? 'Sales Race & Rep Leaderboard' : t('dashboard.leaderboard_title')}</span>
+                    <Badge variant="outline" className="text-[10px] font-bold bg-amber-500/10 text-amber-600 dark:text-amber-300 border-amber-500/30">
+                      LIVE RACE
+                    </Badge>
+                  </CardTitle>
+                  <p className="text-sm text-muted-foreground mt-1">{format(selectedMonth, 'MMMM yyyy')} {language === 'ar' ? 'الإحصائيات' : 'statistics'}</p>
+                </div>
+              </div>
+              <Button 
+                variant="outline" 
+                size="sm" 
+                onClick={exportRepLeaderboardCSV}
+                className="hover:bg-muted transition-colors duration-200"
+              >
+                <Download className="h-4 w-4 mr-2" />
+                {t('dashboard.export_csv')}
+              </Button>
+            </CardHeader>
+            <CardContent className="p-0">
+              {leaderboardData.length > 0 && (() => {
+                const maxRev = Math.max(1, ...leaderboardData.map(r => r.revenue));
+                return (
+                  <div className="p-4 border-b border-border/60 bg-muted/15 space-y-2.5">
+                    {leaderboardData.slice(0, 6).map((rep, idx) => {
+                      const pct = Math.min(100, Math.round((rep.revenue / maxRev) * 100));
+                      const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`;
+                      return (
+                        <div key={`race-${rep.id}`} className="space-y-1">
+                          <div className="flex items-center justify-between text-xs gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="font-bold w-6 text-center shrink-0">{medal}</span>
+                              <span className="font-semibold truncate text-foreground">{rep.name}</span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-bold text-foreground">{rep.revenue.toLocaleString()} LE</span>
+                              <span className="text-[11px] text-muted-foreground">({rep.converted} converted)</span>
+                            </div>
+                          </div>
+                          <div className="h-2.5 w-full bg-muted rounded-full overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-500 ${
+                                idx === 0
+                                  ? 'bg-gradient-to-r from-amber-500 to-yellow-400'
+                                  : idx === 1
+                                  ? 'bg-gradient-to-r from-indigo-500 to-sky-400'
+                                  : 'bg-emerald-500/85'
+                              }`}
+                              style={{ width: `${Math.max(rep.revenue > 0 ? 4 : 0, pct)}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+              <div className="overflow-x-auto -mx-4 md:mx-0 scroll-touch">
+                <table className={`w-full border-collapse ${isRtl ? 'text-right' : 'text-left'}`}>
+                  <thead>
+                    <tr className="bg-muted/50 border-b border-border">
+                      <th className={`px-6 py-4 text-xs font-bold text-muted-foreground uppercase tracking-wider ${isRtl ? 'text-right' : 'text-left'}`}>{t('dashboard.rank')}</th>
+                      <th className={`px-6 py-4 text-xs font-bold text-muted-foreground uppercase tracking-wider ${isRtl ? 'text-right' : 'text-left'}`}>
+                        <button onClick={() => handleSort('name')} className="flex items-center hover:text-foreground transition-colors">
+                          {t('dashboard.rep_name')} <ArrowUpDown className="h-3 w-3 ml-1" />
+                        </button>
+                      </th>
+                      <th className={`px-6 py-4 text-xs font-bold text-muted-foreground uppercase tracking-wider ${isRtl ? 'text-right' : 'text-left'}`}>
+                        <button onClick={() => handleSort('revenue')} className="flex items-center hover:text-foreground transition-colors">
+                          {t('dashboard.revenue')} <ArrowUpDown className="h-3 w-3 ml-1" />
+                        </button>
+                      </th>
+                      <th className={`px-6 py-4 text-xs font-bold text-muted-foreground uppercase tracking-wider whitespace-nowrap ${isRtl ? 'text-right' : 'text-left'}`}>
+                        <button onClick={() => handleSort('targetAchievement')} className="flex items-center hover:text-foreground transition-colors">
+                          {t('dashboard.target_percent')} <ArrowUpDown className="h-3 w-3 ml-1" />
+                        </button>
+                      </th>
+                      <th className={`px-6 py-4 text-xs font-bold text-muted-foreground uppercase tracking-wider whitespace-nowrap ${isRtl ? 'text-right' : 'text-left'}`}>
+                        <button onClick={() => handleSort('converted')} className="flex items-center hover:text-foreground transition-colors">
+                          {t('dashboard.converted')} <ArrowUpDown className="h-3 w-3 ml-1" />
+                        </button>
+                      </th>
+                      <th className={`px-6 py-4 text-xs font-bold text-muted-foreground uppercase tracking-wider whitespace-nowrap ${isRtl ? 'text-right' : 'text-left'}`}>
+                        <button onClick={() => handleSort('conversionRate')} className="flex items-center hover:text-foreground transition-colors">
+                          {t('dashboard.rate_percent')} <ArrowUpDown className="h-3 w-3 ml-1" />
+                        </button>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {leaderboardData.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="px-6 py-12 text-center text-sm text-muted-foreground italic">{t('dashboard.no_data_leaderboard')}</td>
+                      </tr>
+                    ) : (
+                      leaderboardData.map((rep, index) => (
+                        <tr key={rep.id} className="border-b border-border/60 hover:bg-muted/40 transition-colors group">
+                          <td className="px-6 py-4">
+                            <div className="flex items-center justify-center w-8 h-8 rounded-full bg-muted text-sm font-bold text-foreground group-hover:bg-indigo-500/15 group-hover:text-indigo-700 dark:group-hover:text-indigo-300 transition-colors">
+                                {index + 1}
+                            </div>
+                          </td>
+                          <td className="px-6 py-4">
+                            <div>
+                              <div className="text-sm font-semibold text-foreground">{rep.name}</div>
+                              <div className="text-[10px] text-muted-foreground uppercase font-medium">{rep.id?.slice(-6) || 'N/A'}</div>
+                            </div>
+                          </td>
+                          <td className="px-6 py-4">
+                            <div className="text-sm font-bold text-foreground">{rep.revenue.toLocaleString()} <span className="text-[10px] text-muted-foreground font-normal">LE</span></div>
+                            <div className="text-[10px] text-muted-foreground">{t('dashboard.goal')}: {rep.targetAmount.toLocaleString()}</div>
+                          </td>
+                          <td className="px-6 py-4">
+                            <div className="flex items-center gap-3">
+                              <div className="flex-1 min-w-[80px] h-2 bg-muted rounded-full overflow-hidden">
+                                <div 
+                                  className={`h-full transition-all duration-500 ${rep.targetAchievement >= 100 ? 'bg-emerald-500' : 'bg-indigo-500'}`}
+                                  style={{ width: `${Math.min(rep.targetAchievement, 100)}%` }}
+                                />
+                              </div>
+                              <span className={`text-xs font-bold ${rep.targetAchievement >= 100 ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'}`}>
+                                {rep.targetAchievement}%
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-6 py-4">
+                            <div className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                              {rep.converted} <span className={`text-[10px] opacity-70 font-medium ${isRtl ? 'mr-1' : 'ml-1'}`}>{t('dashboard.leads')}</span>
+                            </div>
+                          </td>
+                          <td className="px-6 py-4">
+                            <div className="flex flex-col">
+                              <span className="text-sm font-bold text-foreground">{rep.conversionRate}%</span>
+                              <span className="text-[10px] text-muted-foreground">{rep.converted} {t('dashboard.of')} {rep.totalLeads} {t('dashboard.total')}</span>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+
           <div className="grid grid-cols-1">
             <ConversionFunnel 
               selectedRepId={effectiveRepId} 
@@ -1742,117 +2075,6 @@ function Dashboard() {
               </CardContent>
             </Card>
           </div>
-
-          {/* Rep Leaderboard Section */}
-          <Card className="mt-4 overflow-hidden border border-border shadow-lg bg-card">
-            <CardHeader className="flex flex-row items-center justify-between pb-4 border-b border-border bg-muted/30">
-              <div className="flex items-center gap-2">
-                <div className="p-2 bg-indigo-500/10 rounded-lg">
-                  <Trophy className="h-5 w-5 text-indigo-600 dark:text-indigo-300" />
-                </div>
-                <div>
-                  <CardTitle className="text-xl font-bold text-foreground leading-none">{t('dashboard.leaderboard_title')}</CardTitle>
-                  <p className="text-sm text-muted-foreground mt-1">{format(selectedMonth, 'MMMM yyyy')} {language === 'ar' ? 'الإحصائيات' : 'statistics'}</p>
-                </div>
-              </div>
-              <Button 
-                variant="outline" 
-                size="sm" 
-                onClick={exportRepLeaderboardCSV}
-                className="hover:bg-muted transition-colors duration-200"
-              >
-                <Download className="h-4 w-4 mr-2" />
-                {t('dashboard.export_csv')}
-              </Button>
-            </CardHeader>
-            <CardContent className="p-0">
-            <div className="overflow-x-auto -mx-4 md:mx-0 scroll-touch">
-                <table className={`w-full border-collapse ${isRtl ? 'text-right' : 'text-left'}`}>
-                  <thead>
-                    <tr className="bg-muted/50 border-b border-border">
-                      <th className={`px-6 py-4 text-xs font-bold text-muted-foreground uppercase tracking-wider ${isRtl ? 'text-right' : 'text-left'}`}>{t('dashboard.rank')}</th>
-                      <th className={`px-6 py-4 text-xs font-bold text-muted-foreground uppercase tracking-wider ${isRtl ? 'text-right' : 'text-left'}`}>
-                        <button onClick={() => handleSort('name')} className="flex items-center hover:text-foreground transition-colors">
-                          {t('dashboard.rep_name')} <ArrowUpDown className="h-3 w-3 ml-1" />
-                        </button>
-                      </th>
-                      <th className={`px-6 py-4 text-xs font-bold text-muted-foreground uppercase tracking-wider ${isRtl ? 'text-right' : 'text-left'}`}>
-                        <button onClick={() => handleSort('revenue')} className="flex items-center hover:text-foreground transition-colors">
-                          {t('dashboard.revenue')} <ArrowUpDown className="h-3 w-3 ml-1" />
-                        </button>
-                      </th>
-                      <th className={`px-6 py-4 text-xs font-bold text-muted-foreground uppercase tracking-wider whitespace-nowrap ${isRtl ? 'text-right' : 'text-left'}`}>
-                        <button onClick={() => handleSort('targetAchievement')} className="flex items-center hover:text-foreground transition-colors">
-                          {t('dashboard.target_percent')} <ArrowUpDown className="h-3 w-3 ml-1" />
-                        </button>
-                      </th>
-                      <th className={`px-6 py-4 text-xs font-bold text-muted-foreground uppercase tracking-wider whitespace-nowrap ${isRtl ? 'text-right' : 'text-left'}`}>
-                        <button onClick={() => handleSort('converted')} className="flex items-center hover:text-foreground transition-colors">
-                          {t('dashboard.converted')} <ArrowUpDown className="h-3 w-3 ml-1" />
-                        </button>
-                      </th>
-                      <th className={`px-6 py-4 text-xs font-bold text-muted-foreground uppercase tracking-wider whitespace-nowrap ${isRtl ? 'text-right' : 'text-left'}`}>
-                        <button onClick={() => handleSort('conversionRate')} className="flex items-center hover:text-foreground transition-colors">
-                          {t('dashboard.rate_percent')} <ArrowUpDown className="h-3 w-3 ml-1" />
-                        </button>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {leaderboardData.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="px-6 py-12 text-center text-sm text-muted-foreground italic">{t('dashboard.no_data_leaderboard')}</td>
-                      </tr>
-                    ) : (
-                      leaderboardData.map((rep, index) => (
-                        <tr key={rep.id} className="border-b border-border/60 hover:bg-muted/40 transition-colors group">
-                          <td className="px-6 py-4">
-                            <div className="flex items-center justify-center w-8 h-8 rounded-full bg-muted text-sm font-bold text-foreground group-hover:bg-indigo-500/15 group-hover:text-indigo-700 dark:group-hover:text-indigo-300 transition-colors">
-                                {index + 1}
-                            </div>
-                          </td>
-                          <td className="px-6 py-4">
-                            <div>
-                              <div className="text-sm font-semibold text-foreground">{rep.name}</div>
-                              <div className="text-[10px] text-muted-foreground uppercase font-medium">{rep.id?.slice(-6) || 'N/A'}</div>
-                            </div>
-                          </td>
-                          <td className="px-6 py-4">
-                            <div className="text-sm font-bold text-foreground">{rep.revenue.toLocaleString()} <span className="text-[10px] text-muted-foreground font-normal">LE</span></div>
-                            <div className="text-[10px] text-muted-foreground">{t('dashboard.goal')}: {rep.targetAmount.toLocaleString()}</div>
-                          </td>
-                          <td className="px-6 py-4">
-                            <div className="flex items-center gap-3">
-                              <div className="flex-1 min-w-[80px] h-2 bg-muted rounded-full overflow-hidden">
-                                <div 
-                                  className={`h-full transition-all duration-500 ${rep.targetAchievement >= 100 ? 'bg-emerald-500' : 'bg-indigo-500'}`}
-                                  style={{ width: `${Math.min(rep.targetAchievement, 100)}%` }}
-                                />
-                              </div>
-                              <span className={`text-xs font-bold ${rep.targetAchievement >= 100 ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'}`}>
-                                {rep.targetAchievement}%
-                              </span>
-                            </div>
-                          </td>
-                          <td className="px-6 py-4">
-                            <div className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
-                              {rep.converted} <span className={`text-[10px] opacity-70 font-medium ${isRtl ? 'mr-1' : 'ml-1'}`}>{t('dashboard.leads')}</span>
-                            </div>
-                          </td>
-                          <td className="px-6 py-4">
-                            <div className="flex flex-col">
-                              <span className="text-sm font-bold text-foreground">{rep.conversionRate}%</span>
-                              <span className="text-[10px] text-muted-foreground">{rep.converted} {t('dashboard.of')} {rep.totalLeads} {t('dashboard.total')}</span>
-                            </div>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </CardContent>
-          </Card>
         </div>
       ) : (
         <div className="space-y-4">

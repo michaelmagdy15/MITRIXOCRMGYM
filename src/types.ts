@@ -797,6 +797,10 @@ export interface Task {
   assignedTo: string; // userId
   createdBy: string; // userId
   createdAt: string; // ISO string
+  department?: string;
+  quadrant?: 'Q1' | 'Q2' | 'Q3' | 'Q4';
+  isUrgent?: boolean;
+  isImportant?: boolean;
 }
 
 export interface SalesTarget {

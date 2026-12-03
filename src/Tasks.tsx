@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useAppContext } from './context';
 import { useAuth } from './contexts/AuthContext';
 
@@ -23,6 +23,8 @@ export default function Tasks() {
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
+  const [addClientSearch, setAddClientSearch] = useState('');
+  const [editClientSearch, setEditClientSearch] = useState('');
   
   const [newTask, setNewTask] = useState<Partial<Task>>({
     title: '',
@@ -33,6 +35,34 @@ export default function Tasks() {
     assignedTo: currentUser?.id || '',
     clientId: 'none'
   });
+
+  const staffUsers = useMemo(() => users.filter((u) => u.role !== 'client'), [users]);
+
+  const filteredAddClients = useMemo(() => {
+    const q = addClientSearch.trim().toLowerCase();
+    const matches = q
+      ? clients.filter((c) => `${c.name} ${c.email || ''} ${c.phone || ''}`.toLowerCase().includes(q))
+      : clients;
+    const slice = matches.slice(0, 25);
+    if (newTask.clientId && newTask.clientId !== 'none' && !slice.some((c) => c.id === newTask.clientId)) {
+      const sel = clients.find((c) => c.id === newTask.clientId);
+      if (sel) return [sel, ...slice];
+    }
+    return slice;
+  }, [clients, addClientSearch, newTask.clientId]);
+
+  const filteredEditClients = useMemo(() => {
+    const q = editClientSearch.trim().toLowerCase();
+    const matches = q
+      ? clients.filter((c) => `${c.name} ${c.email || ''} ${c.phone || ''}`.toLowerCase().includes(q))
+      : clients;
+    const slice = matches.slice(0, 25);
+    if (editingTask?.clientId && editingTask.clientId !== 'none' && !slice.some((c) => c.id === editingTask.clientId)) {
+      const sel = clients.find((c) => c.id === editingTask.clientId);
+      if (sel) return [sel, ...slice];
+    }
+    return slice;
+  }, [clients, editClientSearch, editingTask?.clientId]);
 
   const handleAddTask = async () => {
     if (!newTask.title || !newTask.dueDate || !newTask.assignedTo) return;
@@ -170,7 +200,7 @@ export default function Tasks() {
                   <Select value={newTask.assignedTo} onValueChange={v => v && setNewTask({...newTask, assignedTo: v})}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      {users.map(u => (
+                      {staffUsers.map(u => (
                         <SelectItem key={u.id} value={u.id}>{u.name || u.email || 'Unknown User'}</SelectItem>
                       ))}
                     </SelectContent>
@@ -178,12 +208,18 @@ export default function Tasks() {
                 </div>
                 <div className="space-y-2">
                   <Label>{t('tasks.related_client')}</Label>
+                  <Input
+                    value={addClientSearch}
+                    onChange={(e) => setAddClientSearch(e.target.value)}
+                    placeholder="Search member by name, phone, email..."
+                    className="h-8 text-xs"
+                  />
                   <Select value={newTask.clientId || 'none'} onValueChange={v => v && setNewTask({...newTask, clientId: v})}>
                     <SelectTrigger><SelectValue placeholder={t('tasks.client')} /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="none">{t('leads.tabs.unassigned')}</SelectItem>
-                      {clients.map(c => (
-                        <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
+                      {filteredAddClients.map(c => (
+                        <SelectItem key={c.id} value={c.id}>{c.name}{c.phone ? ` (${c.phone})` : ''}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
@@ -232,6 +268,16 @@ export default function Tasks() {
                         )}
                       </div>
                       <div className="flex items-center gap-2 flex-shrink-0">
+                        {task.quadrant && (
+                          <Badge variant="outline" className="text-[11px] bg-violet-500/10 text-violet-700 dark:text-violet-300 border-violet-500/30">
+                            {task.quadrant}
+                          </Badge>
+                        )}
+                        {task.department && (
+                          <Badge variant="outline" className="text-[11px]">
+                            {task.department}
+                          </Badge>
+                        )}
                         <Badge variant="outline" className={getPriorityColor(task.priority)}>
                           {task.priority}
                         </Badge>
@@ -359,7 +405,7 @@ export default function Tasks() {
                       <Select value={editingTask.assignedTo} onValueChange={v => v && setEditingTask({...editingTask, assignedTo: v})}>
                         <SelectTrigger><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          {users.filter(u => u.role === 'rep' || u.role === 'manager' || u.role === 'admin').map(u => (
+                          {staffUsers.map(u => (
                             <SelectItem key={u.id} value={u.id}>{u.name || u.email || 'Unknown User'}</SelectItem>
                           ))}
                         </SelectContent>
@@ -368,12 +414,18 @@ export default function Tasks() {
                   </div>
                   <div className="space-y-2">
                     <Label>{t('tasks.related_client')}</Label>
+                    <Input
+                      value={editClientSearch}
+                      onChange={(e) => setEditClientSearch(e.target.value)}
+                      placeholder="Search member by name, phone, email..."
+                      className="h-8 text-xs"
+                    />
                     <Select value={editingTask.clientId || 'none'} onValueChange={v => v && setEditingTask({...editingTask, clientId: v})}>
                       <SelectTrigger><SelectValue placeholder={t('tasks.client')} /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="none">{t('leads.tabs.unassigned')}</SelectItem>
-                        {clients.map(c => (
-                          <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
+                        {filteredEditClients.map(c => (
+                          <SelectItem key={c.id} value={c.id}>{c.name}{c.phone ? ` (${c.phone})` : ''}</SelectItem>
                         ))}
                       </SelectContent>
                     </Select>

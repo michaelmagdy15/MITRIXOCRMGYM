@@ -117,6 +117,31 @@
     <link id="favicon-32" rel="icon" type="image/png" sizes="32x32" href="/favicon.png" />
     <link id="favicon-16" rel="icon" type="image/png" sizes="16x16" href="/favicon.png" />
     <link id="favicon-shortcut" rel="shortcut icon" href="/favicon.png" />
+    <script>
+      (function () {
+        try {
+          var host = (window.location && window.location.hostname ? window.location.hostname : '').toLowerCase();
+          if (host.indexOf('inzan') === -1) return;
+          document.title = 'INZAN Athletics';
+          var setAttr = function (id, attr, val) {
+            var el = document.getElementById(id);
+            if (el) el.setAttribute(attr, val);
+          };
+          setAttr('apple-touch-icon-1', 'href', '/inzan-pwa-icon.png');
+          setAttr('apple-touch-icon-152', 'href', '/inzan-pwa-icon.png');
+          setAttr('apple-touch-icon-167', 'href', '/inzan-pwa-icon.png');
+          setAttr('apple-touch-icon-180', 'href', '/inzan-pwa-icon.png');
+          setAttr('pwa-manifest-link', 'href', '/manifest.webmanifest?tenant=inzanathletics');
+          setAttr('favicon-32', 'href', '/inzan-favicon.png');
+          setAttr('favicon-16', 'href', '/inzan-favicon.png');
+          setAttr('favicon-shortcut', 'href', '/inzan-favicon.png');
+          var appTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+          if (appTitle) appTitle.setAttribute('content', 'INZAN Athletics');
+          var appName = document.querySelector('meta[name="application-name"]');
+          if (appName) appName.setAttribute('content', 'INZAN Athletics');
+        } catch (e) {}
+      })();
+    </script>
 
     <title>Strike Boxing Club</title>
 

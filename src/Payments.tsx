@@ -3124,6 +3124,7 @@ function Payments() {
                 <TableRow>
                   <TableHead className="pl-4">{t('payments.table.date')}</TableHead>
                   <TableHead>{t('payments.table.client')} & {t('payments.table.package')}</TableHead>
+                  <TableHead className="hidden sm:table-cell">Target Coach</TableHead>
                   <TableHead>{t('payments.table.amount')}</TableHead>
                   <TableHead className="hidden sm:table-cell">{t('payments.table.method')} & {t('payments.table.branch')}</TableHead>
                   <TableHead className="hidden md:table-cell">{t('payments.table.sales_member')}</TableHead>
@@ -3240,6 +3241,41 @@ function Payments() {
                               <span className="text-[10px] text-amber-600 dark:text-amber-400">{payment.holdReason}</span>
                             )}
                           </div>
+                        </TableCell>
+
+                        {/* Target Coach */}
+                        <TableCell className="hidden sm:table-cell py-3 align-top">
+                          {(() => {
+                            const rawCoach =
+                              payment.coachName ||
+                              (payment as any).coach ||
+                              (payment as any).assignedCoach ||
+                              ((payment as any).coachId ? coaches.find((c) => c.id === (payment as any).coachId)?.name : '') ||
+                              '';
+                            const isPtPkg = /\bpt\b|personal\s*train|group\s*pt|private/i.test(String(payment.packageType || ''));
+                            const resolvedCoach = rawCoach || (isPtPkg && client?.coach ? client.coach : '');
+                            if (resolvedCoach) {
+                              return (
+                                <Badge
+                                  variant="outline"
+                                  className="text-[11px] font-medium bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/30"
+                                >
+                                  {resolvedCoach}
+                                </Badge>
+                              );
+                            }
+                            if (isPtPkg) {
+                              return (
+                                <Badge
+                                  variant="outline"
+                                  className="text-[11px] font-medium bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                                >
+                                  Unassigned PT
+                                </Badge>
+                              );
+                            }
+                            return <span className="text-xs text-muted-foreground">—</span>;
+                          })()}
                         </TableCell>
 
                         {/* Column 3: Amount + Status + Discount/Debt */}
@@ -3883,7 +3919,7 @@ function Payments() {
                   })
                 ) : (
                   <TableRow>
-                    <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
+                    <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
                       {t('payments.no_payments')}
                     </TableCell>
                   </TableRow>
