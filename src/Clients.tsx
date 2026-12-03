@@ -4,6 +4,7 @@ import { useLanguage } from './contexts/LanguageContext';
 import {
   ASSIGNABLE_ROLES,
   isAssignableSalesUser,
+  resolveClientSalesRep,
   toCanonical,
   getInzanMemberCodeMeta,
   getPreferredMemberCode,
@@ -577,57 +578,65 @@ function Clients() {
     }));
   };
 
-  React.useEffect(() => {
-    if (renewDialogClientId) {
-      const c = clients.find(cl => cl.id === renewDialogClientId);
-      const rep = c?.assignedTo || c?.salesRep;
-      if (rep && rep !== 'unassigned') setRenewSalesRep(rep);
-      setRenewNationalId(c?.nationalId || '');
-      setRenewIdScanUrl(getMemberNationalIdScanUrl(c));
-      const cCorpId = c?.corporateCompanyId || '';
-      setRenewCorporateId(cCorpId);
-      if (cCorpId) {
-        const comp = corporateCompanies.find(co => co.id === cCorpId) || null;
-        if (comp) applyCorporateDealToPricing(comp, setRenewPricing);
-      }
-    }
-  }, [renewDialogClientId, clients, corporateCompanies]);
+  const clientsRef = useRef(clients);
+  clientsRef.current = clients;
+  const usersRef = useRef(users);
+  usersRef.current = users;
+  const currentUserRef = useRef(currentUser);
+  currentUserRef.current = currentUser;
+  const corporateCompaniesRef = useRef(corporateCompanies);
+  corporateCompaniesRef.current = corporateCompanies;
 
   React.useEffect(() => {
-    if (upgradeDialogClientId) {
-      const c = clients.find(cl => cl.id === upgradeDialogClientId);
-      const rep = c?.assignedTo || c?.salesRep;
-      if (rep && rep !== 'unassigned') setUpgradeSalesRep(rep);
-      setUpgradeNationalId(c?.nationalId || '');
-      setUpgradeIdScanUrl(getMemberNationalIdScanUrl(c));
-      const cCorpId = c?.corporateCompanyId || '';
-      setUpgradeCorporateId(cCorpId);
-      if (cCorpId) {
-        const comp = corporateCompanies.find(co => co.id === cCorpId) || null;
-        if (comp) applyCorporateDealToPricing(comp, setUpgradePricing);
-      }
+    if (!renewDialogClientId) return;
+    const c = clientsRef.current.find(cl => cl.id === renewDialogClientId);
+    const resolvedRep = resolveClientSalesRep(c, usersRef.current, currentUserRef.current);
+    setRenewSalesRep(resolvedRep.repId);
+    setRenewNationalId(c?.nationalId || '');
+    setRenewIdScanUrl(getMemberNationalIdScanUrl(c));
+    const cCorpId = c?.corporateCompanyId || '';
+    setRenewCorporateId(cCorpId);
+    if (cCorpId) {
+      const comp = corporateCompaniesRef.current.find(co => co.id === cCorpId) || null;
+      if (comp) applyCorporateDealToPricing(comp, setRenewPricing);
     }
-  }, [upgradeDialogClientId, clients, corporateCompanies]);
+  }, [renewDialogClientId]);
 
   React.useEffect(() => {
-    if (addPackageDialogClientId) {
-      const c = clients.find(cl => cl.id === addPackageDialogClientId);
-      const rep = c?.assignedTo || c?.salesRep;
-      if (rep && rep !== 'unassigned') setAddPackageSalesRep(rep);
-      const existingCoach = c?.assignedCoachName || (c as any)?.trainerName || (c as any)?.coach || c?.staffAssignments?.coach?.staffName || '';
-      if (existingCoach && existingCoach !== 'unassigned') {
-        setAddPackageCoachName(existingCoach);
-      }
-      setAddPackageNationalId(c?.nationalId || '');
-      setAddPackageIdScanUrl(getMemberNationalIdScanUrl(c));
-      const cCorpId = c?.corporateCompanyId || '';
-      setAddPackageCorporateId(cCorpId);
-      if (cCorpId) {
-        const comp = corporateCompanies.find(co => co.id === cCorpId) || null;
-        if (comp) applyCorporateDealToPricing(comp, setAddPackagePricing);
-      }
+    if (!upgradeDialogClientId) return;
+    const c = clientsRef.current.find(cl => cl.id === upgradeDialogClientId);
+    const resolvedRep = resolveClientSalesRep(c, usersRef.current, currentUserRef.current);
+    setUpgradeSalesRep(resolvedRep.repId);
+    setUpgradeNationalId(c?.nationalId || '');
+    setUpgradeIdScanUrl(getMemberNationalIdScanUrl(c));
+    const cCorpId = c?.corporateCompanyId || '';
+    setUpgradeCorporateId(cCorpId);
+    if (cCorpId) {
+      const comp = corporateCompaniesRef.current.find(co => co.id === cCorpId) || null;
+      if (comp) applyCorporateDealToPricing(comp, setUpgradePricing);
     }
-  }, [addPackageDialogClientId, clients, corporateCompanies]);
+  }, [upgradeDialogClientId]);
+
+  React.useEffect(() => {
+    if (!addPackageDialogClientId) return;
+    const c = clientsRef.current.find(cl => cl.id === addPackageDialogClientId);
+    const resolvedRep = resolveClientSalesRep(c, usersRef.current, currentUserRef.current);
+    setAddPackageSalesRep(resolvedRep.repId);
+    const existingCoach = c?.assignedCoachName || (c as any)?.trainerName || (c as any)?.coach || c?.staffAssignments?.coach?.staffName || '';
+    if (existingCoach && existingCoach !== 'unassigned') {
+      setAddPackageCoachName(existingCoach);
+    } else {
+      setAddPackageCoachName('');
+    }
+    setAddPackageNationalId(c?.nationalId || '');
+    setAddPackageIdScanUrl(getMemberNationalIdScanUrl(c));
+    const cCorpId = c?.corporateCompanyId || '';
+    setAddPackageCorporateId(cCorpId);
+    if (cCorpId) {
+      const comp = corporateCompaniesRef.current.find(co => co.id === cCorpId) || null;
+      if (comp) applyCorporateDealToPricing(comp, setAddPackagePricing);
+    }
+  }, [addPackageDialogClientId]);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [idSearchTerm, setIdSearchTerm] = useState('');
@@ -989,14 +998,17 @@ function Clients() {
     const upgradeCredit = proration.isProrated ? proration.proratedCredit : prevPrice;
     const grossAmount = pkg.price;
 
-    const clientAssignedRep = client.assignedTo || client.salesRep;
-    const isRepLocked = isInzanTenant && Boolean(clientAssignedRep && clientAssignedRep !== 'unassigned');
+    const resolvedClientRep = resolveClientSalesRep(client, users, currentUser);
+    const isRepLocked = isInzanTenant && resolvedClientRep.hasAssignedRep;
     const canReassign = isInzanTenant ? canReassignMemberSalesRep(currentUser) : true;
 
     const repId = (isRepLocked && !canReassign)
-      ? clientAssignedRep!
-      : (upgradeSalesRep !== 'unassigned' ? upgradeSalesRep : (clientAssignedRep || currentUser?.id || ''));
-    const repName = users.find(u => u.id === repId)?.name || '';
+      ? resolvedClientRep.repId
+      : (upgradeSalesRep !== 'unassigned' ? upgradeSalesRep : (resolvedClientRep.hasAssignedRep ? resolvedClientRep.repId : (currentUser?.id || '')));
+    const repName =
+      users.find(u => u.id === repId)?.name ||
+      (repId === resolvedClientRep.repId ? resolvedClientRep.repName : '') ||
+      '';
 
     if (upgradePaymentMethod === 'Instapay' && upgradeInstapayRef && !/^\d{12}$/.test(upgradeInstapayRef)) {
       alert('Please enter a valid 12-digit Instapay reference number.');
@@ -1144,14 +1156,17 @@ function Clients() {
     
     const grossAmount = pkg.price;
 
-    const clientAssignedRep = client.assignedTo || client.salesRep;
-    const isRepLocked = isInzanTenant && Boolean(clientAssignedRep && clientAssignedRep !== 'unassigned');
+    const resolvedClientRep = resolveClientSalesRep(client, users, currentUser);
+    const isRepLocked = isInzanTenant && resolvedClientRep.hasAssignedRep;
     const canReassign = isInzanTenant ? canReassignMemberSalesRep(currentUser) : true;
 
     const repId = (isRepLocked && !canReassign)
-      ? clientAssignedRep!
-      : (renewSalesRep !== 'unassigned' ? renewSalesRep : (clientAssignedRep || currentUser?.id || ''));
-    const repName = users.find(u => u.id === repId)?.name || '';
+      ? resolvedClientRep.repId
+      : (renewSalesRep !== 'unassigned' ? renewSalesRep : (resolvedClientRep.hasAssignedRep ? resolvedClientRep.repId : (currentUser?.id || '')));
+    const repName =
+      users.find(u => u.id === repId)?.name ||
+      (repId === resolvedClientRep.repId ? resolvedClientRep.repName : '') ||
+      '';
 
     if (renewPaymentMethod === 'Instapay' && renewInstapayRef && !/^\d{12}$/.test(renewInstapayRef)) {
       alert('Please enter a valid 12-digit Instapay reference number.');
@@ -1286,14 +1301,17 @@ function Clients() {
       }
     }
 
-    const clientAssignedRep = client.assignedTo || client.salesRep;
-    const isRepLocked = (features?.repLocking !== undefined ? features.repLocking : isInzanTenant) && Boolean(clientAssignedRep && clientAssignedRep !== 'unassigned');
+    const resolvedClientRep = resolveClientSalesRep(client, users, currentUser);
+    const isRepLocked = (features?.repLocking !== undefined ? features.repLocking : isInzanTenant) && resolvedClientRep.hasAssignedRep;
     const canReassign = (features?.repLocking !== undefined ? features.repLocking : isInzanTenant) ? canReassignMemberSalesRep(currentUser) : true;
 
     const repId = (isRepLocked && !canReassign)
-      ? clientAssignedRep!
-      : (addPackageSalesRep !== 'unassigned' ? addPackageSalesRep : (clientAssignedRep || currentUser?.id || ''));
-    const repName = users.find(u => u.id === repId)?.name || '';
+      ? resolvedClientRep.repId
+      : (addPackageSalesRep !== 'unassigned' ? addPackageSalesRep : (resolvedClientRep.hasAssignedRep ? resolvedClientRep.repId : (currentUser?.id || '')));
+    const repName =
+      users.find(u => u.id === repId)?.name ||
+      (repId === resolvedClientRep.repId ? resolvedClientRep.repName : '') ||
+      '';
     const grossAmount = addPackageAmount ? parseFloat(addPackageAmount) : pkg.price;
 
     const isStackableSessionPkg =
@@ -7448,8 +7466,22 @@ function Clients() {
 
                         {(() => {
                           const client = clients.find(c => c.id === upgradeDialogClientId);
-                          const isRepLocked = isInzanTenant && Boolean(client?.assignedTo || client?.salesRep);
+                          const resolvedClientRep = resolveClientSalesRep(client, users, currentUser);
+                          const isRepLocked = isInzanTenant && resolvedClientRep.hasAssignedRep;
                           const canReassign = isInzanTenant ? canReassignMemberSalesRep(currentUser) : true;
+                          const selectableReps = users.filter(
+                            u =>
+                              (isAssignableSalesUser(u) && u.status !== 'nonworking') ||
+                              u.id === upgradeSalesRep ||
+                              (currentUser && u.id === currentUser.id && u.role !== 'client')
+                          );
+                          const hasSelectedUser = upgradeSalesRep === 'unassigned' || selectableReps.some(u => u.id === upgradeSalesRep);
+                          const selectedRepLabel =
+                            upgradeSalesRep === 'unassigned'
+                              ? 'Unassigned'
+                              : (users.find(u => u.id === upgradeSalesRep)?.name ||
+                                  users.find(u => u.id === upgradeSalesRep)?.email ||
+                                  (upgradeSalesRep === resolvedClientRep.repId ? resolvedClientRep.repName : upgradeSalesRep));
                           return (
                             <div className="space-y-1.5">
                               <div className="flex items-center justify-between">
@@ -7467,14 +7499,15 @@ function Clients() {
                               >
                                 <SelectTrigger className="h-11 rounded-xl disabled:opacity-70 disabled:cursor-not-allowed">
                                   <SelectValue placeholder="Select Sales Rep">
-                                    {upgradeSalesRep === 'unassigned'
-                                      ? 'Unassigned'
-                                      : (users.find(u => u.id === upgradeSalesRep)?.name || users.find(u => u.id === upgradeSalesRep)?.email || 'Select Sales Rep')}
+                                    {selectedRepLabel}
                                   </SelectValue>
                                 </SelectTrigger>
                                 <SelectContent>
                                   <SelectItem value="unassigned">Unassigned</SelectItem>
-                                  {users.filter(u => isAssignableSalesUser(u) && (u.status !== 'nonworking' || u.id === upgradeSalesRep)).map(rep => (
+                                  {!hasSelectedUser && (
+                                    <SelectItem value={upgradeSalesRep}>{selectedRepLabel}</SelectItem>
+                                  )}
+                                  {selectableReps.map(rep => (
                                     <SelectItem key={rep.id} value={rep.id}>{rep.name || rep.email || 'Unknown User'}</SelectItem>
                                   ))}
                                 </SelectContent>
@@ -7719,8 +7752,22 @@ function Clients() {
 
                     {(() => {
                       const client = clients.find(c => c.id === renewDialogClientId);
-                      const isRepLocked = isInzanTenant && Boolean(client?.assignedTo || client?.salesRep);
+                      const resolvedClientRep = resolveClientSalesRep(client, users, currentUser);
+                      const isRepLocked = isInzanTenant && resolvedClientRep.hasAssignedRep;
                       const canReassign = isInzanTenant ? canReassignMemberSalesRep(currentUser) : true;
+                      const selectableReps = users.filter(
+                        u =>
+                          (isAssignableSalesUser(u) && u.status !== 'nonworking') ||
+                          u.id === renewSalesRep ||
+                          (currentUser && u.id === currentUser.id && u.role !== 'client')
+                      );
+                      const hasSelectedUser = renewSalesRep === 'unassigned' || selectableReps.some(u => u.id === renewSalesRep);
+                      const selectedRepLabel =
+                        renewSalesRep === 'unassigned'
+                          ? 'Unassigned'
+                          : (users.find(u => u.id === renewSalesRep)?.name ||
+                              users.find(u => u.id === renewSalesRep)?.email ||
+                              (renewSalesRep === resolvedClientRep.repId ? resolvedClientRep.repName : renewSalesRep));
                       return (
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between">
@@ -7738,14 +7785,15 @@ function Clients() {
                           >
                             <SelectTrigger className="h-11 rounded-xl disabled:opacity-70 disabled:cursor-not-allowed">
                               <SelectValue placeholder="Select Sales Rep">
-                                {renewSalesRep === 'unassigned'
-                                  ? 'Unassigned'
-                                  : (users.find(u => u.id === renewSalesRep)?.name || users.find(u => u.id === renewSalesRep)?.email || 'Select Sales Rep')}
+                                {selectedRepLabel}
                               </SelectValue>
                             </SelectTrigger>
                             <SelectContent>
                               <SelectItem value="unassigned">Unassigned</SelectItem>
-                              {users.filter(u => isAssignableSalesUser(u) && (u.status !== 'nonworking' || u.id === renewSalesRep)).map(rep => (
+                              {!hasSelectedUser && (
+                                <SelectItem value={renewSalesRep}>{selectedRepLabel}</SelectItem>
+                              )}
+                              {selectableReps.map(rep => (
                                 <SelectItem key={rep.id} value={rep.id}>{rep.name || rep.email || 'Unknown User'}</SelectItem>
                               ))}
                             </SelectContent>
@@ -8102,8 +8150,22 @@ function Clients() {
 
                       {(() => {
                         const client = clients.find(c => c.id === addPackageDialogClientId);
-                        const isRepLocked = isInzanTenant && Boolean(client?.assignedTo || client?.salesRep);
+                        const resolvedClientRep = resolveClientSalesRep(client, users, currentUser);
+                        const isRepLocked = isInzanTenant && resolvedClientRep.hasAssignedRep;
                         const canReassign = isInzanTenant ? canReassignMemberSalesRep(currentUser) : true;
+                        const selectableReps = users.filter(
+                          u =>
+                            (isAssignableSalesUser(u) && u.status !== 'nonworking') ||
+                            u.id === addPackageSalesRep ||
+                            (currentUser && u.id === currentUser.id && u.role !== 'client')
+                        );
+                        const hasSelectedUser = addPackageSalesRep === 'unassigned' || selectableReps.some(u => u.id === addPackageSalesRep);
+                        const selectedRepLabel =
+                          addPackageSalesRep === 'unassigned'
+                            ? 'Unassigned'
+                            : (users.find(u => u.id === addPackageSalesRep)?.name ||
+                                users.find(u => u.id === addPackageSalesRep)?.email ||
+                                (addPackageSalesRep === resolvedClientRep.repId ? resolvedClientRep.repName : addPackageSalesRep));
                         return (
                           <div className="space-y-1.5">
                             <div className="flex items-center justify-between">
@@ -8121,14 +8183,15 @@ function Clients() {
                             >
                               <SelectTrigger className="h-11 rounded-xl disabled:opacity-70 disabled:cursor-not-allowed">
                                 <SelectValue placeholder="Select Sales Rep">
-                                  {addPackageSalesRep === 'unassigned'
-                                    ? 'Unassigned'
-                                    : (users.find(u => u.id === addPackageSalesRep)?.name || users.find(u => u.id === addPackageSalesRep)?.email || 'Select Sales Rep')}
+                                  {selectedRepLabel}
                                 </SelectValue>
                               </SelectTrigger>
                               <SelectContent>
                                 <SelectItem value="unassigned">Unassigned</SelectItem>
-                                {users.filter(u => isAssignableSalesUser(u) && (u.status !== 'nonworking' || u.id === addPackageSalesRep)).map(rep => (
+                                {!hasSelectedUser && (
+                                  <SelectItem value={addPackageSalesRep}>{selectedRepLabel}</SelectItem>
+                                )}
+                                {selectableReps.map(rep => (
                                   <SelectItem key={rep.id} value={rep.id}>{rep.name || rep.email || 'Unknown User'}</SelectItem>
                                 ))}
                               </SelectContent>

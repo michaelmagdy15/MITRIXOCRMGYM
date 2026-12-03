@@ -572,19 +572,31 @@ export class QueryDocumentSnapshot<T = DocumentData> extends DocumentSnapshot<T>
   }
 }
 
+export type DocumentChangeType = 'added' | 'modified' | 'removed';
+
+export interface DocumentChange<T = DocumentData> {
+  type: DocumentChangeType;
+  doc: QueryDocumentSnapshot<T>;
+  oldIndex: number;
+  newIndex: number;
+}
+
 export class QuerySnapshot<T = DocumentData> {
   readonly docs: QueryDocumentSnapshot<T>[];
   readonly query: Query<T>;
   readonly metadata: SnapshotMetadata;
+  private readonly _changes?: DocumentChange<T>[];
 
   constructor(
     queryObj: Query<T>,
     docs: QueryDocumentSnapshot<T>[],
-    metadata: SnapshotMetadata = { fromCache: false, hasPendingWrites: false }
+    metadata: SnapshotMetadata = { fromCache: false, hasPendingWrites: false },
+    changes?: DocumentChange<T>[]
   ) {
     this.query = queryObj;
     this.docs = docs;
     this.metadata = metadata;
+    this._changes = changes;
   }
 
   get size(): number {
@@ -601,7 +613,8 @@ export class QuerySnapshot<T = DocumentData> {
     }
   }
 
-  docChanges(): Array<{ type: 'added' | 'modified' | 'removed'; doc: QueryDocumentSnapshot<T>; oldIndex: number; newIndex: number }> {
+  docChanges(): DocumentChange<T>[] {
+    if (this._changes) return this._changes;
     return this.docs.map((d, index) => ({
       type: 'added' as const,
       doc: d,
@@ -1261,6 +1274,9 @@ interface SubscriptionEntry {
   lastVersion: number;
   lastHash: string | null;
   unsubscribed: boolean;
+  prevDocSigMap?: Map<string, { sig: string; index: number; snap: QueryDocumentSnapshot<DocumentData> }>;
+  inFlight?: boolean;
+  pendingReload?: boolean;
 }
 
 const activeSubscriptions = new Map<number, SubscriptionEntry>();
@@ -1325,6 +1341,57 @@ function computeDocsSignature(
   return `v:${version}|m:${localMutationEpoch}|len:${docs.length}|${firstId}|${lastId}|h:${digest}`;
 }
 
+function computeDocChangeSig(item: { id: string; data: Record<string, unknown> }): string {
+  return JSON.stringify(item.data);
+}
+
+function buildIncrementalQuerySnapshot(
+  q: Query<DocumentData>,
+  entry: SubscriptionEntry,
+  rawDocs: Array<{ id: string; data: Record<string, unknown> }>,
+  metadata: SnapshotMetadata
+): QuerySnapshot<DocumentData> | null {
+  const prevMap = entry.prevDocSigMap;
+  const nextMap = new Map<string, { sig: string; index: number; snap: QueryDocumentSnapshot<DocumentData> }>();
+  const snaps: QueryDocumentSnapshot<DocumentData>[] = [];
+  const changes: DocumentChange<DocumentData>[] = [];
+
+  for (let i = 0; i < rawDocs.length; i++) {
+    const item = rawDocs[i]!;
+    const docRef = new DocumentReference<DocumentData>(q.firestore, `${q.path}/${item.id}`);
+    const snap = new QueryDocumentSnapshot<DocumentData>(docRef, hydrateData(item.data), metadata);
+    const sig = computeDocChangeSig(item);
+    snaps.push(snap);
+    nextMap.set(item.id, { sig, index: i, snap });
+
+    if (!prevMap) {
+      changes.push({ type: 'added', doc: snap, oldIndex: -1, newIndex: i });
+    } else {
+      const prev = prevMap.get(item.id);
+      if (!prev) {
+        changes.push({ type: 'added', doc: snap, oldIndex: -1, newIndex: i });
+      } else if (prev.sig !== sig) {
+        changes.push({ type: 'modified', doc: snap, oldIndex: prev.index, newIndex: i });
+      }
+    }
+  }
+
+  if (prevMap) {
+    for (const [oldId, prev] of prevMap.entries()) {
+      if (!nextMap.has(oldId)) {
+        changes.push({ type: 'removed', doc: prev.snap, oldIndex: prev.index, newIndex: -1 });
+      }
+    }
+  }
+
+  entry.prevDocSigMap = nextMap;
+  // On subsequent updates with 0 added/modified/removed docs, suppress redundant empty-diff re-emissions
+  if (prevMap && changes.length === 0) {
+    return null;
+  }
+  return new QuerySnapshot<DocumentData>(q, snaps, metadata, changes);
+}
+
 async function emitFromCacheIfAvailable(entry: SubscriptionEntry, forceEmit = false): Promise<void> {
   if (entry.unsubscribed || (!forceEmit && entry.lastHash !== null)) return;
   try {
@@ -1348,14 +1415,11 @@ async function emitFromCacheIfAvailable(entry: SubscriptionEntry, forceEmit = fa
       const hash = computeDocsSignature(cached.docs, entry.lastVersion);
       if (hash !== entry.lastHash) {
         entry.lastHash = hash;
-        const snaps = cached.docs.map((item) => {
-          const docRef = new DocumentReference<DocumentData>(q.firestore, `${q.path}/${item.id}`);
-          return new QueryDocumentSnapshot<DocumentData>(docRef, hydrateData(item.data), {
-            fromCache: true,
-            hasPendingWrites: false,
-          });
+        const snap = buildIncrementalQuerySnapshot(q, entry, cached.docs, {
+          fromCache: true,
+          hasPendingWrites: false,
         });
-        entry.onNext(new QuerySnapshot<DocumentData>(q, snaps, { fromCache: true, hasPendingWrites: false }));
+        if (snap) entry.onNext(snap);
       }
     }
   } catch {
@@ -1365,6 +1429,11 @@ async function emitFromCacheIfAvailable(entry: SubscriptionEntry, forceEmit = fa
 
 async function emitEntry(entry: SubscriptionEntry, forceCacheEmit = false): Promise<void> {
   if (entry.unsubscribed) return;
+  if (entry.inFlight) {
+    entry.pendingReload = true;
+    return;
+  }
+  entry.inFlight = true;
   try {
     if (entry.kind === 'doc') {
       const ref = entry.refOrQuery as DocumentReference<DocumentData>;
@@ -1393,11 +1462,11 @@ async function emitEntry(entry: SubscriptionEntry, forceCacheEmit = false): Prom
       const hash = computeDocsSignature(res.docs, res.version ?? entry.lastVersion);
       if (hash !== entry.lastHash) {
         entry.lastHash = hash;
-        const snaps = res.docs.map((item) => {
-          const docRef = new DocumentReference<DocumentData>(q.firestore, `${q.path}/${item.id}`);
-          return new QueryDocumentSnapshot<DocumentData>(docRef, hydrateData(item.data));
+        const snap = buildIncrementalQuerySnapshot(q, entry, res.docs, {
+          fromCache: false,
+          hasPendingWrites: false,
         });
-        entry.onNext(new QuerySnapshot<DocumentData>(q, snaps));
+        if (snap) entry.onNext(snap);
       }
     }
   } catch (err) {
@@ -1407,6 +1476,12 @@ async function emitEntry(entry: SubscriptionEntry, forceCacheEmit = false): Prom
     }
     if (!entry.unsubscribed && entry.onError) {
       entry.onError(err instanceof Error ? err : new Error(String(err)));
+    }
+  } finally {
+    entry.inFlight = false;
+    if (entry.pendingReload && !entry.unsubscribed) {
+      entry.pendingReload = false;
+      void emitEntry(entry, forceCacheEmit);
     }
   }
 }
@@ -1448,6 +1523,8 @@ function notifyLocalCollectionMutation(colPaths: string[]): void {
   const colSet = new Set(colPaths);
   for (const entry of activeSubscriptions.values()) {
     if (!entry.unsubscribed && colSet.has(entry.colPath)) {
+      // Emit immediately from in-memory cache for snappy UI feedback while coalescing background sync
+      void emitFromCacheIfAvailable(entry, true);
       const existingTimer = pendingMutationTimers.get(entry.id);
       if (existingTimer) {
         clearTimeout(existingTimer);
@@ -1457,7 +1534,7 @@ function notifyLocalCollectionMutation(colPaths: string[]): void {
         if (!entry.unsubscribed) {
           void emitEntry(entry, true);
         }
-      }, 120);
+      }, 350);
       pendingMutationTimers.set(entry.id, timer);
     }
   }

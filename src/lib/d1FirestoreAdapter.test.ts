@@ -320,6 +320,29 @@ async function runTests() {
   await Promise.all([getDoc(ref1), getDoc(ref1)]);
   assert.equal(fetchCalls - beforeDedup, 1);
 
+  // 8. Incremental QuerySnapshot.docChanges() emits only changed/added/removed docs on updates
+  const observedChangeBatches: Array<Array<{ type: string; id: string }>> = [];
+  const unsubCol = onSnapshot(query(collection(db, 'clients'), orderBy('age', 'asc')), (snap) => {
+    observedChangeBatches.push(snap.docChanges().map((c) => ({ type: c.type, id: c.doc.id })));
+  });
+
+  await new Promise((r) => setTimeout(r, 40));
+  assert.ok(observedChangeBatches.length >= 1);
+  assert.equal(observedChangeBatches[0].length, 3);
+  assert.ok(observedChangeBatches[0].every((c) => c.type === 'added'));
+  if (observedChangeBatches.length > 1) {
+    // Subsequent server confirmation of identical docs emits 0 spurious docChanges
+    assert.deepEqual(observedChangeBatches[1], []);
+  }
+
+  // Modify 1 doc -> next docChanges() must report ONLY that 1 modified doc
+  await updateDoc(doc(db, 'clients', 'c1'), { age: 31 });
+  await new Promise((r) => setTimeout(r, 40));
+  const latestBatch = observedChangeBatches[observedChangeBatches.length - 1];
+  assert.deepEqual(latestBatch, [{ type: 'modified', id: 'c1' }]);
+
+  unsubCol();
+
   console.log('✅ All d1FirestoreAdapter integration tests passed!');
 }
 

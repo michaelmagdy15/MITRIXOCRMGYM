@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { canReassignMemberSalesRep, isPaymentEditableByStaff } from './permissions';
+import { isAssignableSalesUser, resolveClientSalesRep } from '../constants';
 import { User } from '../types';
 
 describe('Sales Rep Lock & Reassignment Rules', () => {
@@ -155,5 +156,48 @@ describe('Receptionist 1-Day Payment Edit Window Rules', () => {
     };
     const resStaff = isPaymentEditableByStaff(expiredPayment, staffRecorder, true, 'strike');
     assert.strictEqual(resStaff.canEdit, true);
+  });
+});
+
+describe('CRM Admin & Legacy salesName Rep Resolution Rules', () => {
+  const simaryCrmAdmin: User = {
+    id: 'u-simary',
+    name: 'Abdelrahman Simary',
+    email: 'simary@inzan.com',
+    role: 'crm_admin',
+  };
+
+  const otherStaff: User = {
+    id: 'u-rep-2',
+    name: 'Marwan Emad',
+    email: 'marwan@inzan.com',
+    role: 'rep',
+  };
+
+  it('includes crm_admin in assignable sales users list', () => {
+    assert.strictEqual(isAssignableSalesUser(simaryCrmAdmin), true);
+  });
+
+  it('resolves legacy client.salesName (SALES MAN) to matching user ID and locks assignment', () => {
+    const legacyMember = {
+      salesName: 'Abdelrahman Simary',
+    };
+    const res = resolveClientSalesRep(legacyMember, [otherStaff, simaryCrmAdmin], otherStaff);
+    assert.strictEqual(res.hasAssignedRep, true);
+    assert.strictEqual(res.repId, 'u-simary');
+    assert.strictEqual(res.repName, 'Abdelrahman Simary');
+    assert.strictEqual(res.isLegacyUnmatched, false);
+  });
+
+  it('falls back to logged-in staff user when member has no assigned sales rep', () => {
+    const unassignedMember = {
+      assignedTo: '',
+      salesRep: '',
+      salesName: '',
+    };
+    const res = resolveClientSalesRep(unassignedMember, [otherStaff, simaryCrmAdmin], simaryCrmAdmin);
+    assert.strictEqual(res.hasAssignedRep, false);
+    assert.strictEqual(res.repId, 'u-simary');
+    assert.strictEqual(res.repName, 'Abdelrahman Simary');
   });
 });

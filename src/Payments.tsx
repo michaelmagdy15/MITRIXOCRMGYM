@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useAppContext } from './context';
 import { useLanguage } from './contexts/LanguageContext';
-import { SALES_NAME_MAPPING, toCanonical, isAssignableSalesUser } from './constants';
+import { SALES_NAME_MAPPING, toCanonical, isAssignableSalesUser, resolveClientSalesRep } from './constants';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
@@ -358,21 +358,20 @@ function Payments() {
   useEffect(() => {
     if (clientId) {
       const client = clients.find(c => c.id === clientId);
-      const assignedRaw = client?.assignedTo || client?.salesRep || client?.salesName;
-      if (assignedRaw) {
-        const resolved = resolveUserDisplay(assignedRaw, users, client?.salesName || '');
-        const canonicalResolved = toCanonical(resolved || '').toLowerCase();
+      const resolvedRep = resolveClientSalesRep(client, users, currentUser);
+      if (resolvedRep.repId !== 'unassigned') {
+        const canonicalResolved = toCanonical(resolvedRep.repName).toLowerCase();
         const matchedRepName = uniqueSalesNames.find(
           n =>
             toCanonical(n).toLowerCase() === canonicalResolved ||
-            n.toLowerCase() === (resolved || '').trim().toLowerCase()
+            n.toLowerCase() === resolvedRep.repName.trim().toLowerCase()
         );
-        setSalesName(matchedRepName || '');
+        setSalesName(matchedRepName || resolvedRep.repName || '');
       } else {
         setSalesName('');
       }
     }
-  }, [clientId, clients, users, uniqueSalesNames]);
+  }, [clientId, clients, users, currentUser, uniqueSalesNames]);
 
   const handleDeletePayment = async (id: string) => {
     const payment = payments.find(p => p.id === id);
@@ -667,15 +666,16 @@ function Payments() {
       // Sales rep locking rule (Inzan only):
       // "When a sales rep is assigned to a member they will always be locked to them even when renewing.
       // The only person that can change a member that is assigned to a sales rep is the sales manager only."
-      const clientRepId = selectedClient?.assignedTo || selectedClient?.salesRep;
+      const resolvedClientRep = resolveClientSalesRep(selectedClient, users, currentUser);
+      const clientRepId = resolvedClientRep.hasAssignedRep ? resolvedClientRep.repId : undefined;
       const validClientRepUser = clientRepId ? salesRepUsers.find(u => u.id === clientRepId) : undefined;
-      const isClientRepLocked = isInzan && Boolean(clientRepId && clientRepId !== 'unassigned');
+      const isClientRepLocked = isInzan && resolvedClientRep.hasAssignedRep;
       const canReassignRep = isInzan ? canReassignMemberSalesRep(currentUser) : true;
 
-      const effectiveSalesRepId = (isClientRepLocked && !canReassignRep) ? clientRepId! : (salesRepId || validClientRepUser?.id || '');
+      const effectiveSalesRepId = (isClientRepLocked && !canReassignRep) ? resolvedClientRep.repId : (salesRepId || validClientRepUser?.id || '');
       const effectiveSalesName = (isClientRepLocked && !canReassignRep)
-        ? resolveUserDisplay(clientRepId!, users, selectedClient?.salesName || '')
-        : (salesName || '');
+        ? resolvedClientRep.repName
+        : (salesName || (resolvedClientRep.hasAssignedRep ? resolvedClientRep.repName : ''));
 
       const effectiveClientName = isGuest ? resolvedGuestName : (selectedClient?.name || resolvedGuestName);
 
@@ -1898,8 +1898,8 @@ function Payments() {
                                   setClientId(client.id);
                                   setClientSearch(`${client.name}${client.phone ? ` (${client.phone})` : ''}`);
                                   if (client.branch) setPaymentBranch(client.branch);
-                                  const repName = client.salesRep || resolveUserDisplay(client.assignedTo, users, '') || (currentUser?.role === 'rep' ? currentUser.name : '');
-                                  if (repName) setSalesName(repName);
+                                  const resolvedRep = resolveClientSalesRep(client, users, currentUser);
+                                  if (resolvedRep.repName) setSalesName(resolvedRep.repName);
                                   setInlineNationalId(client.nationalId || (client as any).nationalIdOrPassport || (client as any).passport || '');
                                   setClientDropdownOpen(false);
                                 }}

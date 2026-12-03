@@ -31,6 +31,7 @@ const STORE_OUTBOX = 'outbox';
 
 // In-memory fallback store for SSR / Node / Vitest environments without IndexedDB
 const memDocs = new Map<string, CachedDocRecord>();
+const hydratedCollections = new Set<string>();
 const lastColCacheWriteMs = new Map<string, number>();
 const LARGE_COL_CACHE_THRESHOLD = 250;
 const LARGE_COL_CACHE_COOLDOWN_MS = 60_000;
@@ -152,6 +153,7 @@ export async function cacheDocs(
     memDocs.set(rec.key, rec);
     return rec;
   });
+  hydratedCollections.add(colPath);
 
   if (
     docs.length > LARGE_COL_CACHE_THRESHOLD &&
@@ -232,6 +234,15 @@ export async function getCachedDoc(
 }
 
 async function listCachedColRecords(colPath: string): Promise<CachedDocRecord[]> {
+  if (hydratedCollections.has(colPath)) {
+    const memList: CachedDocRecord[] = [];
+    for (const r of memDocs.values()) {
+      if (r.colPath === colPath && !r.deleted) {
+        memList.push(r);
+      }
+    }
+    return memList;
+  }
   try {
     const db = await getDb();
     if (db) {
@@ -239,6 +250,7 @@ async function listCachedColRecords(colPath: string): Promise<CachedDocRecord[]>
       for (const r of rows) {
         memDocs.set(r.key, r);
       }
+      hydratedCollections.add(colPath);
       return rows.filter((r) => !r.deleted);
     }
   } catch {
@@ -482,6 +494,7 @@ export async function flushOutbox(
 
 export async function resetOfflineCacheForTests(): Promise<void> {
   memDocs.clear();
+  hydratedCollections.clear();
   lastColCacheWriteMs.clear();
   memOutbox = [];
   memOutboxSeq = 1;

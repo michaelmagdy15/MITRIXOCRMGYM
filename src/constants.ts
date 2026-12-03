@@ -23,6 +23,7 @@ export const SALES_MEMBERS = [
 export const ASSIGNABLE_ROLES = [
   'manager',
   'sales_manager',
+  'crm_admin',
   'rep',
   'sales_rep',
   'sales',
@@ -287,4 +288,88 @@ export function isShortMemberIdSearchTerm(rawQuery?: string | null): boolean {
   if (/^\d{1,6}$/.test(clean) && !clean.startsWith('01')) return true;
   if (/^[qcpo]\s*-?\s*\d{1,6}$/i.test(clean)) return true;
   return false;
+}
+
+export interface ClientSalesRepUserLike {
+  id: string;
+  name?: string;
+  email?: string;
+  role?: string;
+  department?: string;
+  status?: string;
+}
+
+export interface ClientSalesRepClientLike {
+  assignedTo?: string;
+  salesRep?: string;
+  salesName?: string;
+}
+
+export interface ResolvedClientSalesRep {
+  hasAssignedRep: boolean;
+  repId: string;
+  repName: string;
+  isLegacyUnmatched: boolean;
+}
+
+const UNASSIGNED_REP_TOKENS = new Set(['', 'unassigned', 'none', 'null', 'undefined', '-', '—']);
+
+/**
+ * Resolves a member's sticky sales representative across modern user IDs
+ * (`assignedTo`, `salesRep`) and imported legacy names (`salesName`, e.g. `SALES MAN`).
+ */
+export function resolveClientSalesRep(
+  client: ClientSalesRepClientLike | null | undefined,
+  users: ClientSalesRepUserLike[],
+  fallbackUser?: { id?: string; name?: string; email?: string; role?: string } | null
+): ResolvedClientSalesRep {
+  const candidates = [client?.assignedTo, client?.salesRep, client?.salesName]
+    .map((v) => String(v || '').trim())
+    .filter((v) => !UNASSIGNED_REP_TOKENS.has(v.toLowerCase()));
+
+  for (const candidate of candidates) {
+    const candidateLower = candidate.toLowerCase();
+    const candidateCanonical = toCanonical(candidate).toLowerCase();
+
+    const matchedUser =
+      users.find((u) => u.id === candidate) ||
+      users.find((u) => (u.email || '').trim().toLowerCase() === candidateLower) ||
+      users.find((u) => (u.name || '').trim().toLowerCase() === candidateLower) ||
+      users.find((u) => {
+        const uName = (u.name || '').trim();
+        return uName.length > 0 && toCanonical(uName).toLowerCase() === candidateCanonical;
+      });
+
+    if (matchedUser) {
+      return {
+        hasAssignedRep: true,
+        repId: matchedUser.id,
+        repName: matchedUser.name || matchedUser.email || candidate,
+        isLegacyUnmatched: false,
+      };
+    }
+
+    return {
+      hasAssignedRep: true,
+      repId: candidate,
+      repName: candidate,
+      isLegacyUnmatched: true,
+    };
+  }
+
+  if (fallbackUser?.id && fallbackUser.role !== 'client') {
+    return {
+      hasAssignedRep: false,
+      repId: fallbackUser.id,
+      repName: fallbackUser.name || fallbackUser.email || '',
+      isLegacyUnmatched: false,
+    };
+  }
+
+  return {
+    hasAssignedRep: false,
+    repId: 'unassigned',
+    repName: '',
+    isLegacyUnmatched: false,
+  };
 }
