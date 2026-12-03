@@ -1,4 +1,10 @@
 import { handleInzanLockerRescue, shouldTriggerLockerRescue } from './lockerRescue.mjs';
+import {
+  handleMemberEdgeRescue,
+  isMemberRescuePath,
+  shouldTriggerMemberRescue,
+  tryFlushInzanOverlay,
+} from './memberEdgeRescue.mjs';
 
 async function probeTarget(url, init = {}) {
   const startedAt = Date.now();
@@ -139,10 +145,13 @@ export default {
 
     const isInzanLockerPath =
       tenantId === 'inzanathletics' && url.pathname.startsWith('/api/inzan/lockers/');
-    const bodyBuf =
-      isInzanLockerPath && request.method !== 'GET' && request.method !== 'HEAD'
-        ? await request.arrayBuffer()
-        : null;
+    const isInzanMemberRescuePath =
+      tenantId === 'inzanathletics' && isMemberRescuePath(url.pathname);
+    const shouldBufferBody =
+      (isInzanLockerPath || isInzanMemberRescuePath) &&
+      request.method !== 'GET' &&
+      request.method !== 'HEAD';
+    const bodyBuf = shouldBufferBody ? await request.arrayBuffer() : null;
 
     const init = {
       method: request.method,
@@ -150,11 +159,21 @@ export default {
       redirect: 'manual',
     };
     if (request.method !== 'GET' && request.method !== 'HEAD') {
-      init.body = isInzanLockerPath ? bodyBuf : request.body;
+      init.body = shouldBufferBody ? bodyBuf : request.body;
     }
 
-    if (!isInzanLockerPath) {
-      return fetch(targetUrl, init);
+    if (!isInzanLockerPath && !isInzanMemberRescuePath) {
+      if (!env.GATEWAY_FALLBACK_ORIGIN) {
+        return fetch(targetUrl, init);
+      }
+      try {
+        const res = await fetch(targetUrl, { ...init, signal: AbortSignal.timeout(12_000) });
+        if (res.status < 500) return res;
+      } catch {
+        // Fall through to secondary gateway origin when primary fails
+      }
+      const fallbackUrl = `${env.GATEWAY_FALLBACK_ORIGIN.replace(/\/+$/, '')}${url.pathname}${url.search}`;
+      return fetch(fallbackUrl, init);
     }
 
     let upstreamRes = null;
@@ -164,20 +183,36 @@ export default {
         signal: AbortSignal.timeout(10_000),
       });
     } catch {
-      return handleInzanLockerRescue(request, url, bodyBuf, env);
+      if (env.GATEWAY_FALLBACK_ORIGIN) {
+        try {
+          const fallbackUrl = `${env.GATEWAY_FALLBACK_ORIGIN.replace(/\/+$/, '')}${url.pathname}${url.search}`;
+          upstreamRes = await fetch(fallbackUrl, { ...init, signal: AbortSignal.timeout(10_000) });
+        } catch {
+          upstreamRes = null;
+        }
+      }
+      if (!upstreamRes) {
+        return isInzanMemberRescuePath
+          ? handleMemberEdgeRescue(request, url, bodyBuf, env)
+          : handleInzanLockerRescue(request, url, bodyBuf, env);
+      }
     }
 
     if (upstreamRes.ok) {
       return upstreamRes;
     }
 
+    if (isInzanMemberRescuePath && shouldTriggerMemberRescue(upstreamRes)) {
+      return handleMemberEdgeRescue(request, url, bodyBuf, env);
+    }
+
     const resClone = upstreamRes.clone();
     const errText = await resClone.text().catch(() => '');
-    if (shouldTriggerLockerRescue(upstreamRes, errText)) {
+    if (isInzanLockerPath && shouldTriggerLockerRescue(upstreamRes, errText)) {
       return handleInzanLockerRescue(request, url, bodyBuf, env);
     }
 
-    return new Response(errText, {
+    return new Response(errText || (await upstreamRes.text().catch(() => '')), {
       status: upstreamRes.status,
       statusText: upstreamRes.statusText,
       headers: upstreamRes.headers,
@@ -211,6 +246,9 @@ export default {
     const utcHour = dt.getUTCHours();
     const utcMin = dt.getUTCMinutes();
     const utcDay = dt.getUTCDay();
+
+    // Auto-flush Inzan KV write overlay whenever D1 primary is healthy
+    ctx.waitUntil(tryFlushInzanOverlay(env).catch(() => {}));
 
     // Cairo active gym window: 6:00 AM - 1:00 AM Cairo (04:00 - 22:59 UTC) = ~589h/mo,
     // leaving 161h/mo buffer inside Render's 750h/mo free workspace limit.

@@ -17,6 +17,18 @@ import {
   type OverlayMutationOp,
   type OverlaySummary,
 } from '../shared/overlay';
+import {
+  createSecondaryStore,
+  type SecondaryMutationOp,
+  type SecondaryStore,
+} from '../shared/secondaryStore';
+import {
+  executeReadWithFailover,
+  executeWriteWithFailover,
+  FailoverCircuitBreaker,
+  mirrorOpsToSecondary,
+  withTimeout,
+} from '../shared/failoverEngine';
 
 export interface Env {
   DB: D1Database;
@@ -24,7 +36,14 @@ export interface Env {
   ENVIRONMENT?: string;
   D1_ADMIN_SECRET?: string;
   WRITE_OVERLAY?: KVNamespace;
+  NEON_DATABASE_URL?: string;
 }
+
+const circuitBreaker = new FailoverCircuitBreaker({
+  failureThreshold: 3,
+  cooldownMs: 60_000,
+  timeoutMs: 2_500,
+});
 
 function timingSafeEqual(a: string, b: string): boolean {
   const enc = new TextEncoder();
@@ -218,7 +237,8 @@ async function readManyD1Docs(
 async function resolveUserContext(
   request: Request,
   env: Env,
-  overlayIndex: OverlaySummary
+  overlayIndex: OverlaySummary,
+  secondary: SecondaryStore | null
 ): Promise<{ user: VerifiedFirebaseUser | null; profile: StaffProfile | null; authError?: string }> {
   const adminKey = request.headers.get('X-Inzan-Admin-Key') || '';
   if (env.D1_ADMIN_SECRET && adminKey && timingSafeEqual(adminKey, env.D1_ADMIN_SECRET)) {
@@ -265,18 +285,27 @@ async function resolveUserContext(
   if (overlayUserState && overlayUserState !== 'deleted') {
     userData = overlayUserState.data;
   } else if (overlayUserState !== 'deleted') {
-    const row = await env.DB.prepare(
-      `SELECT data FROM fs_docs WHERE col_path = 'users' AND doc_id = ? LIMIT 1`
-    )
-      .bind(user.uid)
-      .first<{ data: string }>();
-    if (row?.data) {
-      try {
-        userData = JSON.parse(row.data) as Record<string, unknown>;
-      } catch {
-        userData = null;
-      }
-    }
+    const userRes = await executeReadWithFailover({
+      breaker: circuitBreaker,
+      label: 'readUserProfile',
+      primaryFn: async () => {
+        const row = await env.DB.prepare(
+          `SELECT data FROM fs_docs WHERE col_path = 'users' AND doc_id = ? LIMIT 1`
+        )
+          .bind(user.uid)
+          .first<{ data: string }>();
+        if (!row?.data) return null;
+        try {
+          return JSON.parse(row.data) as Record<string, unknown>;
+        } catch {
+          return null;
+        }
+      },
+      secondaryFn: secondary
+        ? async () => (await secondary.getDoc('users', user.uid))?.data ?? null
+        : null,
+    });
+    userData = userRes.value;
   }
 
   // Fallback by email if legacy user doc used email as ID
@@ -294,18 +323,33 @@ async function resolveUserContext(
       }
     }
     if (!userData) {
-      const emailRow = await env.DB.prepare(
-        `SELECT data FROM fs_docs WHERE col_path = 'users' AND lower(json_extract(data, '$.email')) = lower(?) LIMIT 1`
-      )
-        .bind(user.email)
-        .first<{ data: string }>();
-      if (emailRow?.data) {
-        try {
-          userData = JSON.parse(emailRow.data) as Record<string, unknown>;
-        } catch {
-          userData = null;
-        }
-      }
+      const emailRes = await executeReadWithFailover({
+        breaker: circuitBreaker,
+        label: 'readUserProfileByEmail',
+        primaryFn: async () => {
+          const emailRow = await env.DB.prepare(
+            `SELECT data FROM fs_docs WHERE col_path = 'users' AND lower(json_extract(data, '$.email')) = lower(?) LIMIT 1`
+          )
+            .bind(user.email)
+            .first<{ data: string }>();
+          if (!emailRow?.data) return null;
+          try {
+            return JSON.parse(emailRow.data) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        },
+        secondaryFn: secondary
+          ? async () => {
+              const allUsers = await secondary.queryCollection('users');
+              const hit = allUsers.find(
+                (u) => String(u.data?.email || '').toLowerCase() === (user.email || '').toLowerCase()
+              );
+              return hit?.data ?? null;
+            }
+          : null,
+      });
+      userData = emailRes.value;
     }
   }
 
@@ -475,39 +519,83 @@ async function getColVersion(db: D1Database, colPath: string): Promise<number> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: corsHeaders(request) });
     }
 
     const url = new URL(request.url);
     const pathname = url.pathname;
+    const secondary = createSecondaryStore(env);
+    const scheduleBackground = (promise: Promise<unknown>) => {
+      if (ctx && typeof ctx.waitUntil === 'function') {
+        ctx.waitUntil(promise);
+      } else {
+        void promise;
+      }
+    };
 
     try {
       // Load active collection overlay summary (1 tiny KV list, cached 5s when empty)
       const overlayIndex = await loadOverlaySummary(env.WRITE_OVERLAY);
 
-      // 1. Health endpoint
+      // 1. Health endpoint (probes D1 primary + Neon Postgres secondary + KV overlay + circuit breaker)
       if (pathname === '/v1/health' && request.method === 'GET') {
-        const dbCheck = await env.DB.prepare('SELECT 1 AS ok').first<{ ok: number }>();
+        const primaryStartedAt = Date.now();
+        const [primaryProbe, secondaryProbe] = await Promise.all([
+          withTimeout(env.DB.prepare('SELECT 1 AS ok').first<{ ok: number }>(), 2000, 'D1 health')
+            .then((row) => ({
+              ok: row?.ok === 1,
+              latencyMs: Date.now() - primaryStartedAt,
+            }))
+            .catch((err) => ({
+              ok: false,
+              latencyMs: Date.now() - primaryStartedAt,
+              error: err instanceof Error ? err.message : String(err),
+            })),
+          secondary
+            ? withTimeout(secondary.ping(), 2500, 'Neon secondary health').catch((err) => ({
+                ok: false,
+                configured: true,
+                provider: secondary.provider,
+                latencyMs: 0,
+                error: err instanceof Error ? err.message : String(err),
+              }))
+            : Promise.resolve({
+                ok: false,
+                configured: false,
+                provider: 'neon-postgres' as const,
+                latencyMs: 0,
+              }),
+        ]);
         const pendingDocs = overlayIndex.totalPending;
+        const breakerStatus = circuitBreaker.getStatus();
         return jsonResponse(request, {
-          ok: dbCheck?.ok === 1,
+          ok: primaryProbe.ok || secondaryProbe.ok,
           db: 'inzan-crm-db',
           env: env.ENVIRONMENT || 'production',
+          primary: primaryProbe,
+          secondary: secondaryProbe,
           overlayActive: pendingDocs > 0,
           overlayPendingDocs: pendingDocs,
+          circuitState: breakerStatus.state,
+          circuitFailures: breakerStatus.failures,
           ts: Date.now(),
         });
       }
 
       // Authenticate caller if bearer token or admin key provided
-      const { user, profile, authError } = await resolveUserContext(request, env, overlayIndex);
+      const { user, profile, authError } = await resolveUserContext(
+        request,
+        env,
+        overlayIndex,
+        secondary
+      );
       if (authError) {
         return jsonResponse(request, { error: authError }, 401);
       }
 
-      // 2. Efficient version-poller for onSnapshot adapters (1 D1 query, reads ~15 fs_meta rows)
+      // 2. Efficient version-poller for onSnapshot adapters (1 D1 query with Neon failover)
       if (pathname === '/v1/sync-versions' && request.method === 'GET') {
         const colsParam = url.searchParams.get('cols') || '';
         const cols = Array.from(
@@ -521,31 +609,169 @@ export default {
 
         const versions: Record<string, number> = {};
         if (cols.length > 0) {
-          const placeholders = cols.map(() => '?').join(',');
-          const res = await env.DB.prepare(
-            `SELECT col_path, version FROM fs_meta WHERE col_path IN (${placeholders})`
-          )
-            .bind(...cols)
-            .all<{ col_path: string; version: number }>();
+          const readRes = await executeReadWithFailover({
+            breaker: circuitBreaker,
+            label: 'sync-versions',
+            primaryFn: async () => {
+              const placeholders = cols.map(() => '?').join(',');
+              const res = await env.DB.prepare(
+                `SELECT col_path, version FROM fs_meta WHERE col_path IN (${placeholders})`
+              )
+                .bind(...cols)
+                .all<{ col_path: string; version: number }>();
+              const map: Record<string, number> = {};
+              for (const row of res.results ?? []) {
+                map[row.col_path] = Number(row.version) || 0;
+              }
+              return map;
+            },
+            secondaryFn: secondary ? () => secondary.getMetaVersions(cols) : null,
+          });
 
           for (const c of cols) {
-            versions[c] = overlayIndex.cols[c]?.version ?? 0;
-          }
-          for (const row of res.results ?? []) {
-            versions[row.col_path] = (Number(row.version) || 0) + (overlayIndex.cols[row.col_path]?.version ?? 0);
+            versions[c] = (readRes.value[c] ?? 0) + (overlayIndex.cols[c]?.version ?? 0);
           }
         }
 
         return jsonResponse(request, { versions, ts: Date.now() });
       }
 
-      // 2b. Admin endpoint to flush pending KV write-overlay entries back into D1
+      // 2b. Admin endpoint to flush pending KV write-overlay entries back into D1 (+ mirror to Neon)
       if (pathname === '/v1/flush-overlay' && request.method === 'POST') {
         if (!profile?.isAdmin) {
           return jsonResponse(request, { error: 'Admin permission required' }, user ? 403 : 401);
         }
         const flushed = await flushAllOverlayToD1(env.WRITE_OVERLAY, env.DB, buildBumpMetaStmt);
+        if (secondary && flushed > 0) {
+          scheduleBackground(
+            secondary
+              .listUpdatedSince(Date.now() - 60_000, 1)
+              .catch(() => {})
+          );
+        }
         return jsonResponse(request, { ok: true, flushed, remaining: 0 });
+      }
+
+      // 2c. Admin paginated sync from Primary D1 -> Secondary Neon Postgres
+      if (pathname === '/v1/sync-secondary' && request.method === 'POST') {
+        if (!profile?.isAdmin) {
+          return jsonResponse(request, { error: 'Admin permission required' }, user ? 403 : 401);
+        }
+        if (!secondary) {
+          return jsonResponse(request, { error: 'Secondary database is not configured' }, 400);
+        }
+        const body = (await request.json().catch(() => ({}))) as {
+          offset?: number;
+          limit?: number;
+        };
+        const offset = Math.max(0, Math.floor(Number(body.offset ?? 0)));
+        const limit = Math.max(1, Math.min(500, Math.floor(Number(body.limit ?? 400))));
+
+        const [countRow, docsRes] = await Promise.all([
+          env.DB.prepare(`SELECT COUNT(*) AS total FROM fs_docs`).first<{ total: number }>(),
+          env.DB.prepare(
+            `SELECT col_path, doc_id, data, created_at, updated_at
+             FROM fs_docs
+             ORDER BY col_path, doc_id
+             LIMIT ? OFFSET ?`
+          )
+            .bind(limit, offset)
+            .all<{
+              col_path: string;
+              doc_id: string;
+              data: string;
+              created_at: number;
+              updated_at: number;
+            }>(),
+        ]);
+
+        const totalPrimary = Number(countRow?.total ?? 0);
+        const rows = docsRes.results ?? [];
+        const bulkDocs = rows.map((r) => ({
+          col: r.col_path,
+          id: r.doc_id,
+          data: JSON.parse(r.data) as Record<string, unknown>,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        }));
+        const synced = await secondary.upsertBulkDocs(bulkDocs);
+
+        if (offset === 0) {
+          const metaRes = await env.DB.prepare(
+            `SELECT col_path, version, updated_at FROM fs_meta`
+          ).all<{ col_path: string; version: number; updated_at: number }>();
+          const metaRows = (metaRes.results ?? []).map((m) => ({
+            col: m.col_path,
+            version: Number(m.version) || 1,
+            updatedAt: Number(m.updated_at) || Date.now(),
+          }));
+          if (metaRows.length > 0) {
+            await secondary.upsertMeta(metaRows);
+          }
+        }
+
+        const nextOffset = offset + rows.length;
+        const done = rows.length < limit || nextOffset >= totalPrimary;
+        return jsonResponse(request, {
+          ok: true,
+          provider: secondary.provider,
+          synced,
+          offset,
+          nextOffset,
+          done,
+          totalPrimary,
+        });
+      }
+
+      // 2d. Admin reconcile recent writes from Secondary Neon Postgres back to Primary D1
+      if (pathname === '/v1/reconcile-primary' && request.method === 'POST') {
+        if (!profile?.isAdmin) {
+          return jsonResponse(request, { error: 'Admin permission required' }, user ? 403 : 401);
+        }
+        if (!secondary) {
+          return jsonResponse(request, { error: 'Secondary database is not configured' }, 400);
+        }
+        const body = (await request.json().catch(() => ({}))) as {
+          sinceMs?: number;
+          limit?: number;
+        };
+        const sinceMs = Number(body.sinceMs ?? Date.now() - 24 * 60 * 60_000);
+        const limit = Math.max(1, Math.min(400, Math.floor(Number(body.limit ?? 250))));
+        const secondaryDocs = await secondary.listUpdatedSince(sinceMs, limit);
+        if (secondaryDocs.length === 0) {
+          return jsonResponse(request, { ok: true, reconciled: 0, sinceMs });
+        }
+
+        const nowMs = Date.now();
+        const stmts: D1PreparedStatement[] = [];
+        const cols = new Set<string>();
+        for (const doc of secondaryDocs) {
+          cols.add(doc.col);
+          stmts.push(
+            env.DB.prepare(
+              `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(col_path, doc_id) DO UPDATE SET
+                 data = CASE WHEN excluded.updated_at >= fs_docs.updated_at THEN excluded.data ELSE fs_docs.data END,
+                 updated_at = MAX(fs_docs.updated_at, excluded.updated_at)`
+            ).bind(
+              doc.col,
+              doc.id,
+              JSON.stringify(doc.data),
+              doc.createdAt ?? nowMs,
+              doc.updatedAt ?? nowMs
+            )
+          );
+        }
+        for (const col of cols) {
+          stmts.push(buildBumpMetaStmt(env.DB, col, nowMs));
+        }
+        await env.DB.batch(stmts);
+        return jsonResponse(request, {
+          ok: true,
+          reconciled: secondaryDocs.length,
+          sinceMs,
+        });
       }
 
       // 3. Single document read/write/delete
@@ -564,7 +790,7 @@ export default {
 
           const overlayEntry = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, col, id);
           if (overlayEntry === 'deleted') {
-            return jsonResponse(request, { exists: false, id, col });
+            return jsonResponse(request, { exists: false, id, col, source: 'overlay' });
           }
           if (overlayEntry) {
             return jsonResponse(request, {
@@ -575,26 +801,53 @@ export default {
               createdAt: overlayEntry.createdAt,
               updatedAt: overlayEntry.updatedAt,
               overlay: true,
+              source: 'overlay',
             });
           }
 
-          const row = await env.DB.prepare(
-            `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE col_path = ? AND doc_id = ? LIMIT 1`
-          )
-            .bind(col, id)
-            .first<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+          const readRes = await executeReadWithFailover({
+            breaker: circuitBreaker,
+            label: `GET /v1/doc ${col}/${id}`,
+            primaryFn: async () => {
+              const d1Row = await env.DB.prepare(
+                `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE col_path = ? AND doc_id = ? LIMIT 1`
+              )
+                .bind(col, id)
+                .first<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+              if (!d1Row) return null;
+              return {
+                data: JSON.parse(d1Row.data) as Record<string, unknown>,
+                createdAt: d1Row.created_at,
+                updatedAt: d1Row.updated_at,
+              };
+            },
+            secondaryFn: secondary
+              ? async () => {
+                  const secDoc = await secondary.getDoc(col, id);
+                  if (!secDoc) return null;
+                  return {
+                    data: secDoc.data,
+                    createdAt: secDoc.createdAt ?? Date.now(),
+                    updatedAt: secDoc.updatedAt ?? Date.now(),
+                  };
+                }
+              : null,
+          });
 
+          const row = readRes.value;
           if (!row) {
-            return jsonResponse(request, { exists: false, id, col });
+            return jsonResponse(request, { exists: false, id, col, source: readRes.source });
           }
 
           return jsonResponse(request, {
             exists: true,
-            id: row.doc_id,
+            id,
             col,
-            data: JSON.parse(row.data),
-            createdAt: row.created_at,
-            updatedAt: row.updated_at,
+            data: row.data,
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+            source: readRes.source,
+            ...(readRes.failoverUsed ? { secondaryFallback: true } : {}),
           });
         }
 
@@ -644,44 +897,91 @@ export default {
               existingData = ov.data;
               existingCreatedAt = ov.createdAt;
             } else if (ov !== 'deleted') {
-              const existing = await readD1Doc(env.DB, col, id);
-              if (existing) {
-                existingData = existing.data;
-                existingCreatedAt = existing.createdAt;
+              const existingRes = await executeReadWithFailover({
+                breaker: circuitBreaker,
+                label: `POST merge read ${col}/${id}`,
+                primaryFn: () => readD1Doc(env.DB, col, id),
+                secondaryFn: secondary
+                  ? async () => {
+                      const d = await secondary.getDoc(col, id);
+                      return d
+                        ? {
+                            data: d.data,
+                            createdAt: d.createdAt ?? nowMs,
+                            updatedAt: d.updatedAt ?? nowMs,
+                          }
+                        : null;
+                    }
+                  : null,
+              });
+              if (existingRes.value) {
+                existingData = existingRes.value.data;
+                existingCreatedAt = existingRes.value.createdAt;
               }
             }
           }
 
           const nextData = applyFieldOps(existingData, body.data, mode, nowMs);
           const jsonStr = JSON.stringify(nextData);
+          const opForSecondary: SecondaryMutationOp = { type: mode, col, id, data: body.data };
 
           try {
-            await env.DB.batch([
-              env.DB.prepare(
-                `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?)
-                 ON CONFLICT(col_path, doc_id) DO UPDATE SET
-                   data = excluded.data,
-                   updated_at = excluded.updated_at`
-              ).bind(col, id, jsonStr, existingCreatedAt, nowMs),
-              buildBumpMetaStmt(env.DB, col, nowMs),
-            ]);
-            await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
+            const writeRes = await executeWriteWithFailover({
+              breaker: circuitBreaker,
+              label: `POST /v1/doc ${col}/${id}`,
+              primaryFn: async () => {
+                await env.DB.batch([
+                  env.DB.prepare(
+                    `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?)
+                     ON CONFLICT(col_path, doc_id) DO UPDATE SET
+                       data = excluded.data,
+                       updated_at = excluded.updated_at`
+                  ).bind(col, id, jsonStr, existingCreatedAt, nowMs),
+                  buildBumpMetaStmt(env.DB, col, nowMs),
+                ]);
+                await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
+                return { data: nextData };
+              },
+              secondaryFn: secondary
+                ? async () => {
+                    await secondary.applyOps([opForSecondary], nowMs);
+                    const updated = await secondary.getDoc(col, id);
+                    return { data: updated?.data ?? nextData };
+                  }
+                : null,
+              nowMs,
+            });
+
+            if (writeRes.source === 'primary' && secondary) {
+              scheduleBackground(mirrorOpsToSecondary(secondary, [opForSecondary], nowMs));
+            }
+
             return jsonResponse(request, {
               ok: true,
               id,
               col,
-              data: nextData,
+              data: writeRes.value.data,
               updatedAt: nowMs,
+              ...(writeRes.failoverUsed ? { secondaryFallback: true } : {}),
             });
           } catch (writeErr) {
-            if (!isD1WriteLimitError(writeErr) || !env.WRITE_OVERLAY) {
+            if (!env.WRITE_OVERLAY) {
               throw writeErr;
             }
             const applied = await applyOverlayOps(
               env.WRITE_OVERLAY,
               [{ type: mode, col, id, data: body.data }],
-              (c, ids) => readManyD1Docs(env.DB, c, ids),
+              (c, ids) =>
+                readManyD1Docs(env.DB, c, ids).catch(() =>
+                  secondary ? secondary.getManyDocs(c, ids).then((m) => {
+                    const out = new Map<string, { data: Record<string, unknown>; createdAt: number }>();
+                    for (const [k, v] of m.entries()) {
+                      out.set(k, { data: v.data, createdAt: v.createdAt ?? nowMs });
+                    }
+                    return out;
+                  }) : new Map()
+                ),
               nowMs
             );
             return jsonResponse(request, {
@@ -717,7 +1017,24 @@ export default {
           if (ov && ov !== 'deleted') {
             existing = { data: ov.data, createdAt: ov.createdAt };
           } else if (ov !== 'deleted') {
-            existing = await readD1Doc(env.DB, col, id);
+            const existingRes = await executeReadWithFailover({
+              breaker: circuitBreaker,
+              label: `PATCH read ${col}/${id}`,
+              primaryFn: () => readD1Doc(env.DB, col, id),
+              secondaryFn: secondary
+                ? async () => {
+                    const d = await secondary.getDoc(col, id);
+                    return d
+                      ? {
+                          data: d.data,
+                          createdAt: d.createdAt ?? Date.now(),
+                          updatedAt: d.updatedAt ?? Date.now(),
+                        }
+                      : null;
+                  }
+                : null,
+            });
+            existing = existingRes.value;
           }
 
           if (!existing) {
@@ -731,34 +1048,73 @@ export default {
           const nowMs = Date.now();
           const nextData = applyFieldOps(existing.data, body.data, 'update', nowMs);
           const jsonStr = JSON.stringify(nextData);
+          const opForSecondary: SecondaryMutationOp = { type: 'update', col, id, data: body.data };
 
           try {
-            await env.DB.batch([
-              env.DB.prepare(
-                `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?)
-                 ON CONFLICT(col_path, doc_id) DO UPDATE SET
-                   data = excluded.data,
-                   updated_at = excluded.updated_at`
-              ).bind(col, id, jsonStr, existing.createdAt, nowMs),
-              buildBumpMetaStmt(env.DB, col, nowMs),
-            ]);
-            await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
+            const writeRes = await executeWriteWithFailover({
+              breaker: circuitBreaker,
+              label: `PATCH /v1/doc ${col}/${id}`,
+              primaryFn: async () => {
+                await env.DB.batch([
+                  env.DB.prepare(
+                    `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?)
+                     ON CONFLICT(col_path, doc_id) DO UPDATE SET
+                       data = excluded.data,
+                       updated_at = excluded.updated_at`
+                  ).bind(col, id, jsonStr, existing!.createdAt, nowMs),
+                  buildBumpMetaStmt(env.DB, col, nowMs),
+                ]);
+                await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
+                return { data: nextData };
+              },
+              secondaryFn: secondary
+                ? async () => {
+                    const applied = await secondary.applyOps([opForSecondary], nowMs);
+                    if (applied.notFoundError) {
+                      const err = new Error(applied.notFoundError) as Error & { status?: number };
+                      err.status = 404;
+                      throw err;
+                    }
+                    const updated = await secondary.getDoc(col, id);
+                    return { data: updated?.data ?? nextData };
+                  }
+                : null,
+              nowMs,
+            });
+
+            if (writeRes.source === 'primary' && secondary) {
+              scheduleBackground(mirrorOpsToSecondary(secondary, [opForSecondary], nowMs));
+            }
+
             return jsonResponse(request, {
               ok: true,
               id,
               col,
-              data: nextData,
+              data: writeRes.value.data,
               updatedAt: nowMs,
+              ...(writeRes.failoverUsed ? { secondaryFallback: true } : {}),
             });
           } catch (writeErr) {
-            if (!isD1WriteLimitError(writeErr) || !env.WRITE_OVERLAY) {
+            if (writeErr instanceof Error && writeErr.message.includes('No document to update')) {
+              return jsonResponse(request, { error: writeErr.message, code: 'not-found' }, 404);
+            }
+            if (!env.WRITE_OVERLAY) {
               throw writeErr;
             }
             const applied = await applyOverlayOps(
               env.WRITE_OVERLAY,
               [{ type: 'update', col, id, data: body.data }],
-              (c, ids) => readManyD1Docs(env.DB, c, ids),
+              (c, ids) =>
+                readManyD1Docs(env.DB, c, ids).catch(() =>
+                  secondary ? secondary.getManyDocs(c, ids).then((m) => {
+                    const out = new Map<string, { data: Record<string, unknown>; createdAt: number }>();
+                    for (const [k, v] of m.entries()) {
+                      out.set(k, { data: v.data, createdAt: v.createdAt ?? nowMs });
+                    }
+                    return out;
+                  }) : new Map()
+                ),
               nowMs
             );
             if (applied.notFoundError) {
@@ -794,21 +1150,50 @@ export default {
           }
 
           const nowMs = Date.now();
+          const opForSecondary: SecondaryMutationOp = { type: 'delete', col, id };
+
           try {
-            await env.DB.batch([
-              env.DB.prepare(`DELETE FROM fs_docs WHERE col_path = ? AND doc_id = ?`).bind(col, id),
-              buildBumpMetaStmt(env.DB, col, nowMs),
-            ]);
-            await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
-            return jsonResponse(request, { ok: true, id, col });
+            const writeRes = await executeWriteWithFailover({
+              breaker: circuitBreaker,
+              label: `DELETE /v1/doc ${col}/${id}`,
+              primaryFn: async () => {
+                await env.DB.batch([
+                  env.DB.prepare(`DELETE FROM fs_docs WHERE col_path = ? AND doc_id = ?`).bind(col, id),
+                  buildBumpMetaStmt(env.DB, col, nowMs),
+                ]);
+                await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
+                return true;
+              },
+              secondaryFn: secondary
+                ? async () => {
+                    await secondary.applyOps([opForSecondary], nowMs);
+                    return true;
+                  }
+                : null,
+              nowMs,
+            });
+
+            if (writeRes.source === 'primary' && secondary) {
+              scheduleBackground(mirrorOpsToSecondary(secondary, [opForSecondary], nowMs));
+            }
+
+            return jsonResponse(request, {
+              ok: true,
+              id,
+              col,
+              ...(writeRes.failoverUsed ? { secondaryFallback: true } : {}),
+            });
           } catch (writeErr) {
-            if (!isD1WriteLimitError(writeErr) || !env.WRITE_OVERLAY) {
+            if (!isD1WriteLimitError(writeErr) && !env.WRITE_OVERLAY) {
+              throw writeErr;
+            }
+            if (!env.WRITE_OVERLAY) {
               throw writeErr;
             }
             await applyOverlayOps(
               env.WRITE_OVERLAY,
               [{ type: 'delete', col, id }],
-              (c, ids) => readManyD1Docs(env.DB, c, ids),
+              (c, ids) => readManyD1Docs(env.DB, c, ids).catch(() => new Map()),
               nowMs
             );
             return jsonResponse(request, { ok: true, id, col, overlayFallback: true });
@@ -882,45 +1267,66 @@ export default {
           }
         }
 
-        const rows = await env.DB.prepare(
-          `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE ${sqlClauses.join(' AND ')}`
-        )
-          .bind(...sqlBinds)
-          .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+        const readRes = await executeReadWithFailover({
+          breaker: circuitBreaker,
+          label: `POST /v1/query ${col}`,
+          primaryFn: async () => {
+            const rows = await env.DB.prepare(
+              `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE ${sqlClauses.join(' AND ')}`
+            )
+              .bind(...sqlBinds)
+              .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
 
-        let docs: StoredDoc[] = [];
-        for (const r of rows.results ?? []) {
-          if (col === 'settings' && !profile?.isStaff && !PUBLIC_SETTINGS_DOCS.has(r.doc_id)) {
-            continue;
-          }
-          try {
-            docs.push({
-              id: r.doc_id,
-              data: JSON.parse(r.data) as Record<string, unknown>,
-              createdAt: r.created_at,
-              updatedAt: r.updated_at,
-            });
-          } catch {
-            // Skip malformed JSON row gracefully
-          }
-        }
+            const list: StoredDoc[] = [];
+            for (const r of rows.results ?? []) {
+              if (col === 'settings' && !profile?.isStaff && !PUBLIC_SETTINGS_DOCS.has(r.doc_id)) {
+                continue;
+              }
+              try {
+                list.push({
+                  id: r.doc_id,
+                  data: JSON.parse(r.data) as Record<string, unknown>,
+                  createdAt: r.created_at,
+                  updatedAt: r.updated_at,
+                });
+              } catch {
+                // Skip malformed JSON row gracefully
+              }
+            }
+            const d1Version = await getColVersion(env.DB, col);
+            return { docs: list, dbVersion: d1Version };
+          },
+          secondaryFn: secondary
+            ? async () => {
+                const [secDocs, versionsMap] = await Promise.all([
+                  secondary.queryCollection(col),
+                  secondary.getMetaVersions([col]),
+                ]);
+                const filtered = secDocs.filter(
+                  (d) => col !== 'settings' || profile?.isStaff || PUBLIC_SETTINGS_DOCS.has(d.id)
+                );
+                return { docs: filtered, dbVersion: versionsMap[col] ?? 0 };
+              }
+            : null,
+        });
 
         const overlayShards = await loadOverlayShardsForCollection(env.WRITE_OVERLAY, overlayIndex, col);
         const mergedDocs = mergeOverlayShardsIntoDocs(
           overlayShards,
-          docs,
+          readRes.value.docs,
           col === 'settings' && !profile?.isStaff
             ? (docId) => PUBLIC_SETTINGS_DOCS.has(docId)
             : undefined
         );
         const matched = executeQueryInMemory(mergedDocs, { ...body, colPath: col });
-        const d1Version = await getColVersion(env.DB, col);
-        const version = d1Version + (overlayIndex.cols[col]?.version ?? 0);
+        const version = readRes.value.dbVersion + (overlayIndex.cols[col]?.version ?? 0);
 
         return jsonResponse(request, {
           col,
           version,
           docs: matched,
+          source: readRes.source,
+          ...(readRes.failoverUsed ? { secondaryFallback: true } : {}),
         });
       }
 
@@ -951,7 +1357,7 @@ export default {
           }
         }
 
-        // Pre-fetch any existing docs needed for merge/update using batched IN queries
+        // Pre-fetch any existing docs needed for merge/update using batched IN queries (+ Neon failover)
         const docCache = new Map<string, { data: Record<string, unknown>; createdAt: number } | null>();
         const needIdsByCol = new Map<string, Set<string>>();
         for (const op of ops) {
@@ -980,19 +1386,40 @@ export default {
               remainingIds.push(id);
             }
           }
-          const fetched = await readManyD1Docs(env.DB, col, remainingIds);
-          for (const [docId, entry] of fetched.entries()) {
-            docCache.set(`${col}\u0000${docId}`, entry);
+          if (remainingIds.length > 0) {
+            const batchRead = await executeReadWithFailover({
+              breaker: circuitBreaker,
+              label: `batch readMany ${col}`,
+              primaryFn: () => readManyD1Docs(env.DB, col, remainingIds),
+              secondaryFn: secondary
+                ? async () => {
+                    const secMap = await secondary.getManyDocs(col, remainingIds);
+                    const out = new Map<string, { data: Record<string, unknown>; createdAt: number }>();
+                    for (const [docId, doc] of secMap.entries()) {
+                      out.set(docId, { data: doc.data, createdAt: doc.createdAt ?? Date.now() });
+                    }
+                    return out;
+                  }
+                : null,
+            });
+            for (const [docId, entry] of batchRead.value.entries()) {
+              docCache.set(`${col}\u0000${docId}`, entry);
+            }
           }
         }
 
         const nowMs = Date.now();
         const stmts: D1PreparedStatement[] = [];
         const touchedCols = new Set<string>();
+        const normalizedOps: SecondaryMutationOp[] = ops.map((op) => ({
+          type: op.type,
+          col: normalizePath(op.col),
+          id: op.id.trim(),
+          data: op.data,
+        }));
 
-        for (const op of ops) {
-          const col = normalizePath(op.col);
-          const id = op.id.trim();
+        for (const op of normalizedOps) {
+          const { col, id } = op;
           const key = `${col}\u0000${id}`;
           touchedCols.add(col);
 
@@ -1052,27 +1479,53 @@ export default {
         }
 
         try {
-          await env.DB.batch(stmts);
-          await clearSyncedKeysFromShardedOverlay(
-            env.WRITE_OVERLAY,
-            overlayIndex,
-            ops.map((op) => ({ col: normalizePath(op.col), id: op.id.trim() }))
-          );
-          return jsonResponse(request, { ok: true, count: ops.length, updatedAt: nowMs });
+          const writeRes = await executeWriteWithFailover({
+            breaker: circuitBreaker,
+            label: `POST /v1/batch (${normalizedOps.length} ops)`,
+            primaryFn: async () => {
+              await env.DB.batch(stmts);
+              await clearSyncedKeysFromShardedOverlay(
+                env.WRITE_OVERLAY,
+                overlayIndex,
+                normalizedOps.map((op) => ({ col: op.col, id: op.id }))
+              );
+              return true;
+            },
+            secondaryFn: secondary
+              ? async () => {
+                  const res = await secondary.applyOps(normalizedOps, nowMs);
+                  if (res.notFoundError) {
+                    const err = new Error(res.notFoundError) as Error & { status?: number };
+                    err.status = 404;
+                    throw err;
+                  }
+                  return true;
+                }
+              : null,
+            nowMs,
+          });
+
+          if (writeRes.source === 'primary' && secondary) {
+            scheduleBackground(mirrorOpsToSecondary(secondary, normalizedOps, nowMs));
+          }
+
+          return jsonResponse(request, {
+            ok: true,
+            count: normalizedOps.length,
+            updatedAt: nowMs,
+            ...(writeRes.failoverUsed ? { secondaryFallback: true } : {}),
+          });
         } catch (writeErr) {
-          if (!isD1WriteLimitError(writeErr) || !env.WRITE_OVERLAY) {
+          if (writeErr instanceof Error && writeErr.message.includes('No document to update')) {
+            return jsonResponse(request, { error: writeErr.message, code: 'not-found' }, 404);
+          }
+          if (!env.WRITE_OVERLAY) {
             throw writeErr;
           }
-          const normalizedOps: OverlayMutationOp[] = ops.map((op) => ({
-            type: op.type,
-            col: normalizePath(op.col),
-            id: op.id.trim(),
-            data: op.data,
-          }));
           const applied = await applyOverlayOps(
             env.WRITE_OVERLAY,
-            normalizedOps,
-            (c, ids) => readManyD1Docs(env.DB, c, ids),
+            normalizedOps as OverlayMutationOp[],
+            (c, ids) => readManyD1Docs(env.DB, c, ids).catch(() => new Map()),
             nowMs
           );
           if (applied.notFoundError) {
@@ -1080,7 +1533,7 @@ export default {
           }
           return jsonResponse(request, {
             ok: true,
-            count: ops.length,
+            count: normalizedOps.length,
             updatedAt: nowMs,
             overlayFallback: true,
           });

@@ -1,4 +1,15 @@
 import { getAuth } from 'firebase/auth';
+import {
+  cacheDoc,
+  cacheDocs,
+  enqueueOutboxOp,
+  flushOutbox,
+  getCachedDoc,
+  getOutboxCount,
+  isRetryableOfflineError,
+  queryCachedDocs,
+  removeCachedDoc,
+} from './d1OfflineCache';
 
 export type DocumentData = Record<string, unknown>;
 
@@ -502,16 +513,26 @@ export function doc(
 // Snapshots
 // ---------------------------------------------------------------------------
 
+export interface SnapshotMetadata {
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+}
+
 export class DocumentSnapshot<T = DocumentData> {
   readonly id: string;
   readonly ref: DocumentReference<T>;
-  readonly metadata = { fromCache: false, hasPendingWrites: false };
+  readonly metadata: SnapshotMetadata;
   protected readonly _data: T | undefined;
 
-  constructor(ref: DocumentReference<T>, data: T | undefined) {
+  constructor(
+    ref: DocumentReference<T>,
+    data: T | undefined,
+    metadata: SnapshotMetadata = { fromCache: false, hasPendingWrites: false }
+  ) {
     this.ref = ref;
     this.id = ref.id;
     this._data = data;
+    this.metadata = metadata;
   }
 
   exists(): this is QueryDocumentSnapshot<T> {
@@ -534,8 +555,12 @@ export class DocumentSnapshot<T = DocumentData> {
 }
 
 export class QueryDocumentSnapshot<T = DocumentData> extends DocumentSnapshot<T> {
-  constructor(ref: DocumentReference<T>, data: T) {
-    super(ref, data);
+  constructor(
+    ref: DocumentReference<T>,
+    data: T,
+    metadata: SnapshotMetadata = { fromCache: false, hasPendingWrites: false }
+  ) {
+    super(ref, data, metadata);
   }
 
   override exists(): this is QueryDocumentSnapshot<T> {
@@ -550,11 +575,16 @@ export class QueryDocumentSnapshot<T = DocumentData> extends DocumentSnapshot<T>
 export class QuerySnapshot<T = DocumentData> {
   readonly docs: QueryDocumentSnapshot<T>[];
   readonly query: Query<T>;
-  readonly metadata = { fromCache: false, hasPendingWrites: false };
+  readonly metadata: SnapshotMetadata;
 
-  constructor(queryObj: Query<T>, docs: QueryDocumentSnapshot<T>[]) {
+  constructor(
+    queryObj: Query<T>,
+    docs: QueryDocumentSnapshot<T>[],
+    metadata: SnapshotMetadata = { fromCache: false, hasPendingWrites: false }
+  ) {
     this.query = queryObj;
     this.docs = docs;
+    this.metadata = metadata;
   }
 
   get size(): number {
@@ -806,26 +836,101 @@ async function fetchQueryRaw(serialized: Record<string, unknown>): Promise<Query
   return promise;
 }
 
+let outboxFlushInFlight: Promise<number> | null = null;
+let onlineListenerBound = false;
+
+function ensureOnlineOutboxListener(): void {
+  if (
+    !onlineListenerBound &&
+    typeof window !== 'undefined' &&
+    typeof window.addEventListener === 'function'
+  ) {
+    onlineListenerBound = true;
+    window.addEventListener('online', () => {
+      void flushOfflineOutbox();
+    });
+  }
+}
+
+export async function flushOfflineOutbox(): Promise<number> {
+  if (outboxFlushInFlight) return outboxFlushInFlight;
+  outboxFlushInFlight = (async () => {
+    try {
+      const pending = await getOutboxCount();
+      if (pending === 0) return 0;
+      const result = await flushOutbox(async (entry) => {
+        await apiRequest(entry.path, {
+          method: entry.method,
+          ...(entry.body !== undefined ? { body: entry.body } : {}),
+        });
+      });
+      if (result.touchedCols.length > 0) {
+        notifyLocalCollectionMutation(result.touchedCols);
+      }
+      return result.flushed;
+    } finally {
+      outboxFlushInFlight = null;
+    }
+  })();
+  return outboxFlushInFlight;
+}
+
 export async function getDoc<T = DocumentData>(
   reference: DocumentReference<T>
 ): Promise<DocumentSnapshot<T>> {
-  const res = await fetchDocRaw(reference.colPath, reference.id);
-  if (!res.exists || !res.data) {
-    return new DocumentSnapshot<T>(reference, undefined);
+  try {
+    const res = await fetchDocRaw(reference.colPath, reference.id);
+    if (!res.exists || !res.data) {
+      void removeCachedDoc(reference.colPath, reference.id);
+      return new DocumentSnapshot<T>(reference, undefined);
+    }
+    void cacheDoc(reference.colPath, reference.id, res.data);
+    return new DocumentSnapshot<T>(reference, hydrateData(res.data) as T);
+  } catch (err) {
+    if (!isRetryableOfflineError(err)) throw err;
+    const cached = await getCachedDoc(reference.colPath, reference.id);
+    if (!cached.hit) throw err;
+    if (!cached.exists || !cached.data) {
+      return new DocumentSnapshot<T>(reference, undefined, {
+        fromCache: true,
+        hasPendingWrites: false,
+      });
+    }
+    return new DocumentSnapshot<T>(reference, hydrateData(cached.data) as T, {
+      fromCache: true,
+      hasPendingWrites: false,
+    });
   }
-  return new DocumentSnapshot<T>(reference, hydrateData(res.data) as T);
 }
 
 export async function getDocs<T = DocumentData>(
   queryObj: Query<T>
 ): Promise<QuerySnapshot<T>> {
   const serialized = serializeQueryObj(queryObj);
-  const res = await fetchQueryRaw(serialized);
-  const snaps = res.docs.map((item) => {
-    const ref = new DocumentReference<T>(queryObj.firestore, `${queryObj.path}/${item.id}`);
-    return new QueryDocumentSnapshot<T>(ref, hydrateData(item.data) as T);
-  });
-  return new QuerySnapshot<T>(queryObj, snaps);
+  try {
+    const res = await fetchQueryRaw(serialized);
+    void cacheDocs(queryObj.path, res.docs);
+    const snaps = res.docs.map((item) => {
+      const ref = new DocumentReference<T>(queryObj.firestore, `${queryObj.path}/${item.id}`);
+      return new QueryDocumentSnapshot<T>(ref, hydrateData(item.data) as T);
+    });
+    return new QuerySnapshot<T>(queryObj, snaps);
+  } catch (err) {
+    if (!isRetryableOfflineError(err)) throw err;
+    const cached = await queryCachedDocs(serialized);
+    if (!cached.hit) throw err;
+    const snaps = cached.docs.map((item) => {
+      const ref = new DocumentReference<T>(queryObj.firestore, `${queryObj.path}/${item.id}`);
+      return new QueryDocumentSnapshot<T>(ref, hydrateData(item.data) as T, {
+        fromCache: true,
+        hasPendingWrites: false,
+      });
+    });
+    return new QuerySnapshot<T>(queryObj, snaps, {
+      fromCache: true,
+      hasPendingWrites: false,
+    });
+  }
 }
 
 export async function setDoc<T = DocumentData>(
@@ -834,16 +939,43 @@ export async function setDoc<T = DocumentData>(
   options?: SetOptions
 ): Promise<void> {
   const isMerge = Boolean(options?.merge || (options?.mergeFields && options.mergeFields.length > 0));
-  await apiRequest('/v1/doc', {
-    method: 'POST',
-    body: JSON.stringify({
-      col: reference.colPath,
-      id: reference.id,
-      data: serializeValue(data),
-      mode: isMerge ? 'merge' : 'set',
-    }),
+  const serializedData = serializeValue(data) as Record<string, unknown>;
+  const body = JSON.stringify({
+    col: reference.colPath,
+    id: reference.id,
+    data: serializedData,
+    mode: isMerge ? 'merge' : 'set',
   });
-  notifyLocalCollectionMutation([reference.colPath]);
+
+  ensureOnlineOutboxListener();
+  try {
+    await apiRequest('/v1/doc', { method: 'POST', body });
+    const prev = isMerge ? await getCachedDoc(reference.colPath, reference.id) : null;
+    const nextCacheData =
+      isMerge && prev?.exists && prev.data
+        ? { ...prev.data, ...serializedData }
+        : serializedData;
+    void cacheDoc(reference.colPath, reference.id, nextCacheData);
+    void flushOfflineOutbox();
+    notifyLocalCollectionMutation([reference.colPath]);
+  } catch (err) {
+    if (!isRetryableOfflineError(err)) throw err;
+    const prev = isMerge ? await getCachedDoc(reference.colPath, reference.id) : null;
+    const nextCacheData =
+      isMerge && prev?.exists && prev.data
+        ? { ...prev.data, ...serializedData }
+        : serializedData;
+    await cacheDoc(reference.colPath, reference.id, nextCacheData);
+    await enqueueOutboxOp({
+      kind: 'doc',
+      path: '/v1/doc',
+      method: 'POST',
+      body,
+      cols: [reference.colPath],
+      queuedAt: Date.now(),
+    });
+    notifyLocalCollectionMutation([reference.colPath]);
+  }
 }
 
 export async function updateDoc<T = DocumentData>(
@@ -864,39 +996,100 @@ export async function updateDoc<T = DocumentData>(
     payload = serializeValue(dataOrField) as Record<string, unknown>;
   }
 
-  await apiRequest('/v1/doc', {
-    method: 'PATCH',
-    body: JSON.stringify({
-      col: reference.colPath,
-      id: reference.id,
-      data: payload,
-    }),
+  const body = JSON.stringify({
+    col: reference.colPath,
+    id: reference.id,
+    data: payload,
   });
-  notifyLocalCollectionMutation([reference.colPath]);
+
+  ensureOnlineOutboxListener();
+  try {
+    await apiRequest('/v1/doc', { method: 'PATCH', body });
+    const prev = await getCachedDoc(reference.colPath, reference.id);
+    if (prev.exists && prev.data) {
+      void cacheDoc(reference.colPath, reference.id, { ...prev.data, ...payload });
+    }
+    void flushOfflineOutbox();
+    notifyLocalCollectionMutation([reference.colPath]);
+  } catch (err) {
+    if (!isRetryableOfflineError(err)) throw err;
+    const prev = await getCachedDoc(reference.colPath, reference.id);
+    const merged = prev.exists && prev.data ? { ...prev.data, ...payload } : payload;
+    await cacheDoc(reference.colPath, reference.id, merged);
+    await enqueueOutboxOp({
+      kind: 'doc',
+      path: '/v1/doc',
+      method: 'PATCH',
+      body,
+      cols: [reference.colPath],
+      queuedAt: Date.now(),
+    });
+    notifyLocalCollectionMutation([reference.colPath]);
+  }
 }
 
 export async function addDoc<T = DocumentData>(
   reference: CollectionReference<T>,
   data: T | DocumentData
 ): Promise<DocumentReference<T>> {
-  const res = await apiRequest<{ ok: boolean; id: string }>('/v1/doc', {
-    method: 'POST',
-    body: JSON.stringify({
+  const serializedData = serializeValue(data) as Record<string, unknown>;
+  ensureOnlineOutboxListener();
+  try {
+    const res = await apiRequest<{ ok: boolean; id: string }>('/v1/doc', {
+      method: 'POST',
+      body: JSON.stringify({
+        col: reference.path,
+        data: serializedData,
+        mode: 'set',
+      }),
+    });
+    void cacheDoc(reference.path, res.id, serializedData);
+    void flushOfflineOutbox();
+    notifyLocalCollectionMutation([reference.path]);
+    return new DocumentReference<T>(reference.firestore, `${reference.path}/${res.id}`);
+  } catch (err) {
+    if (!isRetryableOfflineError(err)) throw err;
+    const offlineId = generateAutoId();
+    const body = JSON.stringify({
       col: reference.path,
-      data: serializeValue(data),
+      id: offlineId,
+      data: serializedData,
       mode: 'set',
-    }),
-  });
-  notifyLocalCollectionMutation([reference.path]);
-  return new DocumentReference<T>(reference.firestore, `${reference.path}/${res.id}`);
+    });
+    await cacheDoc(reference.path, offlineId, serializedData);
+    await enqueueOutboxOp({
+      kind: 'doc',
+      path: '/v1/doc',
+      method: 'POST',
+      body,
+      cols: [reference.path],
+      queuedAt: Date.now(),
+    });
+    notifyLocalCollectionMutation([reference.path]);
+    return new DocumentReference<T>(reference.firestore, `${reference.path}/${offlineId}`);
+  }
 }
 
 export async function deleteDoc(reference: DocumentReference<unknown>): Promise<void> {
-  await apiRequest(
-    `/v1/doc?col=${encodeURIComponent(reference.colPath)}&id=${encodeURIComponent(reference.id)}`,
-    { method: 'DELETE' }
-  );
-  notifyLocalCollectionMutation([reference.colPath]);
+  const deletePath = `/v1/doc?col=${encodeURIComponent(reference.colPath)}&id=${encodeURIComponent(reference.id)}`;
+  ensureOnlineOutboxListener();
+  try {
+    await apiRequest(deletePath, { method: 'DELETE' });
+    void removeCachedDoc(reference.colPath, reference.id);
+    void flushOfflineOutbox();
+    notifyLocalCollectionMutation([reference.colPath]);
+  } catch (err) {
+    if (!isRetryableOfflineError(err)) throw err;
+    await removeCachedDoc(reference.colPath, reference.id);
+    await enqueueOutboxOp({
+      kind: 'doc',
+      path: deletePath,
+      method: 'DELETE',
+      cols: [reference.colPath],
+      queuedAt: Date.now(),
+    });
+    notifyLocalCollectionMutation([reference.colPath]);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -959,12 +1152,42 @@ export class WriteBatch {
     this.committed = true;
     if (this.ops.length === 0) return;
 
-    await apiRequest('/v1/batch', {
-      method: 'POST',
-      body: JSON.stringify({ ops: this.ops }),
-    });
     const cols = Array.from(new Set(this.ops.map((o) => o.col)));
-    notifyLocalCollectionMutation(cols);
+    const body = JSON.stringify({ ops: this.ops });
+    const applyOptimisticCache = async () => {
+      for (const op of this.ops) {
+        if (op.type === 'delete') {
+          await removeCachedDoc(op.col, op.id);
+        } else if (op.data) {
+          const prev = op.type === 'set' ? null : await getCachedDoc(op.col, op.id);
+          const next =
+            op.type !== 'set' && prev?.exists && prev.data
+              ? { ...prev.data, ...op.data }
+              : op.data;
+          await cacheDoc(op.col, op.id, next);
+        }
+      }
+    };
+
+    ensureOnlineOutboxListener();
+    try {
+      await apiRequest('/v1/batch', { method: 'POST', body });
+      void applyOptimisticCache();
+      void flushOfflineOutbox();
+      notifyLocalCollectionMutation(cols);
+    } catch (err) {
+      if (!isRetryableOfflineError(err)) throw err;
+      await applyOptimisticCache();
+      await enqueueOutboxOp({
+        kind: 'batch',
+        path: '/v1/batch',
+        method: 'POST',
+        body,
+        cols,
+        queuedAt: Date.now(),
+      });
+      notifyLocalCollectionMutation(cols);
+    }
   }
 
   private ensureOpen(): void {
@@ -1079,6 +1302,40 @@ function stopPollerIfIdle(): void {
   }
 }
 
+async function emitFromCacheIfAvailable(entry: SubscriptionEntry): Promise<void> {
+  if (entry.unsubscribed || entry.lastHash !== null) return;
+  try {
+    if (entry.kind === 'doc') {
+      const ref = entry.refOrQuery as DocumentReference<DocumentData>;
+      const cached = await getCachedDoc(entry.colPath, ref.id);
+      if (entry.unsubscribed || entry.lastHash !== null || !cached.hit) return;
+      const hash = JSON.stringify({ exists: cached.exists, data: cached.data ?? null });
+      entry.lastHash = hash;
+      const snap =
+        cached.exists && cached.data
+          ? new DocumentSnapshot(ref, hydrateData(cached.data), { fromCache: true, hasPendingWrites: false })
+          : new DocumentSnapshot(ref, undefined, { fromCache: true, hasPendingWrites: false });
+      entry.onNext(snap);
+    } else if (entry.serializedQuery) {
+      const q = entry.refOrQuery as Query<DocumentData>;
+      const cached = await queryCachedDocs(entry.serializedQuery);
+      if (entry.unsubscribed || entry.lastHash !== null || !cached.hit) return;
+      const hash = JSON.stringify(cached.docs);
+      entry.lastHash = hash;
+      const snaps = cached.docs.map((item) => {
+        const docRef = new DocumentReference<DocumentData>(q.firestore, `${q.path}/${item.id}`);
+        return new QueryDocumentSnapshot<DocumentData>(docRef, hydrateData(item.data), {
+          fromCache: true,
+          hasPendingWrites: false,
+        });
+      });
+      entry.onNext(new QuerySnapshot<DocumentData>(q, snaps, { fromCache: true, hasPendingWrites: false }));
+    }
+  } catch {
+    // Cache hydration is best-effort only
+  }
+}
+
 async function emitEntry(entry: SubscriptionEntry): Promise<void> {
   if (entry.unsubscribed) return;
   try {
@@ -1086,6 +1343,11 @@ async function emitEntry(entry: SubscriptionEntry): Promise<void> {
       const ref = entry.refOrQuery as DocumentReference<DocumentData>;
       const res = await fetchDocRaw(entry.colPath, ref.id);
       if (entry.unsubscribed) return;
+      if (res.exists && res.data) {
+        void cacheDoc(entry.colPath, ref.id, res.data);
+      } else {
+        void removeCachedDoc(entry.colPath, ref.id);
+      }
       const hash = JSON.stringify({ exists: res.exists, data: res.data ?? null });
       if (hash !== entry.lastHash) {
         entry.lastHash = hash;
@@ -1099,6 +1361,7 @@ async function emitEntry(entry: SubscriptionEntry): Promise<void> {
       const q = entry.refOrQuery as Query<DocumentData>;
       const res = await fetchQueryRaw(entry.serializedQuery!);
       if (entry.unsubscribed) return;
+      void cacheDocs(entry.colPath, res.docs);
       entry.lastVersion = res.version ?? entry.lastVersion;
       const hash = JSON.stringify(res.docs);
       if (hash !== entry.lastHash) {
@@ -1111,6 +1374,10 @@ async function emitEntry(entry: SubscriptionEntry): Promise<void> {
       }
     }
   } catch (err) {
+    if (isRetryableOfflineError(err)) {
+      await emitFromCacheIfAvailable(entry);
+      return;
+    }
     if (!entry.unsubscribed && entry.onError) {
       entry.onError(err instanceof Error ? err : new Error(String(err)));
     }
@@ -1122,6 +1389,7 @@ async function pollAllSubscriptions(): Promise<void> {
   pollInFlight = true;
   lastPollAt = Date.now();
   try {
+    await flushOfflineOutbox();
     const cols = Array.from(new Set(Array.from(activeSubscriptions.values()).map((s) => s.colPath)));
     if (cols.length === 0) return;
 
@@ -1225,8 +1493,9 @@ export function onSnapshot(
   };
 
   activeSubscriptions.set(entry.id, entry);
+  ensureOnlineOutboxListener();
   ensurePollerStarted();
-  void emitEntry(entry);
+  void emitFromCacheIfAvailable(entry).then(() => emitEntry(entry));
 
   return () => {
     entry.unsubscribed = true;

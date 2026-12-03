@@ -13,6 +13,7 @@ const TENANT_AUTH_CACHE_MAX_ENTRIES = 2000;
 import admin from 'firebase-admin';
 import { getFirestore } from 'firebase-admin/firestore';
 import { isFirestoreQuotaOrUnavailableError } from './src/utils/firestoreQuota.js';
+import { registerNeonRoutes } from './src/server/neonServices.js';
 import {
   getQuotaAlertHistory,
   getQuotaStatus,
@@ -7907,6 +7908,8 @@ app.get('/api/call-center/logs', requireAuth, async (req, res) => {
       return res.status(500).send("Failed to generate iOS configuration profile");
     }
   });
+
+  registerNeonRoutes(app);
 
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
