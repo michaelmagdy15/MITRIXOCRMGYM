@@ -16,12 +16,15 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Coffee, Lock, UserCheck, Search, Plus, Key, RefreshCw, XCircle, CheckCircle2, AlertCircle, Trash2, MapPin, ExternalLink, Boxes, Receipt } from 'lucide-react';
 import { JuiceBarOrder, Locker, LockerRequest, GuestInvite } from './types';
 import { useSettings } from './contexts/SettingsContext';
+import { useAppContext } from './context';
+import { getAllowedClubOperationsTabs } from './utils/permissions';
 import { PettyCashRegister } from './components/PettyCashRegister';
 
 const DEFAULT_BRANCHES = ['Maxim Compound', 'Mivida Compound', 'Impact by Strike', 'Playa North Cost'];
 
 export default function ClubOperations() {
   const { features, branding, branches: settingsBranches } = useSettings();
+  const { can, isManagerOrSama } = useAppContext();
   const isInzan = useMemo(() => {
     const tid = getTenantId().toLowerCase();
     return tid.includes('inzan') || (branding?.companyName || '').toLowerCase().includes('inzan');
@@ -37,15 +40,16 @@ export default function ClubOperations() {
   const useSmartLockers = features.inzanSmartLockers !== undefined ? features.inzanSmartLockers : isInzan;
 
   const operationsTabs = useMemo(() => {
+    const allowedIds = new Set(getAllowedClubOperationsTabs(can, isManagerOrSama, features, isInzan));
     const list = [
-      { id: 'juicebar', label: "Earth's Kitchen Orders", count: juiceOrders.length, icon: <Coffee className="h-4 w-4" />, requiredFeature: features.juiceBar !== false },
-      { id: 'kitchen_inventory', label: "Kitchen Inventory & Stock", icon: <Boxes className="h-4 w-4" />, requiredFeature: features.juiceBar !== false && features.kitchenInventory !== false },
-      { id: 'lockers', label: useSmartLockers ? 'Smart Lockers (Hardware Bridge)' : 'Lockers & Smart Locks', icon: <Lock className="h-4 w-4" />, requiredFeature: useSmartLockers || features.locker !== false },
-      { id: 'guests', label: 'Guest Invites & Leads', icon: <UserCheck className="h-4 w-4" />, requiredFeature: features.guestInvites !== false },
-      { id: 'petty_cash', label: 'Petty Cash & Expenses', icon: <Receipt className="h-4 w-4" />, requiredFeature: true },
+      { id: 'juicebar' as const, label: "Earth's Kitchen Orders", count: juiceOrders.length, icon: <Coffee className="h-4 w-4" /> },
+      { id: 'kitchen_inventory' as const, label: "Kitchen Inventory & Stock", icon: <Boxes className="h-4 w-4" /> },
+      { id: 'lockers' as const, label: useSmartLockers ? 'Smart Lockers (Hardware Bridge)' : 'Lockers & Smart Locks', icon: <Lock className="h-4 w-4" /> },
+      { id: 'guests' as const, label: 'Guest Invites & Leads', icon: <UserCheck className="h-4 w-4" /> },
+      { id: 'petty_cash' as const, label: 'Petty Cash & Expenses', icon: <Receipt className="h-4 w-4" /> },
     ];
-    return list.filter(t => t.requiredFeature !== false);
-  }, [features, juiceOrders.length, useSmartLockers]);
+    return list.filter(t => allowedIds.has(t.id));
+  }, [can, isManagerOrSama, features, isInzan, juiceOrders.length, useSmartLockers]);
 
   const [activeTab, setActiveTab] = useState<'juicebar' | 'kitchen_inventory' | 'lockers' | 'guests' | 'petty_cash'>('juicebar');
 

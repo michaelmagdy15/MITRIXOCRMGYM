@@ -626,6 +626,54 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
     description: 'Update stock levels, reorder alerts, and retail item catalog.',
     category: 'operations'
   },
+  {
+    key: 'operations.guest_invites',
+    label: 'Guest Invites & Referrals',
+    description: 'Access Guest Invites & Leads tab in Club Operations.',
+    category: 'operations'
+  },
+  {
+    key: 'operations.petty_cash',
+    label: 'Petty Cash & Expenses',
+    description: 'Access Petty Cash & Expenses tab in Club Operations.',
+    category: 'operations'
+  },
+  {
+    key: 'operations.workout_library',
+    label: 'Workout Library',
+    description: 'Access the Workout Library module.',
+    category: 'operations'
+  },
+  {
+    key: 'operations.quotes',
+    label: 'Price Quotes Generator',
+    description: 'Access the Quotes generator module.',
+    category: 'operations'
+  },
+  {
+    key: 'operations.club_manuals',
+    label: 'Club Manuals & SOPs',
+    description: 'Access department manuals and Club SOPs.',
+    category: 'operations'
+  },
+  {
+    key: 'tasks.view',
+    label: 'View Tasks',
+    description: 'Access the Tasks board and assigned tasks.',
+    category: 'operations'
+  },
+  {
+    key: 'tasks.assign',
+    label: 'Assign Tasks',
+    description: 'Create and assign tasks to staff members.',
+    category: 'operations'
+  },
+  {
+    key: 'tasks.manage_templates',
+    label: 'Manage Task Templates',
+    description: 'Create and edit recurring task templates.',
+    category: 'operations'
+  },
 
   // 11. SETTINGS & ADMINISTRATION
   {
@@ -734,7 +782,11 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
     'packages.view': true,
     'reports.view_basic': true,
     'operations.call_center': true,
-    'operations.complaints': true
+    'operations.complaints': true,
+    'operations.guest_invites': true,
+    'operations.workout_library': true,
+    'operations.club_manuals': true,
+    'tasks.view': true
   },
   fitness_manager: {
     ...ALL_PERMISSIONS_FALSE,
@@ -797,7 +849,9 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
     'coaches.complete_pt': true,
     'coaches.view_payouts': true,
     'members.view': true,
-    'attendance.view': true
+    'attendance.view': true,
+    'operations.workout_library': true,
+    'tasks.view': true
   },
   kitchen: {
     ...ALL_PERMISSIONS_FALSE,
@@ -807,6 +861,13 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
     ...ALL_PERMISSIONS_FALSE
   }
 };
+
+export const SALES_REP_FRONT_DESK_TEMPLATE_ID = 'sys-sales-rep-front-desk';
+
+export function getSystemTemplateId(name: string): string {
+  const slugId = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+  return `sys-${slugId}`;
+}
 
 /**
  * Pre-configured Built-in System Templates that can be seeded or used directly.
@@ -870,7 +931,56 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
       'operations.pos_juice_bar': true,
       'operations.lockers': true,
       'operations.lost_found': true,
-      'operations.shift_handover': true
+      'operations.complaints': true,
+      'operations.guest_invites': true,
+      'operations.petty_cash': true,
+      'operations.shift_handover': true,
+      'tasks.view': true
+    }
+  },
+  {
+    name: 'Sales Rep / Front Desk',
+    description: 'Focused Front Desk & Sales Rep access: Dashboard, Notifications, Calendar, Check-in, Operations (Smart Lockers only), Lost & Found, Complaints, Members, Tasks, Payments, and History.',
+    isSystem: true,
+    baseRole: 'rep',
+    permissions: {
+      ...ALL_PERMISSIONS_FALSE,
+      // Dashboard (Global view for shift closing daily revenue summary)
+      'dashboard.view': true,
+      'dashboard.view_global': true,
+      'dashboard.view_attendance_trends': true,
+      // Members
+      'members.view': true,
+      'members.view_all_branches': true,
+      'members.create': true,
+      'members.edit_profile': true,
+      'members.view_contact_info': true,
+      'members.log_interactions': true,
+      'members.assign_rfid': true,
+      'members.create_portal_account': true,
+      'members.reset_password': true,
+      // Check-in
+      'attendance.view': true,
+      'attendance.checkin': true,
+      'attendance.checkin_guests': true,
+      'attendance.view_live_count': true,
+      // Calendar (read-only schedule; NOT Bookings, NOT Class Manager)
+      'classes.view': true,
+      // Payments
+      'payments.view': true,
+      'payments.view_all_branches': true,
+      'payments.create': true,
+      'payments.create_guest': true,
+      'payments.print_receipt': true,
+      // Operations -> ONLY Smart Lockers
+      'operations.lockers': true,
+      // Lost & Found + Complaints
+      'operations.lost_found': true,
+      'operations.complaints': true,
+      // Tasks
+      'tasks.view': true,
+      // History (Audit logs; NOT Reports, NOT Settings)
+      'reports.view_audit_logs': true
     }
   },
   {
@@ -1176,50 +1286,57 @@ export function hasPermission(
     return true;
   }
 
-  // Inzan restriction: Sales Reps cannot check in members, whereas Sales Manager can
-  if (permissionKey === 'attendance.checkin' && isSalesRepOnly(user)) {
-    return false;
-  }
-
   // 2. Explicit custom user-level override takes precedence
   if (user.customPermissions && typeof user.customPermissions[permissionKey] === 'boolean') {
     return user.customPermissions[permissionKey];
   }
 
-  // 3. Check assigned Permission Template
-  if (user.permissionTemplateId && templatesMap) {
-    const template = templatesMap[user.permissionTemplateId];
-    if (template && template.permissions) {
-      const templatePerm = template.permissions[permissionKey];
-      if (typeof templatePerm === 'boolean') {
-        if (templatePerm) return true;
-        // Front Desk / Receptionist template must always allow viewing all members and checking them in
-        if (
-          isFrontDeskUser(user) &&
-          [
-            'members.view',
-            'members.view_all_branches',
-            'members.view_contact_info',
-            'members.create_portal_account',
-            'members.reset_password',
-            'attendance.view',
-            'attendance.checkin',
-            'attendance.checkin_guests',
-            'dashboard.view_global',
-            'payments.view',
-            'payments.view_all_branches'
-          ].includes(permissionKey)
-        ) {
-          return true;
-        }
-        return false;
+  // 3. Check assigned Permission Template (Firestore map or built-in system template fallback)
+  const builtInSystemTemplate = user.permissionTemplateId
+    ? DEFAULT_SYSTEM_TEMPLATES.find(t => getSystemTemplateId(t.name) === user.permissionTemplateId)
+    : undefined;
+  const resolvedTemplate = user.permissionTemplateId
+    ? (templatesMap?.[user.permissionTemplateId] || builtInSystemTemplate)
+    : undefined;
+
+  if (resolvedTemplate && resolvedTemplate.permissions) {
+    const templatePerm = resolvedTemplate.permissions[permissionKey];
+    if (typeof templatePerm === 'boolean') {
+      if (templatePerm) return true;
+      // Legacy Front Desk / Receptionist template safeguard (never overrides focused Sales Rep / Front Desk template)
+      if (
+        user.permissionTemplateId !== SALES_REP_FRONT_DESK_TEMPLATE_ID &&
+        isFrontDeskUser(user) &&
+        [
+          'members.view',
+          'members.view_all_branches',
+          'members.view_contact_info',
+          'members.create_portal_account',
+          'members.reset_password',
+          'attendance.view',
+          'attendance.checkin',
+          'attendance.checkin_guests',
+          'dashboard.view_global',
+          'payments.view',
+          'payments.view_all_branches'
+        ].includes(permissionKey)
+      ) {
+        return true;
       }
+      return false;
     }
   }
 
-  // 3b. Role/Title-aware safeguards for Front Desk, Sales Manager, and Fitness Manager
-  // Even while permissionTemplates are loading from Firestore, ensure these roles have their essential access:
+  // Inzan restriction: untemplated Sales Reps cannot check in members, whereas Sales Manager or explicit templates can
+  if (permissionKey === 'attendance.checkin' && isSalesRepOnly(user)) {
+    return false;
+  }
+
+  // 3b. Role/Title-aware safeguards for untemplated Front Desk, Sales Manager, and Fitness Manager
+  // Even while permissionTemplates are loading from Firestore, ensure untemplated roles have their essential access:
   if (
+    !resolvedTemplate &&
+    user.permissionTemplateId !== SALES_REP_FRONT_DESK_TEMPLATE_ID &&
     isFrontDeskUser(user) &&
     [
       'dashboard.view',
@@ -1390,10 +1507,45 @@ export function syncLegacyFlags(permissions: Record<string, boolean>): Partial<U
   return {
     can_delete_payments: !!permissions['payments.delete'],
     can_view_global_dashboard: !!permissions['dashboard.view_global'] || !!permissions['members.view_all_branches'],
-    can_access_settings_and_history: !!permissions['settings.access'] || !!permissions['reports.view_audit_logs'],
+    can_access_settings_and_history: !!permissions['settings.access'],
     can_delete_records: !!permissions['members.delete'] || !!permissions['payments.delete'],
     can_assign_leads: !!permissions['leads.assign']
   };
+}
+
+export type ClubOperationSubTabId = 'juicebar' | 'kitchen_inventory' | 'lockers' | 'guests' | 'petty_cash';
+
+/**
+ * Resolves which Club Operations sub-tabs are visible to the current user based on feature flags and permissions.
+ */
+export function getAllowedClubOperationsTabs(
+  can: (key: string) => boolean,
+  isManagerOrSama: boolean,
+  features: { juiceBar?: boolean; kitchenInventory?: boolean; locker?: boolean; inzanSmartLockers?: boolean; guestInvites?: boolean },
+  isInzan: boolean
+): ClubOperationSubTabId[] {
+  const useSmartLockers = features.inzanSmartLockers !== undefined ? features.inzanSmartLockers : isInzan;
+  const tabs: ClubOperationSubTabId[] = [];
+  if (features.juiceBar !== false && (isManagerOrSama || can('operations.pos_juice_bar'))) {
+    tabs.push('juicebar');
+  }
+  if (
+    features.juiceBar !== false &&
+    features.kitchenInventory !== false &&
+    (isManagerOrSama || can('operations.manage_inventory') || can('operations.pos_juice_bar'))
+  ) {
+    tabs.push('kitchen_inventory');
+  }
+  if ((useSmartLockers || features.locker !== false) && (isManagerOrSama || can('operations.lockers'))) {
+    tabs.push('lockers');
+  }
+  if (features.guestInvites !== false && (isManagerOrSama || can('operations.guest_invites'))) {
+    tabs.push('guests');
+  }
+  if (isInzan && (isManagerOrSama || can('operations.petty_cash') || can('operations.shift_handover'))) {
+    tabs.push('petty_cash');
+  }
+  return tabs;
 }
 
 /**

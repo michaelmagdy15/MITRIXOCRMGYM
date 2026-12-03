@@ -11,13 +11,15 @@ import {
 } from 'firebase/firestore';
 import { db, getTenantId } from '../firebase';
 import { PermissionTemplate } from '../types';
-import { DEFAULT_SYSTEM_TEMPLATES } from '../utils/permissions';
+import { DEFAULT_SYSTEM_TEMPLATES, getSystemTemplateId } from '../utils/permissions';
 
 const COLLECTION_NAME = 'permission_templates';
+let syncedMissingSystemTemplates = false;
 
 /**
  * Subscribe to real-time updates for permission templates in the current tenant's database.
  * If the collection is empty, automatically seeds default system templates.
+ * If existing tenants are missing newly added system templates, syncs only the missing ones once.
  */
 export function subscribePermissionTemplates(
   onUpdate: (templates: PermissionTemplate[]) => void,
@@ -36,6 +38,33 @@ export function subscribePermissionTemplates(
           console.error('[Permissions] Failed to auto-seed default templates:', seedErr);
         }
         return;
+      }
+
+      if (!syncedMissingSystemTemplates) {
+        syncedMissingSystemTemplates = true;
+        const existingIds = new Set(snapshot.docs.map(d => d.id));
+        const missingTemplates = DEFAULT_SYSTEM_TEMPLATES.filter(
+          tpl => !existingIds.has(getSystemTemplateId(tpl.name))
+        );
+        if (missingTemplates.length > 0) {
+          const tenantId = getTenantId();
+          const now = new Date().toISOString();
+          try {
+            await Promise.all(
+              missingTemplates.map(tpl =>
+                setDoc(doc(colRef, getSystemTemplateId(tpl.name)), {
+                  ...tpl,
+                  tenantId,
+                  createdAt: now,
+                  updatedAt: now,
+                  createdBy: 'system'
+                })
+              )
+            );
+          } catch (syncErr) {
+            console.error('[Permissions] Failed to sync missing system templates:', syncErr);
+          }
+        }
       }
 
       const templates: PermissionTemplate[] = snapshot.docs.map(docSnap => {
@@ -79,8 +108,7 @@ export async function seedDefaultPermissionTemplates(): Promise<void> {
   const colRef = collection(db, COLLECTION_NAME);
 
   for (const tpl of DEFAULT_SYSTEM_TEMPLATES) {
-    const slugId = tpl.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
-    const docRef = doc(colRef, `sys-${slugId}`);
+    const docRef = doc(colRef, getSystemTemplateId(tpl.name));
     await setDoc(docRef, {
       ...tpl,
       tenantId,

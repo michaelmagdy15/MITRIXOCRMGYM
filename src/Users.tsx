@@ -29,6 +29,7 @@ import {
   syncLegacyFlags, 
   DEFAULT_ROLE_PERMISSIONS, 
   ALL_PERMISSIONS_FALSE,
+  PERMISSION_DEFINITIONS,
   isGeneralManagerOrCEO,
   isSalesManagerUser,
   isFitnessManagerUser
@@ -705,7 +706,7 @@ export default function Users() {
                                     <Shield className="h-4 w-4 text-primary" />
                                     <h4 className="font-bold text-sm text-foreground">Operational Permissions & Access</h4>
                                     <Badge variant="outline" className="text-xs font-semibold border-primary/30 text-primary bg-primary/5">
-                                      {Object.values(inviteUseCustomOverrides ? inviteCustomPermissions : (permissionTemplates.find(t => t.id === invitePermissionTemplateId)?.permissions || DEFAULT_ROLE_PERMISSIONS[inviteRole] || {})).filter(Boolean).length} / 88 active
+                                      {Object.values(inviteUseCustomOverrides ? inviteCustomPermissions : (permissionTemplates.find(t => t.id === invitePermissionTemplateId)?.permissions || DEFAULT_ROLE_PERMISSIONS[inviteRole] || {})).filter(Boolean).length} / {PERMISSION_DEFINITIONS.length} active
                                     </Badge>
                                   </div>
                                   <p className="text-xs text-muted-foreground mt-1">
@@ -1607,7 +1608,7 @@ export default function Users() {
                             <Shield className="h-4 w-4 text-primary" />
                             <h4 className="font-bold text-sm text-foreground">Operational Permissions & Access</h4>
                             <Badge variant="outline" className="text-xs font-semibold border-primary/30 text-primary bg-primary/5">
-                              {Object.values(editUseCustomOverrides ? editCustomPermissions : (permissionTemplates.find(t => t.id === editPermissionTemplateId)?.permissions || (editingUser?.role ? DEFAULT_ROLE_PERMISSIONS[editingUser.role] : undefined) || {})).filter(Boolean).length} / 88 active
+                              {Object.values(editUseCustomOverrides ? editCustomPermissions : (permissionTemplates.find(t => t.id === editPermissionTemplateId)?.permissions || (editingUser?.role ? DEFAULT_ROLE_PERMISSIONS[editingUser.role] : undefined) || {})).filter(Boolean).length} / {PERMISSION_DEFINITIONS.length} active
                             </Badge>
                           </div>
                           <p className="text-xs text-muted-foreground mt-1">

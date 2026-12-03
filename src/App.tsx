@@ -603,13 +603,19 @@ InzanDualHeaderSearch.displayName = 'InzanDualHeaderSearch';
 function AppContent() {
   const { currentUser: authUser } = useAuth();
   const { currentUser, logout, isAuthReady, previewRole, setPreviewRole, effectiveRole, searchQuery, setSearchQuery, searchScope, setSearchScope, branding, canAccessSettings, canViewGlobalDashboard, canDeletePayments, isManagerOrSama, features, clients, activeTab, setActiveTab, activeClientId, setActiveClientId, setPrefilledLeadData, loadingClients, loadingPayments, loadingPackages, can, canAny } = useAppContext();
+  const hasExplicitTemplate = Boolean(currentUser?.permissionTemplateId);
   const canUseQuoteGenerator =
-    QUOTE_GENERATOR_EMAILS.includes((authUser?.email || currentUser?.email || '').toLowerCase()) ||
-    (authUser?.email || currentUser?.email || '').toLowerCase().endsWith('@inzan.com') ||
-    (authUser?.email || currentUser?.email || '').toLowerCase().includes('inzan') ||
     effectiveRole === 'admin' ||
     effectiveRole === 'crm_admin' ||
-    effectiveRole === 'super_admin';
+    effectiveRole === 'super_admin' ||
+    isGeneralManagerOrCEO(currentUser) ||
+    (hasExplicitTemplate
+      ? can('operations.quotes')
+      : (
+          QUOTE_GENERATOR_EMAILS.includes((authUser?.email || currentUser?.email || '').toLowerCase()) ||
+          (authUser?.email || currentUser?.email || '').toLowerCase().endsWith('@inzan.com') ||
+          (authUser?.email || currentUser?.email || '').toLowerCase().includes('inzan')
+        ));
   const { theme, toggleTheme, themeLocked } = useTheme();
   const { t, language, toggleLanguage, isRtl } = useLanguage();
   const [isKioskMode, setIsKioskMode] = React.useState(window.location.pathname === '/kiosk');
@@ -1821,7 +1827,7 @@ function AppContent() {
       id: 'bookings',
       label: 'Bookings',
       icon: ShoppingCart,
-      show: (features.bookings !== false) && canAny(['classes.book_member', 'coaches.schedule_pt', 'payments.create'])
+      show: (features.bookings !== false) && canAny(['classes.book_member', 'coaches.schedule_pt'])
     },
     {
       id: 'packages',
@@ -1845,7 +1851,7 @@ function AppContent() {
       id: 'class-manager',
       label: 'Class Manager',
       icon: Target,
-      show: (features.classBookingSystem === true || isSgfAcademyOwnerUser(currentUser)) && (canAny(['classes.manage_schedule', 'classes.view']) || isSgfAcademyOwnerUser(currentUser))
+      show: (features.classBookingSystem === true || isSgfAcademyOwnerUser(currentUser)) && (can('classes.manage_schedule') || isSgfAcademyOwnerUser(currentUser))
     },
     {
       id: 'nutrition',
@@ -1857,7 +1863,7 @@ function AppContent() {
       id: 'workout-library',
       label: 'Workout Library',
       icon: Dumbbell,
-      show: features.workoutLibrary !== false
+      show: (features.workoutLibrary !== false) && (isManagerOrSama || effectiveRole === 'coach' || can('operations.workout_library') || (!currentUser?.permissionTemplateId && !isInzan))
     },
     { id: 'tasks', label: t('nav.tasks'), icon: CheckSquare, show: (features.tasks !== false) && canAny(['tasks.view', 'tasks.manage_templates', 'tasks.assign']) },
     {
@@ -1901,13 +1907,13 @@ function AppContent() {
       id: 'corporate-accounts',
       label: 'Corporate Deals',
       icon: Building2,
-      show: isManagerOrSama || canAny(['packages.view', 'packages.manage', 'payments.create'])
+      show: isManagerOrSama || canAny(['packages.view', 'packages.create', 'packages.edit'])
     },
     {
       id: 'operations',
       label: t('nav.operations'),
       icon: Coffee,
-      show: (features.operations !== false) && (features.juiceBar !== false || features.locker !== false || features.inzanSmartLockers === true || features.guestInvites !== false) && canAny(['operations.pos_juice_bar', 'operations.lockers', 'operations.lost_found', 'operations.call_center', 'operations.complaints', 'operations.shift_handover'])
+      show: (features.operations !== false) && (features.juiceBar !== false || features.locker !== false || features.inzanSmartLockers === true || features.guestInvites !== false) && (isManagerOrSama || canAny(['operations.pos_juice_bar', 'operations.manage_inventory', 'operations.lockers', 'operations.guest_invites', 'operations.petty_cash', 'operations.shift_handover']))
     },
     {
       id: 'admin-hub',
@@ -1921,7 +1927,7 @@ function AppContent() {
         ? 'Management OS'
         : 'Club Manuals',
       icon: ClipboardList,
-      show: isInzan && effectiveRole !== 'client'
+      show: isInzan && effectiveRole !== 'client' && (isManagerOrSama || isGeneralManagerOrCEO(currentUser) || can('operations.club_manuals') || !currentUser?.permissionTemplateId)
     },
     // --- Premium Modules (gated by feature flags) ---
     {

@@ -256,6 +256,8 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
   const allClients = contextClients;
   const isInzan = isTenantInzan() || getTenantId().toLowerCase().includes('inzan');
   const hideFinancialTargetsForFrontDesk = isFrontDeskUser(currentUser);
+  const isFrontDeskDashboard = isInzan && hideFinancialTargetsForFrontDesk;
+  const canViewLeadsKpiCard = !isFrontDeskDashboard || can('leads.view_all') || can('leads.view_assigned_only') || can('leads.create');
   const revenueScope = React.useMemo(() => getRevenueScopeForUser(currentUser), [currentUser]);
   const allPayments = React.useMemo(() => {
     if (!isInzan || revenueScope === 'all') return contextPayments;
@@ -1089,70 +1091,7 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
     );
   }
 
-  return (
-    <div className="space-y-6">
-      {canViewGlobalDashboard && !hideFinancialTargetsForFrontDesk ? (
-        <div className="flex flex-wrap items-center gap-3 bg-muted/30 p-3 rounded-lg border border-border/50">
-          <Users className="h-5 w-5 text-muted-foreground shrink-0" />
-          <div className="flex-1 min-w-0">
-            <h3 className="text-sm font-medium">{t('dashboard.rep_performance')}</h3>
-            <p className="text-xs text-muted-foreground hidden sm:block">{t('dashboard.filter_by_rep')}</p>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setSelectedMonthOffset(o => o + 1)}>
-              <ChevronLeft className="h-4 w-4" />
-            </Button>
-            <span className="text-sm font-medium w-24 text-center">{format(selectedMonth, 'MMM yyyy')}</span>
-            <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setSelectedMonthOffset(o => Math.max(0, o - 1))} disabled={selectedMonthOffset === 0}>
-              <ChevronRight className="h-4 w-4" />
-            </Button>
-          </div>
-          {canViewRepBreakdown && (
-            <Select value={selectedRepId} onValueChange={(v) => setSelectedRepId(v || 'all')}>
-              <SelectTrigger className="w-full sm:w-[200px]">
-                <SelectValue placeholder={t('dashboard.select_rep')}>
-                  {selectedRepId === 'all' ? t('dashboard.all_reps') : reps.find(r => r.id === selectedRepId)?.name ?? 'Unknown User'}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">{t('dashboard.all_reps')}</SelectItem>
-                {reps.map(rep => (
-                  <SelectItem key={rep.id} value={rep.id}>{rep.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-          <Select value={selectedBranch} onValueChange={(v) => setSelectedBranch(v || 'all')}>
-            <SelectTrigger className="w-full sm:w-[180px]">
-              <SelectValue placeholder={t('dashboard.select_branch')} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t('dashboard.all_branches')}</SelectItem>
-              {branches.map(b => (
-                <SelectItem key={b} value={b}>{b}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      ) : (
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-muted/30 p-3 rounded-lg border border-border/50">
-          <div>
-            <h3 className="text-sm font-medium capitalize">{currentUser?.name || 'Dashboard'}</h3>
-            <p className="text-xs text-muted-foreground">{currentUser?.branch || currentUser?.role || 'Staff'}</p>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setSelectedMonthOffset(o => o + 1)}>
-              <ChevronLeft className="h-4 w-4" />
-            </Button>
-            <span className="text-sm font-semibold w-28 text-center">{format(selectedMonth, 'MMM yyyy')}</span>
-            <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setSelectedMonthOffset(o => Math.max(0, o - 1))} disabled={selectedMonthOffset === 0}>
-              <ChevronRight className="h-4 w-4" />
-            </Button>
-            <Badge variant="secondary" className="capitalize">{currentUser?.role || 'User'}</Badge>
-          </div>
-        </div>
-      )}
-
+  const kpiStatCardsSection = (
       <div className={`grid grid-cols-2 gap-3 md:grid-cols-2 ${hideFinancialTargetsForFrontDesk ? 'lg:grid-cols-4' : isInzan && currentUser?.role !== 'admin' ? 'lg:grid-cols-3 xl:grid-cols-6' : 'lg:grid-cols-5'}`}>
         {!hideFinancialTargetsForFrontDesk && (currentUser?.role === 'admin' ? (
           <Card>
@@ -1404,6 +1343,7 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
           </Card>
         ))}
         
+        {canViewLeadsKpiCard && (
         <Card {...statCardProps('leads')}>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm sm:text-base font-semibold text-foreground/90">{t('dashboard.active_leads')}</CardTitle>
@@ -1416,6 +1356,7 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
             </p>
           </CardContent>
         </Card>
+        )}
         
         <Card {...statCardProps('expiring')}>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
@@ -1502,8 +1443,86 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
           </Card>
         )}
       </div>
+  );
 
-      {canViewGlobalDashboard && !hideFinancialTargetsForFrontDesk && (
+  return (
+    <div className="space-y-6">
+      {canViewGlobalDashboard && !hideFinancialTargetsForFrontDesk ? (
+        <div className="flex flex-wrap items-center gap-3 bg-muted/30 p-3 rounded-lg border border-border/50">
+          <Users className="h-5 w-5 text-muted-foreground shrink-0" />
+          <div className="flex-1 min-w-0">
+            <h3 className="text-sm font-medium">{t('dashboard.rep_performance')}</h3>
+            <p className="text-xs text-muted-foreground hidden sm:block">{t('dashboard.filter_by_rep')}</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setSelectedMonthOffset(o => o + 1)}>
+              <ChevronLeft className="h-4 w-4" />
+            </Button>
+            <span className="text-sm font-medium w-24 text-center">{format(selectedMonth, 'MMM yyyy')}</span>
+            <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setSelectedMonthOffset(o => Math.max(0, o - 1))} disabled={selectedMonthOffset === 0}>
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+          </div>
+          {canViewRepBreakdown && (
+            <Select value={selectedRepId} onValueChange={(v) => setSelectedRepId(v || 'all')}>
+              <SelectTrigger className="w-full sm:w-[200px]">
+                <SelectValue placeholder={t('dashboard.select_rep')}>
+                  {selectedRepId === 'all' ? t('dashboard.all_reps') : reps.find(r => r.id === selectedRepId)?.name ?? 'Unknown User'}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t('dashboard.all_reps')}</SelectItem>
+                {reps.map(rep => (
+                  <SelectItem key={rep.id} value={rep.id}>{rep.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          <Select value={selectedBranch} onValueChange={(v) => setSelectedBranch(v || 'all')}>
+            <SelectTrigger className="w-full sm:w-[180px]">
+              <SelectValue placeholder={t('dashboard.select_branch')} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t('dashboard.all_branches')}</SelectItem>
+              {branches.map(b => (
+                <SelectItem key={b} value={b}>{b}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-muted/30 p-3 rounded-lg border border-border/50">
+          <div>
+            <h3 className="text-sm font-medium capitalize">{currentUser?.name || 'Dashboard'}</h3>
+            <p className="text-xs text-muted-foreground">{currentUser?.branch || currentUser?.role || 'Staff'}</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setSelectedMonthOffset(o => o + 1)}>
+              <ChevronLeft className="h-4 w-4" />
+            </Button>
+            <span className="text-sm font-semibold w-28 text-center">{format(selectedMonth, 'MMM yyyy')}</span>
+            <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setSelectedMonthOffset(o => Math.max(0, o - 1))} disabled={selectedMonthOffset === 0}>
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+            <Badge variant="secondary" className="capitalize">{currentUser?.role || 'User'}</Badge>
+          </div>
+        </div>
+      )}
+
+      {isFrontDeskDashboard ? (
+        <InzanDailyRevenueSummary
+          payments={payments}
+          users={users}
+          onSelectMember={(clientId) => {
+            setActiveClientId(clientId);
+            setActiveTab('clients');
+          }}
+        />
+      ) : (
+        kpiStatCardsSection
+      )}
+
+      {!isFrontDeskDashboard && canViewGlobalDashboard && !hideFinancialTargetsForFrontDesk && (
         <InzanDailyRevenueSummary
           payments={payments}
           users={users}
@@ -1516,16 +1535,18 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
 
       <TodayClassesWidget />
 
-      <RetentionRadarCard
-        clients={allClients}
-        attendances={attendances}
-        payments={allPayments}
-        clubName={branding?.companyName || (isInzan ? 'Inzan Athletics' : 'Strike Boxing Club')}
-        onSelectMember={(clientId) => {
-          setActiveClientId(clientId);
-          setActiveTab('clients');
-        }}
-      />
+      {!isFrontDeskDashboard && (
+        <RetentionRadarCard
+          clients={allClients}
+          attendances={attendances}
+          payments={allPayments}
+          clubName={branding?.companyName || (isInzan ? 'Inzan Athletics' : 'Strike Boxing Club')}
+          onSelectMember={(clientId) => {
+            setActiveClientId(clientId);
+            setActiveTab('clients');
+          }}
+        />
+      )}
 
       <MissingPhotosCard
         clients={allClients}
@@ -1819,6 +1840,8 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
       <OnlineUsers />
     </div>
   </div>
+
+      {isFrontDeskDashboard && kpiStatCardsSection}
 
       {/* ── Team Charts (managers see global, reps see personal) ── */}
       {!hideFinancialTargetsForFrontDesk && (canViewGlobalDashboard ? (

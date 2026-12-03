@@ -403,7 +403,7 @@
     "point_camera": "Point your camera at the member's QR code on their phone or card",
     "start_camera": "Start Camera",
     "manual_entry": "MANUAL ID ENTRY",
-    "enter_member_id": "Enter Member ID (eg. 112) [ Press / to focus ]",
+    "enter_member_id": "Enter Member ID",
     "hint": "Enter either the readable Member ID or the system unique identifier",
     "todays_attendance": "Today's Attendance",
     "no_records": "No attendance records for today yet",

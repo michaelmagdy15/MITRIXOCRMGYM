@@ -34,6 +34,7 @@
     "test:inzan-plans": "vite-node src/utils/inzanMonthlyPlanSchema.test.ts",
     "test:qa": "vite-node src/utils/inzanQAAutomation.test.ts",
     "test:sales-rules": "vite-node src/utils/salesAndPaymentRules.test.ts",
+    "test:frontdesk-template": "vite-node src/utils/salesRepFrontDeskTemplate.test.ts",
     "test:guest-storefront": "tsx src/utils/storefrontGuestAccess.test.ts",
     "test:timezone": "tsx src/utils/timezoneShift.test.ts",
     "test:mobile": "tsx src/utils/mobilePortalUpdates.test.ts",

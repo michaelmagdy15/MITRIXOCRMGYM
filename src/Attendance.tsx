@@ -2093,11 +2093,11 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
   };
 
   return (
-    <div className={`${isInzan ? 'space-y-6 sm:space-y-8' : 'space-y-4'} max-w-6xl mx-auto px-1 sm:px-0`}>
+    <div className={`${isInzan ? 'space-y-5 sm:space-y-6' : 'space-y-4'} w-full max-w-[1600px] mx-auto px-2 sm:px-4`}>
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 no-print">
         <div>
-          <h2 className="text-2xl font-bold tracking-tight">{isInzan ? 'Check-in Desk' : t('attendance.title')}</h2>
-          <p className="text-muted-foreground">{isInzan ? 'Scan member QR code or check in members for workouts and sessions' : t('attendance.subtitle')}</p>
+          <h2 className="text-2xl sm:text-3xl font-bold tracking-tight">{isInzan ? 'Check-in Desk' : t('attendance.title')}</h2>
+          {!isInzan && <p className="text-muted-foreground">{t('attendance.subtitle')}</p>}
         </div>
         
         <div className="flex flex-wrap items-center gap-2">
@@ -2193,53 +2193,16 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
         </div>
       )}
 
-      <div className={`grid grid-cols-1 lg:grid-cols-12 items-start no-print ${isInzan ? 'gap-5 lg:gap-7' : 'gap-4 sm:gap-5'}`}>
-        {/* Scanner & Lookup Section */}
-        <Card className="lg:col-span-5 overflow-hidden border border-primary/15 shadow-md py-0 gap-0">
-          <div className={`bg-primary/5 border-b flex items-center justify-between gap-2 ${isInzan ? 'py-3.5 px-5' : 'py-2.5 px-4'}`}>
-            <span className="flex items-center text-primary text-sm font-bold">
+      {/* Hero Full-Width Check-In Bar */}
+      <Card className="overflow-hidden border-2 border-primary/25 shadow-lg py-0 gap-0 no-print bg-card">
+        <div className="bg-primary/5 border-b border-border/60 py-3 px-5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="flex items-center text-primary text-sm font-bold me-1">
               <Scan className="me-2 h-4 w-4 shrink-0" />
               {t('attendance.live_scanner')}
             </span>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {!isKiosk && (
-                <button
-                  type="button"
-                  data-compact="true"
-                  onClick={toggleAutoCheckInOnScan}
-                  className={`h-7 px-2.5 rounded-md text-[11px] font-bold border transition-colors ${
-                    autoCheckInOnScan
-                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/40'
-                      : 'bg-background text-muted-foreground border-border hover:text-foreground'
-                  }`}
-                  title="When OFF, entering or scanning an ID shows a member preview first before recording attendance"
-                >
-                  Auto Check-in: {autoCheckInOnScan ? 'ON' : 'OFF'}
-                </button>
-              )}
-              <Button
-                size="sm"
-                variant={isScanning ? 'destructive' : 'default'}
-                className="h-7 px-3 text-xs font-bold shrink-0"
-                onClick={() => setIsScanning((prev) => !prev)}
-              >
-                <Camera className="h-3.5 w-3.5 me-1.5" />
-                {isScanning ? t('common.cancel') : t('attendance.start_camera')}
-              </Button>
-            </div>
-          </div>
-
-          <div className={isScanning ? 'relative w-full bg-black border-b overflow-hidden' : 'hidden'}>
-            <div
-              id="qr-reader"
-              className="w-full min-h-[260px] overflow-hidden [&_video]:w-full [&_video]:h-auto [&_video]:object-cover"
-            />
-          </div>
-
-          <div className={`bg-muted/20 ${isInzan ? 'p-4 sm:p-5 space-y-4' : 'p-3.5 space-y-3'}`}>
-            {/* 4-Mode Lookup Selector (Member ID, Universal QR, Invitation ID, Service Member ID) */}
             {!isKiosk && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {([
                   { id: 'member_id', label: 'Member ID', icon: User },
                   { id: 'qr_code', label: 'QR / Universal', icon: QrCode },
@@ -2256,174 +2219,195 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                         setLookupMode(mode.id);
                         manualInputRef.current?.focus();
                       }}
-                      className={`flex items-center justify-center gap-1 px-2 py-2 rounded-lg text-[11px] font-bold border transition-all ${
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-all ${
                         active
                           ? 'bg-primary text-primary-foreground border-primary shadow-sm'
-                          : 'bg-background text-muted-foreground border-border hover:border-primary/40'
+                          : 'bg-background text-muted-foreground border-border hover:border-primary/40 hover:text-foreground'
                       }`}
                     >
-                      <Icon className="h-3 w-3 shrink-0" />
-                      <span className="truncate">{mode.label}</span>
+                      <Icon className="h-3.5 w-3.5 shrink-0" />
+                      <span>{mode.label}</span>
                     </button>
                   );
                 })}
               </div>
             )}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {!isKiosk && (
+              <button
+                type="button"
+                data-compact="true"
+                onClick={toggleAutoCheckInOnScan}
+                className={`h-8 px-3 rounded-lg text-xs font-bold border transition-colors ${
+                  autoCheckInOnScan
+                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/40'
+                    : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                }`}
+              >
+                Auto Check-in: {autoCheckInOnScan ? 'ON' : 'OFF'}
+              </button>
+            )}
+            <Button
+              size="sm"
+              variant={isScanning ? 'destructive' : 'default'}
+              className="h-8 px-3.5 text-xs font-bold shrink-0"
+              onClick={() => setIsScanning((prev) => !prev)}
+            >
+              <Camera className="h-3.5 w-3.5 me-1.5" />
+              {isScanning ? t('common.cancel') : t('attendance.start_camera')}
+            </Button>
+          </div>
+        </div>
 
-            <div className={`flex flex-col ${isInzan ? 'space-y-3' : 'space-y-2'}`}>
-              <Label className="text-xs font-bold uppercase text-muted-foreground ml-1">
-                {lookupMode === 'qr_code'
-                  ? 'Scan QR or Universal Cross-Branch Token (UC|host|token)'
+        <div className={isScanning ? 'relative w-full bg-black border-b overflow-hidden' : 'hidden'}>
+          <div
+            id="qr-reader"
+            className="w-full min-h-[260px] overflow-hidden [&_video]:w-full [&_video]:h-auto [&_video]:object-cover"
+          />
+        </div>
+
+        <div className="p-4 sm:p-6 space-y-4 bg-muted/15">
+          <div className="flex flex-col sm:flex-row gap-3 items-stretch">
+            <Input
+              ref={manualInputRef}
+              aria-label="Member ID"
+              placeholder={
+                lookupMode === 'qr_code'
+                  ? 'Scan or Enter QR Code'
                   : lookupMode === 'invitation_id'
-                  ? 'Enter Guest / Invitation Serial or Phone'
+                  ? 'Invitation Code'
                   : lookupMode === 'service_member_id'
-                  ? 'Enter Service / PT Member ID'
-                  : t('attendance.manual_entry')}
-              </Label>
-              <div className="flex gap-2">
-                <Input
-                  ref={manualInputRef}
-                  placeholder={
-                    lookupMode === 'qr_code'
-                      ? 'Scan QR or UC|branch|token...'
-                      : lookupMode === 'invitation_id'
-                      ? 'Enter Invitation Serial or Guest Phone...'
-                      : t('attendance.enter_member_id')
-                  }
-                  className={`min-w-0 flex-1 bg-background ${isInzan ? 'h-11 text-base font-mono' : 'h-10'}`}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      const val = e.currentTarget.value.trim();
-                      if (pendingCheckinConfirmation && lastScannedMember && gatekeeperEval?.allowed) {
-                        const prevCode = lastScannedCodeRef.current.code.trim().toLowerCase();
-                        if (!val || val.toLowerCase() === prevCode) {
-                          e.preventDefault();
-                          void confirmManualCheckIn();
-                          return;
-                        }
-                      }
-                      if (val) {
-                        handleScanSuccess(val);
-                      } else if (pendingCheckinConfirmation && lastScannedMember && gatekeeperEval?.allowed) {
-                        void confirmManualCheckIn();
-                      }
+                  ? 'Service Member ID'
+                  : t('attendance.enter_member_id')
+              }
+              className="min-w-0 flex-1 h-16 sm:h-20 text-2xl sm:text-3xl font-mono font-bold tracking-wider px-5 sm:px-6 rounded-xl border-2 border-primary/50 bg-background text-foreground placeholder:text-muted-foreground/60 placeholder:font-sans placeholder:text-xl sm:placeholder:text-2xl placeholder:font-medium focus-visible:border-primary focus-visible:ring-4 focus-visible:ring-primary/20 shadow-sm"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  const val = e.currentTarget.value.trim();
+                  if (pendingCheckinConfirmation && lastScannedMember && gatekeeperEval?.allowed) {
+                    const prevCode = lastScannedCodeRef.current.code.trim().toLowerCase();
+                    if (!val || val.toLowerCase() === prevCode) {
+                      e.preventDefault();
+                      void confirmManualCheckIn();
+                      return;
                     }
-                  }}
-                />
-                <Button 
-                  variant="secondary" 
-                  className={`${isInzan ? 'h-11 px-4 sm:px-5' : 'h-10 px-4'} font-bold shrink-0`}
-                  onClick={() => {
-                    handleScanSuccess(manualInputRef.current?.value || '');
-                  }}
-                >
-                  {t('attendance.find_member')}
-                </Button>
-              </div>
-              <p className="text-[11px] text-muted-foreground ml-1">
-                {isInzan
-                  ? autoCheckInOnScan
-                    ? 'Auto Check-in ON: Enter ID (P20, Q1681, 112) & press Enter to check in immediately • Esc to clear.'
-                    : '2-Step Check-In: 1st Enter previews member data • 2nd Enter confirms Check-In • Esc clears (P, Q, C, O & numeric IDs).'
-                  : t('attendance.hint')}
-              </p>
+                  }
+                  if (val) {
+                    handleScanSuccess(val);
+                  } else if (pendingCheckinConfirmation && lastScannedMember && gatekeeperEval?.allowed) {
+                    void confirmManualCheckIn();
+                  }
+                }
+              }}
+            />
+            <Button
+              variant="default"
+              className="h-16 sm:h-20 px-8 sm:px-12 text-lg sm:text-xl font-bold rounded-xl shrink-0 shadow-md"
+              onClick={() => {
+                handleScanSuccess(manualInputRef.current?.value || '');
+              }}
+            >
+              <Scan className="me-2 h-5 w-5" />
+              {t('attendance.find_member')}
+            </Button>
+          </div>
 
-              {/* Inzan Rapid Mode: Clean "Check-in Done" status pill without duplicate left-column photo */}
-              {!isKiosk && isInzan && lastCheckinDoneBanner && (
-                <div className="mt-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 flex items-center justify-between gap-3 animate-in fade-in duration-200">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <CheckCircle className="h-4 w-4 text-emerald-500 shrink-0" />
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300 truncate">
-                        Check-in Done ✓ — {lastCheckinDoneBanner.name} (#{lastCheckinDoneBanner.code})
-                      </p>
-                      <p className="text-[11px] text-muted-foreground">
-                        {lastCheckinDoneBanner.time} · Ready for next ID
-                      </p>
-                    </div>
-                  </div>
+          {!isKiosk && isInzan && lastCheckinDoneBanner && (
+            <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 flex items-center justify-between gap-3 animate-in fade-in duration-200">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <CheckCircle className="h-5 w-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <div className="min-w-0 flex flex-wrap items-baseline gap-x-2">
+                  <p className="text-sm font-bold text-emerald-700 dark:text-emerald-300 truncate">
+                    Check-in Done ✓ — {lastCheckinDoneBanner.name} (#{lastCheckinDoneBanner.code})
+                  </p>
+                  <span className="text-xs text-muted-foreground">
+                    {lastCheckinDoneBanner.time}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                data-compact="true"
+                onClick={() => setLastCheckinDoneBanner(null)}
+                className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-xs text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+                title="Dismiss"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {/* Legacy non-Inzan Quick Photo Card */}
+          {!isKiosk && !isInzan && lastScannedMember && (
+            <div className="mt-2 pt-3 border-t border-border/70 flex flex-wrap items-center gap-4 bg-background/80 rounded-xl p-3.5 shadow-sm">
+              {(() => {
+                const m = lastScannedMember as any;
+                const rawPhoto = String(m.photoURL || m.photoUrl || m.avatar || '').trim();
+                const displayPhoto = resolveMemberPhotoUrl(rawPhoto, m.photoLocal, getTenantId());
+                return (
                   <button
                     type="button"
-                    data-compact="true"
-                    onClick={() => setLastCheckinDoneBanner(null)}
-                    className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-xs text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
-                    title="Dismiss"
+                    onClick={() => {
+                      setActiveClientId(lastScannedMember.id);
+                      setActiveTab('clients');
+                    }}
+                    title={`Click to open ${lastScannedMember.name}'s full member profile`}
+                    className="group relative h-24 w-24 sm:h-28 sm:w-28 rounded-2xl overflow-hidden border-2 border-primary/50 bg-muted flex items-center justify-center shadow-md hover:ring-4 hover:ring-primary/30 transition-all cursor-pointer shrink-0"
                   >
-                    ✕
-                  </button>
-                </div>
-              )}
-
-              {/* Legacy non-Inzan Left Quick Photo Card */}
-              {!isKiosk && !isInzan && lastScannedMember && (
-                <div className="mt-3 pt-3 border-t border-border/70 flex flex-col items-center text-center gap-2.5 bg-background/80 rounded-xl p-3.5 shadow-sm">
-                  {(() => {
-                    const m = lastScannedMember as any;
-                    const rawPhoto = String(m.photoURL || m.photoUrl || m.avatar || '').trim();
-                    const displayPhoto = resolveMemberPhotoUrl(rawPhoto, m.photoLocal, getTenantId());
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveClientId(lastScannedMember.id);
-                          setActiveTab('clients');
+                    <User className="h-12 w-12 text-muted-foreground/50" />
+                    {displayPhoto && (
+                      <img
+                        src={displayPhoto}
+                        alt={lastScannedMember.name}
+                        className="absolute inset-0 h-full w-full object-cover group-hover:scale-105 transition-transform duration-200"
+                        onError={(e) => {
+                          const el = e.currentTarget as HTMLImageElement;
+                          const fallback = getMemberPhotoFallbackUrl(displayPhoto, m.photoLocal);
+                          if (fallback && !el.dataset.triedFallback) {
+                            el.dataset.triedFallback = '1';
+                            el.src = fallback;
+                            return;
+                          }
+                          el.style.display = 'none';
                         }}
-                        title={`Click to open ${lastScannedMember.name}'s full member profile`}
-                        className="group relative h-44 w-44 sm:h-52 sm:w-52 rounded-2xl overflow-hidden border-2 border-primary/50 bg-muted flex items-center justify-center shadow-md hover:ring-4 hover:ring-primary/30 transition-all cursor-pointer"
-                      >
-                        <User className="h-20 w-20 text-muted-foreground/50" />
-                        {displayPhoto && (
-                          <img
-                            src={displayPhoto}
-                            alt={lastScannedMember.name}
-                            className="absolute inset-0 h-full w-full object-cover group-hover:scale-105 transition-transform duration-200"
-                            onError={(e) => {
-                              const el = e.currentTarget as HTMLImageElement;
-                              const fallback = getMemberPhotoFallbackUrl(displayPhoto, m.photoLocal);
-                              if (fallback && !el.dataset.triedFallback) {
-                                el.dataset.triedFallback = '1';
-                                el.src = fallback;
-                                return;
-                              }
-                              el.style.display = 'none';
-                            }}
-                          />
-                        )}
-                        <div className="absolute inset-x-0 bottom-0 bg-black/70 text-white py-1.5 px-2 text-[11px] font-bold flex items-center justify-center gap-1 opacity-90 group-hover:opacity-100 transition-opacity">
-                          <ExternalLink className="h-3 w-3 shrink-0" />
-                          <span>Open Account</span>
-                        </div>
-                      </button>
-                    );
-                  })()}
-                  <div className="space-y-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveTab('clients');
-                        setActiveClientId(lastScannedMember.id);
-                      }}
-                      className="text-lg font-black text-primary hover:underline flex items-center justify-center gap-1.5 cursor-pointer"
-                      title="Click to open member account"
-                    >
-                      <span>{lastScannedMember.name}</span>
-                      <ExternalLink className="h-4 w-4 shrink-0" />
-                    </button>
-                    <p className="text-xs font-mono font-bold text-muted-foreground">
-                      {getPreferredMemberCode(lastScannedMember, isInzan)
-                        ? `#${getPreferredMemberCode(lastScannedMember, isInzan)}`
-                        : lastScannedMember.id}
-                      {lastScannedMember.phone ? ` · ${lastScannedMember.phone}` : ''}
-                    </p>
-                  </div>
-                </div>
-              )}
+                      />
+                    )}
+                    <div className="absolute inset-x-0 bottom-0 bg-black/70 text-white py-1 px-1.5 text-[10px] font-bold flex items-center justify-center gap-1">
+                      <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                      <span>Open</span>
+                    </div>
+                  </button>
+                );
+              })()}
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('clients');
+                    setActiveClientId(lastScannedMember.id);
+                  }}
+                  className="text-lg font-black text-primary hover:underline flex items-center gap-1.5 cursor-pointer"
+                  title="Click to open member account"
+                >
+                  <span>{lastScannedMember.name}</span>
+                  <ExternalLink className="h-4 w-4 shrink-0" />
+                </button>
+                <p className="text-xs font-mono font-bold text-muted-foreground">
+                  {getPreferredMemberCode(lastScannedMember, isInzan)
+                    ? `#${getPreferredMemberCode(lastScannedMember, isInzan)}`
+                    : lastScannedMember.id}
+                  {lastScannedMember.phone ? ` · ${lastScannedMember.phone}` : ''}
+                </p>
+              </div>
             </div>
-          </div>
-        </Card>
+          )}
+        </div>
+      </Card>
 
+      <div className="grid grid-cols-1 lg:grid-cols-12 items-start no-print gap-6">
         {/* Member Info / Result Section */}
-        <div className={`lg:col-span-7 ${isInzan ? 'space-y-5' : 'space-y-4'}`}>
+        <div className={`${isKiosk ? 'lg:col-span-12' : 'lg:col-span-8'} ${isInzan ? 'space-y-5' : 'space-y-4'}`}>
           {error && (
             <div className="bg-red-600 border-2 border-red-700 text-white p-4 rounded-xl flex items-start justify-between gap-3 shadow-lg animate-in fade-in slide-in-from-top-2">
               <div className="flex items-start gap-3">
@@ -2495,7 +2479,7 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                         </Badge>
                       )}
                     </div>
-                    <CardTitle className="text-2xl">
+                    <CardTitle className="text-2xl sm:text-3xl font-bold">
                       <button
                         type="button"
                         onClick={() => {
@@ -3529,41 +3513,47 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
               <CardContent className={`${isInzan ? 'min-h-[340px] p-10' : 'h-[300px] p-6'} flex flex-col items-center justify-center text-center text-muted-foreground`}>
                 {lastCheckinDoneBanner ? (
                   <div className="space-y-3 max-w-md animate-in fade-in duration-200">
-                    <div className="h-14 w-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mx-auto">
-                      <CheckCircle className="h-7 w-7 text-emerald-500" />
+                    <div className="h-16 w-16 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mx-auto">
+                      <CheckCircle className="h-8 w-8 text-emerald-500" />
                     </div>
-                    <p className="text-lg font-extrabold text-emerald-600 dark:text-emerald-400">
+                    <p className="text-xl font-extrabold text-emerald-600 dark:text-emerald-400">
                       Check-in Done ✓
                     </p>
-                    <p className="text-sm font-semibold text-foreground">
+                    <p className="text-base font-semibold text-foreground">
                       {lastCheckinDoneBanner.name} (#{lastCheckinDoneBanner.code})
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      Recorded at {lastCheckinDoneBanner.time}. Enter or scan the next Member ID immediately.
+                      {lastCheckinDoneBanner.time}
                     </p>
                   </div>
                 ) : (
-                  <>
-                    <User className="h-12 w-12 mb-4 opacity-20" />
-                    <p className="font-medium">{t('attendance.no_member_selected')}</p>
-                    <p className="text-xs mt-1">{t('attendance.profile_will_appear')}</p>
-                  </>
+                  <div className="space-y-2">
+                    <User className="h-14 w-14 mx-auto opacity-25" />
+                    <p className="text-lg font-semibold text-foreground/80">
+                      {isInzan ? 'Ready for Check-In' : t('attendance.no_member_selected')}
+                    </p>
+                  </div>
                 )}
               </CardContent>
             </Card>
           )}
+        </div>
 
-          {/* Recent History Preview */}
-          {!isKiosk && (
+        {/* Right Column: Today's Attendance & Wrong Entry Log */}
+        {!isKiosk && (
+          <div className="lg:col-span-4 space-y-5">
             <Card>
-              <CardHeader className="py-4 border-b">
-                <CardTitle className="text-sm font-bold flex items-center">
-                  <History className="me-2 h-4 w-4" />
+              <CardHeader className="py-4 border-b flex flex-row items-center justify-between">
+                <CardTitle className="text-base font-bold flex items-center">
+                  <History className="me-2 h-4 w-4 text-primary" />
                   {t('attendance.todays_attendance')}
                 </CardTitle>
+                <Badge variant="secondary" className="text-xs font-bold">
+                  {todaysAttendances.length}
+                </Badge>
               </CardHeader>
               <CardContent className="p-0">
-                <div className="max-h-[250px] overflow-y-auto">
+                <div className="max-h-[540px] overflow-y-auto">
                   {todaysAttendances.map(a => {
                       const aAny = a as any;
                       const client =
@@ -3577,8 +3567,8 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                         (a.recordedBy && !a.recordedBy.startsWith('redgits-') ? a.recordedBy.split(' ')[0] : '') ||
                         'Admin';
                       return (
-                        <div key={a.id} className="p-3 border-b last:border-0 flex items-center justify-between hover:bg-muted/30 transition-colors">
-                          <div className="space-y-0.5">
+                        <div key={a.id} className="p-3.5 border-b last:border-0 flex items-center justify-between gap-2 hover:bg-muted/30 transition-colors">
+                          <div className="space-y-0.5 min-w-0">
                             {client || displayMemberName ? (
                               <button
                                 type="button"
@@ -3590,80 +3580,80 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                                     name: displayMemberName,
                                   })
                                 }
-                                className="text-primary hover:underline font-bold text-sm text-left block cursor-pointer"
+                                className="text-primary hover:underline font-bold text-sm text-left block cursor-pointer truncate"
                               >
                                 {client?.name || displayMemberName}
                               </button>
                             ) : (
                               <p className="text-sm font-bold">{t('attendance.unknown')}</p>
                             )}
-                            <p className="text-[10px] text-muted-foreground flex items-center">
-                              <MapPin className="h-3 w-3 me-1" /> {a.branch} · {safeFormatDate(a.date, 'h:mm a')}
+                            <p className="text-xs text-muted-foreground flex items-center">
+                              <MapPin className="h-3 w-3 me-1 shrink-0" /> {a.branch} · {safeFormatDate(a.date, 'h:mm a')}
                               {a.packageName ? ` · ${a.packageName}` : ''}
                             </p>
                           </div>
-                          <Badge variant="outline" className="text-[10px] h-5 px-1.5 opacity-70">
+                          <Badge variant="outline" className="text-[11px] h-5 px-2 opacity-80 shrink-0">
                             {t('attendance.by')} {displayRecorderName}
                           </Badge>
                         </div>
                       );
                     })}
                   {todaysAttendances.length === 0 && (
-                    <div className="p-8 text-center text-muted-foreground text-xs italic">
+                    <div className="p-10 text-center text-muted-foreground text-sm">
                       {t('attendance.no_records')}
                     </div>
                   )}
                 </div>
               </CardContent>
             </Card>
-          )}
 
-          {/* Stage 6: Wrong Entry / Denied Scan Audit Log */}
-          {!isKiosk && wrongEntryLogs.length > 0 && (
-            <Card className="border-rose-500/30">
-              <CardHeader className="py-3 border-b bg-rose-500/5 flex flex-row items-center justify-between">
-                <CardTitle className="text-xs font-bold uppercase tracking-wider text-rose-600 flex items-center gap-1.5">
-                  <ShieldAlert className="h-4 w-4" />
-                  Wrong Entry / Denied Check-In Log ({wrongEntryLogs.length})
-                </CardTitle>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 text-[10px] text-muted-foreground"
-                  onClick={() => {
-                    setWrongEntryLogs([]);
-                    try {
-                      const todayKey = 'mitrixo_wrong_entries_' + new Date().toISOString().slice(0, 10);
-                      localStorage.removeItem(todayKey);
-                    } catch {}
-                  }}
-                >
-                  Clear
-                </Button>
-              </CardHeader>
-              <CardContent className="p-0">
-                <div className="max-h-[180px] overflow-y-auto divide-y">
-                  {wrongEntryLogs.map((log) => (
-                    <div key={log.id} className="p-2.5 text-xs flex items-start justify-between gap-2">
-                      <div className="space-y-0.5">
-                        <div className="font-bold flex items-center gap-1.5">
-                          <span>{log.clientName}</span>
-                          <span className="font-mono text-[10px] text-muted-foreground">#{log.memberId}</span>
+            {/* Stage 6: Wrong Entry / Denied Scan Audit Log */}
+            {wrongEntryLogs.length > 0 && (
+              <Card className="border-rose-500/30">
+                <CardHeader className="py-3 border-b bg-rose-500/5 flex flex-row items-center justify-between">
+                  <CardTitle className="text-xs font-bold uppercase tracking-wider text-rose-600 flex items-center gap-1.5">
+                    <ShieldAlert className="h-4 w-4" />
+                    Wrong Entry / Denied Check-In Log ({wrongEntryLogs.length})
+                  </CardTitle>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 text-[10px] text-muted-foreground"
+                    onClick={() => {
+                      setWrongEntryLogs([]);
+                      try {
+                        const todayKey = 'mitrixo_wrong_entries_' + new Date().toISOString().slice(0, 10);
+                        localStorage.removeItem(todayKey);
+                      } catch {}
+                    }}
+                  >
+                    Clear
+                  </Button>
+                </CardHeader>
+                <CardContent className="p-0">
+                  <div className="max-h-[220px] overflow-y-auto divide-y">
+                    {wrongEntryLogs.map((log) => (
+                      <div key={log.id} className="p-2.5 text-xs flex items-start justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <div className="font-bold flex items-center gap-1.5">
+                            <span>{log.clientName}</span>
+                            <span className="font-mono text-[10px] text-muted-foreground">#{log.memberId}</span>
+                          </div>
+                          <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                            {log.reasonMessage}
+                          </p>
                         </div>
-                        <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
-                          {log.reasonMessage}
-                        </p>
+                        <Badge variant="destructive" className="text-[9px] shrink-0">
+                          {log.reasonCode}
+                        </Badge>
                       </div>
-                      <Badge variant="destructive" className="text-[9px] shrink-0">
-                        {log.reasonCode}
-                      </Badge>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          )}
-        </div>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Kiosk Mode Fullscreen Overlay */}
