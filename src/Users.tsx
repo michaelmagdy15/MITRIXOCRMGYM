@@ -131,8 +131,12 @@ export default function Users() {
   const canChangeRoles = currentUser?.role === 'super_admin' || currentUser?.role === 'crm_admin' || currentUser?.role === 'admin' || isGeneralManagerOrCEO(currentUser);
   const canInviteUsers = canChangeRoles || currentUser?.role === 'manager' || currentUser?.role === 'fitness_manager' || isSalesManagerUser(currentUser) || isFitnessManagerUser(currentUser);
 
-  const handleRoleChange = (userId: string, newRole: UserRole) => {
+  const handleRoleChange = async (userId: string, newRole: UserRole) => {
+    const targetUser = users.find((u) => u.id === userId);
     const updates: Partial<User> = { role: newRole };
+    if (newRole !== 'super_admin' && targetUser?.permissionTemplateId === 'sys-super-admin') {
+      updates.permissionTemplateId = '';
+    }
     if (newRole === 'fitness_manager') {
       updates.isFitnessManager = true;
       updates.department = 'Fitness';
@@ -142,7 +146,11 @@ export default function Users() {
       updates.department = 'Fitness';
       updates.jobTitle = 'Coach';
     }
-    updateUser(userId, updates);
+    try {
+      await updateUser(userId, updates);
+    } catch (err: any) {
+      window.alert('Failed to update role: ' + (err?.message || String(err)));
+    }
   };
 
   const openEditDialog = (user: User) => {
@@ -997,7 +1005,7 @@ export default function Users() {
                         <div className="flex flex-col gap-1.5 items-start">
                           {canChangeRoles ? (
                             <Select
-                              defaultValue={user.role}
+                              value={user.role}
                               onValueChange={(v) => handleRoleChange(user.id, v as UserRole)}
                               disabled={user.id === currentUser.id}
                             >

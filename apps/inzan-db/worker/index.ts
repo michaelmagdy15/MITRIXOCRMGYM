@@ -113,9 +113,15 @@ const ADMIN_WRITE_SETTINGS_DOCS = new Set([
 
 const STAFF_ROLES = new Set([
   'super_admin',
+  'crm_admin',
   'admin',
   'owner',
   'manager',
+  'rep',
+  'fitness_manager',
+  'studio_manager',
+  'sales_manager',
+  'front_desk',
   'reception',
   'frontdesk',
   'staff',
@@ -128,7 +134,37 @@ const STAFF_ROLES = new Set([
   'ops',
 ]);
 
-const ADMIN_ROLES = new Set(['super_admin', 'admin', 'owner']);
+const ADMIN_ROLES = new Set(['super_admin', 'crm_admin', 'admin', 'owner']);
+
+async function mirrorSecondaryWriteToOverlay(
+  kv: KVNamespace | undefined,
+  secondary: SecondaryStore | null,
+  db: D1Database,
+  ops: OverlayMutationOp[],
+  nowMs: number,
+  label: string
+): Promise<void> {
+  if (!kv || ops.length === 0) return;
+  try {
+    await applyOverlayOps(
+      kv,
+      ops,
+      (c, ids) =>
+        secondary
+          ? secondary.getManyDocs(c, ids).then((m) => {
+              const out = new Map<string, { data: Record<string, unknown>; createdAt: number }>();
+              for (const [k, v] of m.entries()) {
+                out.set(k, { data: v.data, createdAt: v.createdAt ?? nowMs });
+              }
+              return out;
+            })
+          : readManyD1Docs(db, c, ids).catch(() => new Map()),
+      nowMs
+    );
+  } catch (ovErr) {
+    console.warn(`[inzan-db] Failed to mirror secondary ${label} to overlay:`, ovErr);
+  }
+}
 
 function isAllowedOrigin(origin: string): boolean {
   if (!origin) return false;
@@ -955,6 +991,15 @@ export default {
 
             if (writeRes.source === 'primary' && secondary) {
               scheduleBackground(mirrorOpsToSecondary(secondary, [opForSecondary], nowMs));
+            } else if (writeRes.source === 'secondary') {
+              await mirrorSecondaryWriteToOverlay(
+                env.WRITE_OVERLAY,
+                secondary,
+                env.DB,
+                [{ type: 'set', col, id, data: writeRes.value.data }],
+                nowMs,
+                'POST'
+              );
             }
 
             return jsonResponse(request, {
@@ -1085,6 +1130,15 @@ export default {
 
             if (writeRes.source === 'primary' && secondary) {
               scheduleBackground(mirrorOpsToSecondary(secondary, [opForSecondary], nowMs));
+            } else if (writeRes.source === 'secondary') {
+              await mirrorSecondaryWriteToOverlay(
+                env.WRITE_OVERLAY,
+                secondary,
+                env.DB,
+                [{ type: 'set', col, id, data: writeRes.value.data }],
+                nowMs,
+                'POST'
+              );
             }
 
             return jsonResponse(request, {
@@ -1175,6 +1229,15 @@ export default {
 
             if (writeRes.source === 'primary' && secondary) {
               scheduleBackground(mirrorOpsToSecondary(secondary, [opForSecondary], nowMs));
+            } else if (writeRes.source === 'secondary') {
+              await mirrorSecondaryWriteToOverlay(
+                env.WRITE_OVERLAY,
+                secondary,
+                env.DB,
+                [{ type: 'delete', col, id }],
+                nowMs,
+                'DELETE'
+              );
             }
 
             return jsonResponse(request, {
@@ -1507,6 +1570,15 @@ export default {
 
           if (writeRes.source === 'primary' && secondary) {
             scheduleBackground(mirrorOpsToSecondary(secondary, normalizedOps, nowMs));
+          } else if (writeRes.source === 'secondary') {
+            await mirrorSecondaryWriteToOverlay(
+              env.WRITE_OVERLAY,
+              secondary,
+              env.DB,
+              normalizedOps as OverlayMutationOp[],
+              nowMs,
+              'BATCH'
+            );
           }
 
           return jsonResponse(request, {

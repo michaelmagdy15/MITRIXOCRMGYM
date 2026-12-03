@@ -1879,7 +1879,7 @@ export default function Bookings() {
                   <SelectValue placeholder="Assign Sales Representative" />
                 </SelectTrigger>
                 <SelectContent>
-                  {users.filter(u => u.role === 'rep' || u.role === 'manager' || u.role === 'crm_admin').map(rep => (
+                  {users.filter(u => u.role === 'rep' || u.role === 'manager' || u.role === 'crm_admin' || u.role === 'super_admin').map(rep => (
                     <SelectItem key={rep.id} value={rep.id}>{rep.name} ({rep.role === 'rep' ? 'Sales Rep' : rep.role})</SelectItem>
                   ))}
                 </SelectContent>

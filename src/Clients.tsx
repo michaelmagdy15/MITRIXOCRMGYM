@@ -3814,7 +3814,7 @@ function Clients() {
             </select>
           </div>
           {/* Assigned Rep filter — sales manager & CRM admin only */}
-          {(currentUser?.role === 'manager' || currentUser?.role === 'crm_admin') && (
+          {(currentUser?.role === 'manager' || currentUser?.role === 'crm_admin' || currentUser?.role === 'super_admin') && (
             <div className="w-full md:w-[200px] space-y-1.5">
               <Label className="text-xs font-semibold text-muted-foreground ml-1">{t('leads.assigned_to')}</Label>
               <select

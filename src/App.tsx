@@ -607,7 +607,8 @@ function AppContent() {
     (authUser?.email || currentUser?.email || '').toLowerCase().endsWith('@inzan.com') ||
     (authUser?.email || currentUser?.email || '').toLowerCase().includes('inzan') ||
     effectiveRole === 'admin' ||
-    effectiveRole === 'crm_admin';
+    effectiveRole === 'crm_admin' ||
+    effectiveRole === 'super_admin';
   const { theme, toggleTheme, themeLocked } = useTheme();
   const { t, language, toggleLanguage, isRtl } = useLanguage();
   const [isKioskMode, setIsKioskMode] = React.useState(window.location.pathname === '/kiosk');
@@ -2341,7 +2342,7 @@ function AppContent() {
               )}
 
               {/* Preview role selector (desktop only) */}
-              {currentUser.role === 'crm_admin' && (
+              {(currentUser.role === 'crm_admin' || currentUser.role === 'super_admin') && (
                 <div className="hidden sm:flex items-center space-x-2 h-8">
                   <Select 
                     value={previewRole || "none"} 

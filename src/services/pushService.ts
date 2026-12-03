@@ -123,7 +123,7 @@ export async function notifyAdmins(title: string, body: string, data?: any) {
   try {
     const q = query(
       collection(db, 'users'), 
-      where('role', 'in', ['admin', 'crm_admin', 'manager', 'rep'])
+      where('role', 'in', ['admin', 'crm_admin', 'super_admin', 'manager', 'rep'])
     );
     const snap = await getDocs(q);
     const tokens = snap.docs
