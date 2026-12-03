@@ -29,6 +29,7 @@ import {
   saveInzanReader,
   deleteInzanReader,
   saveInzanLockerSettings,
+  memberExtendLocker,
   convertRfidUid,
   isHardwareLockerOnline,
   formatLockerTimeRemaining,
@@ -515,6 +516,33 @@ export default function InzanLockerConsole() {
     }
     setActionBusy(`assign-${selectedLocker.id}`);
     try {
+      if (isFrontdeskMode) {
+        const targetGroupId =
+          selectedLocker.group?.id ||
+          overview?.groups?.find((g) => Array.isArray(g.locker_ids) && g.locker_ids.includes(selectedLocker.id))?.id ||
+          (isLockerFemale(selectedLocker) ? 41 : 40);
+        const res = await assignInzanLockerCardless({
+          groupId: Number(targetGroupId),
+          clientId: chosenClient?.id,
+          clientName: memberDisplayName,
+          phone: chosenClient?.phone,
+          email: chosenClient?.email,
+        });
+        if (res.pin) setDrawerPin(res.pin);
+        if (res.locker?.id && res.locker.id !== selectedLocker.id) {
+          setSelectedLockerId(res.locker.id);
+          toast.success(
+            `Frontdesk mode assigned Locker ${res.locker.name} to ${memberDisplayName}${res.pin ? ` (PIN: ${res.pin})` : ''}`
+          );
+        } else {
+          toast.success(
+            `Assigned Locker ${res.locker?.name || selectedLocker.name} to ${memberDisplayName}${res.pin ? ` (PIN: ${res.pin})` : ''}`
+          );
+        }
+        await loadOverview(true);
+        return;
+      }
+
       const nameParts = memberDisplayName.split(' ');
       const res = await assignInzanLockerToMember(selectedLocker.id, {
         clientId: chosenClient?.id,
@@ -567,9 +595,20 @@ export default function InzanLockerConsole() {
         ? Math.max(Date.now(), new Date(locker.occupant.valid_until).getTime())
         : Date.now();
       const newExpiryDate = new Date(baseMs + hours * 3600 * 1000).toISOString();
-      const res = await extendInzanLockerUserExpiry(locker.occupant?.id || 0, newExpiryDate, locker.id);
+      let extendedUntil: string | undefined;
+      try {
+        const res = await extendInzanLockerUserExpiry(locker.occupant?.id || 0, newExpiryDate, locker.id);
+        extendedUntil = res?.valid_until;
+      } catch (extErr: any) {
+        if (!isFrontdeskMode) throw extErr;
+        const memberRes = await memberExtendLocker({
+          clientId: locker.crmClientId || 'staff',
+          lockerId: locker.id,
+        });
+        extendedUntil = memberRes?.expires_at;
+      }
       toast.success(
-        `Extended ${locker.name} session${res?.valid_until ? ` until ${new Date(res.valid_until).toLocaleTimeString()}` : ` by +${hours}h`}`
+        `Extended ${locker.name} session${extendedUntil ? ` until ${new Date(extendedUntil).toLocaleTimeString()}` : ` by +${hours}h`}`
       );
       await loadOverview(true);
     } catch (err: any) {

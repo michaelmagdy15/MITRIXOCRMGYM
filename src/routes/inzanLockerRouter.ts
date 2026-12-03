@@ -2994,6 +2994,22 @@ inzanLockerRouter.post('/assign-cardless', async (req: Request, res: Response) =
     }
 
     if (locker?.id) {
+      let sessionToken = '';
+      if (frontdesk && pin) {
+        try {
+          const unlockRes = await lockerApiRequest('/api/public/unlock', {
+            method: 'POST',
+            body: { pin },
+            isPublic: true,
+          });
+          if (unlockRes.data?.session?.token) {
+            sessionToken = String(unlockRes.data.session.token);
+          }
+        } catch {
+          // Ignore optional pre-linking error
+        }
+      }
+
       await safeMirrorLockerDoc(locker.id, {
         id: String(locker.id),
         hardwareId: Number(locker.id),
@@ -3006,6 +3022,7 @@ inzanLockerRouter.post('/assign-cardless', async (req: Request, res: Response) =
         assignedToName:
           clientName || (user ? `${user.first_name || ''} ${user.last_name || ''}`.trim() : 'Guest'),
         code: pin || '',
+        ...(sessionToken ? { sessionToken } : {}),
         expiresAt,
         updatedAt: new Date().toISOString(),
       });
