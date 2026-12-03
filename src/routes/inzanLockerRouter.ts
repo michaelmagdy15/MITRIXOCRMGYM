@@ -1143,6 +1143,58 @@ export function isHardwareLockerAssignable(locker: any): boolean {
   );
 }
 
+export function normalizeFrontdeskAreas(rawAreas: unknown): Array<{
+  id: number;
+  name: string;
+  slug: 'men' | 'women' | 'lockers';
+  available: number;
+}> {
+  const list = Array.isArray(rawAreas)
+    ? rawAreas
+    : Array.isArray((rawAreas as any)?.areas)
+    ? (rawAreas as any).areas
+    : Array.isArray((rawAreas as any)?.data)
+    ? (rawAreas as any).data
+    : [];
+
+  return list
+    .filter((a: any) => a && Number.isFinite(Number(a.id)))
+    .map((a: any) => {
+      const id = Number(a.id);
+      const name = String(a.name || (id === 41 ? 'Women' : id === 40 ? 'Men' : `Area ${id}`)).trim();
+      const lower = name.toLowerCase();
+      const slug: 'men' | 'women' | 'lockers' =
+        lower.includes('women') || lower.includes('female') || id === 41
+          ? 'women'
+          : lower.includes('men') || lower.includes('male') || id === 40
+          ? 'men'
+          : 'lockers';
+      return {
+        id,
+        name,
+        slug,
+        available: Math.max(0, Number(a.available) || 0),
+      };
+    });
+}
+
+export function normalizeFrontdeskLogsPayload(raw: any, period = '24h') {
+  return {
+    enabled: Boolean(raw?.enabled ?? true),
+    generatedAt: raw?.generatedAt || new Date().toISOString(),
+    sampledAt: raw?.sampledAt || null,
+    period: String(raw?.window?.period || period || '24h'),
+    timezone: String(raw?.window?.timezone || 'Africa/Cairo'),
+    fleetSummary: raw?.fleetSummary || null,
+    status: String(raw?.outages?.status || 'ok'),
+    headline: String(raw?.outages?.headline || ''),
+    subline: String(raw?.outages?.subline || ''),
+    now: raw?.outages?.now || null,
+    windowSummary: raw?.outages?.windowSummary || null,
+    stories: Array.isArray(raw?.outages?.stories) ? raw.outages.stories.slice(0, 25) : [],
+  };
+}
+
 export function buildMemberGroupsSummary(rawGroups: any[], rawLockers: any[]) {
   const lockers = Array.isArray(rawLockers) ? rawLockers : [];
   const groups = Array.isArray(rawGroups) ? rawGroups : [];
@@ -1676,7 +1728,11 @@ inzanLockerRouter.get('/overview', async (req: Request, res: Response) => {
 
     const cfg = await getLockerServerConfig().catch(() => null);
     const frontdesk = await isFrontdeskSession().catch(() => false);
-    const snapshot = await fetchLockerSnapshotData();
+    const [snapshot, areasRes] = await Promise.all([
+      fetchLockerSnapshotData(),
+      lockerApiRequest('/api/frontdesk/areas').catch(() => null),
+    ]);
+    const areas = normalizeFrontdeskAreas(areasRes?.data);
     const rawLockers = snapshot.lockers;
     const rawGroups = snapshot.groups;
     const rawControllers = snapshot.controllers;
@@ -1738,6 +1794,7 @@ inzanLockerRouter.get('/overview', async (req: Request, res: Response) => {
         : snapshot.settings,
       lockers: enrichedLockers,
       groups: rawGroups,
+      ...(areas.length > 0 ? { areas } : {}),
       controllers: enrichedControllers,
       readers: rawReaders,
       users: rawUsers,
@@ -1754,6 +1811,33 @@ inzanLockerRouter.get('/overview', async (req: Request, res: Response) => {
   } catch (err: any) {
     console.error('[API] [InzanLockers] GET /overview error:', err);
     res.status(err.status || 500).json({ error: err.message || 'Failed to fetch Inzan locker overview' });
+  }
+});
+
+// ============================================================================
+// 1A. GET /frontdesk-logs (Staff — live Wi-Fi RSSI, power cycles, & outage logs)
+// ============================================================================
+inzanLockerRouter.get('/frontdesk-logs', async (req: Request, res: Response) => {
+  try {
+    if (!(await verifyInzanTenantRequest(req, res))) return;
+    const caller = await authenticateInzanCaller(req);
+    if (!caller || !caller.isStaff) {
+      res.status(403).json({ error: 'Forbidden: Staff access required for locker system logs.' });
+      return;
+    }
+
+    const allowedPeriods = new Set(['1h', '6h', '24h', '7d', '30d', '90d']);
+    const requestedPeriod = String(req.query.period || '24h').trim();
+    const period = allowedPeriods.has(requestedPeriod) ? requestedPeriod : '24h';
+
+    const { data } = await lockerApiRequest(`/api/frontdesk/logs?period=${encodeURIComponent(period)}`);
+    res.json({
+      ok: true,
+      ...normalizeFrontdeskLogsPayload(data, period),
+    });
+  } catch (err: any) {
+    console.error('[API] [InzanLockers] GET /frontdesk-logs error:', err);
+    res.status(err.status || 500).json({ error: err.message || 'Failed to fetch locker system logs' });
   }
 });
 
@@ -3930,6 +4014,27 @@ inzanLockerRouter.post('/public/unlock', async (req: Request, res: Response) => 
   } catch (err: any) {
     console.error('[API] [InzanLockers] POST /public/unlock error:', err);
     res.status(err.status || 400).json({ error: err.message || 'Invalid PIN or failed to link locker' });
+  }
+});
+
+inzanLockerRouter.get('/public/unlock-qr', async (req: Request, res: Response) => {
+  try {
+    if (!(await verifyInzanTenantRequest(req, res))) return;
+    const cfg = await getLockerServerConfig();
+    const qrRes = await fetch(`${cfg.baseUrl}/api/public/unlock-qr`, {
+      signal: AbortSignal.timeout(6500),
+    });
+    if (!qrRes.ok) {
+      res.status(502).json({ error: `Failed to load Room Unlock QR (HTTP ${qrRes.status})` });
+      return;
+    }
+    const buf = Buffer.from(await qrRes.arrayBuffer());
+    res.setHeader('Content-Type', qrRes.headers.get('content-type') || 'image/png');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.send(buf);
+  } catch (err: any) {
+    console.error('[API] [InzanLockers] GET /public/unlock-qr error:', err);
+    res.status(err.status || 502).json({ error: err.message || 'Failed to fetch Room Unlock QR' });
   }
 });
 

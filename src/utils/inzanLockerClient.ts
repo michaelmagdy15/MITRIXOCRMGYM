@@ -96,6 +96,84 @@ export interface InzanLockerReader {
   } | null;
 }
 
+export interface InzanLockerAreaAvailability {
+  id: number;
+  name: string;
+  slug?: string;
+  available: number;
+}
+
+export interface InzanFrontdeskHealthService {
+  id: string;
+  label: string;
+  liveState: string;
+  liveBadge: string;
+  liveText: string;
+  historyState?: string;
+  historyText?: string;
+  issueCount?: number;
+  latestAt?: string | null;
+}
+
+export interface InzanFrontdeskLogStory {
+  id: string;
+  kind?: string;
+  severity?: string;
+  status?: string;
+  causeLabel?: string;
+  ongoing?: boolean;
+  recovered?: boolean;
+  startAt?: string;
+  latestStartAt?: string;
+  durationLabel?: string | null;
+  occurrenceCount?: number;
+  controllers?: string[];
+  title: string;
+  whatHappened?: string;
+  whatWorked?: string;
+  nextStep?: string;
+}
+
+export interface InzanFrontdeskLogsResponse {
+  ok: boolean;
+  enabled: boolean;
+  generatedAt: string;
+  sampledAt: string | null;
+  period: string;
+  timezone: string;
+  fleetSummary?: {
+    boardsOnline: number;
+    boardsTotal: number;
+    boardsOfflineNames?: string[];
+    readersOnline: number;
+    readersTotal: number;
+    readersOfflineNames?: string[];
+  } | null;
+  status: string;
+  headline: string;
+  subline: string;
+  now?: {
+    state: string;
+    headline: string;
+    detail: string;
+    verifiedAt?: string;
+    stale?: boolean;
+    services?: InzanFrontdeskHealthService[];
+  } | null;
+  windowSummary?: {
+    status?: string;
+    headline?: string;
+    subline?: string;
+    counts?: {
+      ongoing: number;
+      recovered: number;
+      observed: number;
+      total: number;
+    };
+  } | null;
+  stories: InzanFrontdeskLogStory[];
+}
+
 export interface InzanLockerOverviewResponse {
   ok: boolean;
   serverUrl: string;
@@ -125,6 +203,7 @@ export interface InzanLockerOverviewResponse {
   settings?: Record<string, any>;
   lockers: InzanHardwareLocker[];
   groups: InzanLockerGroup[];
+  areas?: InzanLockerAreaAvailability[];
   controllers: InzanLockerController[];
   readers: InzanLockerReader[];
   users: InzanLockerUser[];
@@ -267,6 +346,18 @@ async function requestJson<T>(url: string, options: RequestInit = {}): Promise<T
 
 export async function fetchInzanLockerOverview(): Promise<InzanLockerOverviewResponse> {
   return requestJson<InzanLockerOverviewResponse>('/api/inzan/lockers/overview');
+}
+
+export async function fetchInzanFrontdeskLogs(
+  period: '1h' | '6h' | '24h' | '7d' | '30d' | '90d' = '24h'
+): Promise<InzanFrontdeskLogsResponse> {
+  return requestJson<InzanFrontdeskLogsResponse>(
+    `/api/inzan/lockers/frontdesk-logs?period=${encodeURIComponent(period)}`
+  );
+}
+
+export function getInzanRoomUnlockQrImageUrl(): string {
+  return '/api/inzan/lockers/public/unlock-qr';
 }
 
 export async function sendInzanLockerCommand(

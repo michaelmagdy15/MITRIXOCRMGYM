@@ -506,6 +506,23 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
     }
     const cfg = getLockerConfigFromBackup(backup);
 
+    // Public room unlock QR image (binary PNG from locker server)
+    if (subPath === '/public/unlock-qr' && method === 'GET') {
+      const qrRes = await fetch(`${cfg.baseUrl}/api/public/unlock-qr`, {
+        signal: AbortSignal.timeout(7000),
+      });
+      if (!qrRes.ok) {
+        return jsonResponse({ error: `Failed to load Room Unlock QR (HTTP ${qrRes.status})` }, 502);
+      }
+      return new Response(qrRes.body, {
+        status: 200,
+        headers: {
+          'Content-Type': qrRes.headers.get('content-type') || 'image/png',
+          'Cache-Control': 'public, max-age=300',
+        },
+      });
+    }
+
     // Public session status check (used right after unlock/claim)
     if (subPath === '/public/session/status' && method === 'POST') {
       const body = parseJsonBodyBuffer(bodyBuf);
@@ -831,8 +848,26 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
     }
 
     if (subPath === '/overview' && method === 'GET') {
-      const rawSnap = await lockerApi(cfg, '/api/frontdesk/lockers');
+      const [rawSnap, rawAreas] = await Promise.all([
+        lockerApi(cfg, '/api/frontdesk/lockers'),
+        lockerApi(cfg, '/api/frontdesk/areas').catch(() => null),
+      ]);
       const { lockers, groups, controllers } = normalizeSnapshot(rawSnap);
+      const areaList = Array.isArray(rawAreas) ? rawAreas : Array.isArray(rawAreas?.areas) ? rawAreas.areas : [];
+      const areas = areaList
+        .filter((a) => a && Number.isFinite(Number(a.id)))
+        .map((a) => {
+          const id = Number(a.id);
+          const name = String(a.name || (id === 41 ? 'Women' : id === 40 ? 'Men' : `Area ${id}`)).trim();
+          const lower = name.toLowerCase();
+          const slug =
+            lower.includes('women') || lower.includes('female') || id === 41
+              ? 'women'
+              : lower.includes('men') || lower.includes('male') || id === 40
+              ? 'men'
+              : 'lockers';
+          return { id, name, slug, available: Math.max(0, Number(a.available) || 0) };
+        });
 
       const kvEntries = await Promise.all(
         lockers.map(async (l) => [String(l.id), await getLiveKvByLockerId(env, l.id)])
@@ -863,6 +898,8 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
       return jsonResponse({
         ok: true,
         serverUrl: cfg.baseUrl,
+        serverUsername: cfg.username,
+        serverMode: cfg.username.toLowerCase() === 'frontdesk' ? 'frontdesk' : 'admin',
         status: { mqtt: 'connected', connected: true },
         heartbeat: {
           total: enrichedLockers.length,
@@ -876,6 +913,7 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
         settings: {},
         lockers: enrichedLockers,
         groups,
+        ...(areas.length > 0 ? { areas } : {}),
         controllers,
         readers: [],
         users: [],
@@ -888,6 +926,28 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
           hostname: 'edge-rescue',
           installCommand: '',
         },
+      });
+    }
+
+    if (subPath === '/frontdesk-logs' && method === 'GET') {
+      const allowedPeriods = new Set(['1h', '6h', '24h', '7d', '30d', '90d']);
+      const requested = String(url.searchParams.get('period') || '24h').trim();
+      const period = allowedPeriods.has(requested) ? requested : '24h';
+      const raw = await lockerApi(cfg, `/api/frontdesk/logs?period=${encodeURIComponent(period)}`);
+      return jsonResponse({
+        ok: true,
+        enabled: Boolean(raw?.enabled ?? true),
+        generatedAt: raw?.generatedAt || new Date().toISOString(),
+        sampledAt: raw?.sampledAt || null,
+        period: String(raw?.window?.period || period),
+        timezone: String(raw?.window?.timezone || 'Africa/Cairo'),
+        fleetSummary: raw?.fleetSummary || null,
+        status: String(raw?.outages?.status || 'ok'),
+        headline: String(raw?.outages?.headline || ''),
+        subline: String(raw?.outages?.subline || ''),
+        now: raw?.outages?.now || null,
+        windowSummary: raw?.outages?.windowSummary || null,
+        stories: Array.isArray(raw?.outages?.stories) ? raw.outages.stories.slice(0, 25) : [],
       });
     }
 

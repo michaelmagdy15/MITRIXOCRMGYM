@@ -9,6 +9,8 @@ import {
   upsertInMemoryLockerDoc,
   findLockerDocInMemoryOrBackup,
   shouldSkipHardwareSettingsSync,
+  normalizeFrontdeskAreas,
+  normalizeFrontdeskLogsPayload,
 } from './inzanLockerRouter.js';
 
 console.log('--- Running Inzan Locker Helper Unit Tests ---');
@@ -258,5 +260,59 @@ assert.equal(shouldSkipHardwareSettingsSync(false, 403), true);
 assert.equal(shouldSkipHardwareSettingsSync(false, 404), true);
 assert.equal(shouldSkipHardwareSettingsSync(false, 500), false);
 assert.equal(shouldSkipHardwareSettingsSync(false), false);
+
+// 9. normalizeFrontdeskAreas parses Men/Women room counts accurately and handles empty input
+assert.deepEqual(normalizeFrontdeskAreas(null), []);
+assert.deepEqual(
+  normalizeFrontdeskAreas([
+    { id: 40, name: 'Men', available: 15 },
+    { id: 41, name: 'Women', available: 23 },
+    { id: 99, name: 'VIP Studio', available: -2 },
+  ]),
+  [
+    { id: 40, name: 'Men', slug: 'men', available: 15 },
+    { id: 41, name: 'Women', slug: 'women', available: 23 },
+    { id: 99, name: 'VIP Studio', slug: 'lockers', available: 0 },
+  ]
+);
+
+// 10. normalizeFrontdeskLogsPayload extracts fleetSummary, services, and caps stories at 25
+const manyStories = Array.from({ length: 30 }, (_, idx) => ({
+  id: `story_${idx}`,
+  title: `Incident ${idx}`,
+}));
+const normLogs = normalizeFrontdeskLogsPayload(
+  {
+    enabled: true,
+    generatedAt: '2026-12-03T16:41:39.025Z',
+    sampledAt: '2026-12-03T16:41:14.330Z',
+    window: { period: '7d', timezone: 'Africa/Cairo' },
+    fleetSummary: { boardsOnline: 6, boardsTotal: 6, readersOnline: 3, readersTotal: 3 },
+    outages: {
+      status: 'warning',
+      headline: 'Power cycle on Female1',
+      subline: 'Locker board reset',
+      now: {
+        state: 'degraded',
+        headline: 'All boards online, but Female3 has weak Wi-Fi (-84 dBm).',
+        detail: 'Lockers working.',
+        services: [{ id: 'boards', label: 'Locker Boards & Readers', liveState: 'limited', liveBadge: 'Limited', liveText: '6/6 boards' }],
+      },
+      windowSummary: { counts: { ongoing: 1, recovered: 5, observed: 4, total: 10 } },
+      stories: manyStories,
+    },
+  },
+  '24h'
+);
+assert.equal(normLogs.period, '7d');
+assert.equal(normLogs.timezone, 'Africa/Cairo');
+assert.equal(normLogs.fleetSummary?.boardsOnline, 6);
+assert.equal(normLogs.now?.services?.length, 1);
+assert.equal(normLogs.stories.length, 25);
+
+const emptyLogs = normalizeFrontdeskLogsPayload(null, '6h');
+assert.equal(emptyLogs.period, '6h');
+assert.equal(emptyLogs.status, 'ok');
+assert.deepEqual(emptyLogs.stories, []);
 
 console.log('✅ All Inzan Locker Helper Unit Tests Passed!');

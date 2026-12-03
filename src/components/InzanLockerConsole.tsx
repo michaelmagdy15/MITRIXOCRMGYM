@@ -9,7 +9,10 @@ import {
   InzanLockerController,
   InzanLockerReader,
   InzanLockerOverviewResponse,
+  InzanFrontdeskLogsResponse,
   fetchInzanLockerOverview,
+  fetchInzanFrontdeskLogs,
+  getInzanRoomUnlockQrImageUrl,
   sendInzanLockerCommand,
   assignInzanLockerToMember,
   assignInzanLockerCardless,
@@ -66,6 +69,9 @@ import {
   X,
   Zap,
   Printer,
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 
 type SubTab = 'lockers' | 'quick-register' | 'controllers' | 'readers' | 'groups' | 'settings';
@@ -195,6 +201,11 @@ export default function InzanLockerConsole() {
   const [serverAdminUser, setServerAdminUser] = useState('admin');
   const [serverAdminPass, setServerAdminPass] = useState('');
   const [tick, setTick] = useState(0);
+  const [frontdeskLogs, setFrontdeskLogs] = useState<InzanFrontdeskLogsResponse | null>(null);
+  const [frontdeskLogsPeriod, setFrontdeskLogsPeriod] = useState<'1h' | '6h' | '24h' | '7d' | '30d' | '90d'>('24h');
+  const [loadingFrontdeskLogs, setLoadingFrontdeskLogs] = useState(false);
+  const [expandedStoryId, setExpandedStoryId] = useState<string | null>(null);
+  const [roomQrImgFailed, setRoomQrImgFailed] = useState(false);
 
   // 1. Real-time Firestore listener on `lockers` collection so UI renders immediately
   useEffect(() => {
@@ -314,6 +325,39 @@ export default function InzanLockerConsole() {
     return () => window.clearInterval(interval);
   }, [loadOverview]);
 
+  const loadFrontdeskLogs = useCallback(
+    async (period: '1h' | '6h' | '24h' | '7d' | '30d' | '90d', silent = true) => {
+      setLoadingFrontdeskLogs(true);
+      try {
+        const res = await fetchInzanFrontdeskLogs(period);
+        setFrontdeskLogs(res);
+      } catch (err: any) {
+        if (!silent) {
+          toast.error(err?.message || 'Failed to load locker system logs');
+        }
+      } finally {
+        setLoadingFrontdeskLogs(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    loadFrontdeskLogs('24h', true);
+  }, [loadFrontdeskLogs]);
+
+  useEffect(() => {
+    if (subTab === 'settings') {
+      loadFrontdeskLogs(frontdeskLogsPeriod, true);
+    }
+  }, [subTab, frontdeskLogsPeriod, loadFrontdeskLogs]);
+
+  useEffect(() => {
+    if (showRoomQrModal) {
+      setRoomQrImgFailed(false);
+    }
+  }, [showRoomQrModal]);
+
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
@@ -393,6 +437,26 @@ export default function InzanLockerConsole() {
       maintenance,
     };
   }, [activeLockers]);
+
+  const areaCounts = useMemo(() => {
+    const areas = overview?.areas || [];
+    const menArea = areas.find(
+      (a) => a.id === 40 || a.slug === 'men' || /\bmen\b|\bmale\b/i.test(String(a.name || ''))
+    );
+    const womenArea = areas.find(
+      (a) => a.id === 41 || a.slug === 'women' || /women|female/i.test(String(a.name || ''))
+    );
+    const menAvailable = menArea ? menArea.available : null;
+    const womenAvailable = womenArea ? womenArea.available : null;
+    const totalAvailable =
+      menAvailable !== null || womenAvailable !== null
+        ? (menAvailable ?? 0) + (womenAvailable ?? 0)
+        : null;
+    return { menAvailable, womenAvailable, totalAvailable };
+  }, [overview?.areas]);
+
+  const ongoingHealthAlerts =
+    (frontdeskLogs?.windowSummary?.counts?.ongoing || 0) > 0 || frontdeskLogs?.now?.state === 'degraded';
 
   const filteredLockers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1114,7 +1178,11 @@ export default function InzanLockerConsole() {
               <Lock className="h-4 w-4 text-sky-400" />
             </div>
             <p className="text-lg font-black mt-1 text-foreground">{stats.maleTotal}</p>
-            <p className="text-[10px] text-muted-foreground">Lockers M1 – M34</p>
+            <p className="text-[10px] text-muted-foreground">
+              {areaCounts.menAvailable !== null
+                ? `${areaCounts.menAvailable} ready · ${stats.maleTotal} total`
+                : 'Lockers M1 – M34'}
+            </p>
           </CardContent>
         </Card>
 
@@ -1125,7 +1193,11 @@ export default function InzanLockerConsole() {
               <Lock className="h-4 w-4 text-pink-400" />
             </div>
             <p className="text-lg font-black mt-1 text-foreground">{stats.femaleTotal}</p>
-            <p className="text-[10px] text-muted-foreground">Lockers F1 – F34</p>
+            <p className="text-[10px] text-muted-foreground">
+              {areaCounts.womenAvailable !== null
+                ? `${areaCounts.womenAvailable} ready · ${stats.femaleTotal} total`
+                : 'Lockers F1 – F34'}
+            </p>
           </CardContent>
         </Card>
 
@@ -1135,8 +1207,14 @@ export default function InzanLockerConsole() {
               <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Available</span>
               <CheckCircle2 className="h-4 w-4 text-emerald-400" />
             </div>
-            <p className="text-lg font-black mt-1 text-emerald-400">{stats.available}</p>
-            <p className="text-[10px] text-muted-foreground">Ready for assignment</p>
+            <p className="text-lg font-black mt-1 text-emerald-400">
+              {areaCounts.totalAvailable ?? stats.available}
+            </p>
+            <p className="text-[10px] text-muted-foreground">
+              {areaCounts.totalAvailable !== null
+                ? `${areaCounts.menAvailable ?? 0}M / ${areaCounts.womenAvailable ?? 0}F hardware assignable`
+                : 'Ready for assignment'}
+            </p>
           </CardContent>
         </Card>
 
@@ -1226,6 +1304,12 @@ export default function InzanLockerConsole() {
               }`}
             >
               {t.icon} {t.label}
+              {t.id === 'settings' && ongoingHealthAlerts && (
+                <span className="ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-black bg-amber-500/20 text-amber-400 border border-amber-500/40">
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+                  {frontdeskLogs?.windowSummary?.counts?.ongoing || '!'}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -1708,8 +1792,24 @@ export default function InzanLockerConsole() {
                 <Label className="text-xs font-bold uppercase tracking-wider">1. Select Locker Room (M or F)</Label>
                 <div className="grid grid-cols-2 gap-2.5">
                   {[
-                    { id: 40, name: '♂ Male Lockers (M)', desc: 'M1 – M34', color: '#3B82F6' },
-                    { id: 41, name: '♀ Female Lockers (F)', desc: 'F1 – F34', color: '#EC4899' },
+                    {
+                      id: 40,
+                      name: '♂ Male Lockers (M)',
+                      desc:
+                        areaCounts.menAvailable !== null
+                          ? `${areaCounts.menAvailable} hardware assignable`
+                          : 'M1 – M34',
+                      color: '#3B82F6',
+                    },
+                    {
+                      id: 41,
+                      name: '♀ Female Lockers (F)',
+                      desc:
+                        areaCounts.womenAvailable !== null
+                          ? `${areaCounts.womenAvailable} hardware assignable`
+                          : 'F1 – F34',
+                      color: '#EC4899',
+                    },
                   ].map((g) => {
                     const isSelected = qrGroupId === g.id;
                     return (
@@ -2390,6 +2490,248 @@ export default function InzanLockerConsole() {
       ===================================================================== */}
       {subTab === 'settings' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {/* Live System Status, Wi-Fi RSSI, Power Cycles & Outage Logs */}
+          <Card className="lg:col-span-2 border bg-zinc-950/60">
+            <CardHeader className="pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-sm font-black flex items-center gap-2">
+                    <AlertTriangle
+                      className={`h-4 w-4 ${
+                        frontdeskLogs?.now?.state === 'ok'
+                          ? 'text-emerald-400'
+                          : frontdeskLogs?.now?.state === 'down'
+                          ? 'text-rose-400'
+                          : 'text-amber-400'
+                      }`}
+                    />
+                    System Status &amp; Hardware Logs ({frontdeskLogs?.timezone || 'Africa/Cairo'})
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Live board Wi-Fi signal strength, power brownout detection, ISP uptime, and RFID reader health.
+                  </CardDescription>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {frontdeskLogs?.fleetSummary && (
+                    <Badge variant="outline" className="border-emerald-500/40 bg-emerald-500/10 text-emerald-400 text-[10px]">
+                      {frontdeskLogs.fleetSummary.boardsOnline}/{frontdeskLogs.fleetSummary.boardsTotal} boards ·{' '}
+                      {frontdeskLogs.fleetSummary.readersOnline}/{frontdeskLogs.fleetSummary.readersTotal} readers
+                    </Badge>
+                  )}
+                  <div className="flex items-center rounded-lg border border-zinc-800 bg-zinc-900/70 p-0.5">
+                    {(['1h', '6h', '24h', '7d', '30d', '90d'] as const).map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => setFrontdeskLogsPeriod(p)}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-colors ${
+                          frontdeskLogsPeriod === p
+                            ? 'bg-primary text-primary-foreground'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        {p}
+                      </button>
+                    ))}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={loadingFrontdeskLogs}
+                    onClick={() => loadFrontdeskLogs(frontdeskLogsPeriod, false)}
+                    className="h-7 px-2 text-[10px] font-bold"
+                  >
+                    <RefreshCw className={`h-3 w-3 mr-1 ${loadingFrontdeskLogs ? 'animate-spin' : ''}`} />
+                    Refresh
+                  </Button>
+                </div>
+              </div>
+            </CardHeader>
+
+            <CardContent className="space-y-4 text-xs">
+              {frontdeskLogs?.now ? (
+                <>
+                  {/* Live Status Callout */}
+                  <div
+                    className={`rounded-xl border px-3.5 py-2.5 flex flex-wrap items-start justify-between gap-2 ${
+                      frontdeskLogs.now.state === 'ok'
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                        : frontdeskLogs.now.state === 'down'
+                        ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                        : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                    }`}
+                  >
+                    <div className="space-y-0.5">
+                      <p className="font-black text-xs">{frontdeskLogs.now.headline}</p>
+                      {frontdeskLogs.now.detail && (
+                        <p className="text-[11px] opacity-90">{frontdeskLogs.now.detail}</p>
+                      )}
+                    </div>
+                    {frontdeskLogs.now.verifiedAt && (
+                      <span className="text-[10px] font-mono opacity-80">
+                        Verified {new Date(frontdeskLogs.now.verifiedAt).toLocaleTimeString()}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* 3-Column Service Pillars */}
+                  {Array.isArray(frontdeskLogs.now.services) && frontdeskLogs.now.services.length > 0 && (
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                      {frontdeskLogs.now.services.map((svc) => (
+                        <div
+                          key={svc.id}
+                          className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-[11px] text-foreground">{svc.label}</span>
+                            <Badge
+                              variant="outline"
+                              className={`text-[9px] px-1.5 py-0 ${
+                                svc.liveState === 'ok'
+                                  ? 'border-emerald-500/40 text-emerald-400 bg-emerald-500/10'
+                                  : svc.liveState === 'down'
+                                  ? 'border-rose-500/40 text-rose-400 bg-rose-500/10'
+                                  : 'border-amber-500/40 text-amber-400 bg-amber-500/10'
+                              }`}
+                            >
+                              {svc.liveBadge}
+                            </Badge>
+                          </div>
+                          <p className="text-[11px] font-semibold text-zinc-200">{svc.liveText}</p>
+                          {svc.historyText && (
+                            <p className="text-[10px] text-muted-foreground">{svc.historyText}</p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Window Summary Bar */}
+                  {frontdeskLogs.windowSummary && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/40 px-3 py-2">
+                      <span className="font-bold text-[11px] text-foreground">
+                        {frontdeskLogs.windowSummary.headline}
+                      </span>
+                      {frontdeskLogs.windowSummary.counts && (
+                        <div className="flex items-center gap-1.5 text-[10px] font-bold">
+                          <Badge variant="outline" className="border-amber-500/40 text-amber-400 bg-amber-500/10">
+                            Ongoing: {frontdeskLogs.windowSummary.counts.ongoing}
+                          </Badge>
+                          <Badge variant="outline" className="border-emerald-500/40 text-emerald-400 bg-emerald-500/10">
+                            Recovered: {frontdeskLogs.windowSummary.counts.recovered}
+                          </Badge>
+                          <Badge variant="outline" className="border-sky-500/40 text-sky-400 bg-sky-500/10">
+                            Observed: {frontdeskLogs.windowSummary.counts.observed}
+                          </Badge>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Incident Stories List */}
+                  {Array.isArray(frontdeskLogs.stories) && frontdeskLogs.stories.length > 0 && (
+                    <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                      {frontdeskLogs.stories.map((story) => {
+                        const isExpanded = Boolean(story.ongoing) || expandedStoryId === story.id;
+                        return (
+                          <div
+                            key={story.id}
+                            className={`rounded-xl border p-3 transition-colors ${
+                              story.ongoing
+                                ? 'border-amber-500/40 bg-amber-950/15'
+                                : 'border-zinc-800 bg-zinc-900/40'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-extrabold text-xs text-foreground">{story.title}</span>
+                                  {story.causeLabel && (
+                                    <Badge variant="outline" className="text-[9px] border-zinc-700 text-zinc-300">
+                                      {story.causeLabel}
+                                    </Badge>
+                                  )}
+                                  {story.occurrenceCount && story.occurrenceCount > 1 && (
+                                    <Badge
+                                      variant="outline"
+                                      className="text-[9px] border-amber-500/40 text-amber-400 bg-amber-500/10"
+                                    >
+                                      {story.occurrenceCount}x
+                                    </Badge>
+                                  )}
+                                  {Array.isArray(story.controllers) &&
+                                    story.controllers.map((ctrl) => (
+                                      <Badge
+                                        key={ctrl}
+                                        variant="outline"
+                                        className="text-[9px] font-mono border-sky-500/30 text-sky-300 bg-sky-500/10"
+                                      >
+                                        {ctrl}
+                                      </Badge>
+                                    ))}
+                                </div>
+                                {story.startAt && (
+                                  <p className="text-[10px] font-mono text-muted-foreground">
+                                    {new Date(story.startAt).toLocaleString()}
+                                    {story.durationLabel ? ` · ${story.durationLabel}` : ''}
+                                  </p>
+                                )}
+                              </div>
+
+                              {!story.ongoing && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => setExpandedStoryId(isExpanded ? null : story.id)}
+                                  className="h-6 px-2 text-[10px]"
+                                >
+                                  {isExpanded ? (
+                                    <>
+                                      Less <ChevronUp className="h-3 w-3 ml-1" />
+                                    </>
+                                  ) : (
+                                    <>
+                                      Details <ChevronDown className="h-3 w-3 ml-1" />
+                                    </>
+                                  )}
+                                </Button>
+                              )}
+                            </div>
+
+                            {isExpanded && (
+                              <div className="mt-2 pt-2 border-t border-white/5 space-y-1 text-[11px] text-zinc-300">
+                                {story.whatHappened && <p>{story.whatHappened}</p>}
+                                {story.whatWorked && (
+                                  <p>
+                                    <strong className="text-emerald-400">Status:</strong> {story.whatWorked}
+                                  </p>
+                                )}
+                                {story.nextStep && (
+                                  <p>
+                                    <strong className="text-sky-400">Next step:</strong> {story.nextStep}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="text-xs text-muted-foreground italic">
+                  {loadingFrontdeskLogs
+                    ? 'Loading live hardware telemetry and outage history...'
+                    : 'No live outage logs reported yet. Click Refresh to query the locker server.'}
+                </p>
+              )}
+            </CardContent>
+          </Card>
+
           <Card className="border bg-zinc-950/60">
             <CardHeader>
               <CardTitle className="text-sm font-black flex items-center gap-2">
@@ -2568,8 +2910,20 @@ export default function InzanLockerConsole() {
             </CardHeader>
             <CardContent className="space-y-4 flex flex-col items-center">
               <div className="bg-white p-4 rounded-2xl shadow-md">
-                <QRCodeSVG value={unlockGuestUrl} size={200} />
+                {!roomQrImgFailed ? (
+                  <img
+                    src={getInzanRoomUnlockQrImageUrl()}
+                    alt="Inzan Smart Locker Room Unlock QR"
+                    className="w-[200px] h-[200px] object-contain"
+                    onError={() => setRoomQrImgFailed(true)}
+                  />
+                ) : (
+                  <QRCodeSVG value={unlockGuestUrl} size={200} />
+                )}
               </div>
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                {!roomQrImgFailed ? 'Live QR from Locker Server' : 'Local Fallback QR'}
+              </p>
               <p className="text-xs font-mono text-primary break-all">{unlockGuestUrl}</p>
               <div className="flex gap-2 w-full">
                 <Button variant="outline" className="flex-1 text-xs" onClick={() => window.print()}>
