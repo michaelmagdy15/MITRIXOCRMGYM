@@ -1,8 +1,15 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { calculatePricing, DiscountType, DiscountReason, DISCOUNT_REASONS, formatCurrencyAmount } from '../utils/pricing';
+import {
+  calculatePricing,
+  computeFixedDiscountFromTargetPrice,
+  DiscountType,
+  DiscountReason,
+  DISCOUNT_REASONS,
+  formatCurrencyAmount,
+} from '../utils/pricing';
 import { isTenantInzan } from '../utils/inzanOrg';
 import { getTenantId } from '../firebase';
 
@@ -112,6 +119,25 @@ export const PricingDiscountControls: React.FC<PricingDiscountControlsProps> = (
   idPrefix = 'pricing',
 }) => {
   const isInzan = isTenantInzan() || getTenantId().toLowerCase().includes('inzan');
+  const [inputMode, setInputMode] = useState<'none' | 'percentage' | 'amount' | 'target_price'>(
+    () => value.discountType || 'none'
+  );
+  const [targetPriceStr, setTargetPriceStr] = useState<string>('');
+  const [lastAmountEditSource, setLastAmountEditSource] = useState<'discount' | 'target'>('discount');
+
+  useEffect(() => {
+    if (value.discountType === 'none') {
+      setInputMode('none');
+      setTargetPriceStr('');
+      setLastAmountEditSource('discount');
+    } else if (value.discountType === 'percentage') {
+      setInputMode('percentage');
+      setTargetPriceStr('');
+      setLastAmountEditSource('discount');
+    } else if (value.discountType === 'amount' && inputMode === 'none') {
+      setInputMode('amount');
+    }
+  }, [value.discountType, inputMode]);
 
   const pricing = useMemo(() => {
     return calculatePricing({
@@ -141,6 +167,42 @@ export const PricingDiscountControls: React.FC<PricingDiscountControlsProps> = (
     });
     onChange(next, nextPricing);
   };
+
+  const applyTargetPriceChange = (rawTarget: string) => {
+    setLastAmountEditSource('target');
+    setTargetPriceStr(rawTarget);
+    const trimmed = rawTarget.trim();
+    if (trimmed === '') {
+      updateState({
+        ...value,
+        discountType: 'amount',
+        discountValue: '',
+        amountPaid: '',
+        allowPartialPayment: false,
+      });
+      return;
+    }
+    const parsedTarget = Number(trimmed);
+    if (!Number.isFinite(parsedTarget) || parsedTarget < 0) return;
+    const { discountAmount } = computeFixedDiscountFromTargetPrice(
+      pricing.chargeBeforeDiscount,
+      parsedTarget
+    );
+    updateState({
+      ...value,
+      discountType: 'amount',
+      discountValue: String(discountAmount),
+      amountPaid: '',
+      allowPartialPayment: false,
+    });
+  };
+
+  const derivedTargetPriceStr =
+    value.discountValue !== '' && Number.isFinite(Number(value.discountValue))
+      ? String(pricing.netAmount)
+      : '';
+  const displayedTargetPriceStr =
+    lastAmountEditSource === 'target' ? targetPriceStr : derivedTargetPriceStr;
 
   const handleChipClick = (chip: string) => {
     const current = (value.discountReasonText || value.discountExplanation || '').trim();
@@ -195,13 +257,23 @@ export const PricingDiscountControls: React.FC<PricingDiscountControlsProps> = (
         <div className="space-y-1.5">
           <Label htmlFor={discountTypeId} className="text-xs font-semibold">Discount Type</Label>
           <Select
-            value={value.discountType}
+            value={inputMode}
             onValueChange={(v) => {
-              const dt = v as DiscountType;
+              const mode = v as 'none' | 'percentage' | 'amount' | 'target_price';
+              setInputMode(mode);
+              setLastAmountEditSource(mode === 'target_price' ? 'target' : 'discount');
+              if (mode === 'target_price') {
+                setTargetPriceStr(
+                  value.discountType === 'amount' && value.discountValue !== '' ? String(pricing.netAmount) : ''
+                );
+              } else {
+                setTargetPriceStr('');
+              }
+              const dt: DiscountType = mode === 'target_price' ? 'amount' : mode;
               const next: PricingControlsState = {
                 ...value,
                 discountType: dt,
-                discountValue: dt === 'none' ? '' : value.discountValue,
+                discountValue: dt === 'none' ? '' : mode === 'percentage' ? '' : value.discountValue,
                 discountReason: dt === 'none' ? 'Standard' : value.discountReason,
                 discountReasonText: dt === 'none' ? '' : value.discountReasonText,
                 discountExplanation: dt === 'none' ? '' : value.discountExplanation,
@@ -215,8 +287,9 @@ export const PricingDiscountControls: React.FC<PricingDiscountControlsProps> = (
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="none">No Discount</SelectItem>
+              <SelectItem value="target_price">Set Final Price / Net to Pay ({currency})</SelectItem>
+              <SelectItem value="amount">Fixed Discount Amount ({currency})</SelectItem>
               <SelectItem value="percentage">Percentage (%)</SelectItem>
-              <SelectItem value="amount">Fixed Amount ({currency})</SelectItem>
             </SelectContent>
           </Select>
           {!canApplyDiscount && (
@@ -224,23 +297,98 @@ export const PricingDiscountControls: React.FC<PricingDiscountControlsProps> = (
           )}
         </div>
 
-        {value.discountType !== 'none' && (
+        {inputMode === 'percentage' && (
           <div className="space-y-1.5">
             <Label htmlFor={discountValueId} className="text-xs font-semibold">
-              {value.discountType === 'percentage' ? 'Discount %' : `Discount (${currency})`}
+              Discount %
             </Label>
             <Input
               id={discountValueId}
               type="number"
               min={0}
-              max={value.discountType === 'percentage' ? 100 : grossAmount}
-              step={value.discountType === 'percentage' ? 1 : 0.01}
-              placeholder={value.discountType === 'percentage' ? 'e.g. 15' : 'e.g. 500'}
+              max={100}
+              step={1}
+              placeholder="e.g. 15"
               className="h-10 rounded-xl bg-background/80 font-mono"
               value={value.discountValue}
-              onChange={(e) => setField('discountValue', e.target.value)}
+              onChange={(e) => {
+                setLastAmountEditSource('discount');
+                setField('discountValue', e.target.value);
+              }}
               disabled={!canApplyDiscount}
             />
+          </div>
+        )}
+
+        {inputMode === 'target_price' && (
+          <div className="space-y-1.5">
+            <Label htmlFor={`${idPrefix}-target-final-price`} className="text-xs font-semibold">
+              Final Price / Net to Pay ({currency})
+            </Label>
+            <Input
+              id={`${idPrefix}-target-final-price`}
+              type="number"
+              min={0}
+              max={pricing.chargeBeforeDiscount}
+              step={0.01}
+              placeholder={pricing.chargeBeforeDiscount > 0 ? 'e.g. 4550' : '0'}
+              className="h-10 rounded-xl bg-background/80 font-mono font-bold text-emerald-600 dark:text-emerald-400"
+              value={targetPriceStr}
+              onChange={(e) => applyTargetPriceChange(e.target.value)}
+              disabled={!canApplyDiscount}
+            />
+            {targetPriceStr.trim() !== '' && pricing.discountAmount > 0 && (
+              <p className="text-[11px] font-semibold text-rose-500">
+                Auto-Discount: -{formatCurrencyAmount(pricing.discountAmount, currency)} (
+                {pricing.chargeBeforeDiscount > 0
+                  ? ((pricing.discountAmount / pricing.chargeBeforeDiscount) * 100).toFixed(1)
+                  : '0'}
+                % off) • Net Due: {formatCurrencyAmount(pricing.netAmount, currency)}
+              </p>
+            )}
+          </div>
+        )}
+
+        {inputMode === 'amount' && (
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1.5">
+              <Label htmlFor={discountValueId} className="text-xs font-semibold">
+                Discount ({currency})
+              </Label>
+              <Input
+                id={discountValueId}
+                type="number"
+                min={0}
+                max={pricing.chargeBeforeDiscount}
+                step={0.01}
+                placeholder="e.g. 500"
+                className="h-10 rounded-xl bg-background/80 font-mono"
+                value={value.discountValue}
+                onChange={(e) => {
+                  setLastAmountEditSource('discount');
+                  setTargetPriceStr('');
+                  setField('discountValue', e.target.value);
+                }}
+                disabled={!canApplyDiscount}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${idPrefix}-target-final-price`} className="text-xs font-semibold">
+                Or Final Price ({currency})
+              </Label>
+              <Input
+                id={`${idPrefix}-target-final-price`}
+                type="number"
+                min={0}
+                max={pricing.chargeBeforeDiscount}
+                step={0.01}
+                placeholder="e.g. 4550"
+                className="h-10 rounded-xl bg-background/80 font-mono font-bold text-emerald-600 dark:text-emerald-400"
+                value={displayedTargetPriceStr}
+                onChange={(e) => applyTargetPriceChange(e.target.value)}
+                disabled={!canApplyDiscount}
+              />
+            </div>
           </div>
         )}
       </div>
@@ -276,6 +424,9 @@ export const PricingDiscountControls: React.FC<PricingDiscountControlsProps> = (
                     type="button"
                     onClick={() => {
                       const totalFixedDiscount = Math.round((pricing.discountAmount + pricing.remainingBalance) * 100) / 100;
+                      setInputMode('amount');
+                      setLastAmountEditSource('discount');
+                      setTargetPriceStr('');
                       updateState({
                         ...value,
                         discountType: 'amount',

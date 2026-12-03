@@ -58,6 +58,7 @@ export interface InzanHardwareLocker {
   crmClientId?: string | null;
   crmClientName?: string | null;
   crmPin?: string | null;
+  has_assignment?: boolean;
 }
 
 export interface InzanLockerController {

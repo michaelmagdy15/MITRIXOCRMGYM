@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { collection, doc, updateDoc, onSnapshot, setDoc, query, where, getDocs } from 'firebase/firestore';
+import { collection, doc, updateDoc, onSnapshot, setDoc, query, where, getDocs, getDoc } from 'firebase/firestore';
 import { db, getTenantId } from '../firebase';
 import { Payment, Client, User } from '../types';
 import { handleFirestoreError, OperationType } from '../utils/errorHandler';
@@ -10,6 +10,7 @@ import { resolvePaymentCategory } from '../utils/paymentCategories';
 import { isPaymentEditableByStaff } from '../utils/permissions';
 import { isTenantInzan } from '../utils/inzanOrg';
 import { buildSyncedPaymentAmountUpdates } from '../utils/pricing';
+import { removeDeletedPaymentPackageAndSyncClient } from '../utils/inzanNote2Helpers';
 
 interface UsePaymentsOptions {
   currentUser: User | null;
@@ -155,14 +156,57 @@ export const usePayments = ({ currentUser, clients, canDeletePayments }: UsePaym
       throw new Error('Unauthorized: You do not have permission to delete payments.');
     }
     try {
-      const payment = paymentsRef.current.find(p => p.id === id);
+      let payment: any = paymentsRef.current.find(p => p.id === id);
+      if (!payment) {
+        const paySnap = await getDoc(doc(db, 'payments', id)).catch(() => null);
+        if (paySnap?.exists?.()) {
+          payment = { ...paySnap.data(), id: paySnap.id };
+        }
+      }
+      const clientId = String(payment?.clientId || '').trim();
+      const isGuestPayment = !clientId || ['WALK-IN-GUEST', 'GUEST', 'GUEST-LEAD'].includes(clientId);
       const clientName = payment
-        ? (clientsRef.current.find(c => c.id === payment.clientId)?.name || payment.clientId)
+        ? (clientsRef.current.find(c => c.id === clientId)?.name || payment.clientName || clientId)
         : id;
       const amount = payment?.amount || 'unknown';
+      const nowIso = new Date().toISOString();
 
-      await updateDoc(doc(db, 'payments', id), { deleted_at: new Date().toISOString() });
-      await addAuditLog('DELETE', 'PAYMENT', id, `Deleted payment of ${amount} LE for ${clientName}`, currentUserRef.current?.name);
+      await updateDoc(doc(db, 'payments', id), { deleted_at: nowIso });
+
+      if (payment?.linkedEntitlementId) {
+        await updateDoc(doc(db, 'entitlements', String(payment.linkedEntitlementId)), {
+          status: 'revoked',
+          revokedAt: nowIso,
+        }).catch(() => {});
+      }
+
+      let removedPkgNote = '';
+      if (!isGuestPayment && payment) {
+        const clientSnap = await getDoc(doc(db, 'clients', clientId)).catch(() => null);
+        const authoritativeClient = clientSnap?.exists?.()
+          ? { ...clientSnap.data(), id: clientSnap.id }
+          : clientsRef.current.find(c => c.id === clientId);
+        if (authoritativeClient) {
+          const { changed, removedPackageNames, clientUpdates } = removeDeletedPaymentPackageAndSyncClient(
+            authoritativeClient,
+            { ...payment, id }
+          );
+          if (changed && Object.keys(clientUpdates).length > 0) {
+            await updateDoc(doc(db, 'clients', clientId), cleanData(clientUpdates));
+            if (removedPackageNames.length > 0) {
+              removedPkgNote = ` and removed linked package (${removedPackageNames.join(', ')}) from member`;
+            }
+          }
+        }
+      }
+
+      await addAuditLog(
+        'DELETE',
+        'PAYMENT',
+        id,
+        `Deleted payment of ${amount} LE for ${clientName}${removedPkgNote}`,
+        currentUserRef.current?.name
+      );
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `payments/${id}`);
     }

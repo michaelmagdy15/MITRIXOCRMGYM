@@ -25,6 +25,7 @@ import { safeFormatDate, safeGetAge, toValidDate } from '../utils/dateUtils';
 import {
   isSecondaryPackageLike,
   deduplicateClientPackages,
+  computeActiveSessionSummary,
   isPackageExpired,
   formatCairoDateTime,
   validateNormalFreezeRequest,
@@ -1202,7 +1203,7 @@ export function InzanMemberShow({
       typeOfClient: client.typeOfClient || '',
       guestSerial: client.guestSerial || '',
       advertisingSource: client.advertisingSource || '',
-      barcode: client.barcode || '',
+      barcode: getSafeCleanMemberId(client.barcode) || '',
       nationality: client.nationality || '',
       emergencyContactName: client.emergencyContactName || '',
       civilStatus: client.civilStatus || '',
@@ -1922,15 +1923,18 @@ export function InzanMemberShow({
                 {(() => {
                   const rawC = client as any;
                   const allPkgs = Array.isArray(client.packages) ? client.packages : [];
+                  const sessionSummary = computeActiveSessionSummary(allPkgs, Date.now(), isSecondaryPackageItem);
+                  const dedupedPkgs = sessionSummary.dedupedPackages;
                   const todayIso = new Date().toISOString().slice(0, 10);
                   const primaryPkg =
-                    allPkgs.find(p => !isSecondaryPackageItem(p) && p.status === 'Active' && !(p as any).isQueuedRenewal && (!p.startDate || String(p.startDate).slice(0, 10) <= todayIso)) ||
-                    allPkgs.find(p => !isSecondaryPackageItem(p) && (p.status === 'Active' || (p.status as any) === 'Frozen' || p.status === 'Hold')) ||
-                    allPkgs.find(p => !isSecondaryPackageItem(p)) ||
+                    dedupedPkgs.find(p => !isSecondaryPackageItem(p) && p.status === 'Active' && !(p as any).isQueuedRenewal && (!p.startDate || String(p.startDate).slice(0, 10) <= todayIso)) ||
+                    dedupedPkgs.find(p => !isSecondaryPackageItem(p) && (p.status === 'Active' || (p.status as any) === 'Frozen' || p.status === 'Hold')) ||
+                    dedupedPkgs.find(p => !isSecondaryPackageItem(p)) ||
                     null;
 
-                  const secondaryPkgs = allPkgs.filter(p => isSecondaryPackageItem(p));
-                  const activeSecondaryPkg = secondaryPkgs.find(p => p.status === 'Active') || secondaryPkgs[0] || null;
+                  const secondaryPkgs = dedupedPkgs.filter(p => isSecondaryPackageItem(p));
+                  const activeSecondaryPkgs = sessionSummary.activeSecondaryPaidPkgs;
+                  const activeSecondaryPkg = activeSecondaryPkgs[0] || secondaryPkgs.find(p => p.status === 'Active') || secondaryPkgs[0] || null;
 
                   const primaryExpiry = primaryPkg?.endDate || client.membershipExpiry || rawC.expiryDate;
                   const primaryStart = primaryPkg?.startDate || client.startDate || rawC.joinDate;
@@ -1943,7 +1947,7 @@ export function InzanMemberShow({
                       : Math.max(30, daysLeft || 30);
                   const daysPct = Math.min(100, Math.max(0, Math.round((daysLeft / totalDaysSpan) * 100)));
 
-                  const b = resolvePackageBenefits(primaryPkg || allPkgs[0] || {});
+                  const b = resolvePackageBenefits(primaryPkg || dedupedPkgs[0] || {});
 
                   const invTotal = Math.max(Number(rawC.invitationsTotal ?? b.invTotal ?? 0), Number(rawC.invitationsRemaining ?? 0));
                   const invUsed = Number(rawC.invitationsUsed ?? b.invUsed ?? 0);
@@ -1960,8 +1964,13 @@ export function InzanMemberShow({
                   const freePtRem = Number(rawC.freePtSessionsRemaining ?? Math.max(0, freePtTotal - freePtUsed));
                   const freePtPct = freePtTotal > 0 ? Math.min(100, Math.max(0, Math.round((freePtRem / freePtTotal) * 100))) : 0;
 
-                  const paidPtTotal = Number(rawC.paidPtSessionsTotal ?? (activeSecondaryPkg as any)?.totalSessions ?? (activeSecondaryPkg as any)?.sessionsTotal ?? 0);
-                  const paidPtRem = Number(rawC.paidPtSessionsRemaining ?? activeSecondaryPkg?.sessionsRemaining ?? 0);
+                  const hasSummedSecondary = activeSecondaryPkgs.length > 0 && sessionSummary.paidPtTotal > 0;
+                  const paidPtTotal = hasSummedSecondary
+                    ? sessionSummary.paidPtTotal
+                    : Number(rawC.paidPtSessionsTotal || (activeSecondaryPkg as any)?.totalSessions || (activeSecondaryPkg as any)?.sessionsTotal || 0);
+                  const paidPtRem = hasSummedSecondary
+                    ? sessionSummary.paidPtRemaining
+                    : Number(rawC.paidPtSessionsRemaining || activeSecondaryPkg?.sessionsRemaining || 0);
                   const paidPtPct = paidPtTotal > 0 ? Math.min(100, Math.max(0, Math.round((paidPtRem / paidPtTotal) * 100))) : 0;
 
                   return (
@@ -2098,8 +2107,8 @@ export function InzanMemberShow({
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-x-8 gap-y-5">
                   {renderField('Member Name', client.name, 'name', 'text', undefined, isFieldLockedForUser('name', currentUser, client, isSalesManagerUser(currentUser) || isGeneralManagerOrCEO(currentUser)))}
-                  {renderField('Member ID / Code', preferredMemberCode || client.memberId, 'legacyNotes', 'text', undefined, isFieldLockedForUser('legacyNotes', currentUser, client, isGeneralManagerOrCEO(currentUser)))}
-                  {renderField('Bar-code / RFID', client.barcode, 'barcode', 'text', undefined, isFieldLockedForUser('barcode', currentUser, client))}
+                  {renderField('Member ID / Code', preferredMemberCode || getSafeCleanMemberId(client.memberId) || '—', 'legacyNotes', 'text', undefined, isFieldLockedForUser('legacyNotes', currentUser, client, isGeneralManagerOrCEO(currentUser)))}
+                  {renderField('Bar-code / RFID', getSafeCleanMemberId(client.barcode) || preferredMemberCode || '—', 'barcode', 'text', undefined, isFieldLockedForUser('barcode', currentUser, client))}
                   {renderField('Mobile', client.phone, 'phone', 'text', undefined, isFieldLockedForUser('phone', currentUser, client, isSalesManagerUser(currentUser) || isGeneralManagerOrCEO(currentUser)))}
                   {renderField('Gender', client.gender, 'gender', 'select', [
                     { value: 'Male', label: 'Male' },
@@ -2599,11 +2608,13 @@ export function InzanMemberShow({
         {(() => {
           const rawC = client as any;
           const allPkgs = Array.isArray(client.packages) ? client.packages : [];
+          const sessionSummary = computeActiveSessionSummary(allPkgs, Date.now(), isSecondaryPackageItem);
+          const dedupedPkgs = sessionSummary.dedupedPackages;
           const todayIso = new Date().toISOString().slice(0, 10);
           const primaryPkg =
-            allPkgs.find(p => !isSecondaryPackageItem(p) && p.status === 'Active' && !(p as any).isQueuedRenewal && (!p.startDate || String(p.startDate).slice(0, 10) <= todayIso)) ||
-            allPkgs.find(p => !isSecondaryPackageItem(p) && (p.status === 'Active' || (p.status as any) === 'Frozen' || p.status === 'Hold')) ||
-            allPkgs.find(p => !isSecondaryPackageItem(p)) ||
+            dedupedPkgs.find(p => !isSecondaryPackageItem(p) && p.status === 'Active' && !(p as any).isQueuedRenewal && (!p.startDate || String(p.startDate).slice(0, 10) <= todayIso)) ||
+            dedupedPkgs.find(p => !isSecondaryPackageItem(p) && (p.status === 'Active' || (p.status as any) === 'Frozen' || p.status === 'Hold')) ||
+            dedupedPkgs.find(p => !isSecondaryPackageItem(p)) ||
             (client.packageType && !isSecondaryPackageItem({ packageName: client.packageType })
               ? {
                   packageName: rawC.primaryPackageName || client.packageType,
@@ -2615,8 +2626,10 @@ export function InzanMemberShow({
                 }
               : null);
 
-          const secondaryPkgs = allPkgs.filter(p => isSecondaryPackageItem(p));
+          const secondaryPkgs = dedupedPkgs.filter(p => isSecondaryPackageItem(p));
+          const activeSecondaryPkgs = sessionSummary.activeSecondaryPaidPkgs;
           const activeSecondaryPkg =
+            activeSecondaryPkgs[0] ||
             secondaryPkgs.find(p => p.status === 'Active') ||
             secondaryPkgs[0] ||
             (rawC.secondaryPackageName
@@ -2633,11 +2646,18 @@ export function InzanMemberShow({
           const primaryExpiry = primaryPkg?.endDate || client.membershipExpiry || (client as any).expiryDate;
           const primaryStart = primaryPkg?.startDate || client.startDate || (client as any).joinDate;
           const daysToRenew = getDaysRemainingToRenew(primaryExpiry, primaryStart, primaryPkg?.packageName);
-          const b = resolvePackageBenefits(primaryPkg || allPkgs[0] || {});
+          const b = resolvePackageBenefits(primaryPkg || dedupedPkgs[0] || {});
 
-          const paidPtTotal = Number(rawC.paidPtSessionsTotal ?? (activeSecondaryPkg as any)?.totalSessions ?? (activeSecondaryPkg as any)?.sessionsTotal ?? 0);
-          const paidPtRem = Number(rawC.paidPtSessionsRemaining ?? activeSecondaryPkg?.sessionsRemaining ?? 0);
-          const paidPtUsed = Number(rawC.paidPtSessionsUsed ?? Math.max(0, paidPtTotal - paidPtRem));
+          const hasSummedSecondary = activeSecondaryPkgs.length > 0 && sessionSummary.paidPtTotal > 0;
+          const paidPtTotal = hasSummedSecondary
+            ? sessionSummary.paidPtTotal
+            : Number(rawC.paidPtSessionsTotal || (activeSecondaryPkg as any)?.totalSessions || (activeSecondaryPkg as any)?.sessionsTotal || 0);
+          const paidPtRem = hasSummedSecondary
+            ? sessionSummary.paidPtRemaining
+            : Number(rawC.paidPtSessionsRemaining || activeSecondaryPkg?.sessionsRemaining || 0);
+          const paidPtUsed = hasSummedSecondary
+            ? sessionSummary.paidPtUsed
+            : Number(rawC.paidPtSessionsUsed ?? Math.max(0, paidPtTotal - paidPtRem));
 
           const freePtTotal = Number(rawC.freePtSessionsTotal ?? b.freePtTotal ?? 0);
           const freePtUsed = Number(rawC.freePtSessionsUsed ?? b.freePtUsed ?? 0);
@@ -2733,9 +2753,16 @@ export function InzanMemberShow({
                     <>
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <Badge className="bg-indigo-600 text-white text-[10px] font-bold uppercase mb-1">
-                            Secondary Package (PT / Add-On)
-                          </Badge>
+                          <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                            <Badge className="bg-indigo-600 text-white text-[10px] font-bold uppercase">
+                              Secondary Package (PT / Add-On)
+                            </Badge>
+                            {activeSecondaryPkgs.length > 1 && (
+                              <Badge variant="outline" className="text-[10px] font-bold border-indigo-500/40 text-indigo-500 bg-indigo-500/10">
+                                {activeSecondaryPkgs.length} Active Packs
+                              </Badge>
+                            )}
+                          </div>
                           <h4 className="text-sm font-black text-foreground">
                             {activeSecondaryPkg.packageName}
                           </h4>
@@ -2989,6 +3016,11 @@ export function InzanMemberShow({
                               }`}>
                                 {isUpgradedPkg ? 'Upgraded' : isExpired ? 'Expired' : isQueued ? 'Early Renewal / Queued' : pkg.status}
                               </span>
+                              {Number((pkg as any).stackCount || 1) > 1 && (
+                                <Badge variant="outline" className="text-[10px] bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-500/40 font-extrabold">
+                                  ×{Number((pkg as any).stackCount)} Stacked
+                                </Badge>
+                              )}
                               {editState.canSameDayEdit ? (
                                 <Badge variant="outline" className="text-[10px] bg-emerald-500/10 text-emerald-600 border-emerald-500/30 font-bold">
                                   <Unlock className="h-3 w-3 mr-1" /> Editable (&lt;24h Window • {editState.hoursLeft}h left)
@@ -4021,7 +4053,7 @@ export function InzanMemberShow({
             <div className="bg-muted/5 p-6 rounded-xl border border-border space-y-3 text-xs">
               <div className="flex justify-between border-b border-border pb-2">
                 <span className="text-muted-foreground">Barcode/Card ID:</span>
-                <span className="font-bold text-foreground">{client.barcode || client.cardId || '—'}</span>
+                <span className="font-bold text-foreground">{getSafeCleanMemberId(client.barcode) || preferredMemberCode || getSafeCleanMemberId(client.cardId) || '—'}</span>
               </div>
               <div className="flex justify-between border-b border-border pb-2">
                 <span className="text-muted-foreground">Emergency Contact:</span>

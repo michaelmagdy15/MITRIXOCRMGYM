@@ -32,8 +32,8 @@ export const NationalIdVerificationControl: React.FC<NationalIdVerificationContr
   requireIdNumber = false,
 }) => {
   const [uploading, setUploading] = useState(false);
-  const effectiveNatId = nationalId || client?.nationalId || '';
-  const effectiveScanUrl = scanUrl || getMemberNationalIdScanUrl(client);
+  const effectiveNatId = nationalId ?? '';
+  const effectiveScanUrl = scanUrl ?? '';
   const natCheck = validateEgyptNationalId(effectiveNatId);
   const isComplete = (effectiveNatId ? natCheck.valid : !requireIdNumber) && (required ? Boolean(effectiveScanUrl) : true);
 
@@ -106,17 +106,29 @@ export const NationalIdVerificationControl: React.FC<NationalIdVerificationContr
               <span className="text-[10px] font-mono text-emerald-400">DOB: {natCheck.birthDate}</span>
             )}
           </Label>
-          <Input
-            id={`${idPrefix}-input`}
-            type="text"
-            maxLength={14}
-            placeholder="29901011234567 (14 digits)"
-            value={effectiveNatId}
-            onChange={(e) => onNationalIdChange(e.target.value.replace(/\D/g, '').slice(0, 14))}
-            className={`h-10 rounded-xl font-mono text-xs bg-background ${
-              effectiveNatId && !natCheck.valid ? 'border-rose-500/70' : ''
-            }`}
-          />
+          <div className="relative flex items-center gap-1.5">
+            <Input
+              id={`${idPrefix}-input`}
+              type="text"
+              maxLength={14}
+              placeholder="29901011234567 (14 digits)"
+              value={effectiveNatId}
+              onChange={(e) => onNationalIdChange(e.target.value.replace(/\D/g, '').slice(0, 14))}
+              className={`h-10 rounded-xl font-mono text-xs bg-background pr-14 ${
+                effectiveNatId && !natCheck.valid ? 'border-rose-500/70' : ''
+              }`}
+            />
+            {effectiveNatId.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onNationalIdChange('')}
+                className="px-2 py-1 rounded-md text-[10px] font-bold bg-muted hover:bg-muted/80 text-muted-foreground hover:text-foreground shrink-0 cursor-pointer"
+                title="Clear National ID"
+              >
+                Clear
+              </button>
+            )}
+          </div>
           {effectiveNatId && !natCheck.valid && (
             <p className="text-[10px] text-rose-500 font-medium">{natCheck.error}</p>
           )}
@@ -167,9 +179,14 @@ export const NationalIdVerificationControl: React.FC<NationalIdVerificationContr
               )}
             </Label>
           </div>
-          {!effectiveScanUrl && (
+          {!effectiveScanUrl && required && (
             <p className="text-[10px] text-rose-500 font-medium">
               * Please upload a photo or scan of the member&apos;s National ID card.
+            </p>
+          )}
+          {!effectiveScanUrl && !required && (
+            <p className="text-[10px] text-muted-foreground">
+              Optional — upload photo or scan if available.
             </p>
           )}
         </div>

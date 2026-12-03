@@ -78,6 +78,24 @@ export function roundCurrency(value: number): number {
   return Math.round((value + Number.EPSILON) * SCALE) / SCALE;
 }
 
+/**
+ * Computes the equivalent fixed-amount discount when staff type the target final net price
+ * (e.g. gross 6,000 LE and member pays 4,550 LE -> discountAmount 1,450 LE, netAmount 4,550 LE).
+ */
+export function computeFixedDiscountFromTargetPrice(
+  chargeBeforeDiscount: number,
+  targetFinalPrice: number
+): { discountAmount: number; netAmount: number } {
+  const safeCharge = roundCurrency(Math.max(0, Number(chargeBeforeDiscount) || 0));
+  const safeTarget = roundCurrency(Math.max(0, Number(targetFinalPrice) || 0));
+  const clampedTarget = Math.min(safeCharge, safeTarget);
+  const discountAmount = roundCurrency(Math.max(0, safeCharge - clampedTarget));
+  return {
+    discountAmount,
+    netAmount: roundCurrency(Math.max(0, safeCharge - discountAmount)),
+  };
+}
+
 function isValidNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && !Number.isNaN(value);
 }
@@ -266,6 +284,81 @@ export function buildSyncedPaymentAmountUpdates(
     discountedAmount: safeNew,
     remainingBalance: nextRemaining,
     isPartialPayment: nextRemaining > 0,
+  };
+}
+
+/**
+ * Extended Edit Payment helper that also auto-recalculates the discount fields
+ * when staff change the collected / net amount relative to an Original Package Price
+ * (so editing 6,380 -> 4,555 automatically records an 1,825 LE discount unless Partial Balance is chosen).
+ */
+export function buildSyncedEditPaymentUpdates(
+  existing: {
+    amount?: number | null;
+    originalAmount?: number | null;
+    amount_paid?: number | null;
+    remainingBalance?: number | null;
+    isPartialPayment?: boolean | null;
+    discountType?: string | null;
+    discountValue?: number | null;
+    discountReason?: string | null;
+    discountReasonText?: string | null;
+  } | null | undefined,
+  newAmount: number,
+  options?: {
+    originalGrossAmount?: number | null;
+    applyDifferenceAsDiscount?: boolean;
+    discountReasonText?: string;
+  }
+): {
+  amount: number;
+  amount_paid: number;
+  originalAmount?: number;
+  discountedAmount: number;
+  remainingBalance: number;
+  isPartialPayment: boolean;
+  discountType?: 'amount' | 'percentage';
+  discountValue?: number;
+  discountReasonText?: string;
+} {
+  const applyAsDiscount = options?.applyDifferenceAsDiscount !== false;
+  const safeNew = roundCurrency(Math.max(0, Number(newAmount) || 0));
+  const candidateOriginal = roundCurrency(
+    Math.max(
+      0,
+      Number(options?.originalGrossAmount ?? existing?.originalAmount ?? existing?.amount ?? 0) || 0
+    )
+  );
+  const effectiveOriginal =
+    candidateOriginal > 0 ? Math.max(candidateOriginal, safeNew) : safeNew;
+
+  if (applyAsDiscount && effectiveOriginal > safeNew) {
+    const { discountAmount, netAmount } = computeFixedDiscountFromTargetPrice(
+      effectiveOriginal,
+      safeNew
+    );
+    const reasonText =
+      options?.discountReasonText !== undefined
+        ? options.discountReasonText.trim() || undefined
+        : existing?.discountReasonText || undefined;
+    return {
+      amount: netAmount,
+      amount_paid: netAmount,
+      originalAmount: effectiveOriginal,
+      discountedAmount: netAmount,
+      remainingBalance: 0,
+      isPartialPayment: false,
+      discountType: discountAmount > 0 ? 'amount' : undefined,
+      discountValue: discountAmount > 0 ? discountAmount : 0,
+      ...(reasonText ? { discountReasonText: reasonText } : {}),
+    };
+  }
+
+  const synced = buildSyncedPaymentAmountUpdates(existing, safeNew);
+  return {
+    ...synced,
+    ...(candidateOriginal > 0 ? { originalAmount: effectiveOriginal } : {}),
+    ...(applyAsDiscount ? { discountType: undefined, discountValue: 0 } : {}),
   };
 }
 

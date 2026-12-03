@@ -6,6 +6,11 @@ import {
   isSecondaryPackageLike,
   isPrimaryMembershipPackage,
   deduplicateClientPackages,
+  computeActiveSessionSummary,
+  sanitizeMemberCodeValue,
+  sanitizeSecondaryBarcodesList,
+  extractPreferredLetterCode,
+  removeDeletedPaymentPackageAndSyncClient,
   isPackageExpired,
   formatCairoDateTime,
   validateNormalFreezeRequest,
@@ -158,4 +163,195 @@ test('findTodayCheckinForMember finds today Cairo check-in and ignores older day
 
   const missDay = findTodayCheckinForMember(attendances, { id: 'redgits-4938', memberId: '290' }, '2026-11-24');
   assert.equal(missDay, null);
+});
+
+test('deduplicateClientPackages combines same-day stacked CRM session packs while preserving RedGITS stub collapsing', () => {
+  const now = new Date('2026-12-03T12:40:00Z').getTime();
+  const hamzaPackages = [
+    {
+      id: 'redgits-active-28911',
+      packageName: 'SGF - 8 Sessions Partner',
+      hierarchy: 'Primary',
+      hierarchyType: 'Secondary',
+      startDate: '2026-11-05',
+      endDate: '2026-12-05',
+      totalSessions: 8,
+      sessionsRemaining: 8,
+      status: 'Active',
+    },
+    {
+      id: 'pqo3n2us9',
+      packageName: 'SGF - 8 Sessions Partner',
+      category: 'SGF',
+      hierarchy: 'Secondary',
+      startDate: '2026-12-02T22:00:00.000Z',
+      endDate: '2027-01-01T22:00:00.000Z',
+      sessionsTotal: 8,
+      sessionsRemaining: 8,
+      amount: 4550,
+      amountPaid: 4550,
+      status: 'Active',
+    },
+    {
+      id: 'e7tdqvawn',
+      packageName: 'SGF - 8 Sessions Partner',
+      category: 'SGF',
+      hierarchy: 'Secondary',
+      startDate: '2026-12-02T22:00:00.000Z',
+      endDate: '2027-01-01T22:00:00.000Z',
+      sessionsTotal: 8,
+      sessionsRemaining: 8,
+      amount: 4550,
+      amountPaid: 4550,
+      status: 'Active',
+    },
+  ];
+
+  const deduped = deduplicateClientPackages(hamzaPackages);
+  assert.equal(deduped.length, 2);
+  const stackedDec3 = deduped.find((p) => p.id === 'pqo3n2us9');
+  assert.equal(stackedDec3?.sessionsTotal, 16);
+  assert.equal(stackedDec3?.sessionsRemaining, 16);
+  assert.equal((stackedDec3 as any)?.stackCount, 2);
+
+  // Compute summary including both active SGF cards (8 + 16 = 24), excluding Annual Membership [PT ONLY]
+  const summary = computeActiveSessionSummary(
+    [
+      ...hamzaPackages,
+      {
+        id: 'redgits-active-4938',
+        packageName: 'Annual Membership [PT ONLY]',
+        hierarchy: 'Primary',
+        hierarchyType: 'Secondary',
+        category: 'Complimentary',
+        totalSessions: 365,
+        sessionsRemaining: 365,
+        startDate: '2026-10-12',
+        endDate: '2027-10-12',
+        status: 'Active',
+      },
+    ],
+    now
+  );
+  assert.equal(summary.paidPtTotal, 24);
+  assert.equal(summary.paidPtRemaining, 24);
+  assert.equal(summary.activeSecondaryCount, 2);
+
+  // RedGITS imported stub pair still collapses without doubling sessions
+  const seifDeduped = deduplicateClientPackages([
+    {
+      id: 'pkg-sub-4938-15351',
+      packageName: '12 Sessions - Group PT from 3 to 5 Persons',
+      startDate: '2026-10-30',
+      endDate: '2026-11-29',
+      totalSessions: 12,
+      sessionsRemaining: 0,
+      status: 'Expired',
+    },
+    {
+      id: 'redgits-15351',
+      packageName: '12 Sessions - Group PT from 3 to 5 Persons ( 15351 )',
+      startDate: '2026-10-30',
+      endDate: '2026-11-29',
+      serialNumber: '15351',
+      status: 'Expired',
+    },
+  ]);
+  assert.equal(seifDeduped.length, 1);
+  assert.equal(seifDeduped[0]?.totalSessions, 12);
+});
+
+test('sanitizeMemberCodeValue and sanitizeSecondaryBarcodesList strip [object Object] and {} placeholders', () => {
+  assert.equal(sanitizeMemberCodeValue({}), '');
+  assert.equal(sanitizeMemberCodeValue('{}'), '');
+  assert.equal(sanitizeMemberCodeValue('[object Object]'), '');
+  assert.equal(sanitizeMemberCodeValue('[OBJECT OBJECT]'), '');
+  assert.equal(sanitizeMemberCodeValue('q1542'), 'Q1542');
+  assert.equal(sanitizeMemberCodeValue('p-20'), 'P20');
+  assert.equal(sanitizeMemberCodeValue('290'), '290');
+
+  assert.deepEqual(
+    sanitizeSecondaryBarcodesList(['28911', '[object Object]', '[OBJECT OBJECT]', '{}', 'q1542', 'Q1542']),
+    ['28911', 'Q1542']
+  );
+  assert.equal(
+    extractPreferredLetterCode(['[object Object]', '28911', ['28911', 'q1542']]),
+    'Q1542'
+  );
+});
+
+test('removeDeletedPaymentPackageAndSyncClient removes or un-stacks linked member package when payment is deleted', () => {
+  const nowMs = new Date('2026-12-03T13:00:00Z').getTime();
+
+  // Case 1: Deleting one of two stacked SGF purchases un-stacks 16 -> 8
+  const stackedClient = {
+    id: 'redgits-28911',
+    status: 'Active',
+    packageType: 'SGF - 8 Sessions Partner',
+    paidPtSessionsTotal: 16,
+    paidPtSessionsRemaining: 16,
+    outstandingBalance: 0,
+    packages: [
+      {
+        id: 'pqo3n2us9',
+        packageName: 'SGF - 8 Sessions Partner',
+        hierarchy: 'Secondary',
+        status: 'Active',
+        startDate: '2026-12-02T22:00:00.000Z',
+        endDate: '2027-01-01T22:00:00.000Z',
+        sessionsTotal: 16,
+        totalSessions: 16,
+        sessionsRemaining: 16,
+        amount: 9100,
+        amountPaid: 9100,
+        stackCount: 2,
+        stackedPurchases: [
+          { id: 'pqo3n2us9', paymentId: 'pay_1', sessions: 8, amount: 4550, amountPaid: 4550, createdAt: '2026-12-03T12:34:26.575Z' },
+          { id: 'e7tdqvawn', paymentId: 'pay_2', sessions: 8, amount: 4550, amountPaid: 4550, createdAt: '2026-12-03T12:35:03.955Z' },
+        ],
+      },
+    ],
+  };
+  const unstackRes = removeDeletedPaymentPackageAndSyncClient(
+    stackedClient,
+    { id: 'pay_2', packageType: 'SGF - 8 Sessions Partner', amount: 4550 },
+    nowMs
+  );
+  assert.equal(unstackRes.changed, true);
+  assert.equal(unstackRes.clientUpdates.packages.length, 1);
+  assert.equal(unstackRes.clientUpdates.packages[0].sessionsRemaining, 8);
+  assert.equal(unstackRes.clientUpdates.paidPtSessionsRemaining, 8);
+  assert.equal(unstackRes.clientUpdates.status, 'Active');
+
+  // Case 2: Deleting sole payment marks member Expired and clears remaining sessions + outstanding debt
+  const singlePkgClient = {
+    id: 'c_single',
+    status: 'Active',
+    packageType: '1 Month Membership',
+    outstandingBalance: 500,
+    packages: [
+      {
+        id: 'pkg_only',
+        paymentId: 'pay_only',
+        packageName: '1 Month Membership',
+        hierarchy: 'Primary',
+        status: 'Active',
+        startDate: '2026-12-03',
+        endDate: '2027-01-03',
+        sessionsRemaining: 'unlimited',
+        createdAt: '2026-12-03T12:00:00Z',
+      },
+    ],
+  };
+  const singleRes = removeDeletedPaymentPackageAndSyncClient(
+    singlePkgClient,
+    { id: 'pay_only', packageType: '1 Month Membership', remainingBalance: 500 },
+    nowMs
+  );
+  assert.equal(singleRes.changed, true);
+  assert.equal(singleRes.clientUpdates.packages.length, 0);
+  assert.equal(singleRes.clientUpdates.status, 'Expired');
+  assert.equal(singleRes.clientUpdates.sessionsRemaining, 0);
+  assert.equal(singleRes.clientUpdates.outstandingBalance, 0);
+  assert.equal(singleRes.clientUpdates.hasOutstandingBalance, false);
 });

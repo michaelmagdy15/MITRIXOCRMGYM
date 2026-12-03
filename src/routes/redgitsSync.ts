@@ -158,12 +158,24 @@ async function authenticateRedgitsWithBrowser(
   }
 }
 
-function cleanMemberId(raw?: string, rId?: string): string {
-  if (!raw) return '';
+function cleanMemberId(raw?: unknown, rId?: string): string {
+  if (raw === null || raw === undefined || typeof raw === 'object') return '';
   const s = String(raw)
     .replace(/\[ID:\d+\]/g, '')
     .trim();
-  if (!s || s === '0' || s === '-' || s.toLowerCase() === 'null' || s.toLowerCase() === 'none') return '';
+  const lower = s.toLowerCase();
+  if (
+    !s ||
+    s === '0' ||
+    s === '-' ||
+    s === '{}' ||
+    lower === 'null' ||
+    lower === 'none' ||
+    lower === 'undefined' ||
+    lower.includes('[object object]')
+  ) {
+    return '';
+  }
   if (/^code\s*\(/i.test(s)) return '';
   if (rId && s === String(rId).trim() && Number(rId) >= 10000) return '';
   const prefixMatch = s.match(/^([qcpo])\s*-?\s*(\d+)$/i);
@@ -1856,7 +1868,19 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
         existingClient.freeClassTrialsTotal ?? catalogPkg?.freeClassTrials ?? 0;
 
       const resolvedLeadId = String(existingClient.leadId || rId).trim();
+      const existingSecBarcodes = Array.isArray(existingClient.secondaryBarcodes)
+        ? existingClient.secondaryBarcodes
+            .map((b: unknown) => cleanMemberId(b))
+            .filter(Boolean)
+        : [];
       const existingMemberIdStr = cleanMemberId(existingClient.memberId, rId);
+      const existingBarcodeStr = cleanMemberId(existingClient.barcode, rId);
+      const existingLetterCode =
+        (/^[QCPO]\d+$/i.test(realCardMemberId) ? realCardMemberId : '') ||
+        (/^[QCPO]\d+$/i.test(existingMemberIdStr) ? existingMemberIdStr : '') ||
+        (/^[QCPO]\d+$/i.test(existingBarcodeStr) ? existingBarcodeStr : '') ||
+        existingSecBarcodes.find((b: string) => /^[QCPO]\d+$/i.test(b)) ||
+        '';
       const resolvedMemberId =
         status === 'Lead'
           ? ''
@@ -1864,6 +1888,8 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
           ? realCardMemberId
           : existingMemberIdStr
           ? existingMemberIdStr
+          : existingLetterCode
+          ? existingLetterCode.toUpperCase()
           : '';
 
       const numericLeadId = parseInt(resolvedLeadId, 10);
@@ -1890,10 +1916,12 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
           ? `${REDGITS_ORIGIN}/uploads/members/${rId}-cam.jpg`
           : undefined;
 
-      const codeGroupMeta = getMemberCodeGroupMeta(resolvedMemberId);
-      const existingSecBarcodes = Array.isArray(existingClient.secondaryBarcodes)
-        ? existingClient.secondaryBarcodes.map((b: any) => String(b).trim()).filter(Boolean)
-        : [];
+      const resolvedBarcode =
+        (existingLetterCode ? existingLetterCode.toUpperCase() : '') ||
+        resolvedMemberId ||
+        existingBarcodeStr ||
+        resolvedLeadId;
+      const codeGroupMeta = getMemberCodeGroupMeta(resolvedBarcode || resolvedMemberId);
       const mergedSecondaryBarcodes = Array.from(
         new Set(
           [
@@ -1901,8 +1929,13 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
             resolvedMemberId,
             resolvedMemberId ? resolvedMemberId.toUpperCase() : '',
             resolvedMemberId ? resolvedMemberId.toLowerCase() : '',
+            resolvedBarcode,
+            resolvedBarcode ? resolvedBarcode.toUpperCase() : '',
+            resolvedBarcode ? resolvedBarcode.toLowerCase() : '',
             resolvedLeadId,
-          ].filter(Boolean)
+          ]
+            .map((b) => cleanMemberId(b))
+            .filter(Boolean)
         )
       );
 
@@ -1977,7 +2010,7 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
         lastCallDate: resolvedLastCall?.date || existingClient.lastCallDate || undefined,
         lastCallBy: resolvedLastCall?.author || existingClient.lastCallBy || undefined,
         lastComment: existingClient.lastComment || undefined,
-        barcode: resolvedMemberId || resolvedLeadId,
+        barcode: resolvedBarcode,
         cardId: rId,
         frontDeskNote: natEntry?.notes || existingClient.frontDeskNote || undefined,
         updatedAt: nowIso,

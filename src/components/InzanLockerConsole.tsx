@@ -95,6 +95,20 @@ function naturalCompareLocker(a: InzanHardwareLocker, b: InzanHardwareLocker): n
   return nameA.localeCompare(nameB, undefined, { numeric: true, sensitivity: 'base' });
 }
 
+function isLockerOccupied(l?: InzanHardwareLocker | null): boolean {
+  if (!l || l.status === 'maintenance') return false;
+  const st = String(l.status || '').trim().toLowerCase();
+  return (
+    st === 'occupied' ||
+    st === 'in-use' ||
+    st === 'assigned' ||
+    Boolean(l.has_assignment) ||
+    Boolean(l.user_id) ||
+    Boolean(l.occupant) ||
+    Boolean(l.crmClientName)
+  );
+}
+
 export default function InzanLockerConsole() {
   // All useState hooks declared at top before any useEffect (AGENTS.md rule)
   const [subTab, setSubTab] = useState<SubTab>('lockers');
@@ -359,9 +373,7 @@ export default function InzanLockerConsole() {
     const maleLockers = activeLockers.filter(isLockerMale);
     const femaleLockers = activeLockers.filter(isLockerFemale);
     const online = activeLockers.filter((l) => isHardwareLockerOnline(l)).length;
-    const occupied = activeLockers.filter(
-      (l) => l.status === 'occupied' || l.status === 'in-use' || Boolean(l.user_id) || Boolean(l.crmClientName)
-    ).length;
+    const occupied = activeLockers.filter((l) => isLockerOccupied(l)).length;
     const maintenance = activeLockers.filter((l) => l.status === 'maintenance').length;
     const available = Math.max(0, total - occupied - maintenance);
     return {
@@ -379,8 +391,7 @@ export default function InzanLockerConsole() {
     const q = searchQuery.trim().toLowerCase();
     return activeLockers.filter((l) => {
       const online = isHardwareLockerOnline(l);
-      const isOccupied =
-        l.status === 'occupied' || l.status === 'in-use' || Boolean(l.user_id) || Boolean(l.crmClientName);
+      const isOccupied = isLockerOccupied(l);
       const isMaint = l.status === 'maintenance';
       if (genderRoomTab === 'male' && !isLockerMale(l)) return false;
       if (genderRoomTab === 'female' && !isLockerFemale(l)) return false;
@@ -472,7 +483,17 @@ export default function InzanLockerConsole() {
           // ignore
         }
       }
-      toast.error(err?.message || `Failed to send ${command} to ${locker.name}`);
+      const msg = err?.message || `Failed to send ${command} to ${locker.name}`;
+      if (/frontdesk mode|locker settings|admin credentials/i.test(msg)) {
+        toast.error(msg, {
+          action: {
+            label: 'Locker Settings',
+            onClick: () => setSubTab('settings'),
+          },
+        });
+      } else {
+        toast.error(msg);
+      }
     } finally {
       setActionBusy(null);
     }
@@ -566,22 +587,8 @@ export default function InzanLockerConsole() {
       setDrawerPin(null);
       toast.success(`Locker ${locker.name} released and returned to available pool`);
       await loadOverview(true);
-    } catch {
-      try {
-        await updateDoc(doc(db, 'lockers', String(locker.id)), {
-          status: 'Available',
-          hardwareStatus: 'available',
-          assignedTo: '',
-          assignedToName: '',
-          code: '',
-          expiresAt: null,
-          updatedAt: new Date().toISOString(),
-        });
-        setDrawerPin(null);
-        toast.success(`Locker ${locker.name} released`);
-      } catch (err: any) {
-        toast.error(err?.message || 'Failed to release locker');
-      }
+    } catch (err: any) {
+      toast.error(err?.message || `Failed to release locker ${locker.name}`);
     } finally {
       setActionBusy(null);
     }
@@ -867,12 +874,7 @@ export default function InzanLockerConsole() {
     const online = isHardwareLockerOnline(locker);
     const isFemale = isLockerFemale(locker);
     const isMaint = locker.status === 'maintenance';
-    const isOccupied =
-      !isMaint &&
-      (locker.status === 'occupied' ||
-        locker.status === 'in-use' ||
-        Boolean(locker.user_id) ||
-        Boolean(locker.crmClientName));
+    const isOccupied = isLockerOccupied(locker);
     const timeRem = formatLockerTimeRemaining(locker.occupant?.valid_until);
 
     const matchedCrmClient = locker.crmClientId ? clientByIdMap.get(String(locker.crmClientId)) : undefined;
@@ -975,8 +977,8 @@ export default function InzanLockerConsole() {
           </div>
         )}
 
-        {/* Bottom Row: Direct Open Locker + Assign/Manage Member Buttons */}
-        <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-white/5">
+        {/* Bottom Row: Direct Open Locker + Quick Release (when assigned) + Assign/Manage Member */}
+        <div className={`grid ${isOccupied ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5 pt-1 border-t border-white/5`}>
           <Button
             type="button"
             size="sm"
@@ -989,8 +991,25 @@ export default function InzanLockerConsole() {
             className="h-7 px-2 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white"
           >
             <Unlock className="h-3 w-3 mr-1" />
-            {isOpeningThis ? 'Opening...' : 'Open'}
+            {isOpeningThis ? '...' : 'Open'}
           </Button>
+
+          {isOccupied && (
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              disabled={actionBusy === `unassign-${locker.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleUnassign(locker);
+              }}
+              className="h-7 px-1.5 text-[10px] font-bold"
+              title="Release / Unassign this locker"
+            >
+              {actionBusy === `unassign-${locker.id}` ? '...' : 'Release'}
+            </Button>
+          )}
 
           <Button
             type="button"
@@ -1426,10 +1445,20 @@ export default function InzanLockerConsole() {
                       </Button>
                     )}
                   </div>
+                  {isLockerOccupied(selectedLocker) && (
+                    <Button
+                      variant="destructive"
+                      onClick={() => handleUnassign(selectedLocker)}
+                      disabled={actionBusy === `unassign-${selectedLocker.id}`}
+                      className="w-full font-bold text-xs h-9"
+                    >
+                      {actionBusy === `unassign-${selectedLocker.id}` ? 'Releasing...' : 'Release / Unassign Locker'}
+                    </Button>
+                  )}
                 </div>
 
                 {/* Active Occupant Summary */}
-                {(selectedLocker.occupant || selectedLocker.user_id || selectedLocker.crmClientName) && (
+                {isLockerOccupied(selectedLocker) && (
                   <Card className="border-amber-500/30 bg-amber-950/15">
                     <CardHeader className="pb-2">
                       <CardTitle className="text-xs font-bold uppercase tracking-wider text-amber-400">
@@ -1444,7 +1473,8 @@ export default function InzanLockerConsole() {
                             `${selectedLocker.occupant?.first_name || ''} ${
                               selectedLocker.occupant?.last_name || ''
                             }`.trim() ||
-                            selectedLocker.occupant?.username}
+                            selectedLocker.occupant?.username ||
+                            'Assigned Member (Active Session)'}
                         </p>
                         {selectedLocker.occupant?.rfid_tag && (
                           <p className="font-mono text-[11px] text-muted-foreground">
@@ -1510,7 +1540,7 @@ export default function InzanLockerConsole() {
                 <Card className="border-zinc-800 bg-zinc-900/50">
                   <CardHeader className="pb-2">
                     <CardTitle className="text-xs font-bold uppercase tracking-wider">
-                      {selectedLocker.occupant || selectedLocker.crmClientName
+                      {isLockerOccupied(selectedLocker)
                         ? 'Change / Link to CRM Member'
                         : 'Assign Locker to CRM Member'}
                     </CardTitle>

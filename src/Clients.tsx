@@ -1080,7 +1080,7 @@ function Clients() {
       const selectedCorp = corporateCompanies.find(c => c.id === upgradeCorporateId) || null;
       const effectivePkg = buildPackageWithCorporateDeal(pkg, upgradeCorporateId);
       const clientMetaUpdates: any = {};
-      if (upgradeNationalId && upgradeNationalId !== client.nationalId) {
+      if (upgradeNationalId.trim() !== String(client.nationalId || '').trim()) {
         clientMetaUpdates.nationalId = upgradeNationalId.trim();
       }
       if (upgradeIdScanUrl && upgradeIdScanUrl !== client.nationalIdPhotoUrl) {
@@ -1241,7 +1241,7 @@ function Clients() {
       const selectedCorp = corporateCompanies.find(c => c.id === renewCorporateId) || null;
       const effectivePkg = buildPackageWithCorporateDeal(pkg, renewCorporateId);
       const clientMetaUpdates: any = {};
-      if (renewNationalId && renewNationalId !== client.nationalId) {
+      if (renewNationalId.trim() !== String(client.nationalId || '').trim()) {
         clientMetaUpdates.nationalId = renewNationalId.trim();
       }
       if (renewIdScanUrl && renewIdScanUrl !== client.nationalIdPhotoUrl) {
@@ -1406,7 +1406,7 @@ function Clients() {
       const selectedCorp = corporateCompanies.find(c => c.id === addPackageCorporateId) || null;
       const effectivePkg = buildPackageWithCorporateDeal(pkg, addPackageCorporateId);
       const clientMetaUpdates: any = {};
-      if (addPackageNationalId && addPackageNationalId !== client.nationalId) {
+      if (addPackageNationalId.trim() !== String(client.nationalId || '').trim()) {
         clientMetaUpdates.nationalId = addPackageNationalId.trim();
       }
       if (addPackageIdScanUrl && addPackageIdScanUrl !== client.nationalIdPhotoUrl) {

@@ -14,7 +14,7 @@ import { format, parseISO, addDays } from 'date-fns';
 import { safeFormatDate, safeAddDays, toValidDate, safeIsoDate, getGymDateString } from './utils/dateUtils';
 import { Payment, Client, RefundDetails } from './types';
 import { resolveUserDisplay } from './utils/resolveUserDisplay';
-import { calculatePricing, formatCurrencyAmount, getEffectivePaymentCollected, buildSyncedPaymentAmountUpdates } from './utils/pricing';
+import { calculatePricing, computeFixedDiscountFromTargetPrice, formatCurrencyAmount, getEffectivePaymentCollected, buildSyncedPaymentAmountUpdates, buildSyncedEditPaymentUpdates } from './utils/pricing';
 import { QUICK_DISCOUNT_REASONS, DEFAULT_PRICING_STATE, validatePartialOrDiscountChoice } from './components/PricingDiscountControls';
 import { formatCairoDateTime } from './utils/inzanNote2Helpers';
 import { getEgyptDate } from './utils';
@@ -154,6 +154,9 @@ function Payments() {
   const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
   const [editPaymentDate, setEditPaymentDate] = useState('');
   const [editAmount, setEditAmount] = useState('');
+  const [editOriginalGross, setEditOriginalGross] = useState('');
+  const [editAutoDiscountEnabled, setEditAutoDiscountEnabled] = useState(true);
+  const [editDiscountReason, setEditDiscountReason] = useState('');
   const [editNotes, setEditNotes] = useState('');
   const [editBranch, setEditBranch] = useState('');
   const [editMethod, setEditMethod] = useState<Payment['method']>('Cash');
@@ -222,6 +225,8 @@ function Payments() {
   const [filterDateTo, setFilterDateTo] = useState('');
   const [sortConfig, setSortConfig] = useState<{key: keyof Payment | 'date', direction: 'asc' | 'desc'}>({key: 'date', direction: 'desc'});
   const [discountType, setDiscountType] = useState<'percentage' | 'amount' | ''>('');
+  const [discountInputMode, setDiscountInputMode] = useState<'none' | 'percentage' | 'amount' | 'target_price'>('none');
+  const [targetFinalPrice, setTargetFinalPrice] = useState('');
   const [discountValue, setDiscountValue] = useState('');
   const [discountedAmount, setDiscountedAmount] = useState('');
   const [amountPaid, setAmountPaid] = useState('');
@@ -381,7 +386,10 @@ function Payments() {
       setAlertOpen(true);
       return;
     }
-    if (window.confirm('Are you sure you want to delete this payment record? This action cannot be undone.')) {
+    const confirmMessage = payment?.packageType && payment?.clientId && !['WALK-IN-GUEST', 'GUEST', 'GUEST-LEAD'].includes(payment.clientId)
+      ? `Are you sure you want to delete this payment record? Its linked package ("${payment.packageType}") will also be removed from ${payment.clientName || payment.client_name || 'the member'}'s profile. This action cannot be undone.`
+      : 'Are you sure you want to delete this payment record? This action cannot be undone.';
+    if (window.confirm(confirmMessage)) {
       try {
         await deletePayment(id);
       } catch (error) {
@@ -795,6 +803,8 @@ function Payments() {
       setRecordedById(currentAdmin?.id || adminUsers[0]?.id || '');
       setSalesName('');
       setDiscountType('');
+      setDiscountInputMode('none');
+      setTargetFinalPrice('');
       setDiscountValue('');
       setDiscountedAmount('');
       setAmountPaid('');
@@ -2018,47 +2028,141 @@ function Payments() {
 
             <div className="space-y-3">
               <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">{t('payments.discount')}</Label>
-              <div className="flex gap-2">
-                <Select value={discountType || 'none'} disabled={!canApplyDiscount} onValueChange={(v) => {
+              <div className="flex flex-wrap gap-2">
+                <Select value={discountInputMode} disabled={!canApplyDiscount} onValueChange={(v) => {
+                  const mode = v as 'none' | 'percentage' | 'amount' | 'target_price';
+                  setDiscountInputMode(mode);
                   setAllowPartialPayment(false);
-                  if (v === 'none') {
+                  if (mode === 'none') {
                     setDiscountType('');
                     setDiscountValue('');
+                    setTargetFinalPrice('');
                     setDiscountedAmount('');
                     setAmountPaid('');
                     setDiscountReasonText('');
                     setDiscountReason('Standard');
+                  } else if (mode === 'target_price') {
+                    setDiscountType('amount');
+                    setTargetFinalPrice(discountType === 'amount' && discountValue !== '' ? String(pricingBreakdown.netAmount) : '');
                   } else {
-                    setDiscountType(v as 'percentage' | 'amount');
+                    setTargetFinalPrice('');
+                    setDiscountType(mode);
+                    if (mode === 'percentage') {
+                      setDiscountValue('');
+                    }
                   }
                 }}>
-                  <SelectTrigger className="h-12 md:h-14 w-[120px] md:w-[140px] rounded-xl md:rounded-2xl bg-background/50 border-white/10 px-4 text-sm font-medium">
+                  <SelectTrigger className="h-12 md:h-14 w-[145px] md:w-[175px] rounded-xl md:rounded-2xl bg-background/50 border-white/10 px-4 text-sm font-medium">
                     <SelectValue placeholder="No Discount" />
                   </SelectTrigger>
                   <SelectContent className="rounded-2xl border-none shadow-2xl">
                     <SelectItem value="none" className="rounded-xl py-3 px-4 italic">No Discount</SelectItem>
-                    <SelectItem value="percentage" className="rounded-xl py-3 px-4">Percent (%)</SelectItem>
+                    <SelectItem value="target_price" className="rounded-xl py-3 px-4">Final Price (LE)</SelectItem>
                     <SelectItem value="amount" className="rounded-xl py-3 px-4">Fixed (LE)</SelectItem>
+                    <SelectItem value="percentage" className="rounded-xl py-3 px-4">Percent (%)</SelectItem>
                   </SelectContent>
                 </Select>
-                {discountType && (
-                  <div className="relative flex-1">
-                    <Input 
-                      type="number" 
-                      placeholder={discountType === 'percentage' ? "e.g. 15" : "e.g. 500"} 
-                      className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg font-bold text-amber-500"
-                      value={discountValue} 
+                {discountInputMode === 'target_price' && (
+                  <div className="relative flex-1 min-w-[140px]">
+                    <Input
+                      type="number"
+                      min={0}
+                      max={pricingBreakdown.chargeBeforeDiscount}
+                      step={0.01}
+                      placeholder="Final Price e.g. 4550"
+                      className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg font-bold text-emerald-500 font-mono"
+                      value={targetFinalPrice}
                       disabled={!canApplyDiscount}
-                      onChange={(e) => { setDiscountValue(e.target.value); setAllowPartialPayment(false); }} 
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setTargetFinalPrice(raw);
+                        setAllowPartialPayment(false);
+                        setAmountPaid('');
+                        setDiscountType('amount');
+                        if (raw.trim() === '') {
+                          setDiscountValue('');
+                          return;
+                        }
+                        const parsed = Number(raw);
+                        if (!Number.isFinite(parsed) || parsed < 0) return;
+                        const { discountAmount } = computeFixedDiscountFromTargetPrice(
+                          pricingBreakdown.chargeBeforeDiscount,
+                          parsed
+                        );
+                        setDiscountValue(String(discountAmount));
+                      }}
                     />
                   </div>
+                )}
+                {discountInputMode === 'percentage' && (
+                  <div className="relative flex-1 min-w-[120px]">
+                    <Input
+                      type="number"
+                      placeholder="e.g. 15"
+                      className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg font-bold text-amber-500"
+                      value={discountValue}
+                      disabled={!canApplyDiscount}
+                      onChange={(e) => { setDiscountValue(e.target.value); setAllowPartialPayment(false); }}
+                    />
+                  </div>
+                )}
+                {discountInputMode === 'amount' && (
+                  <>
+                    <div className="relative flex-1 min-w-[120px]">
+                      <Input
+                        type="number"
+                        placeholder="Discount e.g. 500"
+                        className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg font-bold text-amber-500"
+                        value={discountValue}
+                        disabled={!canApplyDiscount}
+                        onChange={(e) => {
+                          setDiscountValue(e.target.value);
+                          setTargetFinalPrice('');
+                          setAllowPartialPayment(false);
+                        }}
+                      />
+                    </div>
+                    <div className="relative flex-1 min-w-[140px]">
+                      <Input
+                        type="number"
+                        placeholder="Or Final Price e.g. 4550"
+                        className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg font-bold text-emerald-500 font-mono"
+                        value={
+                          targetFinalPrice ||
+                          (discountValue !== '' && Number.isFinite(Number(discountValue))
+                            ? String(pricingBreakdown.netAmount)
+                            : '')
+                        }
+                        disabled={!canApplyDiscount}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setTargetFinalPrice(raw);
+                          setAllowPartialPayment(false);
+                          setAmountPaid('');
+                          if (raw.trim() === '') {
+                            setDiscountValue('');
+                            return;
+                          }
+                          const parsed = Number(raw);
+                          if (!Number.isFinite(parsed) || parsed < 0) return;
+                          const { discountAmount } = computeFixedDiscountFromTargetPrice(
+                            pricingBreakdown.chargeBeforeDiscount,
+                            parsed
+                          );
+                          setDiscountValue(String(discountAmount));
+                        }}
+                      />
+                    </div>
+                  </>
                 )}
               </div>
               {discountedAmount && (
                 <div className="text-xs space-y-1 ml-1">
-                  <p className="font-semibold text-emerald-500">Net Due: {discountedAmount} LE</p>
+                  <p className="font-semibold text-emerald-500">Net Due: {Number(discountedAmount).toLocaleString()} LE</p>
                   {pricingBreakdown.discountAmount > 0 && (
-                    <p className="text-rose-500">Discount: {pricingBreakdown.discountAmount.toLocaleString()} LE</p>
+                    <p className="text-rose-500 font-semibold">
+                      Auto-Discount: -{pricingBreakdown.discountAmount.toLocaleString()} LE
+                    </p>
                   )}
                 </div>
               )}
@@ -2084,6 +2188,8 @@ function Payments() {
                           type="button"
                           onClick={() => {
                             const totalFixedDiscount = Math.round((pricingBreakdown.discountAmount + pricingBreakdown.remainingBalance) * 100) / 100;
+                            setDiscountInputMode('amount');
+                            setTargetFinalPrice('');
                             setDiscountType('amount');
                             setDiscountValue(String(totalFixedDiscount));
                             setAmountPaid('');
@@ -3470,6 +3576,14 @@ function Payments() {
                                     onClick={() => {
                                       setEditingPaymentId(payment.id);
                                       setEditAmount(payment.amount.toString());
+                                      const matchedCatalogPkg = packages.find(pk => pk.name === payment.packageType);
+                                      const inferredGross = Math.max(
+                                        Number(payment.originalAmount || matchedCatalogPkg?.price || payment.amount || 0),
+                                        Number(payment.amount || 0)
+                                      );
+                                      setEditOriginalGross(inferredGross > 0 ? String(inferredGross) : '');
+                                      setEditAutoDiscountEnabled(!(payment.isPartialPayment && Number(payment.remainingBalance || 0) > 0));
+                                      setEditDiscountReason((payment as any).discountReasonText || '');
                                       setEditNotes(payment.notes || '');
                                       setEditBranch(resolvePaymentBranch(payment, client) !== 'Unknown' ? resolvePaymentBranch(payment, client) : '');
                                       setEditMethod(payment.method);
@@ -3739,7 +3853,17 @@ function Payments() {
                                       </div>
                                     )}
                                     <div>
-                                      <Label className="text-xs font-semibold">{t('payments.edit.amount')}</Label>
+                                      <Label className="text-xs font-semibold">Original Package Price (LE)</Label>
+                                      <Input
+                                        type="number"
+                                        value={editOriginalGross}
+                                        onChange={(e) => setEditOriginalGross(e.target.value)}
+                                        placeholder={editAmount || '0.00'}
+                                        step="0.01"
+                                      />
+                                    </div>
+                                    <div>
+                                      <Label className="text-xs font-semibold">{t('payments.edit.amount')} (Net / Paid LE)</Label>
                                       <Input
                                         type="number"
                                         value={editAmount}
@@ -3747,6 +3871,44 @@ function Payments() {
                                         step="0.01"
                                       />
                                     </div>
+                                    {(() => {
+                                      const grossNum = parseFloat(editOriginalGross || editAmount || '0') || 0;
+                                      const paidNum = parseFloat(editAmount || '0') || 0;
+                                      const { discountAmount: autoDisc, netAmount: computedNet } =
+                                        computeFixedDiscountFromTargetPrice(grossNum, paidNum);
+                                      if (grossNum <= 0 || autoDisc <= 0) return null;
+                                      return (
+                                        <div className="sm:col-span-2 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 space-y-2 text-xs">
+                                          <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                                            <span className="text-amber-600 dark:text-amber-300">
+                                              {editAutoDiscountEnabled
+                                                ? `Auto-Discount: -${autoDisc.toLocaleString()} LE`
+                                                : `Partial Balance: ${autoDisc.toLocaleString()} LE Unpaid`}
+                                            </span>
+                                            <span className="font-mono text-emerald-600 dark:text-emerald-400">
+                                              Original: {grossNum.toLocaleString()} LE → Net: {computedNet.toLocaleString()} LE
+                                            </span>
+                                          </div>
+                                          <label className="flex items-center gap-2 font-medium cursor-pointer select-none">
+                                            <input
+                                              type="checkbox"
+                                              checked={editAutoDiscountEnabled}
+                                              onChange={(e) => setEditAutoDiscountEnabled(e.target.checked)}
+                                              className="h-3.5 w-3.5 rounded accent-amber-600"
+                                            />
+                                            <span>Automatically update Discount (-{autoDisc.toLocaleString()} LE) from new amount</span>
+                                          </label>
+                                          {editAutoDiscountEnabled && (
+                                            <Input
+                                              value={editDiscountReason}
+                                              onChange={(e) => setEditDiscountReason(e.target.value)}
+                                              placeholder="Discount reason (e.g. Member discount, Management Discretion)..."
+                                              className="h-8 text-xs"
+                                            />
+                                          )}
+                                        </div>
+                                      );
+                                    })()}
                                     <div className="sm:col-span-2">
                                       <Label className="text-xs font-semibold">{t('payments.edit.notes')}</Label>
                                       <Input
@@ -3778,7 +3940,13 @@ function Payments() {
                                           ? (payment.salesName || resolveUserDisplay(repId, users, ''))
                                           : editSalesName;
 
-                                        const amountUpdates = buildSyncedPaymentAmountUpdates(payment, parseFloat(editAmount));
+                                        const parsedEditAmt = parseFloat(editAmount);
+                                        const parsedOriginalGross = parseFloat(editOriginalGross || '0') || undefined;
+                                        const amountUpdates = buildSyncedEditPaymentUpdates(payment, parsedEditAmt, {
+                                          originalGrossAmount: parsedOriginalGross,
+                                          applyDifferenceAsDiscount: editAutoDiscountEnabled,
+                                          discountReasonText: editDiscountReason,
+                                        });
                                         await updatePayment(payment.id, {
                                           ...amountUpdates,
                                           notes: editNotes || undefined,

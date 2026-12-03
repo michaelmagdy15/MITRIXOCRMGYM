@@ -17,12 +17,18 @@ import {
   startAt,
   endAt,
   limit,
+  deleteField,
 } from 'firebase/firestore';
 import { db, auth, createFirebaseUser, getMemberEmail, getTenantId } from '../firebase';
 import { Client, CRMComment, InteractionLog, User } from '../types';
 import { handleFirestoreError, OperationType } from '../utils/errorHandler';
 import { cleanData } from '../utils';
 import { normalizeEgyptPhone, getEgyptPhoneVariants } from '../utils/phoneUtils';
+import {
+  sanitizeMemberCodeValue,
+  sanitizeSecondaryBarcodesList,
+  extractPreferredLetterCode,
+} from '../utils/inzanNote2Helpers';
 import { addAuditLog } from '../services/auditService';
 import { computeMemberGlobalStatus } from '../utils/memberLifecycle';
 import { pickNextAvailableNumericId } from '../utils/memberIdAllocator';
@@ -1208,8 +1214,62 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
 
   const updateClient = useCallback(async (id: string, updates: Partial<Client>) => {
     try {
-      const updateData = { ...updates };
+      const updateData: any = { ...updates };
       const existing = baseClientsRef.current.find(c => c.id === id);
+
+      // Guard against non-string objects, "{}", or "[object Object]" ever being saved into code fields
+      const existingLetterCode = extractPreferredLetterCode([
+        existing?.memberId,
+        existing?.barcode,
+        existing?.secondaryBarcodes,
+      ]);
+
+      if ('memberId' in updateData) {
+        const cleanMid = sanitizeMemberCodeValue(updateData.memberId);
+        if (cleanMid) {
+          updateData.memberId = cleanMid;
+          if (/^[QCPO]\d+$/i.test(cleanMid)) {
+            updateData.memberCodePrefix = cleanMid[0]!.toUpperCase();
+          }
+        } else if (existingLetterCode) {
+          updateData.memberId = existingLetterCode;
+          updateData.memberCodePrefix = existingLetterCode[0]!;
+        } else {
+          delete updateData.memberId;
+          if (existing?.memberId !== undefined && !sanitizeMemberCodeValue(existing.memberId)) {
+            updateData.memberId = deleteField();
+          }
+        }
+      }
+
+      if ('barcode' in updateData) {
+        const cleanBc = sanitizeMemberCodeValue(updateData.barcode);
+        if (cleanBc) {
+          updateData.barcode = cleanBc;
+          if (/^[QCPO]\d+$/i.test(cleanBc) && !updateData.memberCodePrefix) {
+            updateData.memberCodePrefix = cleanBc[0]!.toUpperCase();
+          }
+        } else if (existingLetterCode) {
+          updateData.barcode = existingLetterCode;
+          if (!updateData.memberCodePrefix) {
+            updateData.memberCodePrefix = existingLetterCode[0]!;
+          }
+        } else {
+          delete updateData.barcode;
+          if (existing?.barcode !== undefined && !sanitizeMemberCodeValue(existing.barcode)) {
+            updateData.barcode = deleteField();
+          }
+        }
+      }
+
+      if (Array.isArray(updateData.secondaryBarcodes)) {
+        updateData.secondaryBarcodes = sanitizeSecondaryBarcodesList(updateData.secondaryBarcodes);
+      } else if (
+        Array.isArray(existing?.secondaryBarcodes) &&
+        existing.secondaryBarcodes.some((b) => !sanitizeMemberCodeValue(b))
+      ) {
+        updateData.secondaryBarcodes = sanitizeSecondaryBarcodesList(existing.secondaryBarcodes);
+      }
 
       // Keep references to previous state for rollback
       const prevMembers = [...membersListRef.current];
@@ -1218,12 +1278,29 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
       const prevSearch = [...searchResultsRef.current];
 
       const applyOptimisticUpdate = () => {
+        const optimisticPatch: any = {};
+        const deletedKeys = new Set<string>();
+        for (const [k, v] of Object.entries(updateData)) {
+          if (v && typeof v === 'object' && ((v as any).__op === 'deleteField' || v.constructor?.name === 'DeleteTransform')) {
+            deletedKeys.add(k);
+          } else {
+            optimisticPatch[k] = v;
+          }
+        }
+        const mergeOptimistic = <T extends Record<string, any>>(item: T): T => {
+          const next = { ...item, ...optimisticPatch };
+          deletedKeys.forEach((dk) => {
+            delete next[dk];
+          });
+          return next;
+        };
+
         let updated: Omit<Client, 'comments' | 'interactions'>;
         const merged = baseClientsRef.current.find(c => c.id === id);
         if (merged) {
-          updated = { ...merged, ...updateData };
+          updated = mergeOptimistic(merged);
         } else {
-          updated = { id, ...updateData } as Omit<Client, 'comments' | 'interactions'>;
+          updated = mergeOptimistic({ id } as Omit<Client, 'comments' | 'interactions'>);
         }
 
         const norm = (updated.status || '').toString().trim().toLowerCase();
@@ -1231,10 +1308,10 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
         const isExpiredBucket = norm === 'expired';
         const isLeadBucket = norm === 'lead';
 
-        setMembersList(prev => prev.map(c => c.id === id ? { ...c, ...updateData } : c));
-        setExpiredMembersList(prev => prev.map(c => c.id === id ? { ...c, ...updateData } : c));
-        setLeadsList(prev => prev.map(c => c.id === id ? { ...c, ...updateData } : c));
-        setSearchResults(prev => prev.map(c => c.id === id ? { ...c, ...updateData } : c));
+        setMembersList(prev => prev.map(c => c.id === id ? mergeOptimistic(c) : c));
+        setExpiredMembersList(prev => prev.map(c => c.id === id ? mergeOptimistic(c) : c));
+        setLeadsList(prev => prev.map(c => c.id === id ? mergeOptimistic(c) : c));
+        setSearchResults(prev => prev.map(c => c.id === id ? mergeOptimistic(c) : c));
 
         // Move the client between buckets immediately when status transitions.
         if (isActiveBucket) {
@@ -1264,7 +1341,7 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
         updateData.packageType = mapOldToNewPackage(updateData.packageType, updateData);
       }
       if (updateData.packages && Array.isArray(updateData.packages)) {
-        updateData.packages = updateData.packages.map(p => {
+        updateData.packages = updateData.packages.map((p: any) => {
           if (p.packageName) {
             p.packageName = mapOldToNewPackage(p.packageName, updateData);
           }
@@ -1293,12 +1370,18 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
         if (!existing?.leadId && !updateData.leadId) {
           updateData.leadId = existing?.redgitsId || (await generateLeadId());
         }
-      } else if (!updateData.memberId) {
-        const existingMemberId = String(existing?.memberId || '').trim();
+      } else if (!sanitizeMemberCodeValue(updateData.memberId)) {
+        const existingMemberId = sanitizeMemberCodeValue(existing?.memberId);
         const existingLeadId = String(existing?.leadId || existing?.redgitsId || '').trim();
         const isConvertingFromLead = existing?.status === 'Lead';
         const hasDistinctMemberId = Boolean(existingMemberId) && (!existingLeadId || existingMemberId !== existingLeadId);
-        if (isConvertingFromLead || !hasDistinctMemberId) {
+        if (existingLetterCode && (!existingMemberId || existingMemberId === existingLeadId || isConvertingFromLead)) {
+          updateData.memberId = existingLetterCode;
+          updateData.memberCodePrefix = existingLetterCode[0]!;
+          if (!sanitizeMemberCodeValue(existing?.barcode) && !updateData.barcode) {
+            updateData.barcode = existingLetterCode;
+          }
+        } else if (isConvertingFromLead || !hasDistinctMemberId) {
           updateData.memberId = await generateMemberId();
           if (existingLeadId && !existing?.leadId && !updateData.leadId) {
             updateData.leadId = existingLeadId;

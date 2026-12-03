@@ -26,10 +26,88 @@ export function normalizeCoreMembershipName(name?: string | null): string {
 }
 
 /**
- * Distinguishes Secondary add-on / PT packages from Primary memberships.
+ * Strips `[ID:123]` artifacts, rejects corrupted `{}` / `[object Object]` / empty placeholders,
+ * and canonicalizes letter-prefixed member codes (`Q1542`, `P20`, `O390`, `C238`).
+ */
+export function sanitizeMemberCodeValue(raw: unknown): string {
+  if (raw === null || raw === undefined || typeof raw === 'object') return '';
+  const s = String(raw).replace(/\[ID:\d+\]/g, '').trim();
+  const lower = s.toLowerCase();
+  if (
+    !s ||
+    s === '0' ||
+    s === '-' ||
+    s === '{}' ||
+    lower === 'null' ||
+    lower === 'none' ||
+    lower === 'undefined' ||
+    lower.includes('[object object]') ||
+    /^code\s*\(/i.test(s)
+  ) {
+    return '';
+  }
+  const prefixMatch = s.match(/^([qcpo])\s*-?\s*(\d+)$/i);
+  if (prefixMatch && prefixMatch[1] && prefixMatch[2]) {
+    return `${prefixMatch[1].toUpperCase()}${prefixMatch[2]}`;
+  }
+  return s;
+}
+
+/**
+ * Cleans and deduplicates a `secondaryBarcodes` array, stripping corrupted values.
+ */
+export function sanitizeSecondaryBarcodesList(values: unknown): string[] {
+  if (!Array.isArray(values)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of values) {
+    const clean = sanitizeMemberCodeValue(item);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+/**
+ * Finds the first valid Inzan letter-prefixed code (`Q...`, `P...`, `O...`, `C...`) across candidates.
+ */
+export function extractPreferredLetterCode(candidates: unknown[]): string {
+  for (const candidate of candidates) {
+    if (Array.isArray(candidate)) {
+      for (const item of candidate) {
+        const clean = sanitizeMemberCodeValue(item);
+        if (/^[QCPO]\d+$/i.test(clean)) return clean.toUpperCase();
+      }
+    } else {
+      const clean = sanitizeMemberCodeValue(candidate);
+      if (/^[QCPO]\d+$/i.test(clean)) return clean.toUpperCase();
+    }
+  }
+  return '';
+}
+
+/**
+ * Distinguishes Secondary add-on / PT / SGF / Academy packages from Primary memberships.
  */
 export function isSecondaryPackageLike(pkg: any, catalogCategory?: string, catalogHierarchy?: string): boolean {
   if (!pkg) return false;
+  const pkgName = String(pkg.packageName || pkg.name || '');
+  if (
+    pkg.isPT === true ||
+    String(pkg.type || '').toLowerCase() === 'pt' ||
+    pkg.isComplimentary === true ||
+    /complimentary\s*pt/i.test(pkgName)
+  ) {
+    return true;
+  }
+  if (
+    pkg.hierarchy === 'Primary' &&
+    /\b(annual|basic|premium|gold|vip)\b.*\bmembership\b/i.test(pkgName) &&
+    !/\bsession/i.test(pkgName)
+  ) {
+    return false;
+  }
   if (
     pkg.hierarchyType === 'Secondary' ||
     pkg.hierarchy === 'Secondary' ||
@@ -38,16 +116,8 @@ export function isSecondaryPackageLike(pkg: any, catalogCategory?: string, catal
   ) {
     return true;
   }
-  if (
-    pkg.isPT === true ||
-    String(pkg.type || '').toLowerCase() === 'pt' ||
-    pkg.isComplimentary === true ||
-    /complimentary\s*pt/i.test(String(pkg.packageName || pkg.name || ''))
-  ) {
-    return true;
-  }
-  const haystack = `${pkg.category || pkg.packageCategory || catalogCategory || ''} ${pkg.packageName || pkg.name || ''}`;
-  return /\bpt\b|private\s*train|personal\s*train|group\s*pt|semi\s*private|nutrition|physiotherapy|massage|assessment|recovery/i.test(
+  const haystack = `${pkg.category || pkg.packageCategory || catalogCategory || ''} ${pkgName}`;
+  return /\bpt\b|\bsgf\b|academy|gymnastic|mma|private\s*train|personal\s*train|group\s*pt|semi\s*private|nutrition|physiotherapy|massage|assessment|recovery/i.test(
     haystack
   );
 }
@@ -73,11 +143,24 @@ function scorePackageRichness(pkg: Record<string, any>): number {
   return score;
 }
 
+function isRedgitsImportedPackage(pkg: Record<string, any>): boolean {
+  if (!pkg || typeof pkg !== 'object') return false;
+  const rawId = String(pkg.id || '').trim();
+  const rawName = String(pkg.packageName || pkg.name || '').trim();
+  return (
+    /^(redgits-|pkg-sub-)/i.test(rawId) ||
+    /\(\s*\d+\s*\)\s*$/.test(rawName) ||
+    Boolean(pkg.serialNumber || pkg.receiptSn)
+  );
+}
+
 const OVERLAP_DEDUPE_WINDOW_MS = 45 * 86400000;
 
 /**
  * Collapses duplicate package entries:
- * 1) Exact duplicates sharing normalized base name, start day, end day, and status.
+ * 1) Exact duplicates sharing normalized base name, start day, end day, and status —
+ *    EXCEPT distinct same-day CRM stacked session purchases (e.g. buying two 8-session SGF packs on the same day),
+ *    which are combined cleanly by summing `sessionsTotal`, `sessionsRemaining`, and amounts.
  * 2) Overlapping redundant Active Primary memberships sharing core name with start dates within 45 days
  *    (e.g. legacy RedGITS "( 0 )" stubs alongside the real package), while preserving future-start renewals (>45d apart).
  */
@@ -97,7 +180,46 @@ export function deduplicateClientPackages<T extends Record<string, any>>(pkgs: T
 
     if (baseName && exactIndexMap.has(dedupeKey)) {
       const existingIdx = exactIndexMap.get(dedupeKey)!;
-      if (scorePackageRichness(pkg) > scorePackageRichness(out[existingIdx]!)) {
+      const existing = out[existingIdx]!;
+      const existingTotal = Number(existing.totalSessions ?? existing.sessionsTotal ?? 0);
+      const curTotal = Number(pkg.totalSessions ?? pkg.sessionsTotal ?? 0);
+      const isDistinctStackedSessionPurchase =
+        statusKey === 'active' &&
+        !isRedgitsImportedPackage(existing) &&
+        !isRedgitsImportedPackage(pkg) &&
+        Boolean(existing.id && pkg.id && existing.id !== pkg.id) &&
+        Number.isFinite(existingTotal) &&
+        existingTotal > 0 &&
+        Number.isFinite(curTotal) &&
+        curTotal > 0;
+
+      if (isDistinctStackedSessionPurchase) {
+        const existingRem = Number(existing.sessionsRemaining ?? existingTotal);
+        const curRem = Number(pkg.sessionsRemaining ?? curTotal);
+        const mergedTotal = existingTotal + curTotal;
+        const mergedRem =
+          (Number.isFinite(existingRem) ? existingRem : existingTotal) +
+          (Number.isFinite(curRem) ? curRem : curTotal);
+        const existingAmount = Number(existing.amount ?? existing.pricePaid ?? 0);
+        const curAmount = Number(pkg.amount ?? pkg.pricePaid ?? 0);
+        const existingPaid = Number(existing.amountPaid ?? existing.paidAmount ?? 0);
+        const curPaid = Number(pkg.amountPaid ?? pkg.paidAmount ?? 0);
+        const existingIds = Array.isArray(existing.stackedIds) ? existing.stackedIds : [existing.id];
+        const incomingIds = Array.isArray(pkg.stackedIds) ? pkg.stackedIds : [pkg.id];
+        out[existingIdx] = {
+          ...existing,
+          sessionsTotal: mergedTotal,
+          totalSessions: mergedTotal,
+          sessionsRemaining: mergedRem,
+          amount: (Number.isFinite(existingAmount) ? existingAmount : 0) + (Number.isFinite(curAmount) ? curAmount : 0),
+          amountPaid: (Number.isFinite(existingPaid) ? existingPaid : 0) + (Number.isFinite(curPaid) ? curPaid : 0),
+          stackCount: Number(existing.stackCount || 1) + Number(pkg.stackCount || 1),
+          stackedIds: Array.from(new Set([...existingIds, ...incomingIds].filter(Boolean))),
+        } as T;
+        continue;
+      }
+
+      if (scorePackageRichness(pkg) > scorePackageRichness(existing)) {
         out[existingIdx] = pkg;
       }
       continue;
@@ -137,6 +259,86 @@ export function deduplicateClientPackages<T extends Record<string, any>>(pkgs: T
     out.push(pkg);
   }
   return out;
+}
+
+export interface ActiveSessionSummary<T extends Record<string, any> = any> {
+  dedupedPackages: T[];
+  activeSecondaryPaidPkgs: T[];
+  paidPtTotal: number;
+  paidPtRemaining: number;
+  paidPtUsed: number;
+  activeSecondaryCount: number;
+  totalActiveNumericSessionsRemaining: number;
+}
+
+/**
+ * Computes combined paid session quotas across ALL active, non-expired secondary/SGF/PT packages
+ * without counting complimentary grants or calendar-day Primary memberships.
+ */
+export function computeActiveSessionSummary<T extends Record<string, any>>(
+  pkgs: T[],
+  nowMs: number = Date.now(),
+  isSecondaryFn: (pkg: T) => boolean = (pkg) => isSecondaryPackageLike(pkg)
+): ActiveSessionSummary<T> {
+  const dedupedPackages = deduplicateClientPackages(Array.isArray(pkgs) ? pkgs : []);
+  const activeSecondaryPaidPkgs: T[] = [];
+  let paidPtTotal = 0;
+  let paidPtRemaining = 0;
+  let totalActiveNumericSessionsRemaining = 0;
+
+  for (const pkg of dedupedPackages) {
+    if (!pkg) continue;
+    if (isPackageExpired(pkg, nowMs)) continue;
+    const statusLower = String(pkg.status || '').trim().toLowerCase();
+    if (statusLower !== 'active' && statusLower !== 'hold' && statusLower !== 'frozen') continue;
+
+    const pkgName = String(pkg.packageName || pkg.name || '');
+    const catLower = String(pkg.category || pkg.packageCategory || '').trim().toLowerCase();
+    const isComplimentary =
+      pkg.isComplimentary === true ||
+      catLower === 'complimentary' ||
+      /complimentary/i.test(pkgName);
+    if (isComplimentary) continue;
+
+    const rawTotal = pkg.totalSessions ?? pkg.sessionsTotal;
+    const rawRem = pkg.sessionsRemaining;
+    const isUnlimited =
+      String(rawTotal ?? '').toLowerCase() === 'unlimited' ||
+      String(rawRem ?? '').toLowerCase() === 'unlimited';
+    if (isUnlimited) continue;
+
+    const numTotal = Number(rawTotal ?? 0);
+    const isCalendarMembershipDays =
+      pkg.hierarchy === 'Primary' &&
+      /\bmembership\b/i.test(pkgName) &&
+      !/\bsession/i.test(pkgName) &&
+      numTotal >= 30;
+    if (isCalendarMembershipDays) continue;
+
+    const safeTotal = Number.isFinite(numTotal) && numTotal > 0 ? numTotal : 0;
+    const parsedRem = rawRem !== undefined && rawRem !== null ? Number(rawRem) : safeTotal;
+    const safeRem = Number.isFinite(parsedRem) && parsedRem >= 0 ? parsedRem : 0;
+
+    if (safeTotal > 0 || safeRem > 0) {
+      totalActiveNumericSessionsRemaining += safeRem;
+    }
+
+    if (isSecondaryFn(pkg) && statusLower === 'active') {
+      activeSecondaryPaidPkgs.push(pkg);
+      paidPtTotal += safeTotal > 0 ? safeTotal : safeRem;
+      paidPtRemaining += safeRem;
+    }
+  }
+
+  return {
+    dedupedPackages,
+    activeSecondaryPaidPkgs,
+    paidPtTotal,
+    paidPtRemaining,
+    paidPtUsed: Math.max(0, paidPtTotal - paidPtRemaining),
+    activeSecondaryCount: activeSecondaryPaidPkgs.length,
+    totalActiveNumericSessionsRemaining,
+  };
 }
 
 /**
@@ -345,4 +547,244 @@ export function findTodayCheckinForMember(
     }
   }
   return null;
+}
+
+/**
+ * Removes or un-stacks the member package(s) created by a deleted payment and
+ * recalculates top-level member status, active packageType, expiry, and session balances.
+ */
+export function removeDeletedPaymentPackageAndSyncClient(
+  clientData: Record<string, any> | null | undefined,
+  deletedPayment: Record<string, any> | null | undefined,
+  nowMs: number = Date.now()
+): {
+  changed: boolean;
+  removedPackageNames: string[];
+  clientUpdates: Record<string, any>;
+} {
+  if (!clientData || !deletedPayment) {
+    return { changed: false, removedPackageNames: [], clientUpdates: {} };
+  }
+
+  const pkgs = Array.isArray(clientData.packages) ? [...clientData.packages] : [];
+  const paymentId = String(deletedPayment.id || '').trim();
+  const linkedEntitlementId = String(deletedPayment.linkedEntitlementId || '').trim();
+  const paymentPkgNorm = normalizeBasePackageName(deletedPayment.packageType || deletedPayment.packageName);
+  const paymentTs = toValidDate(deletedPayment.created_at || deletedPayment.createdAt || deletedPayment.date)?.getTime() || 0;
+  const paymentDay = String(deletedPayment.created_at || deletedPayment.createdAt || deletedPayment.date || '').slice(0, 10);
+  const paymentReceipt = String(deletedPayment.receiptSerial || deletedPayment.receiptSn || '').trim();
+  const paymentAmount = Number(deletedPayment.amount ?? NaN);
+
+  const removedPackageNames: string[] = [];
+  let updatedPkgs: any[] = [];
+  let matchedAny = false;
+
+  // Step 1: Remove exact direct matches (`paymentId`, `linkedEntitlementId`, or `stackedPurchases` slice)
+  for (const pkg of pkgs) {
+    if (!pkg || typeof pkg !== 'object') continue;
+
+    if (paymentId && (pkg.paymentId === paymentId || (linkedEntitlementId && pkg.linkedEntitlementId === linkedEntitlementId))) {
+      matchedAny = true;
+      removedPackageNames.push(String(pkg.packageName || pkg.name || paymentPkgNorm || 'Package'));
+      continue;
+    }
+
+    if (
+      paymentId &&
+      Array.isArray(pkg.stackedPurchases) &&
+      pkg.stackedPurchases.some((sp: any) => sp && sp.paymentId === paymentId)
+    ) {
+      const spIdx = pkg.stackedPurchases.findIndex((sp: any) => sp && sp.paymentId === paymentId);
+      const removedSlice = pkg.stackedPurchases[spIdx];
+      const nextStacked = pkg.stackedPurchases.filter((_: any, i: number) => i !== spIdx);
+      matchedAny = true;
+      removedPackageNames.push(String(pkg.packageName || pkg.name || paymentPkgNorm || 'Package'));
+
+      if (nextStacked.length === 0) {
+        continue;
+      }
+
+      const sliceSessions = Number(removedSlice?.sessions || 0);
+      const curTotal = Number(pkg.totalSessions ?? pkg.sessionsTotal ?? 0);
+      const curRem = Number(pkg.sessionsRemaining ?? curTotal);
+      const nextTotal = Math.max(0, curTotal - sliceSessions);
+      const nextRem = Math.max(0, curRem - sliceSessions);
+      const nextAmount = Math.max(0, Number(pkg.amount ?? pkg.pricePaid ?? 0) - Number(removedSlice?.amount || 0));
+      const nextPaid = Math.max(0, Number(pkg.amountPaid ?? pkg.paidAmount ?? 0) - Number(removedSlice?.amountPaid || 0));
+      updatedPkgs.push({
+        ...pkg,
+        sessionsTotal: nextTotal,
+        totalSessions: nextTotal,
+        sessionsRemaining: nextRem,
+        amount: nextAmount,
+        amountPaid: nextPaid,
+        stackCount: nextStacked.length,
+        stackedPurchases: nextStacked,
+        stackedIds: nextStacked.map((sp: any) => sp.id).filter(Boolean),
+      });
+      continue;
+    }
+
+    updatedPkgs.push(pkg);
+  }
+
+  // Step 2: Heuristic fallback for historical/legacy packages lacking `paymentId`
+  if (!matchedAny && paymentPkgNorm && updatedPkgs.length > 0) {
+    let bestIdx = -1;
+    let bestScore = 0;
+
+    updatedPkgs.forEach((pkg, idx) => {
+      const pNorm = normalizeBasePackageName(pkg.packageName || pkg.name);
+      if (!pNorm || pNorm !== paymentPkgNorm) return;
+
+      let score = 0;
+      const pkgReceipt = String(pkg.receiptSn || pkg.serialNumber || '').trim();
+      if (paymentReceipt && pkgReceipt && pkgReceipt === paymentReceipt) score += 80;
+
+      const pkgCreatedTs = toValidDate(pkg.createdAt)?.getTime() || 0;
+      if (paymentTs > 0 && pkgCreatedTs > 0 && Math.abs(paymentTs - pkgCreatedTs) <= 180_000) {
+        score += 60;
+      }
+
+      const pkgCreatedDay = String(pkg.createdAt || '').slice(0, 10);
+      const pkgStartDay = String(pkg.startDate || '').slice(0, 10);
+      if (paymentDay && (pkgCreatedDay === paymentDay || pkgStartDay === paymentDay)) {
+        score += 25;
+      }
+
+      const pkgAmt = Number(pkg.amount ?? pkg.pricePaid ?? pkg.paidAmount ?? NaN);
+      if (Number.isFinite(paymentAmount) && Number.isFinite(pkgAmt) && pkgAmt === paymentAmount) {
+        score += 15;
+      }
+
+      // If client only has one package of this normalized name, allow removal on weaker match
+      if (score < 20 && updatedPkgs.filter((other) => normalizeBasePackageName(other.packageName || other.name) === paymentPkgNorm).length === 1) {
+        score += 20;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = idx;
+      }
+    });
+
+    if (bestIdx !== -1 && bestScore >= 20) {
+      const targetPkg = updatedPkgs[bestIdx];
+      matchedAny = true;
+      removedPackageNames.push(String(targetPkg.packageName || targetPkg.name || paymentPkgNorm));
+
+      // If targetPkg is a stacked container (e.g. repaired 2x Dec 3 card), peel off one slice instead of deleting both
+      if (Array.isArray(targetPkg.stackedPurchases) && targetPkg.stackedPurchases.length > 1) {
+        let sliceIdx = targetPkg.stackedPurchases.findIndex((sp: any) => {
+          const spTs = toValidDate(sp?.createdAt)?.getTime() || 0;
+          return paymentTs > 0 && spTs > 0 && Math.abs(paymentTs - spTs) <= 180_000;
+        });
+        if (sliceIdx === -1) {
+          sliceIdx = targetPkg.stackedPurchases.length - 1;
+        }
+        const removedSlice = targetPkg.stackedPurchases[sliceIdx];
+        const nextStacked = targetPkg.stackedPurchases.filter((_: any, i: number) => i !== sliceIdx);
+        const sliceSessions = Number(removedSlice?.sessions || 0);
+        const curTotal = Number(targetPkg.totalSessions ?? targetPkg.sessionsTotal ?? 0);
+        const curRem = Number(targetPkg.sessionsRemaining ?? curTotal);
+        updatedPkgs[bestIdx] = {
+          ...targetPkg,
+          sessionsTotal: Math.max(0, curTotal - sliceSessions),
+          totalSessions: Math.max(0, curTotal - sliceSessions),
+          sessionsRemaining: Math.max(0, curRem - sliceSessions),
+          amount: Math.max(0, Number(targetPkg.amount ?? targetPkg.pricePaid ?? 0) - Number(removedSlice?.amount || 0)),
+          amountPaid: Math.max(0, Number(targetPkg.amountPaid ?? targetPkg.paidAmount ?? 0) - Number(removedSlice?.amountPaid || 0)),
+          stackCount: nextStacked.length,
+          stackedPurchases: nextStacked,
+          stackedIds: nextStacked.map((sp: any) => sp.id).filter(Boolean),
+        };
+      } else {
+        const targetCreatedTs = toValidDate(targetPkg.createdAt)?.getTime() || 0;
+        updatedPkgs = updatedPkgs.filter((p, i) => {
+          if (i === bestIdx) return false;
+          // Also remove complimentary PT bundled alongside a deleted Primary package at the exact same timestamp
+          if (p.isComplimentary && targetCreatedTs > 0) {
+            const cTs = toValidDate(p.createdAt)?.getTime() || 0;
+            const pName = String(p.packageName || '').toLowerCase();
+            if (Math.abs(targetCreatedTs - cTs) <= 5_000 && pName.includes(paymentPkgNorm)) {
+              return false;
+            }
+          }
+          return true;
+        });
+      }
+    }
+  }
+
+  // Fallback for legacy single-package clients without `packages[]` array
+  const legacyClientPkgMatch =
+    !matchedAny &&
+    pkgs.length === 0 &&
+    paymentPkgNorm &&
+    normalizeBasePackageName(clientData.packageType) === paymentPkgNorm;
+
+  if (!matchedAny && !legacyClientPkgMatch) {
+    return { changed: false, removedPackageNames: [], clientUpdates: {} };
+  }
+
+  if (legacyClientPkgMatch) {
+    removedPackageNames.push(String(clientData.packageType));
+  }
+
+  const sessionSummary = computeActiveSessionSummary(updatedPkgs, nowMs);
+  const activePrimary = updatedPkgs.find(
+    (p: any) => !isSecondaryPackageLike(p) && !isPackageExpired(p, nowMs) && (p.status === 'Active' || p.status === 'Hold' || p.status === 'Frozen')
+  );
+  const activeSecondary = updatedPkgs.find(
+    (p: any) => isSecondaryPackageLike(p) && !isPackageExpired(p, nowMs) && (p.status === 'Active' || p.status === 'Hold' || p.status === 'Frozen')
+  );
+  const bestActive = activePrimary || activeSecondary || null;
+
+  const clientUpdates: Record<string, any> = {
+    packages: updatedPkgs,
+    paidPtSessionsTotal: sessionSummary.paidPtTotal,
+    paidPtSessionsRemaining: sessionSummary.paidPtRemaining,
+    paidPtSessionsUsed: sessionSummary.paidPtUsed,
+  };
+
+  if (bestActive) {
+    clientUpdates.status = bestActive.status === 'Hold' || bestActive.status === 'Frozen' ? 'Hold' : 'Active';
+    clientUpdates.packageType = bestActive.packageName || bestActive.name || '';
+    if (bestActive.startDate) clientUpdates.startDate = bestActive.startDate;
+    clientUpdates.membershipExpiry = bestActive.endDate || '';
+    if (activeSecondary && !activePrimary) {
+      clientUpdates.secondaryPackageName = activeSecondary.packageName || activeSecondary.name || '';
+    } else if (!activeSecondary) {
+      clientUpdates.secondaryPackageName = '';
+    }
+    const isUnlimited =
+      String(bestActive.sessionsRemaining ?? bestActive.sessionsTotal ?? '').toLowerCase() === 'unlimited';
+    clientUpdates.sessionsRemaining = isUnlimited
+      ? 'unlimited'
+      : activePrimary
+      ? Number(bestActive.sessionsRemaining ?? 0)
+      : sessionSummary.totalActiveNumericSessionsRemaining;
+  } else {
+    const fallbackExpired = updatedPkgs[0] || null;
+    clientUpdates.status = 'Expired';
+    clientUpdates.packageType = fallbackExpired ? (fallbackExpired.packageName || fallbackExpired.name || '') : '';
+    clientUpdates.secondaryPackageName = '';
+    clientUpdates.startDate = fallbackExpired?.startDate || '';
+    clientUpdates.membershipExpiry = fallbackExpired?.endDate || '';
+    clientUpdates.sessionsRemaining = 0;
+    clientUpdates.daysRemaining = 0;
+  }
+
+  const deletedRemBal = Number(deletedPayment.remainingBalance || 0);
+  if (deletedRemBal > 0 && Number(clientData.outstandingBalance || 0) > 0) {
+    const nextOutstanding = Math.max(0, Math.round((Number(clientData.outstandingBalance || 0) - deletedRemBal) * 100) / 100);
+    clientUpdates.outstandingBalance = nextOutstanding;
+    clientUpdates.hasOutstandingBalance = nextOutstanding > 0;
+  }
+
+  return {
+    changed: true,
+    removedPackageNames,
+    clientUpdates,
+  };
 }

@@ -2,7 +2,9 @@ import assert from 'assert';
 import {
   isStackableSessionOrAcademyPackage,
   resolveClientPackagesForPurchase,
+  mergeOrAppendPurchasedPackage,
 } from './transactionService';
+import { sanitizeMemberCodeValue } from '../utils/inzanNote2Helpers';
 import { calculatePricing } from '../utils/pricing';
 import { buildEntitlementPayload } from './entitlementService';
 import { Package, Payment } from '../types';
@@ -718,6 +720,48 @@ async function runTests() {
       auditCreatedByName: 'Semary',
     });
     assert.strictEqual(resRenewalFlag.updatedPkgs[0].status, 'Active');
+
+    // Verify mergeOrAppendPurchasedPackage increments same-day identical session packs 8 -> 16
+    const sameDaySecondPack = {
+      ...existingActiveSgf,
+      id: 'sgf-pack-2',
+      paymentId: 'pay_sgf_2',
+      amount: 4550,
+      amountPaid: 4550,
+      remainingBalance: 0,
+      createdAt: todayIso,
+    };
+    const mergedSameDay = mergeOrAppendPurchasedPackage(
+      [{ ...existingActiveSgf, amount: 4550, amountPaid: 4550 }],
+      sameDaySecondPack,
+      { isStackablePurchase: true, isUpgradePayment: false, paymentId: 'pay_sgf_2', nowIso: todayIso }
+    );
+    assert.strictEqual(mergedSameDay.wasStackedIntoExisting, true);
+    assert.strictEqual(mergedSameDay.nextPackages.length, 1);
+    assert.strictEqual(mergedSameDay.nextPackages[0].sessionsTotal, 16);
+    assert.strictEqual(mergedSameDay.nextPackages[0].sessionsRemaining, 16);
+    assert.strictEqual(mergedSameDay.nextPackages[0].stackCount, 2);
+
+    // Different-day session packs stay separate entries
+    const diffDayPack = {
+      ...existingActiveSgf,
+      id: 'sgf-pack-other-day',
+      startDate: new Date(Date.now() + 2 * 86400000).toISOString(),
+      endDate: new Date(Date.now() + 32 * 86400000).toISOString(),
+    };
+    const separateDiffDay = mergeOrAppendPurchasedPackage(
+      mergedSameDay.nextPackages,
+      diffDayPack,
+      { isStackablePurchase: true, isUpgradePayment: false, paymentId: 'pay_sgf_3', nowIso: todayIso }
+    );
+    assert.strictEqual(separateDiffDay.wasStackedIntoExisting, false);
+    assert.strictEqual(separateDiffDay.nextPackages.length, 2);
+
+    // Verify code sanitization rejects corrupted placeholders
+    assert.strictEqual(sanitizeMemberCodeValue('[object Object]'), '');
+    assert.strictEqual(sanitizeMemberCodeValue({}), '');
+    assert.strictEqual(sanitizeMemberCodeValue('q1542'), 'Q1542');
+    assert.strictEqual(sanitizeMemberCodeValue('p20'), 'P20');
   });
 
   console.log('All Payment & Entitlement Integrity tests passed successfully! ✅\n');

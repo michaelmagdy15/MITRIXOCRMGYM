@@ -1,5 +1,11 @@
 import assert from 'assert';
-import { calculatePricing, roundCurrency, normalizeDiscountType } from './pricing';
+import {
+  calculatePricing,
+  computeFixedDiscountFromTargetPrice,
+  buildSyncedEditPaymentUpdates,
+  roundCurrency,
+  normalizeDiscountType,
+} from './pricing';
 
 function test(name: string, fn: () => void) {
   try {
@@ -199,6 +205,47 @@ function runPricingTests() {
     assert.strictEqual(normalizeDiscountType(null), 'none');
     assert.strictEqual(normalizeDiscountType(undefined), 'none');
     assert.strictEqual(normalizeDiscountType('invalid'), 'none');
+  });
+
+  test('computeFixedDiscountFromTargetPrice computes discount cleanly for target final price', () => {
+    assert.deepStrictEqual(computeFixedDiscountFromTargetPrice(6000, 4550), {
+      discountAmount: 1450,
+      netAmount: 4550,
+    });
+    assert.deepStrictEqual(computeFixedDiscountFromTargetPrice(6380, 4555), {
+      discountAmount: 1825,
+      netAmount: 4555,
+    });
+    assert.deepStrictEqual(computeFixedDiscountFromTargetPrice(6000, 7500), {
+      discountAmount: 0,
+      netAmount: 6000,
+    });
+    assert.deepStrictEqual(computeFixedDiscountFromTargetPrice(6000, 0), {
+      discountAmount: 6000,
+      netAmount: 0,
+    });
+  });
+
+  test('buildSyncedEditPaymentUpdates auto-updates discount when editing paid amount', () => {
+    const edited = buildSyncedEditPaymentUpdates(
+      { amount: 6380, originalAmount: 6380, amount_paid: 6380, remainingBalance: 0, isPartialPayment: false },
+      4555
+    );
+    assert.strictEqual(edited.amount, 4555);
+    assert.strictEqual(edited.amount_paid, 4555);
+    assert.strictEqual(edited.originalAmount, 6380);
+    assert.strictEqual(edited.discountType, 'amount');
+    assert.strictEqual(edited.discountValue, 1825);
+    assert.strictEqual(edited.remainingBalance, 0);
+
+    const partial = buildSyncedEditPaymentUpdates(
+      { amount: 6380, originalAmount: 6380, amount_paid: 2000, remainingBalance: 4380, isPartialPayment: true },
+      3000,
+      { applyDifferenceAsDiscount: false }
+    );
+    assert.strictEqual(partial.amount, 3000);
+    assert.strictEqual(partial.remainingBalance, 1000);
+    assert.strictEqual(partial.amount_paid, 2000);
   });
 
   console.log('\nAll pricing tests passed ✅');

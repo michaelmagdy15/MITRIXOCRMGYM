@@ -9,7 +9,16 @@ import { PaymentCategory, resolvePaymentCategory } from '../utils/paymentCategor
 import { toCanonicalBranchId } from '../utils/memberCategories';
 import { normalizeBranchName } from '../utils/branchUtils';
 import { toValidDate, safeIsoDate, safeAddDays, safeFormatDate } from '../utils/dateUtils';
-import { normalizeBasePackageName, isPrimaryMembershipPackage } from '../utils/inzanNote2Helpers';
+import {
+  normalizeBasePackageName,
+  isPrimaryMembershipPackage,
+  isSecondaryPackageLike,
+  isPackageExpired,
+  computeActiveSessionSummary,
+  sanitizeMemberCodeValue,
+  sanitizeSecondaryBarcodesList,
+  extractPreferredLetterCode,
+} from '../utils/inzanNote2Helpers';
 import { isAcademyOrExemptPackage } from '../utils/membershipRules';
 import { awardSpendLoyaltyForPayment, awardPaidReferralBonus } from './pointsService';
 
@@ -187,6 +196,108 @@ export function resolveClientPackagesForPurchase(options: {
     newPkgIsStackable,
     shouldQueueNewPackage,
   };
+}
+
+/**
+ * Merges a newly purchased same-day active session/PT/SGF package into an existing identical
+ * active stackable pack (summing sessionsTotal, sessionsRemaining, and payment totals) rather than
+ * hiding/splitting identical same-day purchases. Distinct start/end dates stay separate package entries.
+ */
+export function mergeOrAppendPurchasedPackage(
+  updatedPkgs: any[],
+  newClientPackage: any,
+  options: {
+    isStackablePurchase: boolean;
+    isUpgradePayment?: boolean;
+    paymentId?: string;
+    nowIso?: string;
+  }
+): { nextPackages: any[]; wasStackedIntoExisting: boolean } {
+  const { isStackablePurchase, isUpgradePayment, paymentId, nowIso } = options;
+  const newSessions = Number(newClientPackage?.sessionsTotal ?? newClientPackage?.totalSessions ?? 0);
+  const canStackIntoExisting =
+    isStackablePurchase &&
+    !isUpgradePayment &&
+    String(newClientPackage?.status || '').trim().toLowerCase() === 'active' &&
+    !newClientPackage?.isComplimentary &&
+    Number.isFinite(newSessions) &&
+    newSessions > 0;
+
+  if (!canStackIntoExisting) {
+    return { nextPackages: [...updatedPkgs, newClientPackage], wasStackedIntoExisting: false };
+  }
+
+  const newBaseName = normalizeBasePackageName(newClientPackage.packageName || newClientPackage.name);
+  const newStartDay = String(newClientPackage.startDate || '').slice(0, 10);
+  const newEndDay = String(newClientPackage.endDate || '').slice(0, 10);
+
+  const matchIdx = updatedPkgs.findIndex((p: any) => {
+    if (!p || String(p.status || '').trim().toLowerCase() !== 'active') return false;
+    if (isPackageExpired(p)) return false;
+    if (p.isComplimentary || String(p.category || '').trim().toLowerCase() === 'complimentary') return false;
+    const pBaseName = normalizeBasePackageName(p.packageName || p.name);
+    if (!pBaseName || pBaseName !== newBaseName) return false;
+    const pStartDay = String(p.startDate || '').slice(0, 10);
+    const pEndDay = String(p.endDate || '').slice(0, 10);
+    if (pStartDay !== newStartDay || pEndDay !== newEndDay) return false;
+    const pTotal = Number(p.totalSessions ?? p.sessionsTotal ?? 0);
+    return Number.isFinite(pTotal) && pTotal > 0;
+  });
+
+  if (matchIdx === -1) {
+    return { nextPackages: [...updatedPkgs, newClientPackage], wasStackedIntoExisting: false };
+  }
+
+  const existing = updatedPkgs[matchIdx];
+  const prevTotal = Number(existing.totalSessions ?? existing.sessionsTotal ?? 0);
+  const prevRem = Number(existing.sessionsRemaining ?? prevTotal);
+  const safePrevRem = Number.isFinite(prevRem) ? prevRem : prevTotal;
+  const prevAmount = Number(existing.amount ?? existing.pricePaid ?? 0);
+  const prevPaid = Number(existing.amountPaid ?? existing.paidAmount ?? 0);
+  const prevRemBal = Number(existing.remainingBalance ?? 0);
+  const nextRemBal = prevRemBal + Number(newClientPackage.remainingBalance || 0);
+  const existingHistory = Array.isArray(existing.stackedPurchases)
+    ? existing.stackedPurchases
+    : [
+        {
+          id: existing.id,
+          sessions: prevTotal,
+          amount: Number.isFinite(prevAmount) ? prevAmount : 0,
+          amountPaid: Number.isFinite(prevPaid) ? prevPaid : 0,
+          createdAt: existing.createdAt,
+        },
+      ];
+
+  const mergedPkg = {
+    ...existing,
+    sessionsTotal: prevTotal + newSessions,
+    totalSessions: prevTotal + newSessions,
+    sessionsRemaining: safePrevRem + newSessions,
+    amount: (Number.isFinite(prevAmount) ? prevAmount : 0) + Number(newClientPackage.amount || 0),
+    amountPaid: (Number.isFinite(prevPaid) ? prevPaid : 0) + Number(newClientPackage.amountPaid || 0),
+    remainingBalance: nextRemBal,
+    isPartial: nextRemBal > 0,
+    stackCount: Number(existing.stackCount || 1) + 1,
+    stackedPurchases: [
+      ...existingHistory,
+      {
+        id: newClientPackage.id,
+        paymentId: paymentId || undefined,
+        sessions: newSessions,
+        amount: Number(newClientPackage.amount || 0),
+        amountPaid: Number(newClientPackage.amountPaid || 0),
+        createdAt: nowIso || newClientPackage.createdAt,
+      },
+    ],
+    ...(newClientPackage.trainerName ? { trainerName: newClientPackage.trainerName } : {}),
+    ...(newClientPackage.coachName ? { coachName: newClientPackage.coachName } : {}),
+    ...(newClientPackage.coachId ? { coachId: newClientPackage.coachId } : {}),
+    lastModifiedAt: nowIso || new Date().toISOString(),
+  };
+
+  const nextPackages = [...updatedPkgs];
+  nextPackages[matchIdx] = mergedPkg;
+  return { nextPackages, wasStackedIntoExisting: true };
 }
 
 function resolveTransactionDateIso(rawDate: any): string {
@@ -651,12 +762,18 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       }
     }
 
-    const existingMemberId = String(clientData.memberId || '').trim();
-    const existingLeadId = String(clientData.leadId || clientData.redgitsId || '').trim();
+    const existingMemberId = sanitizeMemberCodeValue(clientData.memberId);
+    const existingLetterCode = extractPreferredLetterCode([
+      clientData.memberId,
+      clientData.barcode,
+      clientData.secondaryBarcodes,
+    ]);
+    const existingLeadId = sanitizeMemberCodeValue(clientData.leadId || clientData.redgitsId);
     const needsNewMemberId =
-      clientData.status === 'Lead' ||
-      !existingMemberId ||
-      (existingLeadId !== '' && existingMemberId === existingLeadId);
+      !existingLetterCode &&
+      (clientData.status === 'Lead' ||
+        !existingMemberId ||
+        (existingLeadId !== '' && existingMemberId === existingLeadId));
     const memberCounterRef = doc(db, 'counters', 'clients');
     let memberCounterSnap: any = null;
     if (needsNewMemberId && params.paymentStatus !== 'pending' && params.paymentStatus !== 'failed') {
@@ -828,6 +945,7 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       const {
         updatedPkgs,
         newPkgIsPrimary,
+        newPkgIsStackable,
         shouldQueueNewPackage,
       } = resolveClientPackagesForPurchase({
         clientPackages,
@@ -847,6 +965,8 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
 
       let newClientPackage: any = {
         id: Math.random().toString(36).substr(2, 9),
+        paymentId: paymentRef.id,
+        linkedEntitlementId: (!isPendingOrFailed && entitlementRef) ? entitlementRef.id : undefined,
         packageName: params.packageType,
         category: params.systemPackage?.category || effectiveCategory,
         hierarchy: params.systemPackage?.hierarchy || (newPkgIsPrimary ? 'Primary' : 'Secondary'),
@@ -871,6 +991,17 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
         createdByName: auditCreatedByName,
       };
 
+      if (params.systemPackage) {
+        const pkgSnapshot = buildPackageSnapshotForClient(params.systemPackage, nowIso);
+        Object.assign(newClientPackage, pkgSnapshot);
+
+        const isUnlimited = params.systemPackage.sessions === 0;
+        const sessions = params.systemPackage.sessions;
+        newClientPackage.sessionsTotal = isUnlimited ? 'unlimited' : sessions;
+        newClientPackage.totalSessions = isUnlimited ? 'unlimited' : sessions;
+        newClientPackage.sessionsRemaining = isUnlimited ? 'unlimited' : sessions;
+      }
+
       const pkgStr = (params.packageType || '').toLowerCase();
       let inferredCategory: 'Kids Only' | 'Kids Pro' | 'Junior Only' | 'Junior Advanced' | 'Adults' | undefined;
       if (pkgStr.includes('kids pro')) {
@@ -887,36 +1018,44 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
         inferredCategory = 'Adults';
       }
 
+      const activePrimaryInExisting = updatedPkgs.find(
+        (p: any) => !isSecondaryPackageLike(p) && !isPackageExpired(p) && p.status === 'Active'
+      );
+      const preserveExistingPrimaryFields = !newPkgIsPrimary && Boolean(activePrimaryInExisting);
+
       const clientUpdate: any = {
-        packageType: params.packageType,
-        startDate: resolvedStartDateIso,
         status: params.isMemberOnHold ? 'Hold' : 'Active',
         hasDiscount: !!params.discountType,
         lastContactDate: nowIso,
-        memberCategory: inferredCategory
       };
+
+      if (preserveExistingPrimaryFields) {
+        clientUpdate.secondaryPackageName = params.packageType;
+        if (!clientData.packageType) {
+          clientUpdate.packageType = activePrimaryInExisting?.packageName || params.packageType;
+        }
+      } else {
+        clientUpdate.packageType = params.packageType;
+        clientUpdate.startDate = resolvedStartDateIso;
+        clientUpdate.memberCategory = inferredCategory;
+        if (resolvedEndDate) {
+          clientUpdate.membershipExpiry = resolvedEndDate;
+        }
+      }
 
       if (remainingBalance > 0) {
         clientUpdate.hasOutstandingBalance = true;
         clientUpdate.outstandingBalance = (clientData.outstandingBalance || 0) + remainingBalance;
       }
-      
-      if (resolvedEndDate) {
-        clientUpdate.membershipExpiry = resolvedEndDate;
-      }
 
-      const nextPackages = [...updatedPkgs, newClientPackage];
+      const { nextPackages } = mergeOrAppendPurchasedPackage(updatedPkgs, newClientPackage, {
+        isStackablePurchase: newPkgIsStackable,
+        isUpgradePayment: params.isUpgradePayment,
+        paymentId: paymentRef.id,
+        nowIso,
+      });
 
       if (params.systemPackage) {
-        const pkgSnapshot = buildPackageSnapshotForClient(params.systemPackage, nowIso);
-        Object.assign(newClientPackage, pkgSnapshot);
-
-        const isUnlimited = params.systemPackage.sessions === 0;
-        const sessions = params.systemPackage.sessions;
-        newClientPackage.sessionsTotal = isUnlimited ? 'unlimited' : sessions;
-        newClientPackage.sessionsRemaining = isUnlimited ? 'unlimited' : sessions;
-        clientUpdate.sessionsRemaining = isUnlimited ? 'unlimited' : sessions;
-
         const benefitGuestInvites = Number(
           params.systemPackage.guestInvitations ?? params.systemPackage.benefits?.guestInvitations ?? 0
         );
@@ -942,6 +1081,8 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
 
           const complimentaryPtPackage: any = {
             id: Math.random().toString(36).substr(2, 9),
+            paymentId: paymentRef.id,
+            linkedEntitlementId: (!isPendingOrFailed && entitlementRef) ? entitlementRef.id : undefined,
             packageName: `Complimentary PT (${freePtSessions} Sessions - ${params.packageType})`,
             hierarchy: 'Secondary',
             hierarchyType: 'Secondary',
@@ -988,6 +1129,30 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
         }
       }
 
+      const sessionSummary = computeActiveSessionSummary(nextPackages);
+      if (sessionSummary.activeSecondaryCount > 0) {
+        clientUpdate.paidPtSessionsTotal = sessionSummary.paidPtTotal;
+        clientUpdate.paidPtSessionsRemaining = sessionSummary.paidPtRemaining;
+        clientUpdate.paidPtSessionsUsed = sessionSummary.paidPtUsed;
+      }
+
+      const existingPrimaryIsUnlimited =
+        preserveExistingPrimaryFields &&
+        (String(activePrimaryInExisting?.sessionsRemaining ?? '').toLowerCase() === 'unlimited' ||
+          Number(activePrimaryInExisting?.sessionsTotal ?? activePrimaryInExisting?.totalSessions ?? 0) === 0);
+
+      if (existingPrimaryIsUnlimited) {
+        clientUpdate.sessionsRemaining = 'unlimited';
+      } else if (params.systemPackage) {
+        const isUnlimited = params.systemPackage.sessions === 0;
+        const sessions = params.systemPackage.sessions;
+        clientUpdate.sessionsRemaining = isUnlimited
+          ? 'unlimited'
+          : Math.max(sessions, sessionSummary.totalActiveNumericSessionsRemaining);
+      } else if (sessionSummary.totalActiveNumericSessionsRemaining > 0) {
+        clientUpdate.sessionsRemaining = sessionSummary.totalActiveNumericSessionsRemaining;
+      }
+
       clientUpdate.packages = nextPackages;
 
       // Only overwrite assignedTo when a specific rep was explicitly selected
@@ -1013,7 +1178,14 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       if (clientData.status === 'Lead') {
         clientUpdate.stage = 'Converted';
       }
-      if (needsNewMemberId) {
+      if (existingLetterCode && (!existingMemberId || existingMemberId === existingLeadId || clientData.status === 'Lead')) {
+        clientUpdate.memberId = existingLetterCode;
+        clientUpdate.memberCodePrefix = existingLetterCode[0]!;
+        if (!sanitizeMemberCodeValue(clientData.barcode)) {
+          clientUpdate.barcode = existingLetterCode;
+        }
+        resolvedClientMemberId = existingLetterCode;
+      } else if (needsNewMemberId) {
         const lastId = memberCounterSnap?.exists?.() ? Number(memberCounterSnap.data()?.lastId || 111) : 111;
         const nextMemberId = lastId + 1;
         transaction.set(memberCounterRef, { lastId: nextMemberId }, { merge: true });
@@ -1023,7 +1195,28 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
           clientUpdate.leadId = existingLeadId;
         }
       } else {
-        resolvedClientMemberId = existingMemberId;
+        resolvedClientMemberId = existingMemberId || existingLetterCode;
+      }
+
+      if (!sanitizeMemberCodeValue(clientData.memberId) && !clientUpdate.memberId && resolvedClientMemberId) {
+        clientUpdate.memberId = resolvedClientMemberId;
+      }
+      if (!sanitizeMemberCodeValue(clientData.barcode)) {
+        const repairedBarcode = existingLetterCode || resolvedClientMemberId || existingLeadId;
+        if (repairedBarcode) {
+          clientUpdate.barcode = repairedBarcode;
+        }
+      }
+      if (
+        Array.isArray(clientData.secondaryBarcodes) &&
+        clientData.secondaryBarcodes.some((b: unknown) => !sanitizeMemberCodeValue(b))
+      ) {
+        clientUpdate.secondaryBarcodes = sanitizeSecondaryBarcodesList([
+          ...clientData.secondaryBarcodes,
+          existingLetterCode,
+          existingLetterCode ? existingLetterCode.toLowerCase() : '',
+          resolvedClientMemberId,
+        ]);
       }
 
       // Deduct Wallet Cash Balance if paid via Wallet Balance (full or split tender) and award Points on new money collected

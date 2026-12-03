@@ -23,6 +23,14 @@ export function cleanData(data: any): any {
   if (data === null || data === undefined) return undefined;
   if (Array.isArray(data)) return data.map(cleanData).filter((v: any) => v !== undefined);
   if (typeof data === 'object' && !(data instanceof Date)) {
+    const proto = Object.getPrototypeOf(data);
+    if (
+      (proto && proto !== Object.prototype) ||
+      '__op' in data ||
+      typeof (data as any).toMillis === 'function'
+    ) {
+      return data;
+    }
     const clean: any = {};
     Object.keys(data).forEach(key => {
       const val = cleanData(data[key]);
