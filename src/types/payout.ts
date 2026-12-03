@@ -16,6 +16,13 @@ export interface PayoutRecord {
   ptSessions: number;
   ptRevenue: number;
   ptPayout: number;
+  ptAttendedSessions?: number;
+  ptNoShowPayableSessions?: number;
+  ptLateCancelPayableSessions?: number;
+  ptAdvanceCancelledSessions?: number;
+  ptCoachNoShowSessions?: number;
+  ptUnscheduledExpiredSessions?: number;
+  ptGymRetainedValue?: number;
   
   freeClasses: number;
   freeClassPayout: number;

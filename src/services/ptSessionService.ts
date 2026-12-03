@@ -1,6 +1,7 @@
 import { doc, runTransaction, collection } from 'firebase/firestore';
 import { db } from '../firebase';
 import { calculatePTBalanceTransition, ClientPTSnapshot, PTSessionSnapshot } from '../utils/ptAttendance';
+import { classifyPtSessionForPayout, computeCancellationNoticeHours } from '../utils/ptPayoutRules';
 import { addAuditLog } from './auditService';
 import { cleanData } from '../utils';
 
@@ -68,12 +69,30 @@ export async function updatePTSessionStatus(
       });
     }
 
-    // 5. Update session doc
+    // 5. Update session doc (including 24h cancellation notice & payout eligibility metadata)
+    const noticeHours =
+      newStatus === 'Cancelled'
+        ? computeCancellationNoticeHours(sessionData.date, sessionData.time, nowIso, sessionData.startTime)
+        : null;
+    const forfeitedLateCancel =
+      newStatus === 'Cancelled' &&
+      (transition.actionTaken === 'forfeited_late_cancel' ||
+        (noticeHours !== null && noticeHours < 24));
+    const payoutEval = classifyPtSessionForPayout({
+      ...sessionData,
+      status: newStatus,
+      cancelledAt: newStatus === 'Cancelled' ? nowIso : undefined,
+      forfeitedLateCancel,
+    });
+
     const sessionUpdates: Record<string, any> = {
       status: newStatus,
       updatedAt: nowIso,
       statusChangedAt: nowIso,
-      statusChangedBy: options.authorName || options.authorId || 'Staff'
+      statusChangedBy: options.authorName || options.authorId || 'Staff',
+      forfeitedLateCancel,
+      payoutEligible: payoutEval.payoutEligible,
+      payoutClassification: payoutEval.classification,
     };
     if (newStatus === 'Attended') {
       sessionUpdates.attendedAt = nowIso;
@@ -84,6 +103,9 @@ export async function updatePTSessionStatus(
       sessionUpdates.coachNoShowCompensatedDays = 7;
     } else if (newStatus === 'Cancelled') {
       sessionUpdates.cancelledAt = nowIso;
+      if (noticeHours !== null && Number.isFinite(noticeHours)) {
+        sessionUpdates.cancellationNoticeHours = Math.round(noticeHours * 100) / 100;
+      }
       if (options.reason) {
         sessionUpdates.cancellationReason = options.reason;
       }

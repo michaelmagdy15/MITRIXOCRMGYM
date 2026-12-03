@@ -110,6 +110,7 @@ const ClubOperations = lazyRetry(() => import('./ClubOperations'));
 const AdminHub = lazyRetry(() => import('./AdminHub'));
 const SuperAdminHub = lazyRetry(() => import('./SuperAdminHub'));
 const InzanOpsEmbeddedView = lazyRetry(() => import('./components/InzanOpsEmbeddedView'));
+const InzanMonthlyPlanReminderModal = lazyRetry(() => import('./components/InzanMonthlyPlanReminderModal'));
 const AdminRequests = lazyRetry(() => import('./admin/AdminRequests'));
 const PendingApprovals = lazyRetry(() => import('./PendingApprovals'));
 const CallCenter = lazyRetry(() => import('./CallCenter'));
@@ -659,6 +660,7 @@ function AppContent() {
   } | null>(null);
   const { isCheckoutOpen, setIsCheckoutOpen } = useCart();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = React.useState(false);
+  const [inzanOpsInitialTab, setInzanOpsInitialTab] = React.useState<'priority' | 'monthly' | 'manuals' | 'insights' | 'support' | undefined>(undefined);
   const [dashboardResetNonce, setDashboardResetNonce] = React.useState(0);
   const navigateToTab = React.useCallback((tabId: string) => {
     setActiveTab(tabId);
@@ -1915,9 +1917,11 @@ function AppContent() {
     },
     {
       id: 'inzan-ops',
-      label: 'Management OS',
+      label: (effectiveRole === 'super_admin' || effectiveRole === 'admin' || effectiveRole === 'manager' || effectiveRole === 'crm_admin' || isGeneralManagerOrCEO(currentUser))
+        ? 'Management OS'
+        : 'Club Manuals',
       icon: ClipboardList,
-      show: isInzan && (effectiveRole === 'super_admin' || effectiveRole === 'admin' || effectiveRole === 'manager' || effectiveRole === 'crm_admin' || isGeneralManagerOrCEO(currentUser))
+      show: isInzan && effectiveRole !== 'client'
     },
     // --- Premium Modules (gated by feature flags) ---
     {
@@ -2721,10 +2725,10 @@ function AppContent() {
               </TabsContent>
             )}
 
-            {isInzan && (effectiveRole === 'super_admin' || effectiveRole === 'admin' || effectiveRole === 'manager' || effectiveRole === 'crm_admin' || isGeneralManagerOrCEO(currentUser)) && (
+            {isInzan && effectiveRole !== 'client' && (
               <TabsContent value="inzan-ops" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
                 <React.Suspense fallback={<ModuleLoadingFallback />}>
-                  <InzanOpsEmbeddedView />
+                  <InzanOpsEmbeddedView initialSubTab={inzanOpsInitialTab} />
                 </React.Suspense>
               </TabsContent>
             )}
@@ -2856,6 +2860,16 @@ function AppContent() {
       {isCommandPaletteOpen && (
         <React.Suspense fallback={null}>
           <CommandPalette isOpen={isCommandPaletteOpen} onClose={() => setIsCommandPaletteOpen(false)} />
+        </React.Suspense>
+      )}
+      {isInzan && effectiveRole !== 'client' && (
+        <React.Suspense fallback={null}>
+          <InzanMonthlyPlanReminderModal
+            onOpenMonthlyWizard={() => {
+              setInzanOpsInitialTab('monthly');
+              setActiveTab('inzan-ops');
+            }}
+          />
         </React.Suspense>
       )}
     </div>

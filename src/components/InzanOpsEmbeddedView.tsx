@@ -12,14 +12,26 @@ import {
   AlertTriangle,
   Sparkles,
   BellRing,
+  BookOpen,
   Plus,
   RefreshCw,
   ShieldAlert,
   Radio,
   Trash2,
+  TrendingUp,
+  Download,
+  BarChart3,
 } from 'lucide-react';
-import { auth } from '../firebase';
+import { collection, getDocs } from 'firebase/firestore';
+import { auth, db } from '../firebase';
 import { useAppContext } from '../context';
+import { isGeneralManagerOrCEO } from '../utils/permissions';
+import { formatCurrencyAmount } from '../utils/pricing';
+import { downloadFile } from '../utils/download';
+import {
+  buildCeoExecutiveDigest,
+  InzanMonthlyPlanDoc,
+} from '../utils/inzanMonthlyPlanSchema';
 import {
   QUADRANT_META,
   QUADRANT_ORDER,
@@ -28,6 +40,8 @@ import {
 import { INZAN_DEPARTMENTS } from '../../apps/inzan-management/shared/inzanOrg';
 import type { LiveActivityItem, PresenceRecord } from '../../apps/inzan-management/shared/presence';
 import SemaryL1SupportConsole from './SemaryL1SupportConsole';
+import InzanDepartmentManualsHub from './InzanDepartmentManualsHub';
+import InzanMonthlyPlanWizard from './InzanMonthlyPlanWizard';
 
 const OPS_API_BASE =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_INZAN_OPS_API_URL) ||
@@ -58,17 +72,60 @@ interface MonthlyCycleItem {
   lastBullyPingAt: string | null;
 }
 
-export default function InzanOpsEmbeddedView() {
+export type InzanOpsSubTab = 'priority' | 'monthly' | 'manuals' | 'insights' | 'support';
+
+export interface InzanOpsEmbeddedViewProps {
+  initialSubTab?: InzanOpsSubTab;
+}
+
+export default function InzanOpsEmbeddedView({ initialSubTab }: InzanOpsEmbeddedViewProps = {}) {
   const { currentUser, users, tasks: crmTasks, addTask, updateTask, deleteTask } = useAppContext();
-  const [subTab, setSubTab] = useState<'priority' | 'monthly' | 'blockers' | 'support'>('priority');
+
+  const isManagerOrExec = useMemo(() => {
+    const r = String(currentUser?.role || '').toLowerCase();
+    return (
+      ['super_admin', 'admin', 'manager', 'crm_admin', 'fitness_manager'].includes(r) ||
+      isGeneralManagerOrCEO(currentUser)
+    );
+  }, [currentUser]);
+
+  const [subTab, setSubTab] = useState<InzanOpsSubTab>(() => {
+    if (initialSubTab) return initialSubTab;
+    return isManagerOrExec ? 'priority' : 'manuals';
+  });
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
+
   const [tasks, setTasks] = useState<OpsTask[]>([]);
   const [cycles, setCycles] = useState<MonthlyCycleItem[]>([]);
-  const [cycleMonth, setCycleMonth] = useState<string>('');
+  const [cycleMonth, setCycleMonth] = useState<string>(() => new Date().toISOString().slice(0, 7));
+  const [insightsMonth, setInsightsMonth] = useState<string>(() => new Date().toISOString().slice(0, 7));
+  const [firestorePlans, setFirestorePlans] = useState<InzanMonthlyPlanDoc[]>([]);
   const [activeStaff, setActiveStaff] = useState<PresenceRecord[]>([]);
   const [liveActivity, setLiveActivity] = useState<LiveActivityItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  const loadFirestorePlans = useCallback(async () => {
+    try {
+      const snap = await getDocs(collection(db, 'inzanMonthlyPlans'));
+      setFirestorePlans(
+        snap.docs.map((d) => ({ ...(d.data() as InzanMonthlyPlanDoc), id: d.id }))
+      );
+    } catch (err) {
+      console.warn('[InzanOps] Could not load inzanMonthlyPlans:', err);
+    }
+  }, []);
+
+  const ceoDigest = useMemo(
+    () => buildCeoExecutiveDigest(insightsMonth, firestorePlans),
+    [insightsMonth, firestorePlans]
+  );
 
   const staffUsers = useMemo(() => users.filter((u) => u.role !== 'client'), [users]);
 
@@ -114,6 +171,7 @@ export default function InzanOpsEmbeddedView() {
   const loadData = useCallback(async () => {
     setLoading(true);
     setApiError(null);
+    await loadFirestorePlans();
     try {
       const [tasksRes, cyclesRes, presenceRes] = await Promise.all([
         opsFetch<{ tasks: OpsTask[] }>('/api/tasks'),
@@ -138,18 +196,19 @@ export default function InzanOpsEmbeddedView() {
     } finally {
       setLoading(false);
     }
-  }, [opsFetch]);
+  }, [opsFetch, loadFirestorePlans]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
 
   useEffect(() => {
-    const labelMap: Record<typeof subTab, string> = {
+    const labelMap: Record<InzanOpsSubTab, string> = {
       priority: '1. Tasks & Smart Priority',
-      monthly: '2. Monthly Plans & Drive',
-      blockers: '3. CEO Overview & Blockers',
-      support: '4. On-Site L1 Support',
+      monthly: '2. Monthly Plan Wizard',
+      manuals: '3. Department Manuals (8)',
+      insights: '4. CEO Executive Insights',
+      support: '5. On-Site L1 Support',
     };
     opsFetch('/api/presence/heartbeat', {
       method: 'POST',
@@ -160,7 +219,7 @@ export default function InzanOpsEmbeddedView() {
       }),
     }).catch(() => {});
 
-    if (subTab !== 'blockers') return;
+    if (subTab !== 'insights') return;
     const interval = window.setInterval(() => {
       opsFetch<{ activeStaff: PresenceRecord[]; recentActivity: LiveActivityItem[] }>(
         '/api/presence/live'
@@ -316,7 +375,7 @@ export default function InzanOpsEmbeddedView() {
             Inzan Management OS (Embedded Workspace)
           </h2>
           <p className="text-xs text-muted-foreground">
-            7 Departments · 26 Roles · Smart Priority Matrix · 1st-of-Month Plan &amp; Report Tracker
+            8 Department Manuals · 7 Monthly Plans · Smart Priority Matrix · CEO Executive Insights
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -324,14 +383,16 @@ export default function InzanOpsEmbeddedView() {
             <RefreshCw className={`h-3.5 w-3.5 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => window.open('https://ops.inzanathletics.com', '_blank', 'noopener,noreferrer')}
-          >
-            <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
-            Full Ops Portal
-          </Button>
+          {isManagerOrExec && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => window.open('https://ops.inzanathletics.com', '_blank', 'noopener,noreferrer')}
+            >
+              <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
+              Full Ops Portal
+            </Button>
+          )}
         </div>
       </div>
 
@@ -342,12 +403,12 @@ export default function InzanOpsEmbeddedView() {
         </div>
       )}
 
-      {apiError && (
+      {apiError && isManagerOrExec && (
         <div className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>
-              Ops API sync note: {apiError}. (Deploy latest Ops worker or open full portal to manage records directly.)
+              Ops API sync note: {apiError}. (Core Monthly Plans, Department Manuals, and Executive Insights run natively in Inzan DB.)
             </span>
           </div>
           <Button
@@ -360,15 +421,21 @@ export default function InzanOpsEmbeddedView() {
         </div>
       )}
 
-      {/* 3 Embedded Main-App Ops Tabs */}
+      {/* Role-Scoped Embedded Main-App Ops Tabs */}
       <div className="flex gap-1 bg-muted/60 rounded-xl p-1 border border-border/60 overflow-x-auto no-scrollbar">
         {(
-          [
-            { id: 'priority', label: `1. Tasks & Smart Priority (${openTasks.length})` },
-            { id: 'monthly', label: `2. Monthly Plans & Drive (${cycles.length || 7} Depts)` },
-            { id: 'blockers', label: `3. CEO Overview & Blockers (${blockedTasks.length})` },
-            { id: 'support', label: '4. On-Site L1 Support (Semary)' },
-          ] as const
+          isManagerOrExec
+            ? ([
+                { id: 'priority', label: `1. Tasks & Smart Priority (${openTasks.length})` },
+                { id: 'monthly', label: `2. Monthly Plan Wizard (${ceoDigest.submittedOrClosedCount}/7)` },
+                { id: 'manuals', label: '3. Department Manuals (8)' },
+                { id: 'insights', label: `4. CEO Executive Insights (${blockedTasks.length})` },
+                { id: 'support', label: '5. On-Site L1 Support (Semary)' },
+              ] as const)
+            : ([
+                { id: 'manuals', label: '1. Department Manuals' },
+                { id: 'priority', label: `2. My Tasks (${openTasks.length})` },
+              ] as const)
         ).map((tab) => (
           <button
             key={tab.id}
@@ -561,165 +628,359 @@ export default function InzanOpsEmbeddedView() {
         </div>
       )}
 
-      {/* TAB 2: MONTHLY PLANS, BULLY ENGINE & GOOGLE DRIVE */}
-      {subTab === 'monthly' && (
-        <div className="grid gap-6 lg:grid-cols-12">
-          <Card className="lg:col-span-7">
-            <CardHeader>
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <CardTitle className="text-sm font-bold flex items-center gap-2">
-                    <BellRing className="h-4 w-4 text-amber-500" />
-                    Monthly Plan &amp; Report Tracker ({cycleMonth || 'Current Month'})
-                  </CardTitle>
-                  <CardDescription className="text-[11px]">
-                    Automatically reminds department heads every 3 hours starting the 1st of the month until both Plan &amp; Report are submitted.
-                  </CardDescription>
-                </div>
-                <Button size="sm" variant="outline" onClick={handleTriggerBully}>
-                  Send 3h Reminders Now
-                </Button>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              {cycles.length === 0 ? (
-                <p className="text-xs text-muted-foreground py-6 text-center italic">
-                  Run D1 migration 0003 and deploy worker to populate live monthly department rows.
-                </p>
-              ) : (
-                cycles.map((c) => {
-                  const doneBoth = Boolean(c.planSubmittedAt && c.reportSubmittedAt);
-                  return (
-                    <div
-                      key={c.id}
-                      className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
-                        doneBoth ? 'bg-emerald-500/5 border-emerald-500/30' : 'bg-muted/20'
-                      }`}
-                    >
-                      <div>
-                        <div className="font-bold flex items-center gap-2">
-                          <span>{c.department}</span>
-                          <Badge variant="outline" className="text-[10px]">
-                            {c.headName}
+      {/* TAB 2: INTERACTIVE MONTHLY PLAN WIZARD (+ COLLAPSIBLE DRIVE / OPS LEGACY SYNC) */}
+      {subTab === 'monthly' && isManagerOrExec && (
+        <div className="space-y-6">
+          <InzanMonthlyPlanWizard onPlansUpdated={loadFirestorePlans} />
+
+          <details className="rounded-xl border bg-muted/15 p-4">
+            <summary className="cursor-pointer text-xs font-bold flex items-center justify-between">
+              <span className="flex items-center gap-2">
+                <FolderOpen className="h-4 w-4 text-blue-500" />
+                External Ops API Monthly Sync &amp; Google Drive Links ({cycles.length || 7} Depts)
+              </span>
+              <span className="text-[11px] text-muted-foreground font-normal">Click to expand</span>
+            </summary>
+
+            <div className="grid gap-6 lg:grid-cols-12 mt-4">
+              <Card className="lg:col-span-7">
+                <CardHeader>
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <CardTitle className="text-sm font-bold flex items-center gap-2">
+                        <BellRing className="h-4 w-4 text-amber-500" />
+                        Ops API Reminder Status ({cycleMonth || 'Current Month'})
+                      </CardTitle>
+                      <CardDescription className="text-[11px]">
+                        Secondary mirror with ops.inzanathletics.com automated 3-hour ping engine.
+                      </CardDescription>
+                    </div>
+                    <Button size="sm" variant="outline" onClick={handleTriggerBully}>
+                      Send 3h Reminders Now
+                    </Button>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  {cycles.length === 0 ? (
+                    <p className="text-xs text-muted-foreground py-4 text-center italic">
+                      No external Ops worker cycle rows loaded. Primary Monthly Plans above are saved directly to Inzan DB.
+                    </p>
+                  ) : (
+                    cycles.map((c) => {
+                      const doneBoth = Boolean(c.planSubmittedAt && c.reportSubmittedAt);
+                      return (
+                        <div
+                          key={c.id}
+                          className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+                            doneBoth ? 'bg-emerald-500/5 border-emerald-500/30' : 'bg-muted/20'
+                          }`}
+                        >
+                          <div>
+                            <div className="font-bold flex items-center gap-2">
+                              <span>{c.department}</span>
+                              <Badge variant="outline" className="text-[10px]">
+                                {c.headName}
+                              </Badge>
+                            </div>
+                            <div className="text-[10px] text-muted-foreground mt-0.5">
+                              Plan: {c.planSubmittedAt ? 'Submitted' : 'Missing'} · Report:{' '}
+                              {c.reportSubmittedAt ? 'Submitted' : 'Missing'} · Pings sent: {c.bullyPingsSent}
+                            </div>
+                          </div>
+                          <Badge
+                            className={
+                              doneBoth
+                                ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 border-emerald-500/30'
+                                : 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                            }
+                          >
+                            {doneBoth ? 'Complete' : 'Waiting Submission'}
                           </Badge>
                         </div>
-                        <div className="text-[10px] text-muted-foreground mt-0.5">
-                          Plan: {c.planSubmittedAt ? 'Submitted' : 'Missing'} · Report:{' '}
-                          {c.reportSubmittedAt ? 'Submitted' : 'Missing'} · Pings sent: {c.bullyPingsSent}
+                      );
+                    })
+                  )}
+                </CardContent>
+              </Card>
+
+              <div className="lg:col-span-5 space-y-4">
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-sm font-bold flex items-center gap-2">
+                      <FolderOpen className="h-4 w-4 text-blue-500" /> Attach External Drive URL
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <form onSubmit={handleSubmitMonthly} className="space-y-3">
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <Label className="text-xs">Department</Label>
+                          <select
+                            value={submitDept}
+                            onChange={(e) => setSubmitDept(e.target.value)}
+                            className="w-full h-9 rounded-md border bg-background px-2 text-xs"
+                          >
+                            {INZAN_DEPARTMENTS.map((d) => (
+                              <option key={d} value={d}>
+                                {d}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-xs">Submission Type</Label>
+                          <select
+                            value={submitKind}
+                            onChange={(e) => setSubmitKind(e.target.value as 'plan' | 'report' | 'both')}
+                            className="w-full h-9 rounded-md border bg-background px-2 text-xs"
+                          >
+                            <option value="both">Both Plan &amp; Report</option>
+                            <option value="plan">Monthly Plan Only</option>
+                            <option value="report">Prior Month Report Only</option>
+                          </select>
                         </div>
                       </div>
-                      <Badge
-                        className={
-                          doneBoth
-                            ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 border-emerald-500/30'
-                            : 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/30'
-                        }
-                      >
-                        {doneBoth ? 'Complete' : 'Waiting Submission'}
-                      </Badge>
-                    </div>
-                  );
-                })
-              )}
-            </CardContent>
-          </Card>
+                      <div className="space-y-1">
+                        <Label className="text-xs">Google Drive / Doc Link (optional)</Label>
+                        <Input
+                          value={submitDocUrl}
+                          onChange={(e) => setSubmitDocUrl(e.target.value)}
+                          placeholder="https://drive.google.com/..."
+                        />
+                      </div>
+                      <Button type="submit" className="w-full" disabled={submittingMonthly}>
+                        {submittingMonthly ? 'Saving...' : 'Mark Submitted in Ops API'}
+                      </Button>
+                    </form>
+                  </CardContent>
+                </Card>
 
-          <div className="lg:col-span-5 space-y-4">
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-sm font-bold flex items-center gap-2">
-                  <FolderOpen className="h-4 w-4 text-blue-500" /> Submit Department Plan / Report
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <form onSubmit={handleSubmitMonthly} className="space-y-3">
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="space-y-1">
-                      <Label className="text-xs">Department</Label>
-                      <select
-                        value={submitDept}
-                        onChange={(e) => setSubmitDept(e.target.value)}
-                        className="w-full h-9 rounded-md border bg-background px-2 text-xs"
-                      >
-                        {INZAN_DEPARTMENTS.map((d) => (
-                          <option key={d} value={d}>
-                            {d}
-                          </option>
-                        ))}
-                      </select>
+                <Card className="border bg-muted/20">
+                  <CardContent className="p-4 flex items-center justify-between gap-3 text-xs">
+                    <div>
+                      <div className="font-bold">Official Google Drive Workspace</div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Open I _ A G8 Workspace source folders directly in Google Drive.
+                      </div>
                     </div>
-                    <div className="space-y-1">
-                      <Label className="text-xs">Submission Type</Label>
-                      <select
-                        value={submitKind}
-                        onChange={(e) => setSubmitKind(e.target.value as 'plan' | 'report' | 'both')}
-                        className="w-full h-9 rounded-md border bg-background px-2 text-xs"
-                      >
-                        <option value="both">Both Plan &amp; Report</option>
-                        <option value="plan">Monthly Plan Only</option>
-                        <option value="report">Prior Month Report Only</option>
-                      </select>
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs">Google Drive / Doc Link (optional)</Label>
-                    <Input
-                      value={submitDocUrl}
-                      onChange={(e) => setSubmitDocUrl(e.target.value)}
-                      placeholder="https://drive.google.com/..."
-                    />
-                  </div>
-                  <Button type="submit" className="w-full" disabled={submittingMonthly}>
-                    {submittingMonthly ? 'Saving...' : 'Mark Submitted'}
-                  </Button>
-                </form>
-              </CardContent>
-            </Card>
-
-            <Card className="border bg-muted/20">
-              <CardContent className="p-4 flex items-center justify-between gap-3 text-xs">
-                <div>
-                  <div className="font-bold">Official Google Drive Sync</div>
-                  <div className="text-[11px] text-muted-foreground">
-                    Live club folders replace sample placeholder sheets across Management Tabs.
-                  </div>
-                </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => window.open('https://drive.google.com', '_blank', 'noopener,noreferrer')}
-                >
-                  Open Drive
-                </Button>
-              </CardContent>
-            </Card>
-          </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => window.open('https://drive.google.com', '_blank', 'noopener,noreferrer')}
+                    >
+                      Open Drive
+                    </Button>
+                  </CardContent>
+                </Card>
+              </div>
+            </div>
+          </details>
         </div>
       )}
 
-      {/* TAB 3: CEO OVERVIEW & TECH BLOCKERS */}
-      {subTab === 'blockers' && (
-        <div className="space-y-4">
-          <div className="grid sm:grid-cols-3 gap-4">
+      {/* TAB 3: INTERACTIVE DEPARTMENT MANUALS HUB */}
+      {subTab === 'manuals' && <InzanDepartmentManualsHub />}
+
+      {/* TAB 4: CEO EXECUTIVE INSIGHTS, BUDGET ROLL-UP, TECH BLOCKERS & LIVE PRESENCE */}
+      {subTab === 'insights' && isManagerOrExec && (
+        <div className="space-y-5">
+          {/* Executive Month Filter & Export */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-lg font-extrabold tracking-tight flex items-center gap-2">
+                <BarChart3 className="h-5 w-5 text-emerald-500" />
+                CEO Executive Insights Digest ({insightsMonth})
+              </h3>
+              <p className="text-xs text-muted-foreground">
+                Consolidated 7-department monthly plans, budget vs. actuals, KPI health alerts, and blockers.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Input
+                type="month"
+                value={insightsMonth}
+                onChange={(e) => setInsightsMonth(e.target.value)}
+                className="w-40 h-9 text-xs rounded-xl"
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                className="rounded-xl"
+                onClick={() => {
+                  const headers = ['Department', 'Status', 'Manager', 'Focus', 'Completion %', 'Avg KPI %', 'Budget (EGP)', 'Actual (EGP)', 'Difference (EGP)', 'Open Risks'];
+                  const rows = ceoDigest.rows.map((r) => [
+                    r.department,
+                    r.status,
+                    `"${r.managerName}"`,
+                    `"${(r.focusThisMonth || '').replace(/"/g, '""')}"`,
+                    `${r.completionPct}%`,
+                    r.avgKpiAchievementPct !== null ? `${r.avgKpiAchievementPct}%` : '',
+                    r.totalBudget.toFixed(2),
+                    r.totalActual.toFixed(2),
+                    r.budgetDifference.toFixed(2),
+                    String(r.openRisksCount),
+                  ]);
+                  const csv = [headers.join(','), ...rows.map((row) => row.join(','))].join('\n');
+                  downloadFile(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), `INZAN_CEO_Executive_Digest_${insightsMonth}.csv`);
+                  showToast(`Exported CEO Executive Digest for ${insightsMonth}`);
+                }}
+              >
+                <Download className="h-3.5 w-3.5 mr-1.5" /> Export Digest CSV
+              </Button>
+            </div>
+          </div>
+
+          {/* Executive KPI Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <Card>
               <CardContent className="p-4">
-                <div className="text-xs text-muted-foreground">Open Department Tasks</div>
-                <div className="text-2xl font-black mt-1">{openTasks.length}</div>
+                <div className="text-xs text-muted-foreground">Departments Submitted</div>
+                <div className="text-2xl font-black mt-1 text-emerald-500">
+                  {ceoDigest.submittedOrClosedCount} / {ceoDigest.totalDepartments}
+                </div>
+                <div className="text-[11px] text-muted-foreground mt-0.5">
+                  {ceoDigest.closedCount} closed · {ceoDigest.missingOrDraftCount} pending
+                </div>
               </CardContent>
             </Card>
             <Card>
               <CardContent className="p-4">
-                <div className="text-xs text-muted-foreground">Completed Tasks</div>
-                <div className="text-2xl font-black text-emerald-500 mt-1">{completedCount}</div>
+                <div className="text-xs text-muted-foreground">Club Budget vs Actual</div>
+                <div className="text-xl font-black mt-1">{formatCurrencyAmount(ceoDigest.clubTotalActual)}</div>
+                <div className="text-[11px] text-muted-foreground mt-0.5">
+                  Budgeted: {formatCurrencyAmount(ceoDigest.clubTotalBudget)} (Diff: {formatCurrencyAmount(ceoDigest.clubBudgetDifference)})
+                </div>
               </CardContent>
             </Card>
             <Card>
               <CardContent className="p-4">
-                <div className="text-xs text-muted-foreground">Blocked Items Needing Attention</div>
-                <div className="text-2xl font-black text-rose-500 mt-1">{blockedTasks.length}</div>
+                <div className="text-xs text-muted-foreground">At-Risk KPIs (&lt;75%)</div>
+                <div className="text-2xl font-black text-amber-500 mt-1">{ceoDigest.atRiskAlerts.length}</div>
+                <div className="text-[11px] text-muted-foreground mt-0.5">Across submitted KPIs</div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4">
+                <div className="text-xs text-muted-foreground">Open Tasks / Blocked</div>
+                <div className="text-2xl font-black mt-1">
+                  {openTasks.length} / <span className="text-rose-500">{blockedTasks.length}</span>
+                </div>
+                <div className="text-[11px] text-muted-foreground mt-0.5">{completedCount} tasks completed</div>
               </CardContent>
             </Card>
           </div>
+
+          {/* 7-Department Scorecard Table */}
+          <Card className="overflow-hidden">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-bold flex items-center gap-2">
+                <TrendingUp className="h-4 w-4 text-emerald-500" /> Department Monthly Performance Matrix
+              </CardTitle>
+            </CardHeader>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-muted/60">
+                  <tr>
+                    <th className="text-left p-3 font-bold">Department</th>
+                    <th className="text-left p-3 font-bold">Status</th>
+                    <th className="text-left p-3 font-bold">Manager</th>
+                    <th className="text-left p-3 font-bold">Monthly Focus</th>
+                    <th className="text-center p-3 font-bold">Avg KPI %</th>
+                    <th className="text-right p-3 font-bold">Budget / Actual</th>
+                    <th className="text-center p-3 font-bold">Risks</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {ceoDigest.rows.map((r) => (
+                    <tr key={r.department} className="hover:bg-muted/20">
+                      <td className="p-3 font-bold">{r.department}</td>
+                      <td className="p-3">
+                        <Badge
+                          variant={r.status === 'missing' ? 'outline' : 'secondary'}
+                          className={
+                            r.status === 'closed'
+                              ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 border-emerald-500/30 text-[10px]'
+                              : r.status === 'submitted' || r.status === 'mid_month_checked'
+                              ? 'bg-teal-500/20 text-teal-600 dark:text-teal-300 border-teal-500/30 text-[10px]'
+                              : r.status === 'draft'
+                              ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/30 text-[10px]'
+                              : 'text-rose-500 border-rose-500/40 text-[10px]'
+                          }
+                        >
+                          {r.status.toUpperCase()}
+                        </Badge>
+                      </td>
+                      <td className="p-3 text-muted-foreground">{r.managerName}</td>
+                      <td className="p-3 max-w-xs truncate">{r.focusThisMonth || <span className="italic text-muted-foreground">Not filled yet</span>}</td>
+                      <td className="p-3 text-center font-mono font-bold">
+                        {r.avgKpiAchievementPct !== null ? `${r.avgKpiAchievementPct}%` : '—'}
+                      </td>
+                      <td className="p-3 text-right font-mono">
+                        {formatCurrencyAmount(r.totalBudget)} / {formatCurrencyAmount(r.totalActual)}
+                      </td>
+                      <td className="p-3 text-center font-mono">{r.openRisksCount}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+
+          {/* At-Risk KPIs & Cross-Department Escalations */}
+          {(ceoDigest.atRiskAlerts.length > 0 || ceoDigest.consolidatedRisks.length > 0) && (
+            <div className="grid gap-4 lg:grid-cols-2">
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-bold flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 text-amber-500" /> At-Risk KPIs (&lt;75% Target)
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  {ceoDigest.atRiskAlerts.length === 0 ? (
+                    <p className="text-xs text-muted-foreground italic">No KPIs currently flagged below 75%.</p>
+                  ) : (
+                    ceoDigest.atRiskAlerts.map((a, i) => (
+                      <div key={i} className="p-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs flex items-center justify-between">
+                        <span>
+                          <strong>{a.department}</strong> · {a.kpiLabel}
+                        </span>
+                        <Badge className="bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/40 font-mono">
+                          {a.pct}%
+                        </Badge>
+                      </div>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-bold flex items-center gap-2">
+                    <ShieldAlert className="h-4 w-4 text-rose-500" /> Cross-Dept Risks &amp; Support Needed
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  {ceoDigest.consolidatedRisks.length === 0 ? (
+                    <p className="text-xs text-muted-foreground italic">No escalated risks logged this month.</p>
+                  ) : (
+                    ceoDigest.consolidatedRisks.map((rk, i) => (
+                      <div key={i} className="p-2.5 rounded-xl border bg-muted/20 text-xs space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold">{rk.department}: {rk.risk}</span>
+                          <Badge variant="outline" className="text-[10px]">Need: {rk.helpNeededFrom || 'CEO'}</Badge>
+                        </div>
+                        {(rk.impact || rk.mitigation) && (
+                          <div className="text-[11px] text-muted-foreground">
+                            {rk.impact ? `Impact: ${rk.impact}. ` : ''}{rk.mitigation ? `Plan: ${rk.mitigation}` : ''}
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+          )}
 
           <Card>
             <CardHeader>
@@ -821,8 +1082,8 @@ export default function InzanOpsEmbeddedView() {
         </div>
       )}
 
-      {/* TAB 4: SEMARY L1 GUARDED SUPPORT CONSOLE */}
-      {subTab === 'support' && <SemaryL1SupportConsole />}
+      {/* TAB 5: SEMARY L1 GUARDED SUPPORT CONSOLE */}
+      {subTab === 'support' && isManagerOrExec && <SemaryL1SupportConsole />}
     </div>
   );
 }

@@ -13,6 +13,8 @@ import { toast } from 'sonner';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { validateFutureFreezeStartDate } from '../utils/inzanCoachRules';
+import { getTenantId } from '../firebase';
+import { useAppContext } from '../context';
 
 export default function MemberPackages({ client, onSwitchToStore, onBookSession }: { 
   client: Client | null; 
@@ -20,6 +22,12 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
   onBookSession?: (pkg?: any) => void;
 }) {
   if (!client) return null;
+
+  const { branding } = useAppContext();
+  const isInzan = React.useMemo(() => {
+    const tid = getTenantId().toLowerCase();
+    return tid.includes('inzan') || (branding?.companyName || '').toLowerCase().includes('inzan');
+  }, [branding?.companyName]);
 
   const todayYmd = new Date().toISOString().slice(0, 10);
   const [pendingRequests, setPendingRequests] = React.useState<any[]>([]);
@@ -219,6 +227,12 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
                   </span>
                 )}
               </div>
+              {isInzan && remaining > 0 && (pkg.isPT === true || /\bpt\b|personal\s*train|private/i.test(String(pkg.packageName || ''))) && (
+                <div className="mt-2 rounded-lg border border-emerald-500/25 bg-emerald-500/5 px-3 py-2 text-[11px] text-muted-foreground leading-relaxed">
+                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">Schedule your {remaining} remaining PT session{remaining === 1 ? '' : 's'}:</span>{' '}
+                  Book slots directly with your coach before expiry. Free cancellation up to 24 hours before a scheduled session; cancellations under 24 hours or no-shows deduct 1 session.
+                </div>
+              )}
             </div>
           )}
 

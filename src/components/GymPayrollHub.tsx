@@ -17,6 +17,7 @@ import { useAppContext } from '../context';
 import { Coach } from '../types';
 import { PayoutConfig } from '../types/payout';
 import { formatCurrencyAmount } from '../utils/pricing';
+import { evaluateCoachPtPayouts } from '../utils/ptPayoutRules';
 import { downloadFile } from '../utils/download';
 import { toast } from 'sonner';
 import {
@@ -25,9 +26,7 @@ import {
   Calendar,
   Users,
   Award,
-  Layers,
-  FileSpreadsheet,
-  TrendingUp,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface GymPayrollHubProps {
@@ -40,6 +39,11 @@ interface CoachPayrollRow {
   coachName: string;
   specialty?: string;
   ptSessionsCount: number;
+  ptAttendedCount: number;
+  ptForfeitedPayableCount: number;
+  ptAdvanceCancelCount: number;
+  ptUnscheduledExpiredCount: number;
+  ptGymRetainedValue: number;
   classesCount: number;
   ptPayout: number;
   classPayout: number;
@@ -65,18 +69,16 @@ export function GymPayrollHub({ coaches, onManageCoach }: GymPayrollHubProps) {
       const lastDay = new Date(Number(year), Number(month), 0).getDate();
       const endDate = `${year}-${month}-${String(lastDay).padStart(2, '0')}`;
 
-      // 1. Fetch all completed sessions for this period
-      const sessionsSnap = await getDocs(collection(db, 'sessions'));
-      const allSessions = sessionsSnap.docs
-        .map((d) => d.data())
-        .filter((s: any) => {
-          const status = String(s.status || '').toLowerCase();
-          const sDate = s.date || (s.startTime ? String(s.startTime).substring(0, 10) : '');
-          return (status === 'completed' || status === 'attended') && sDate >= startDate && sDate <= endDate;
-        });
+      // 1. Fetch all sessions, clients, classes, and per-coach payoutConfigs
+      const [sessionsSnap, clientsSnap, classesSnap, payoutConfigsSnap] = await Promise.all([
+        getDocs(collection(db, 'sessions')),
+        getDocs(collection(db, 'clients')),
+        getDocs(collection(db, 'classSchedules')),
+        getDocs(collection(db, 'payoutConfigs')).catch(() => null),
+      ]);
 
-      // 2. Fetch all completed classes for this period
-      const classesSnap = await getDocs(collection(db, 'classSchedules'));
+      const allSessions = sessionsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+      const allClients = clientsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
       const allClasses = classesSnap.docs
         .map((d) => d.data())
         .filter((c: any) => {
@@ -84,19 +86,40 @@ export function GymPayrollHub({ coaches, onManageCoach }: GymPayrollHubProps) {
           return cDate >= startDate && cDate <= endDate;
         });
 
-      // 3. Compute per-coach aggregates
+      const coachConfigMap = new Map<string, PayoutConfig>();
+      if (payoutConfigsSnap) {
+        for (const docSnap of payoutConfigsSnap.docs) {
+          coachConfigMap.set(docSnap.id, docSnap.data() as PayoutConfig);
+        }
+      }
+
+      // 2. Compute per-coach aggregates with 24h cancellation & unscheduled expiry rules
       const rows: CoachPayrollRow[] = coaches.map((coach) => {
-        const coachSessions = allSessions.filter(
-          (s: any) => s.coachId === coach.id || s.trainerId === coach.id || s.coachName === coach.name
-        );
+        const cfg: PayoutConfig = {
+          ...defaultPayoutRates,
+          ...(coachConfigMap.get(coach.id) || {}),
+        };
+        const ptBreakdown = evaluateCoachPtPayouts({
+          sessions: allSessions,
+          clients: allClients,
+          coachIdentifiers: {
+            id: coach.id,
+            customId: coach.coachId,
+            name: coach.name,
+          },
+          periodStartYmd: startDate,
+          periodEndYmd: endDate,
+          ptRateType: cfg.ptFixedRate ? 'fixed' : cfg.ptPercentage ? 'percentage' : 'fixed',
+          ptFixedRate: cfg.ptFixedRate ?? 150,
+          ptPercentage: cfg.ptPercentage,
+        });
+
         const coachClasses = allClasses.filter(
           (c: any) => c.instructorId === coach.id || c.coachName === coach.name || c.instructorName === coach.name
         );
 
-        const ptRate = defaultPayoutRates?.ptFixedRate || 150;
-        const classRate = defaultPayoutRates?.freeClassRate || 200;
-
-        const ptPayout = coachSessions.length * ptRate;
+        const classRate = cfg.freeClassRate || 200;
+        const ptPayout = ptBreakdown.ptPayout;
         const classPayout = coachClasses.length * classRate;
         const totalPayout = ptPayout + classPayout;
 
@@ -104,7 +127,12 @@ export function GymPayrollHub({ coaches, onManageCoach }: GymPayrollHubProps) {
           coachId: coach.id,
           coachName: coach.name,
           specialty: coach.specialties?.[0] || 'Fitness',
-          ptSessionsCount: coachSessions.length,
+          ptSessionsCount: ptBreakdown.totalPayableSessions,
+          ptAttendedCount: ptBreakdown.attendedCount,
+          ptForfeitedPayableCount: ptBreakdown.noShowPayableCount + ptBreakdown.lateCancelPayableCount,
+          ptAdvanceCancelCount: ptBreakdown.advanceCancelCount,
+          ptUnscheduledExpiredCount: ptBreakdown.unscheduledExpiredSessions,
+          ptGymRetainedValue: ptBreakdown.gymRetainedValue,
           classesCount: coachClasses.length,
           ptPayout,
           classPayout,
@@ -131,14 +159,18 @@ export function GymPayrollHub({ coaches, onManageCoach }: GymPayrollHubProps) {
     let totalPtSessions = 0;
     let totalClasses = 0;
     let totalPayroll = 0;
+    let totalUnscheduledExpired = 0;
+    let totalGymRetained = 0;
 
     for (const r of payrollRows) {
       totalPtSessions += r.ptSessionsCount;
       totalClasses += r.classesCount;
       totalPayroll += r.totalPayout;
+      totalUnscheduledExpired += r.ptUnscheduledExpiredCount;
+      totalGymRetained += r.ptGymRetainedValue;
     }
 
-    return { totalPtSessions, totalClasses, totalPayroll };
+    return { totalPtSessions, totalClasses, totalPayroll, totalUnscheduledExpired, totalGymRetained };
   }, [payrollRows]);
 
   const handleExportCSV = () => {
@@ -147,11 +179,29 @@ export function GymPayrollHub({ coaches, onManageCoach }: GymPayrollHubProps) {
       return;
     }
 
-    const headers = ['Coach Name', 'Specialty', 'PT Sessions Attended', 'PT Payout (EGP)', 'Classes Taught', 'Class Payout (EGP)', 'Total Payout (EGP)'];
+    const headers = [
+      'Coach Name',
+      'Specialty',
+      'Payable PT Total',
+      'Attended PT',
+      'Forfeited Paid (<24h / No-Show)',
+      'Advance Cancel (>=24h)',
+      'Unscheduled Expired (Gym Retained)',
+      'Gym Retained Value (EGP)',
+      'PT Payout (EGP)',
+      'Classes Taught',
+      'Class Payout (EGP)',
+      'Total Payout (EGP)',
+    ];
     const rows = payrollRows.map((r) => [
       `"${r.coachName}"`,
       `"${r.specialty || ''}"`,
       r.ptSessionsCount,
+      r.ptAttendedCount,
+      r.ptForfeitedPayableCount,
+      r.ptAdvanceCancelCount,
+      r.ptUnscheduledExpiredCount,
+      r.ptGymRetainedValue.toFixed(2),
       r.ptPayout.toFixed(2),
       r.classesCount,
       r.classPayout.toFixed(2),
@@ -201,7 +251,7 @@ export function GymPayrollHub({ coaches, onManageCoach }: GymPayrollHubProps) {
       </Card>
 
       {/* Summary KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <Card className="rounded-2xl border shadow-sm">
           <CardHeader className="pb-2">
             <CardTitle className="text-xs sm:text-sm font-medium text-muted-foreground flex items-center justify-between">
@@ -222,7 +272,7 @@ export function GymPayrollHub({ coaches, onManageCoach }: GymPayrollHubProps) {
         <Card className="rounded-2xl border shadow-sm">
           <CardHeader className="pb-2">
             <CardTitle className="text-xs sm:text-sm font-medium text-muted-foreground flex items-center justify-between">
-              <span>Completed PT Sessions</span>
+              <span>Payable PT Sessions</span>
               <Award className="h-4 w-4 text-primary" />
             </CardTitle>
           </CardHeader>
@@ -230,7 +280,24 @@ export function GymPayrollHub({ coaches, onManageCoach }: GymPayrollHubProps) {
             <div className="text-2xl sm:text-3xl font-extrabold text-foreground">
               {summary.totalPtSessions}
             </div>
-            <p className="text-xs text-muted-foreground mt-1">1-on-1 verified floor workouts</p>
+            <p className="text-xs text-muted-foreground mt-1">Attended + No-Show / &lt;24h forfeited</p>
+          </CardContent>
+        </Card>
+
+        <Card className="rounded-2xl border shadow-sm">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-xs sm:text-sm font-medium text-muted-foreground flex items-center justify-between">
+              <span>Unscheduled Expired (Retained)</span>
+              <AlertTriangle className="h-4 w-4 text-amber-500" />
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl sm:text-3xl font-extrabold text-foreground">
+              {summary.totalUnscheduledExpired}
+            </div>
+            <p className="text-xs text-muted-foreground mt-1">
+              0 EGP coach payout · {formatCurrencyAmount(summary.totalGymRetained)} gym retained
+            </p>
           </CardContent>
         </Card>
 
@@ -258,7 +325,8 @@ export function GymPayrollHub({ coaches, onManageCoach }: GymPayrollHubProps) {
               <TableRow>
                 <TableHead>Coach</TableHead>
                 <TableHead>Specialty</TableHead>
-                <TableHead className="text-center">PT Sessions</TableHead>
+                <TableHead className="text-center">Payable PT</TableHead>
+                <TableHead className="text-center">Unscheduled Exp.</TableHead>
                 <TableHead className="text-right">PT Payout</TableHead>
                 <TableHead className="text-center">Classes</TableHead>
                 <TableHead className="text-right">Class Payout</TableHead>
@@ -269,13 +337,13 @@ export function GymPayrollHub({ coaches, onManageCoach }: GymPayrollHubProps) {
             <TableBody>
               {loading ? (
                 <TableRow>
-                  <TableCell colSpan={8} className="text-center py-8 text-muted-foreground">
+                  <TableCell colSpan={9} className="text-center py-8 text-muted-foreground">
                     Calculating coach commissions and session logs...
                   </TableCell>
                 </TableRow>
               ) : payrollRows.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={8} className="text-center py-12 text-muted-foreground">
+                  <TableCell colSpan={9} className="text-center py-12 text-muted-foreground">
                     No coaches found.
                   </TableCell>
                 </TableRow>
@@ -293,7 +361,21 @@ export function GymPayrollHub({ coaches, onManageCoach }: GymPayrollHubProps) {
                         </Badge>
                       </TableCell>
                       <TableCell className="text-center font-mono text-xs">
-                        {row.ptSessionsCount}
+                        <div className="font-semibold">{row.ptSessionsCount}</div>
+                        {row.ptForfeitedPayableCount > 0 && (
+                          <div className="text-[10px] text-muted-foreground">
+                            {row.ptAttendedCount} att · {row.ptForfeitedPayableCount} &lt;24h/NS
+                          </div>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-center text-xs">
+                        {row.ptUnscheduledExpiredCount > 0 ? (
+                          <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-600 dark:text-amber-400">
+                            {row.ptUnscheduledExpiredCount} (0 EGP · Gym)
+                          </Badge>
+                        ) : (
+                          <span className="text-muted-foreground font-mono">0</span>
+                        )}
                       </TableCell>
                       <TableCell className="text-right font-mono text-xs">
                         {formatCurrencyAmount(row.ptPayout)}

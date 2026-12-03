@@ -9,7 +9,9 @@ import { useAppContext } from '../context';
 import { PayoutConfig, PayoutRecord } from '../types/payout';
 import { ClassSchedule } from '../types/class';
 import { Session } from '../types';
-import { Loader2, DollarSign, FileText, CheckCircle, Users } from 'lucide-react';
+import { evaluateCoachPtPayouts, UnscheduledExpiredPackageDetail } from '../utils/ptPayoutRules';
+import { formatCurrencyAmount } from '../utils/pricing';
+import { Loader2, DollarSign, FileText, CheckCircle, Users, AlertTriangle } from 'lucide-react';
 import { addAuditLog } from '../services/auditService';
 
 interface PayoutCalculatorProps {
@@ -19,7 +21,7 @@ interface PayoutCalculatorProps {
 }
 
 export default function PayoutCalculator({ coachId, coachName, onClose }: PayoutCalculatorProps) {
-  const { defaultPayoutRates, currentUser } = useAppContext();
+  const { defaultPayoutRates, currentUser, coaches } = useAppContext();
   
   // Month selection (default to previous month)
   const today = new Date();
@@ -31,6 +33,7 @@ export default function PayoutCalculator({ coachId, coachName, onClose }: Payout
   
   // Real-time calculation if no saved record exists
   const [calculated, setCalculated] = useState<Partial<PayoutRecord> | null>(null);
+  const [unscheduledDetails, setUnscheduledDetails] = useState<UnscheduledExpiredPackageDetail[]>([]);
   const [activeConfig, setActiveConfig] = useState<PayoutConfig>(defaultPayoutRates);
 
   useEffect(() => {
@@ -72,40 +75,48 @@ export default function PayoutCalculator({ coachId, coachName, onClose }: Payout
     const [year, month] = period.split('-');
     const startDate = `${year}-${month}-01`;
     const lastDay = new Date(Number(year), Number(month), 0).getDate();
-    const endDate = `${year}-${month}-${lastDay}`;
-    
-    // Fetch completed/attended PT sessions
-    const sessionsRef = collection(db, 'sessions');
-    const qSessions = query(
-      sessionsRef, 
-      where('coachId', '==', coachId)
-    );
-    const sessionsSnap = await getDocs(qSessions);
-    const sessions = sessionsSnap.docs
-      .map(d => d.data() as Session)
-      .filter(s => (s.status === 'Completed' || s.status === 'Attended') && s.date >= startDate && s.date <= endDate);
+    const endDate = `${year}-${month}-${String(lastDay).padStart(2, '0')}`;
 
-    // Fetch completed Classes
-    const classesRef = collection(db, 'classSchedules');
-    const qClasses = query(
-      classesRef,
-      where('instructorId', '==', coachId),
-      where('status', '==', 'completed')
-    );
-    const classesSnap = await getDocs(qClasses);
+    const matchedCoach = coaches.find((c) => c.id === coachId || c.coachId === coachId);
+
+    // Fetch all sessions, clients (for expired unscheduled PT packages), and completed classes
+    const [sessionsSnap, clientsSnap, classesSnap] = await Promise.all([
+      getDocs(collection(db, 'sessions')),
+      getDocs(collection(db, 'clients')),
+      getDocs(
+        query(
+          collection(db, 'classSchedules'),
+          where('instructorId', '==', coachId),
+          where('status', '==', 'completed')
+        )
+      ),
+    ]);
+
+    const allSessions = sessionsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+    const allClients = clientsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
     const classes = classesSnap.docs
-      .map(d => d.data() as ClassSchedule)
-      .filter(c => c.startTime.startsWith(period));
+      .map((d) => d.data() as ClassSchedule)
+      .filter((c) => c.startTime.startsWith(period));
 
-    // Calculate PT
-    const ptSessionsCount = sessions.length;
-    let ptPayout = 0;
-    // We assume PT revenue is fixed for the calculation or percentage based on an average package price. 
-    // To keep it simple, we rely on the fixed rate or an explicit revenue field if available.
-    if (config.ptFixedRate) {
-      ptPayout = ptSessionsCount * config.ptFixedRate;
-    }
-    // (If ptPercentage is used, it would require knowing the package price per session)
+    const ptBreakdown = evaluateCoachPtPayouts({
+      sessions: allSessions,
+      clients: allClients,
+      coachIdentifiers: {
+        id: coachId,
+        customId: matchedCoach?.coachId,
+        name: coachName || matchedCoach?.name,
+      },
+      periodStartYmd: startDate,
+      periodEndYmd: endDate,
+      ptRateType: config.ptFixedRate ? 'fixed' : config.ptPercentage ? 'percentage' : 'fixed',
+      ptFixedRate: config.ptFixedRate,
+      ptPercentage: config.ptPercentage,
+    });
+
+    setUnscheduledDetails(ptBreakdown.unscheduledExpiredDetails);
+
+    const ptSessionsCount = ptBreakdown.totalPayableSessions;
+    const ptPayout = ptBreakdown.ptPayout;
 
     // Calculate Classes
     const freeClasses = classes.filter(c => !c.price || c.price === 0);
@@ -133,8 +144,15 @@ export default function PayoutCalculator({ coachId, coachName, onClose }: Payout
       coachName,
       period,
       ptSessions: ptSessionsCount,
-      ptRevenue: 0,
+      ptRevenue: ptBreakdown.ptRevenue,
       ptPayout,
+      ptAttendedSessions: ptBreakdown.attendedCount,
+      ptNoShowPayableSessions: ptBreakdown.noShowPayableCount,
+      ptLateCancelPayableSessions: ptBreakdown.lateCancelPayableCount,
+      ptAdvanceCancelledSessions: ptBreakdown.advanceCancelCount,
+      ptCoachNoShowSessions: ptBreakdown.coachNoShowCount,
+      ptUnscheduledExpiredSessions: ptBreakdown.unscheduledExpiredSessions,
+      ptGymRetainedValue: ptBreakdown.gymRetainedValue,
       freeClasses: freeClasses.length,
       freeClassPayout,
       paidClasses: paidClasses.length,
@@ -274,15 +292,59 @@ export default function PayoutCalculator({ coachId, coachName, onClose }: Payout
                 <CardHeader className="pb-2">
                   <CardTitle className="text-md flex items-center gap-2"><FileText className="w-4 h-4"/> PT Sessions</CardTitle>
                 </CardHeader>
-                <CardContent>
-                  <div className="flex justify-between mb-1">
-                    <span className="text-muted-foreground">Completed:</span>
-                    <span className="font-medium">{displayData.ptSessions ?? 0}</span>
-                  </div>
+                <CardContent className="space-y-1.5 text-sm">
                   <div className="flex justify-between">
-                    <span className="text-muted-foreground">Payout:</span>
-                    <span className="font-medium text-green-600">{(displayData.ptPayout ?? 0).toFixed(2)}</span>
+                    <span className="text-muted-foreground">Payable Total:</span>
+                    <span className="font-bold">{displayData.ptSessions ?? 0}</span>
                   </div>
+                  {(displayData.ptAttendedSessions !== undefined ||
+                    displayData.ptNoShowPayableSessions !== undefined ||
+                    displayData.ptLateCancelPayableSessions !== undefined) && (
+                    <>
+                      <div className="flex justify-between text-xs text-muted-foreground pl-2">
+                        <span>Attended / Completed:</span>
+                        <span>{displayData.ptAttendedSessions ?? displayData.ptSessions ?? 0}</span>
+                      </div>
+                      <div className="flex justify-between text-xs text-muted-foreground pl-2">
+                        <span>No-Show (Paid — Slot Blocked):</span>
+                        <span>{displayData.ptNoShowPayableSessions ?? 0}</span>
+                      </div>
+                      <div className="flex justify-between text-xs text-muted-foreground pl-2">
+                        <span>Late Cancel &lt;24h (Paid):</span>
+                        <span>{displayData.ptLateCancelPayableSessions ?? 0}</span>
+                      </div>
+                      <div className="flex justify-between text-xs text-muted-foreground pl-2">
+                        <span>Advance Cancel &ge;24h / Coach NS:</span>
+                        <span>{(displayData.ptAdvanceCancelledSessions ?? 0)} / {(displayData.ptCoachNoShowSessions ?? 0)}</span>
+                      </div>
+                    </>
+                  )}
+                  <div className="flex justify-between pt-1 border-t">
+                    <span className="text-muted-foreground">Coach PT Payout:</span>
+                    <span className="font-semibold text-green-600">{(displayData.ptPayout ?? 0).toFixed(2)}</span>
+                  </div>
+                  {(displayData.ptUnscheduledExpiredSessions ?? 0) > 0 && (
+                    <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs space-y-1">
+                      <div className="flex items-center justify-between font-semibold text-amber-700 dark:text-amber-300">
+                        <span className="flex items-center gap-1"><AlertTriangle className="w-3.5 h-3.5" /> Unscheduled Expired:</span>
+                        <span>{displayData.ptUnscheduledExpiredSessions} (0 EGP Coach)</span>
+                      </div>
+                      <div className="flex justify-between text-[11px] text-muted-foreground">
+                        <span>100% Gym-Retained Value:</span>
+                        <span className="font-semibold">{formatCurrencyAmount(displayData.ptGymRetainedValue ?? 0)}</span>
+                      </div>
+                      {unscheduledDetails.length > 0 && (
+                        <div className="pt-1 border-t border-amber-500/20 space-y-0.5 text-[11px]">
+                          {unscheduledDetails.map((d) => (
+                            <div key={`${d.clientId}_${d.packageId}`} className="flex justify-between gap-2">
+                              <span className="truncate">{d.clientName} ({d.sessionsRemaining} rem · exp {d.endDate})</span>
+                              <span className="shrink-0 font-mono">{formatCurrencyAmount(d.gymRetainedValue)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </CardContent>
               </Card>
 

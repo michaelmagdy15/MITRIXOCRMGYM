@@ -113,6 +113,9 @@ export default function CoachEarnings() {
         <p className="text-muted-foreground text-sm">
           Private view of your monthly payouts, active athlete count, and commission tier.
         </p>
+        <p className="text-xs text-muted-foreground mt-1.5 bg-muted/40 border rounded-lg px-3 py-1.5">
+          <strong>Payable PT Policy:</strong> Attended sessions, client No-Shows, and late cancellations (&lt;24h) count as paid. Cancellations &ge;24h ahead and unscheduled expired package sessions are not paid.
+        </p>
       </div>
 
       {/* Personal Athlete KPI & Commission Card (Strict Privacy — only this coach) */}
@@ -200,6 +203,23 @@ export default function CoachEarnings() {
                         <span className="text-muted-foreground">Personal Training</span>
                         <span className="font-medium">{record.ptPayout.toFixed(2)}</span>
                       </div>
+                      {(record.ptAttendedSessions !== undefined ||
+                        record.ptNoShowPayableSessions !== undefined ||
+                        record.ptLateCancelPayableSessions !== undefined) && (
+                        <div className="text-xs text-muted-foreground flex justify-between pl-2">
+                          <span>Attended / No-Show + &lt;24h Paid</span>
+                          <span>
+                            {record.ptAttendedSessions ?? record.ptSessions} /{' '}
+                            {(record.ptNoShowPayableSessions ?? 0) + (record.ptLateCancelPayableSessions ?? 0)}
+                          </span>
+                        </div>
+                      )}
+                      {(record.ptUnscheduledExpiredSessions ?? 0) > 0 && (
+                        <div className="text-xs text-amber-600 dark:text-amber-400 flex justify-between pl-2">
+                          <span>Unscheduled Expired (Gym Retained)</span>
+                          <span>{record.ptUnscheduledExpiredSessions} (0 EGP)</span>
+                        </div>
+                      )}
                       <div className="flex justify-between">
                         <span className="text-muted-foreground">Classes</span>
                         <span className="font-medium">{(record.freeClassPayout + record.paidClassPayout).toFixed(2)}</span>
