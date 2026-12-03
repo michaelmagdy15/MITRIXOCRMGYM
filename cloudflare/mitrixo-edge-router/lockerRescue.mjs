@@ -1,0 +1,1147 @@
+/**
+ * Cloudflare Edge Locker Rescue for INZAN Athletics
+ *
+ * Activates automatically ONLY when mitrixo-gateway.onrender.com fails a request to
+ * /api/inzan/lockers/* due to Firebase Spark Firestore quota exhaustion or missing config.
+ *
+ * Security:
+ * - Verifies caller Firebase ID tokens cryptographically (RS256 against Google JWKS) for
+ *   project `inzan-crm-spark-26`.
+ * - Enforces staff RBAC (`admin`, `crm_admin`, `super_admin`, `frontdesk`, etc.) using JWT
+ *   claims + KV backup `collections.users`.
+ * - Reads Tailscale hardware URL + credentials from KV `backup:inzanathletics:latest` and
+ *   persists active locker sessions/PINs/tokens in KV (`locker_live:*`, 6h TTL).
+ */
+
+const FIREBASE_PROJECT_ID = 'inzan-crm-spark-26';
+const FIREBASE_JWKS_URL =
+  'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
+const LIVE_KV_TTL_SECONDS = 21600; // 6 hours
+
+const STAFF_ROLES = new Set([
+  'admin',
+  'crm_admin',
+  'super_admin',
+  'manager',
+  'sales_manager',
+  'owner',
+  'rep',
+  'sales_rep',
+  'sales',
+  'staff',
+  'coach',
+  'frontdesk',
+  'receptionist',
+]);
+
+let cachedJwks = null;
+let cachedBackup = null;
+let cachedLockerJwt = null;
+
+function jsonResponse(payload, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'X-Mitrixo-Edge-Rescue': 'active',
+      ...extraHeaders,
+    },
+  });
+}
+
+export function shouldTriggerLockerRescue(upstreamRes, bodyText) {
+  if (!upstreamRes) return true;
+  if (upstreamRes.ok) return false;
+  if (upstreamRes.status >= 500 && !bodyText) return true;
+  return /quota exceeded|quota shield|credentials are not configured|RESOURCE_EXHAUSTED/i.test(
+    String(bodyText || '')
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 1. Cryptographic Firebase RS256 ID Token Verification
+// ---------------------------------------------------------------------------
+function base64UrlToUint8Array(input) {
+  const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  const padded = normalized + '='.repeat(padLen);
+  const raw = atob(padded);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) {
+    bytes[i] = raw.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function decodeJwtPart(part) {
+  const bytes = base64UrlToUint8Array(part);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+async function getFirebasePublicKeys(forceRefresh = false) {
+  const nowMs = Date.now();
+  if (!forceRefresh && cachedJwks && cachedJwks.expiresAtMs > nowMs) {
+    return cachedJwks.keys;
+  }
+
+  const res = await fetch(FIREBASE_JWKS_URL);
+  if (!res.ok) {
+    throw new Error(`Failed loading Firebase JWKS (${res.status})`);
+  }
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch?.[1] ? Number(maxAgeMatch[1]) : 3600;
+
+  const body = await res.json();
+  const keys = new Map();
+  for (const jwk of body.keys || []) {
+    if (jwk.kty === 'RSA' && jwk.kid) {
+      const key = await crypto.subtle.importKey(
+        'jwk',
+        jwk,
+        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+        false,
+        ['verify']
+      );
+      keys.set(jwk.kid, key);
+    }
+  }
+  cachedJwks = {
+    keys,
+    expiresAtMs: nowMs + Math.max(60, maxAgeSec) * 1000,
+  };
+  return keys;
+}
+
+async function verifyInzanFirebaseJwt(token) {
+  const segments = String(token || '').split('.');
+  if (segments.length !== 3) {
+    const err = new Error('Malformed bearer token.');
+    err.status = 401;
+    throw err;
+  }
+  const [headerSeg, payloadSeg, sigSeg] = segments;
+  let header;
+  let payload;
+  try {
+    header = decodeJwtPart(headerSeg);
+    payload = decodeJwtPart(payloadSeg);
+  } catch {
+    const err = new Error('Invalid token encoding.');
+    err.status = 401;
+    throw err;
+  }
+
+  if (header.alg !== 'RS256' || !header.kid) {
+    const err = new Error('Unsupported token signature.');
+    err.status = 401;
+    throw err;
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload.aud !== FIREBASE_PROJECT_ID) {
+    const err = new Error('Token audience mismatch.');
+    err.status = 401;
+    throw err;
+  }
+  if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) {
+    const err = new Error('Token issuer mismatch.');
+    err.status = 401;
+    throw err;
+  }
+  if (!payload.sub || typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    const err = new Error('Expired or missing subject claim.');
+    err.status = 401;
+    throw err;
+  }
+
+  let keys = await getFirebasePublicKeys(false);
+  let verifyKey = keys.get(header.kid);
+  if (!verifyKey) {
+    keys = await getFirebasePublicKeys(true);
+    verifyKey = keys.get(header.kid);
+  }
+  if (!verifyKey) {
+    const err = new Error('Unknown token signing key.');
+    err.status = 401;
+    throw err;
+  }
+
+  const signingBytes = new TextEncoder().encode(`${headerSeg}.${payloadSeg}`);
+  const sigBytes = base64UrlToUint8Array(sigSeg);
+  const valid = await crypto.subtle.verify(
+    { name: 'RSASSA-PKCS1-v1_5' },
+    verifyKey,
+    sigBytes,
+    signingBytes
+  );
+  if (!valid) {
+    const err = new Error('Invalid token signature.');
+    err.status = 401;
+    throw err;
+  }
+
+  return payload;
+}
+
+// ---------------------------------------------------------------------------
+// 2. Cloudflare KV Backup & Caller Resolution
+// ---------------------------------------------------------------------------
+async function loadInzanKvBackup(env) {
+  const now = Date.now();
+  if (cachedBackup && cachedBackup.expiresAtMs > now) {
+    return cachedBackup.data;
+  }
+  if (!env.QUOTA_BACKUPS) return null;
+
+  const gzBuf = await env.QUOTA_BACKUPS.get('backup:inzanathletics:latest', 'arrayBuffer');
+  if (!gzBuf) return null;
+
+  const decompressedStream = new Blob([gzBuf]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const json = await new Response(decompressedStream).json();
+
+  cachedBackup = {
+    data: json,
+    expiresAtMs: now + 5 * 60_000,
+  };
+  return json;
+}
+
+async function authenticateRescueCaller(request, env, backup) {
+  const authHeader = request.headers.get('authorization') || '';
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token) return null;
+
+  const decoded = await verifyInzanFirebaseJwt(token);
+  const email = String(decoded.email || '').toLowerCase();
+  const isSuperAdminEmail =
+    email === 'michaelmitry13@gmail.com' ||
+    email === 'magd.gallab@gmail.com' ||
+    (email.endsWith('@inzan.com') && decoded.email_verified === true);
+
+  const usersMap = backup?.collections?.users || {};
+  const userData =
+    usersMap[decoded.uid] ||
+    (email
+      ? Object.values(usersMap).find((u) => String(u?.email || '').toLowerCase() === email)
+      : null) ||
+    null;
+
+  const claimRole = String(decoded.role || '').toLowerCase();
+  const role = String(
+    userData?.role || claimRole || (isSuperAdminEmail ? 'crm_admin' : 'client')
+  ).toLowerCase();
+  const isStaff = isSuperAdminEmail || STAFF_ROLES.has(role);
+
+  let clientDocId = userData?.clientDocId ? String(userData.clientDocId) : null;
+  let clientRecordId = userData?.clientRecordId ? String(userData.clientRecordId) : null;
+
+  if (!clientDocId && !isStaff) {
+    const clientsMap = backup?.collections?.clients || {};
+    const matchedClient = Object.values(clientsMap).find(
+      (c) =>
+        c?.portalUserId === decoded.uid ||
+        (email && String(c?.email || '').toLowerCase() === email)
+    );
+    if (matchedClient) {
+      clientDocId = String(matchedClient.id || '').trim() || null;
+      clientRecordId = String(matchedClient.memberId || matchedClient.id || '').trim() || null;
+    } else if (env.QUOTA_BACKUPS) {
+      const kvBound = await env.QUOTA_BACKUPS.get(`locker_live:uid:${decoded.uid}`);
+      if (kvBound) clientDocId = kvBound.trim();
+    }
+  }
+
+  return {
+    uid: decoded.uid,
+    email,
+    name: String(userData?.name || decoded.name || email || 'User'),
+    role,
+    isStaff,
+    clientDocId,
+    clientRecordId,
+  };
+}
+
+async function verifyMemberOwnership(caller, targetClientId, env) {
+  if (caller.isStaff) return true;
+  if (!targetClientId) return false;
+  const target = String(targetClientId).trim();
+  if (!target) return false;
+  if (caller.uid === target) return true;
+  if (caller.clientDocId && caller.clientDocId === target) return true;
+  if (caller.clientRecordId && caller.clientRecordId === target) return true;
+  if (env.QUOTA_BACKUPS) {
+    const existingBound = await env.QUOTA_BACKUPS.get(`locker_live:uid:${caller.uid}`);
+    if (existingBound) {
+      return existingBound.trim() === target;
+    }
+    await env.QUOTA_BACKUPS.put(`locker_live:uid:${caller.uid}`, target, {
+      expirationTtl: LIVE_KV_TTL_SECONDS,
+    });
+    return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Hardware Locker Server (Tailscale Frontdesk API)
+// ---------------------------------------------------------------------------
+function getLockerConfigFromBackup(backup) {
+  const raw = backup?.collections?.settings?.inzan_locker_config || {};
+  const baseUrl = String(raw.baseUrl || 'https://inzan.tailaf3d90.ts.net')
+    .trim()
+    .replace(/\/+$/, '');
+  const username = String(raw.username || 'frontdesk').trim();
+  const password = String(raw.password || '');
+  if (!password) {
+    const err = new Error('Inzan locker server credentials missing from backup.');
+    err.status = 500;
+    throw err;
+  }
+  return { baseUrl, username, password };
+}
+
+async function getHardwareJwt(cfg, force = false) {
+  const now = Date.now();
+  if (!force && cachedLockerJwt && cachedLockerJwt.baseUrl === cfg.baseUrl && cachedLockerJwt.expiresAt > now) {
+    return cachedLockerJwt.token;
+  }
+
+  const res = await fetch(`${cfg.baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: cfg.username,
+      password: cfg.password,
+      rememberMe: true,
+    }),
+    signal: AbortSignal.timeout(7000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.token) {
+    const err = new Error(data?.error || data?.message || `Locker hardware login failed (${res.status})`);
+    err.status = res.status || 502;
+    throw err;
+  }
+
+  cachedLockerJwt = {
+    token: String(data.token),
+    baseUrl: cfg.baseUrl,
+    expiresAt: now + 30 * 60_000,
+  };
+  return cachedLockerJwt.token;
+}
+
+async function lockerApi(cfg, path, options = {}) {
+  const method = options.method || 'GET';
+  const headers = { 'Content-Type': 'application/json' };
+  if (!options.isPublic) {
+    const jwt = await getHardwareJwt(cfg);
+    headers.Authorization = `Bearer ${jwt}`;
+  }
+
+  let res = await fetch(`${cfg.baseUrl}${path}`, {
+    method,
+    headers,
+    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    signal: AbortSignal.timeout(8500),
+  });
+
+  if (res.status === 401 && !options.isPublic) {
+    const freshJwt = await getHardwareJwt(cfg, true);
+    headers.Authorization = `Bearer ${freshJwt}`;
+    res = await fetch(`${cfg.baseUrl}${path}`, {
+      method,
+      headers,
+      ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+      signal: AbortSignal.timeout(8500),
+    });
+  }
+
+  const text = await res.text();
+  let data = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { error: text };
+  }
+
+  if (!res.ok) {
+    const err = new Error(data?.error || data?.reason || data?.message || `Locker API HTTP ${res.status}`);
+    err.status = res.status;
+    err.payload = data;
+    throw err;
+  }
+  return data;
+}
+
+function isHardwareLockerUsable(locker) {
+  if (!locker) return false;
+  if (String(locker.status || '').toLowerCase() === 'maintenance') return false;
+  if (String(locker.location || '').trim().toLowerCase() === 'auto-discovered') return false;
+  const name = String(locker.name || '').trim();
+  if (/^(?:f?spare|mspare|relay\s*\d+)|reader/i.test(name)) return false;
+  return true;
+}
+
+function isHardwareLockerAssignable(locker) {
+  return (
+    isHardwareLockerUsable(locker) &&
+    String(locker.status || '').toLowerCase() === 'available' &&
+    Number(locker.is_online) === 1 &&
+    locker.assignment_available !== 0 &&
+    locker.has_assignment !== true
+  );
+}
+
+function buildMemberGroupsSummary(groups, lockers) {
+  return (groups || []).map((g) => {
+    const idSet = new Set(Array.isArray(g.locker_ids) ? g.locker_ids.map(Number) : []);
+    const groupLockers = (lockers || []).filter((l) => idSet.has(Number(l.id)));
+    const usable = groupLockers.filter(isHardwareLockerUsable);
+    const availableOnline = usable.filter(isHardwareLockerAssignable).length;
+    const occupiedCount = usable.filter(
+      (l) => String(l.status || '').toLowerCase() === 'occupied' || l.has_assignment === true
+    ).length;
+    const maintenanceCount = groupLockers.length - usable.length;
+    return {
+      id: g.id,
+      name: g.name,
+      slug: g.slug,
+      color: g.color || '#3B82F6',
+      availableOnline,
+      total: usable.length,
+      occupiedCount,
+      maintenanceCount,
+    };
+  });
+}
+
+async function saveLiveLockerKv(env, record) {
+  if (!env.QUOTA_BACKUPS || !record?.lockerId) return;
+  const puts = [
+    env.QUOTA_BACKUPS.put(`locker_live:id:${record.lockerId}`, JSON.stringify(record), {
+      expirationTtl: LIVE_KV_TTL_SECONDS,
+    }),
+  ];
+  if (record.assignedTo) {
+    puts.push(
+      env.QUOTA_BACKUPS.put(`locker_live:client:${record.assignedTo}`, JSON.stringify(record), {
+        expirationTtl: LIVE_KV_TTL_SECONDS,
+      })
+    );
+  }
+  await Promise.all(puts);
+}
+
+async function clearLiveLockerKv(env, clientId, lockerId) {
+  if (!env.QUOTA_BACKUPS) return;
+  const dels = [];
+  if (clientId) dels.push(env.QUOTA_BACKUPS.delete(`locker_live:client:${clientId}`));
+  if (lockerId) dels.push(env.QUOTA_BACKUPS.delete(`locker_live:id:${lockerId}`));
+  await Promise.all(dels);
+}
+
+async function getLiveKvByClient(env, clientId) {
+  if (!env.QUOTA_BACKUPS || !clientId) return null;
+  return env.QUOTA_BACKUPS.get(`locker_live:client:${clientId}`, 'json').catch(() => null);
+}
+
+async function getLiveKvByLockerId(env, lockerId) {
+  if (!env.QUOTA_BACKUPS || !lockerId) return null;
+  return env.QUOTA_BACKUPS.get(`locker_live:id:${lockerId}`, 'json').catch(() => null);
+}
+
+function parseJsonBodyBuffer(bodyBuf) {
+  if (!bodyBuf || bodyBuf.byteLength === 0) return {};
+  try {
+    return JSON.parse(new TextDecoder().decode(bodyBuf));
+  } catch {
+    return {};
+  }
+}
+
+function findBackupLockerForClient(backup, clientId) {
+  const lockersMap = backup?.collections?.lockers || {};
+  for (const [docId, docData] of Object.entries(lockersMap)) {
+    if (docData && String(docData.assignedTo || '').trim() === String(clientId).trim()) {
+      return { id: Number(docId), ...docData };
+    }
+  }
+  return null;
+}
+
+function normalizeSnapshot(raw) {
+  const lockers = Array.isArray(raw?.lockers) ? raw.lockers : [];
+  const validIds = new Set(lockers.map((l) => Number(l.id)));
+  const groups = (Array.isArray(raw?.groups) ? raw.groups : []).map((g) => {
+    const nl = String(g.name || '').toLowerCase();
+    const isWomen = nl.includes('women') || nl.includes('female') || g.id === 41;
+    const isMen = !isWomen && (nl.includes('men') || nl.includes('male') || g.id === 40);
+    return {
+      ...g,
+      slug: g.slug || (isWomen ? 'women' : isMen ? 'men' : 'lockers'),
+      color: g.color || (isWomen ? '#DB2777' : '#3B82F6'),
+      locker_ids: Array.isArray(g.locker_ids)
+        ? g.locker_ids.map(Number).filter((id) => validIds.has(id))
+        : [],
+    };
+  });
+  return { lockers, groups, controllers: Array.isArray(raw?.controllers) ? raw.controllers : [] };
+}
+
+// ---------------------------------------------------------------------------
+// 4. Main Rescue Request Dispatcher
+// ---------------------------------------------------------------------------
+export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
+  const subPath = url.pathname.replace(/^\/api\/inzan\/lockers/, '') || '/';
+  const method = request.method.toUpperCase();
+
+  try {
+    const backup = await loadInzanKvBackup(env);
+    if (!backup) {
+      return jsonResponse({ error: 'Edge locker backup cache unavailable.' }, 503);
+    }
+    const cfg = getLockerConfigFromBackup(backup);
+
+    // Public session status check (used right after unlock/claim)
+    if (subPath === '/public/session/status' && method === 'POST') {
+      const body = parseJsonBodyBuffer(bodyBuf);
+      if (!body.token) return jsonResponse({ error: 'Session token is required.' }, 400);
+      const data = await lockerApi(cfg, '/api/public/session/status', {
+        method: 'POST',
+        body: { token: String(body.token) },
+        isPublic: true,
+      });
+      return jsonResponse(data);
+    }
+
+    const caller = await authenticateRescueCaller(request, env, backup);
+    if (!caller) {
+      return jsonResponse({ error: 'Unauthorized: Valid login required.' }, 401);
+    }
+
+    // 1. GET /member-status
+    if (subPath === '/member-status' && method === 'GET') {
+      const clientId = String(
+        url.searchParams.get('clientId') || caller.clientDocId || caller.clientRecordId || caller.uid
+      ).trim();
+
+      if (!(await verifyMemberOwnership(caller, clientId, env))) {
+        return jsonResponse({ error: 'Forbidden: Cannot view locker status for another member.' }, 403);
+      }
+
+      const rawSnap = await lockerApi(cfg, '/api/frontdesk/lockers');
+      const { lockers, groups } = normalizeSnapshot(rawSnap);
+
+      const kvSession = await getLiveKvByClient(env, clientId);
+      const backupDoc = findBackupLockerForClient(backup, clientId);
+      const stored = kvSession || backupDoc;
+
+      let assignedLocker = null;
+      if (stored?.lockerId || stored?.hardwareId || stored?.id) {
+        const lid = Number(stored.lockerId || stored.hardwareId || stored.id);
+        const hw = lockers.find((l) => Number(l.id) === lid) || null;
+        if (
+          hw &&
+          (String(hw.status || '').toLowerCase() === 'occupied' ||
+            String(hw.status || '').toLowerCase() === 'in-use' ||
+            hw.has_assignment === true)
+        ) {
+          const grp = groups.find((g) => g.locker_ids.includes(Number(hw.id))) || null;
+          assignedLocker = {
+            ...hw,
+            group: grp,
+            crmClientId: clientId,
+            crmClientName: stored.assignedToName || caller.name || null,
+            crmPin: stored.pin || stored.code || null,
+          };
+        } else if (kvSession && hw) {
+          await clearLiveLockerKv(env, clientId, lid);
+        }
+      }
+
+      return jsonResponse({
+        ok: true,
+        assignedLocker,
+        occupant: null,
+        pin: assignedLocker ? String(stored?.pin || stored?.code || '') || null : null,
+        sessionToken: assignedLocker ? String(stored?.sessionToken || '') || null : null,
+        expiresAt: assignedLocker ? stored?.expiresAt || null : null,
+        unlockUrl: `${cfg.baseUrl}/unlock`,
+        groups: buildMemberGroupsSummary(groups, lockers),
+      });
+    }
+
+    // 2. POST /member-claim
+    if (subPath === '/member-claim' && method === 'POST') {
+      const body = parseJsonBodyBuffer(bodyBuf);
+      const clientId = String(
+        body.clientId || caller.clientDocId || caller.clientRecordId || caller.uid
+      ).trim();
+      const clientName = String(body.clientName || caller.name || 'Member').trim();
+
+      if (!(await verifyMemberOwnership(caller, clientId, env))) {
+        return jsonResponse({ error: 'Forbidden: Cannot claim a locker for another member.' }, 403);
+      }
+
+      let groupId = body.groupId ? Number(body.groupId) : 0;
+      if (!groupId) {
+        const rawSnap = await lockerApi(cfg, '/api/frontdesk/lockers');
+        const { groups } = normalizeSnapshot(rawSnap);
+        const gLower = String(body.gender || '').toLowerCase();
+        const isFemale = gLower.startsWith('f') || gLower.includes('women') || gLower.includes('female');
+        const targetGrp =
+          groups.find((g) =>
+            isFemale
+              ? g.slug === 'women' || String(g.name || '').toLowerCase().includes('women')
+              : g.slug === 'men' || String(g.name || '').toLowerCase().includes('men')
+          ) || groups[0];
+        groupId = Number(targetGrp?.id || 40);
+      }
+
+      const assignData = await lockerApi(cfg, '/api/frontdesk/assign', {
+        method: 'POST',
+        body: { group_id: groupId, request_id: crypto.randomUUID() },
+      });
+
+      const assignedLocker = assignData?.locker || null;
+      const pin = assignData?.pin ? String(assignData.pin) : null;
+      let expiresAt = assignData?.expires_at || new Date(Date.now() + 3 * 3600 * 1000).toISOString();
+      let sessionToken = null;
+
+      if (pin) {
+        try {
+          const unlockRes = await lockerApi(cfg, '/api/public/unlock', {
+            method: 'POST',
+            body: { pin },
+            isPublic: true,
+          });
+          if (unlockRes?.session?.token) sessionToken = String(unlockRes.session.token);
+          if (unlockRes?.session?.expires_at) expiresAt = String(unlockRes.session.expires_at);
+        } catch {
+          // ignore optional link error; PIN still returned
+        }
+      }
+
+      if (assignedLocker?.id) {
+        await saveLiveLockerKv(env, {
+          lockerId: Number(assignedLocker.id),
+          lockerName: assignedLocker.name || String(assignedLocker.id),
+          assignedTo: clientId,
+          assignedToName: clientName,
+          pin: pin || '',
+          sessionToken: sessionToken || '',
+          expiresAt,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+
+      return jsonResponse({
+        ok: true,
+        locker: assignedLocker,
+        user: assignData?.user || null,
+        pin,
+        sessionToken,
+        expiresAt,
+      });
+    }
+
+    // 3. POST /public/unlock (PIN linking)
+    if (subPath === '/public/unlock' && method === 'POST') {
+      const body = parseJsonBodyBuffer(bodyBuf);
+      if (!body.pin) return jsonResponse({ error: 'PIN is required.' }, 400);
+
+      const data = await lockerApi(cfg, '/api/public/unlock', {
+        method: 'POST',
+        body: { pin: String(body.pin).trim() },
+        isPublic: true,
+      });
+
+      const session = data?.session;
+      let matchedLocker = null;
+      const clientId = String(body.clientId || caller.clientDocId || caller.clientRecordId || caller.uid).trim();
+      const clientName = String(body.clientName || caller.name || 'Member').trim();
+
+      if (session?.token && session?.locker_name) {
+        const rawSnap = await lockerApi(cfg, '/api/frontdesk/lockers');
+        const hw = (rawSnap.lockers || []).find(
+          (l) => String(l.name || '').trim() === String(session.locker_name).trim()
+        );
+        if (hw) {
+          matchedLocker = { id: Number(hw.id), ...hw };
+          await saveLiveLockerKv(env, {
+            lockerId: Number(hw.id),
+            lockerName: hw.name,
+            assignedTo: clientId,
+            assignedToName: clientName,
+            pin: String(body.pin).trim(),
+            sessionToken: String(session.token),
+            expiresAt: session.expires_at || null,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+
+      return jsonResponse({ ok: true, session, locker: matchedLocker });
+    }
+
+    // 4. POST /member-open
+    if (subPath === '/member-open' && method === 'POST') {
+      const body = parseJsonBodyBuffer(bodyBuf);
+      const clientId = String(
+        body.clientId || caller.clientDocId || caller.clientRecordId || caller.uid
+      ).trim();
+
+      let tok = body.sessionToken ? String(body.sessionToken).trim() : '';
+      const kvSession = !tok ? await getLiveKvByClient(env, clientId) : null;
+      if (!tok && kvSession?.sessionToken) tok = String(kvSession.sessionToken);
+
+      if (tok) {
+        try {
+          await lockerApi(cfg, '/api/public/session/open', {
+            method: 'POST',
+            body: { token: tok },
+            isPublic: true,
+          });
+          return jsonResponse({ ok: true, message: 'Locker unlocked' });
+        } catch {
+          // fall through to PIN reissue
+        }
+      }
+
+      const lockerId = Number(body.lockerId || kvSession?.lockerId || findBackupLockerForClient(backup, clientId)?.id || 0);
+      if (!lockerId) {
+        return jsonResponse({ error: 'No active assigned locker found to open.' }, 404);
+      }
+      if (!caller.isStaff && !(await verifyMemberOwnership(caller, clientId, env))) {
+        return jsonResponse({ error: 'Forbidden' }, 403);
+      }
+
+      const reissueRes = await lockerApi(cfg, '/api/frontdesk/reissue-pin', {
+        method: 'POST',
+        body: { locker_id: lockerId },
+      });
+      const pin = String(reissueRes?.pin || '').trim();
+      if (!pin) {
+        return jsonResponse({ error: 'Could not unlock locker right now.' }, 400);
+      }
+      const unlockRes = await lockerApi(cfg, '/api/public/unlock', {
+        method: 'POST',
+        body: { pin },
+        isPublic: true,
+      });
+      const freshTok = String(unlockRes?.session?.token || '');
+      if (!freshTok) return jsonResponse({ error: 'Session link failed' }, 400);
+
+      await lockerApi(cfg, '/api/public/session/open', {
+        method: 'POST',
+        body: { token: freshTok },
+        isPublic: true,
+      });
+
+      await saveLiveLockerKv(env, {
+        lockerId,
+        lockerName: kvSession?.lockerName || String(lockerId),
+        assignedTo: clientId,
+        assignedToName: caller.name,
+        pin,
+        sessionToken: freshTok,
+        expiresAt: unlockRes?.session?.expires_at || null,
+        updatedAt: new Date().toISOString(),
+      });
+
+      return jsonResponse({ ok: true, message: 'Locker unlocked' });
+    }
+
+    // 5. POST /member-extend
+    if (subPath === '/member-extend' && method === 'POST') {
+      const body = parseJsonBodyBuffer(bodyBuf);
+      const clientId = String(
+        body.clientId || caller.clientDocId || caller.clientRecordId || caller.uid
+      ).trim();
+      const kvSession = await getLiveKvByClient(env, clientId);
+      const tok = String(body.sessionToken || kvSession?.sessionToken || '').trim();
+      if (!tok) {
+        return jsonResponse({ error: 'No active locker session token to extend.' }, 400);
+      }
+      const data = await lockerApi(cfg, '/api/public/session/extend', {
+        method: 'POST',
+        body: { token: tok },
+        isPublic: true,
+      });
+      if (kvSession?.lockerId && data?.expires_at) {
+        await saveLiveLockerKv(env, {
+          ...kvSession,
+          expiresAt: data.expires_at,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      return jsonResponse({
+        ok: true,
+        expires_at: data?.expires_at,
+        extensions_left: data?.extensions_left,
+      });
+    }
+
+    // 6. POST /member-release
+    if (subPath === '/member-release' && method === 'POST') {
+      const body = parseJsonBodyBuffer(bodyBuf);
+      const clientId = String(
+        body.clientId || caller.clientDocId || caller.clientRecordId || caller.uid
+      ).trim();
+      const kvSession = await getLiveKvByClient(env, clientId);
+      const lockerId = Number(body.lockerId || kvSession?.lockerId || findBackupLockerForClient(backup, clientId)?.id || 0);
+      let tok = String(body.sessionToken || kvSession?.sessionToken || '').trim();
+
+      if (!tok && lockerId) {
+        const reissueRes = await lockerApi(cfg, '/api/frontdesk/reissue-pin', {
+          method: 'POST',
+          body: { locker_id: lockerId },
+        });
+        if (reissueRes?.pin) {
+          const unlockRes = await lockerApi(cfg, '/api/public/unlock', {
+            method: 'POST',
+            body: { pin: String(reissueRes.pin) },
+            isPublic: true,
+          });
+          tok = String(unlockRes?.session?.token || '');
+        }
+      }
+
+      if (tok) {
+        await lockerApi(cfg, '/api/public/session/release', {
+          method: 'POST',
+          body: { token: tok },
+          isPublic: true,
+        }).catch(() => {});
+      }
+
+      await clearLiveLockerKv(env, clientId, lockerId);
+      return jsonResponse({ ok: true });
+    }
+
+    // -----------------------------------------------------------------------
+    // 5. Staff Locker Console Rescue Routes
+    // -----------------------------------------------------------------------
+    if (!caller.isStaff) {
+      return jsonResponse({ error: 'Forbidden: Staff access required.' }, 403);
+    }
+
+    if (subPath === '/overview' && method === 'GET') {
+      const rawSnap = await lockerApi(cfg, '/api/frontdesk/lockers');
+      const { lockers, groups, controllers } = normalizeSnapshot(rawSnap);
+
+      const kvEntries = await Promise.all(
+        lockers.map(async (l) => [String(l.id), await getLiveKvByLockerId(env, l.id)])
+      );
+      const kvById = new Map(kvEntries);
+      const backupLockers = backup?.collections?.lockers || {};
+
+      const enrichedLockers = lockers.map((l) => {
+        const kvDoc = kvById.get(String(l.id));
+        const bkDoc = backupLockers[String(l.id)] || {};
+        const isOccupied =
+          String(l.status || '').toLowerCase() === 'occupied' || l.has_assignment === true;
+        const grp = groups.find((g) => g.locker_ids.includes(Number(l.id))) || null;
+        const rawName = String(l.name || l.id);
+        const isFemale = /^F\d/i.test(rawName) || grp?.slug === 'women';
+        return {
+          ...l,
+          gender: l.gender || (isFemale ? 'women' : 'men'),
+          group: grp,
+          crmClientId: isOccupied ? kvDoc?.assignedTo || bkDoc.assignedTo || null : null,
+          crmClientName: isOccupied ? kvDoc?.assignedToName || bkDoc.assignedToName || null : null,
+          crmPin: isOccupied ? kvDoc?.pin || bkDoc.code || null : null,
+        };
+      });
+
+      const onlineCount = enrichedLockers.filter((l) => Number(l.is_online) === 1).length;
+      const nowIso = new Date().toISOString();
+      return jsonResponse({
+        ok: true,
+        serverUrl: cfg.baseUrl,
+        status: { mqtt: 'connected', connected: true },
+        heartbeat: {
+          total: enrichedLockers.length,
+          online: onlineCount,
+          offline: Math.max(0, enrichedLockers.length - onlineCount),
+          noHeartbeat: 0,
+          averageUptime: 100,
+          lastHeartbeat: nowIso,
+        },
+        lockerExpiryHours: 3,
+        settings: {},
+        lockers: enrichedLockers,
+        groups,
+        controllers,
+        readers: [],
+        users: [],
+        syncedAt: nowIso,
+        bridge: {
+          online: true,
+          lastSeen: nowIso,
+          localUrl: cfg.baseUrl,
+          tunnelUrl: cfg.baseUrl,
+          hostname: 'edge-rescue',
+          installCommand: '',
+        },
+      });
+    }
+
+    if ((subPath === '/assign-cardless' || subPath === '/rfid-scan') && method === 'POST') {
+      const body = parseJsonBodyBuffer(bodyBuf);
+      const groupId = Number(body.groupId);
+      if (!groupId) return jsonResponse({ error: 'groupId is required.' }, 400);
+
+      const payload = {
+        group_id: groupId,
+        request_id: crypto.randomUUID(),
+        ...(subPath === '/rfid-scan' && body.uid ? { card: String(body.uid).trim() } : {}),
+      };
+      const data = await lockerApi(cfg, '/api/frontdesk/assign', { method: 'POST', body: payload });
+      const locker = data?.locker;
+      const pin = data?.pin ? String(data.pin) : null;
+      let sessionToken = '';
+      if (pin) {
+        try {
+          const u = await lockerApi(cfg, '/api/public/unlock', {
+            method: 'POST',
+            body: { pin },
+            isPublic: true,
+          });
+          sessionToken = String(u?.session?.token || '');
+        } catch {
+          // ignore
+        }
+      }
+      if (locker?.id) {
+        await saveLiveLockerKv(env, {
+          lockerId: Number(locker.id),
+          lockerName: locker.name || String(locker.id),
+          assignedTo: body.clientId || `guest_${Date.now()}`,
+          assignedToName: body.clientName || 'Frontdesk Guest',
+          pin: pin || '',
+          sessionToken,
+          expiresAt: data?.expires_at || new Date(Date.now() + 3 * 3600 * 1000).toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      return jsonResponse({ ok: true, ...data });
+    }
+
+    const cmdMatch = subPath.match(/^\/(\d+)\/(command|unassign|reissue-pin)$/);
+    if (cmdMatch && method === 'POST') {
+      const lockerId = Number(cmdMatch[1]);
+      const action = cmdMatch[2];
+      const kvDoc = await getLiveKvByLockerId(env, lockerId);
+      const bkDoc = backup?.collections?.lockers?.[String(lockerId)] || {};
+
+      if (action === 'reissue-pin') {
+        const data = await lockerApi(cfg, '/api/frontdesk/reissue-pin', {
+          method: 'POST',
+          body: { locker_id: lockerId },
+        });
+        const pin = String(data?.pin || '');
+        await saveLiveLockerKv(env, {
+          ...(kvDoc || {}),
+          lockerId,
+          lockerName: kvDoc?.lockerName || bkDoc.number || String(lockerId),
+          assignedTo: kvDoc?.assignedTo || bkDoc.assignedTo || '',
+          assignedToName: kvDoc?.assignedToName || bkDoc.assignedToName || '',
+          pin,
+          sessionToken: '',
+          updatedAt: new Date().toISOString(),
+        });
+        return jsonResponse({ ok: true, pin });
+      }
+
+      if (action === 'unassign') {
+        let tok = String(kvDoc?.sessionToken || bkDoc.sessionToken || '').trim();
+        if (!tok) {
+          const r = await lockerApi(cfg, '/api/frontdesk/reissue-pin', {
+            method: 'POST',
+            body: { locker_id: lockerId },
+          });
+          if (r?.pin) {
+            const u = await lockerApi(cfg, '/api/public/unlock', {
+              method: 'POST',
+              body: { pin: String(r.pin) },
+              isPublic: true,
+            });
+            tok = String(u?.session?.token || '');
+          }
+        }
+        if (!tok) return jsonResponse({ error: 'No active session token/PIN found for this locker.' }, 400);
+        const rel = await lockerApi(cfg, '/api/public/session/release', {
+          method: 'POST',
+          body: { token: tok },
+          isPublic: true,
+        });
+        await clearLiveLockerKv(env, kvDoc?.assignedTo || bkDoc.assignedTo, lockerId);
+        return jsonResponse({ ok: true, locker: rel?.locker || rel });
+      }
+
+      if (action === 'command') {
+        const body = parseJsonBodyBuffer(bodyBuf);
+        const cmd = body.command;
+        if (!['openlock', 'maintenance', 'normal'].includes(cmd)) {
+          return jsonResponse({ error: 'Valid command required.' }, 400);
+        }
+        if (cmd === 'maintenance' || cmd === 'normal') {
+          const data = await lockerApi(cfg, '/api/frontdesk/maintenance', {
+            method: 'POST',
+            body: { locker_id: lockerId, enabled: cmd === 'maintenance' },
+          });
+          return jsonResponse({ ok: true, locker: data?.locker || data });
+        }
+
+        // openlock cascade: sessionToken -> reissue PIN -> direct open -> temp assign/release
+        const existingTok = String(kvDoc?.sessionToken || bkDoc.sessionToken || '').trim();
+        if (existingTok) {
+          try {
+            const openRes = await lockerApi(cfg, '/api/public/session/open', {
+              method: 'POST',
+              body: { token: existingTok },
+              isPublic: true,
+            });
+            return jsonResponse({ ok: true, locker: openRes?.locker || openRes });
+          } catch {
+            // fall through
+          }
+        }
+
+        try {
+          const reissue = await lockerApi(cfg, '/api/frontdesk/reissue-pin', {
+            method: 'POST',
+            body: { locker_id: lockerId },
+          });
+          if (reissue?.pin) {
+            const unlockRes = await lockerApi(cfg, '/api/public/unlock', {
+              method: 'POST',
+              body: { pin: String(reissue.pin) },
+              isPublic: true,
+            });
+            const tok = String(unlockRes?.session?.token || '');
+            if (tok) {
+              const openRes = await lockerApi(cfg, '/api/public/session/open', {
+                method: 'POST',
+                body: { token: tok },
+                isPublic: true,
+              });
+              await saveLiveLockerKv(env, {
+                ...(kvDoc || {}),
+                lockerId,
+                lockerName: kvDoc?.lockerName || bkDoc.number || String(lockerId),
+                assignedTo: kvDoc?.assignedTo || bkDoc.assignedTo || '',
+                assignedToName: kvDoc?.assignedToName || bkDoc.assignedToName || '',
+                pin: String(reissue.pin),
+                sessionToken: tok,
+                expiresAt: unlockRes?.session?.expires_at || null,
+                updatedAt: new Date().toISOString(),
+              });
+              return jsonResponse({
+                ok: true,
+                locker: openRes?.locker || openRes,
+                pin: String(reissue.pin),
+                reissuedPin: true,
+              });
+            }
+          }
+        } catch {
+          // unassigned locker: fall through to direct /api/frontdesk/open
+        }
+
+        // Tier 3: direct open endpoints
+        for (const attempt of [
+          { path: '/api/frontdesk/open', body: { locker_id: lockerId } },
+          { path: `/api/lockers/${lockerId}/command`, body: { command: 'openlock' } },
+        ]) {
+          try {
+            const directOpen = await lockerApi(cfg, attempt.path, {
+              method: 'POST',
+              body: attempt.body,
+            });
+            return jsonResponse({ ok: true, locker: directOpen?.locker || directOpen });
+          } catch {
+            // fall through to Tier 4
+          }
+        }
+
+        // Tier 4: safe temporary session pulse ONLY for available lockers (verifies locker.id === lockerId)
+        const rawSnap = await lockerApi(cfg, '/api/frontdesk/lockers');
+        const { lockers, groups } = normalizeSnapshot(rawSnap);
+        const hwLocker = lockers.find((l) => Number(l.id) === lockerId);
+        const hwStatus = String(hwLocker?.status || '').toLowerCase();
+        const isAvailable = Boolean(hwLocker) && hwStatus === 'available' && hwLocker.has_assignment !== true;
+        const matchedGroup =
+          hwLocker?.group_id ||
+          hwLocker?.groupId ||
+          groups.find((g) => Array.isArray(g.locker_ids) && g.locker_ids.includes(lockerId))?.id;
+
+        if (isAvailable && matchedGroup) {
+          let tempToken = '';
+          try {
+            const assignRes = await lockerApi(cfg, '/api/frontdesk/assign', {
+              method: 'POST',
+              body: {
+                group_id: Number(matchedGroup),
+                locker_id: lockerId,
+                request_id: crypto.randomUUID(),
+              },
+            });
+            const assignedLockerId = Number(assignRes?.locker?.id);
+            const tempPin = String(assignRes?.pin || '').trim();
+            if (tempPin) {
+              const unlockRes = await lockerApi(cfg, '/api/public/unlock', {
+                method: 'POST',
+                body: { pin: tempPin },
+                isPublic: true,
+              });
+              tempToken = String(unlockRes?.session?.token || '').trim();
+            }
+            if (assignedLockerId === lockerId && tempToken) {
+              const openRes = await lockerApi(cfg, '/api/public/session/open', {
+                method: 'POST',
+                body: { token: tempToken },
+                isPublic: true,
+              });
+              return jsonResponse({ ok: true, locker: openRes?.locker || openRes });
+            }
+            return jsonResponse({ error: `Targeted locker #${lockerId} unavailable for direct remote pulse.` }, 400);
+          } finally {
+            if (tempToken) {
+              await lockerApi(cfg, '/api/public/session/release', {
+                method: 'POST',
+                body: { token: tempToken },
+                isPublic: true,
+              }).catch(() => {});
+            }
+          }
+        }
+
+        return jsonResponse({ error: 'Unable to open locker via frontdesk rescue.' }, 400);
+      }
+    }
+
+    if (subPath === '/bridge/status' && method === 'GET') {
+      return jsonResponse({
+        ok: true,
+        online: true,
+        lastSeen: new Date().toISOString(),
+        localUrl: cfg.baseUrl,
+        tunnelUrl: cfg.baseUrl,
+        activeBaseUrl: cfg.baseUrl,
+        hostname: 'edge-rescue',
+        installCommand: '',
+      });
+    }
+
+    return jsonResponse({ error: `Rescue endpoint not available for ${method} ${subPath}` }, 404);
+  } catch (err) {
+    const status = err?.status || 500;
+    return jsonResponse({ error: err?.message || 'Edge locker rescue failed' }, status);
+  }
+}

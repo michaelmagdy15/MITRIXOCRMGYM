@@ -1,0 +1,21 @@
+name = "inzan-db"
+main = "worker/index.ts"
+compatibility_date = "2025-04-01"
+
+routes = [
+  { pattern = "db.inzanathletics.com", custom_domain = true }
+]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "inzan-crm-db"
+database_id = "dcbdc110-609a-4d79-a225-f28b88b0fadf"
+migrations_dir = "migrations"
+
+[[kv_namespaces]]
+binding = "WRITE_OVERLAY"
+id = "e876013fae0046fbb7e2f7bbb4fdfe39"
+
+[vars]
+FIREBASE_PROJECT_ID = "inzan-crm-spark-26"
+ENVIRONMENT = "production"

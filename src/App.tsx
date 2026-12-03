@@ -80,6 +80,7 @@ const Dashboard = lazyRetry(() => import('./Dashboard'));
 const Attendance = lazyRetry(() => import('./Attendance'));
 const MemberCheckin = lazyRetry(() => import('./MemberCheckin'));
 const KitchenKioskView = lazyRetry(() => import('./components/KitchenKioskView'));
+const InzanEntranceTVView = lazyRetry(() => import('./components/InzanEntranceTVView'));
 const OnboardingWizard = lazyRetry(() => import('./OnboardingWizard'));
 const SubscriptionCheckout = lazyRetry(() => import('./member/SubscriptionCheckout'));
 const Checkout = lazyRetry(() => import('./member/Checkout'));
@@ -108,6 +109,7 @@ const QuoteGenerator = lazyRetry(() => import('./QuoteGenerator'));
 const ClubOperations = lazyRetry(() => import('./ClubOperations'));
 const AdminHub = lazyRetry(() => import('./AdminHub'));
 const SuperAdminHub = lazyRetry(() => import('./SuperAdminHub'));
+const InzanOpsEmbeddedView = lazyRetry(() => import('./components/InzanOpsEmbeddedView'));
 const AdminRequests = lazyRetry(() => import('./admin/AdminRequests'));
 const PendingApprovals = lazyRetry(() => import('./PendingApprovals'));
 const CallCenter = lazyRetry(() => import('./CallCenter'));
@@ -612,6 +614,9 @@ function AppContent() {
   const [isKitchenKioskMode, setIsKitchenKioskMode] = React.useState(
     window.location.pathname === '/kitchen' || window.location.pathname === '/kitchen-kiosk'
   );
+  const [isEntranceTvMode, setIsEntranceTvMode] = React.useState(
+    window.location.pathname === '/tv' || window.location.pathname === '/tv-promo'
+  );
   const [isCheckinMode, setIsCheckinMode] = React.useState(window.location.pathname === '/checkin');
   const [isHelpMode, setIsHelpMode] = React.useState(window.location.pathname === '/help');
   const [isSubscribeMode, setIsSubscribeMode] = React.useState(window.location.pathname === '/subscribe');
@@ -710,6 +715,10 @@ function AppContent() {
 
   // Poll zero-read Quota Shield status for non-Strike authenticated staff (15m cadence)
   React.useEffect(() => {
+    if ((import.meta as any).env?.VITE_DB_BACKEND === 'd1') {
+      setQuotaBanner(null);
+      return;
+    }
     if (!currentUser?.id || effectiveRole === 'client' || effectiveRole === 'coach') {
       setQuotaBanner(null);
       return;
@@ -1205,6 +1214,7 @@ function AppContent() {
     const handlePopState = () => {
       setIsKioskMode(window.location.pathname === '/kiosk');
       setIsKitchenKioskMode(window.location.pathname === '/kitchen' || window.location.pathname === '/kitchen-kiosk');
+      setIsEntranceTvMode(window.location.pathname === '/tv' || window.location.pathname === '/tv-promo');
       setIsCheckinMode(window.location.pathname === '/checkin');
       setIsHelpMode(window.location.pathname === '/help');
       setIsSubscribeMode(window.location.pathname === '/subscribe');
@@ -1346,6 +1356,14 @@ function AppContent() {
     return (
       <React.Suspense fallback={<ModuleLoadingFallback />}>
         <HelpPage />
+      </React.Suspense>
+    );
+  }
+
+  if (isEntranceTvMode) {
+    return (
+      <React.Suspense fallback={<PortalLoadingFallback />}>
+        <InzanEntranceTVView />
       </React.Suspense>
     );
   }
@@ -1886,6 +1904,12 @@ function AppContent() {
       label: t('nav.admin-hub'),
       icon: ShieldAlert,
       show: isManagerOrSama
+    },
+    {
+      id: 'inzan-ops',
+      label: 'Management OS',
+      icon: ClipboardList,
+      show: isInzan && (effectiveRole === 'super_admin' || effectiveRole === 'admin' || effectiveRole === 'manager' || effectiveRole === 'crm_admin' || isGeneralManagerOrCEO(currentUser))
     },
     // --- Premium Modules (gated by feature flags) ---
     {
@@ -2451,7 +2475,7 @@ function AppContent() {
 
           {/* Main scrollable viewport */}
           <main className="flex-grow overflow-y-auto p-3 sm:p-4 lg:p-6 xl:p-8 min-w-0 pb-[calc(5.25rem+var(--safe-bottom))] md:pb-8 ps-[max(0.75rem,var(--safe-left))] pe-[max(0.75rem,var(--safe-right))]">
-            {quotaBanner && !quotaBanner.dismissed && (
+            {(import.meta as any).env?.VITE_DB_BACKEND !== 'd1' && quotaBanner && !quotaBanner.dismissed && (
               <div
                 className={`mb-4 rounded-xl border px-4 py-2.5 flex items-center justify-between gap-3 text-xs ${
                   quotaBanner.state === 'shield_active'
@@ -2686,6 +2710,14 @@ function AppContent() {
                 <React.Suspense fallback={<ModuleLoadingFallback />}>
                 <AdminHub />
               </React.Suspense>
+              </TabsContent>
+            )}
+
+            {isInzan && (effectiveRole === 'super_admin' || effectiveRole === 'admin' || effectiveRole === 'manager' || effectiveRole === 'crm_admin' || isGeneralManagerOrCEO(currentUser)) && (
+              <TabsContent value="inzan-ops" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
+                <React.Suspense fallback={<ModuleLoadingFallback />}>
+                  <InzanOpsEmbeddedView />
+                </React.Suspense>
               </TabsContent>
             )}
 

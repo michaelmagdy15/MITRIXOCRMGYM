@@ -315,7 +315,7 @@ async function authenticateCallerForInzan(
   try {
     const decoded = await admin.auth(getInzanApp()).verifyIdToken(token);
     const email = (decoded.email || '').toLowerCase();
-    const inzanDb = getInzanFirestore();
+    const inzanDb = getInzanFirestore(req);
     const userSnap = await inzanDb.collection('users').doc(decoded.uid).get();
     let userData: FirebaseFirestore.DocumentData | null = userSnap.exists ? userSnap.data() || null : null;
     // Fallback: some staff docs were created with a non-UID document ID — resolve by email instead.
@@ -404,7 +404,7 @@ redgitsSyncRouter.get('/status', async (req: Request, res: Response) => {
       res.status(403).json({ error: 'Forbidden: Manager or Admin access required for RedGITS sync.' });
       return;
     }
-    const inzanDb = getInzanFirestore();
+    const inzanDb = getInzanFirestore(req);
     const snap = await inzanDb.collection('settings').doc('redgits_sync_status').get();
     res.json({
       ok: true,
@@ -432,6 +432,8 @@ export interface RunRedgitsSyncOptions {
   bypassAgent?: boolean;
   checkInFromDateOverride?: string; // YYYY-MM-DD
   persistCredentials?: boolean;
+  dbOverride?: any;
+  bypassWriteBudget?: boolean;
 }
 
 /**
@@ -446,7 +448,8 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
     email: String(options.caller?.email || 'system@inzanathletics.com'),
     name: String(options.caller?.name || options.caller?.email || 'System Sync'),
   };
-  const inzanDb = getInzanFirestore();
+  const inzanDb: ReturnType<typeof getInzanFirestore> =
+    (options.dbOverride as ReturnType<typeof getInzanFirestore>) || getInzanFirestore();
   const statusRef = inzanDb.collection('settings').doc('redgits_sync_status');
 
   const prevStatusSnap = await statusRef.get();
@@ -2146,7 +2149,7 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
     console.log(
       `[RedGITS Sync] Committing Firestore writes: users=${userDocs.length} packages=${packageDocs.length} coaches=${coachDocs.length} nutrition=${nutritionProfileDocs.length} clients=${clientDocs.length} payments=${paymentDocs.length} invites=${inviteDocs.length} attendance=${attendanceDocs.length} attHistory=${subColAttWrites.length} (skippedHistoricalAtt=${skippedExistingCheckIns}) totalWrites=${plannedWrites}`
     );
-    if (plannedWrites > 18500) {
+    if (!options.bypassWriteBudget && !options.dbOverride && !(inzanDb as any)?.__isD1Admin && plannedWrites > 18500) {
       throw new RedgitsHttpError(
         429,
         `RedGITS sync write budget (${plannedWrites} writes) exceeds Spark safety threshold (18,500 writes/day). Aborted before writing.`
@@ -2268,7 +2271,7 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
     }
 
     const mode: 'fast' | 'full' = req.body?.mode === 'full' ? 'full' : 'fast';
-    const inzanDb = getInzanFirestore();
+    const inzanDb = getInzanFirestore(req);
 
     // Concurrency guard: prevent duplicate simultaneous runs in 512 MB gateway
     const statusRef = inzanDb.collection('settings').doc('redgits_sync_status');
@@ -2300,6 +2303,7 @@ redgitsSyncRouter.post('/', async (req: Request, res: Response) => {
       bypassAgent: req.body?.bypassAgent === true,
       checkInFromDateOverride: req.body?.checkInFromDate ? String(req.body.checkInFromDate) : undefined,
       persistCredentials: true,
+      dbOverride: inzanDb,
     };
 
     if (isAsync) {

@@ -2,7 +2,7 @@ import express, { Router, Request, Response } from 'express';
 import crypto from 'node:crypto';
 import admin from 'firebase-admin';
 import { getFirestore } from 'firebase-admin/firestore';
-import { getAdminAppForProject, getRequestHostname, getTenantInfoForHost } from '../utils/tenantDb.js';
+import { getAdminAppForProject, getInzanD1Db, getRequestHostname, getTenantInfoForHost } from '../utils/tenantDb.js';
 import { isFirestoreQuotaOrUnavailableError } from '../utils/firestoreQuota.js';
 import { isQuotaShieldActive, markQuotaExhausted, recordFirestoreReads } from '../utils/sparkQuotaShield.js';
 import { getCachedBackupSnapshot } from '../services/quotaBackupService.js';
@@ -17,8 +17,8 @@ export function getInzanApp(): admin.app.App {
   return getAdminAppForProject(INZAN_PROJECT_ID);
 }
 
-export function getInzanFirestore() {
-  return getFirestore(getInzanApp());
+export function getInzanFirestore(req?: Request) {
+  return getInzanD1Db(req) || getFirestore(getInzanApp());
 }
 
 interface LockerServerConfig {

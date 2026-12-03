@@ -1,0 +1,1236 @@
+import { getAuth } from 'firebase/auth';
+
+export type DocumentData = Record<string, unknown>;
+
+export type WhereFilterOp =
+  | '=='
+  | '!='
+  | '<'
+  | '<='
+  | '>'
+  | '>='
+  | 'in'
+  | 'not-in'
+  | 'array-contains'
+  | 'array-contains-any';
+
+export interface SetOptions {
+  merge?: boolean;
+  mergeFields?: Array<string | FieldPath>;
+}
+
+export type Unsubscribe = () => void;
+
+// ---------------------------------------------------------------------------
+// Configuration & Fetch Plumbing (injectable for tests)
+// ---------------------------------------------------------------------------
+
+interface AdapterConfig {
+  baseUrl: string;
+  pollIntervalMs: number;
+  fetchImpl?: typeof fetch;
+  getToken?: () => Promise<string | null>;
+}
+
+const envBaseUrl =
+  typeof import.meta !== 'undefined' &&
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_INZAN_DB_URL;
+
+const config: AdapterConfig = {
+  baseUrl: (envBaseUrl || 'https://db.inzanathletics.com').replace(/\/+$/, ''),
+  pollIntervalMs: 8000,
+};
+
+export function configureD1Adapter(partial: Partial<AdapterConfig>): void {
+  if (partial.baseUrl !== undefined) {
+    config.baseUrl = partial.baseUrl.replace(/\/+$/, '');
+  }
+  if (partial.pollIntervalMs !== undefined) {
+    config.pollIntervalMs = partial.pollIntervalMs;
+  }
+  if ('fetchImpl' in partial) {
+    config.fetchImpl = partial.fetchImpl;
+  }
+  if ('getToken' in partial) {
+    config.getToken = partial.getToken;
+  }
+}
+
+async function resolveAuthToken(): Promise<string | null> {
+  if (config.getToken) {
+    return config.getToken();
+  }
+  try {
+    const auth = getAuth();
+    const user = auth?.currentUser;
+    if (!user) return null;
+    return await user.getIdToken();
+  } catch {
+    return null;
+  }
+}
+
+async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const fetcher = config.fetchImpl ?? globalThis.fetch;
+  const token = await resolveAuthToken();
+  const headers: Record<string, string> = {
+    ...(init.headers as Record<string, string> | undefined),
+  };
+  if (init.body !== undefined && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const res = await fetcher(`${config.baseUrl}${path}`, {
+    ...init,
+    headers,
+  });
+
+  const text = await res.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { error: text };
+    }
+  }
+
+  if (!res.ok) {
+    const errObj = (parsed && typeof parsed === 'object' ? parsed : {}) as {
+      error?: string;
+      code?: string;
+    };
+    const error = new Error(errObj.error || `D1 API error (${res.status})`) as Error & {
+      code?: string;
+      status?: number;
+    };
+    error.code = errObj.code || (res.status === 404 ? 'not-found' : res.status === 403 ? 'permission-denied' : 'unavailable');
+    error.status = res.status;
+    throw error;
+  }
+
+  return parsed as T;
+}
+
+// ---------------------------------------------------------------------------
+// Timestamp, FieldPath, and Sentinels
+// ---------------------------------------------------------------------------
+
+export class Timestamp {
+  readonly seconds: number;
+  readonly nanoseconds: number;
+
+  constructor(seconds: number, nanoseconds: number) {
+    this.seconds = Math.floor(seconds);
+    this.nanoseconds = Math.floor(nanoseconds);
+  }
+
+  static now(): Timestamp {
+    return Timestamp.fromMillis(Date.now());
+  }
+
+  static fromDate(date: Date): Timestamp {
+    return Timestamp.fromMillis(date.getTime());
+  }
+
+  static fromMillis(milliseconds: number): Timestamp {
+    const seconds = Math.floor(milliseconds / 1000);
+    const nanoseconds = Math.max(0, Math.floor((milliseconds - seconds * 1000) * 1_000_000));
+    return new Timestamp(seconds, nanoseconds);
+  }
+
+  toDate(): Date {
+    return new Date(this.toMillis());
+  }
+
+  toMillis(): number {
+    return this.seconds * 1000 + Math.floor(this.nanoseconds / 1_000_000);
+  }
+
+  isEqual(other: Timestamp): boolean {
+    return (
+      other instanceof Timestamp &&
+      this.seconds === other.seconds &&
+      this.nanoseconds === other.nanoseconds
+    );
+  }
+
+  valueOf(): string {
+    return `Timestamp(seconds=${this.seconds}, nanoseconds=${this.nanoseconds})`;
+  }
+
+  toJSON(): { seconds: number; nanoseconds: number } {
+    return { seconds: this.seconds, nanoseconds: this.nanoseconds };
+  }
+}
+
+export class FieldPath {
+  readonly segments: string[];
+  constructor(...fieldNames: string[]) {
+    this.segments = fieldNames;
+  }
+  toString(): string {
+    return this.segments.join('.');
+  }
+}
+
+const DOC_ID_SENTINEL = new FieldPath('__name__');
+export function documentId(): FieldPath {
+  return DOC_ID_SENTINEL;
+}
+
+export class FieldValue {
+  readonly __op: string;
+  constructor(op: string) {
+    this.__op = op;
+  }
+}
+
+class ServerTimestampSentinel extends FieldValue {
+  constructor() {
+    super('serverTimestamp');
+  }
+}
+
+class IncrementSentinel extends FieldValue {
+  readonly value: number;
+  constructor(value: number) {
+    super('increment');
+    this.value = value;
+  }
+}
+
+class ArrayUnionSentinel extends FieldValue {
+  readonly elements: unknown[];
+  constructor(elements: unknown[]) {
+    super('arrayUnion');
+    this.elements = elements;
+  }
+}
+
+class ArrayRemoveSentinel extends FieldValue {
+  readonly elements: unknown[];
+  constructor(elements: unknown[]) {
+    super('arrayRemove');
+    this.elements = elements;
+  }
+}
+
+class DeleteFieldSentinel extends FieldValue {
+  constructor() {
+    super('deleteField');
+  }
+}
+
+export function serverTimestamp(): FieldValue {
+  return new ServerTimestampSentinel();
+}
+
+export function increment(n: number): FieldValue {
+  return new IncrementSentinel(n);
+}
+
+export function arrayUnion(...elements: unknown[]): FieldValue {
+  return new ArrayUnionSentinel(elements);
+}
+
+export function arrayRemove(...elements: unknown[]): FieldValue {
+  return new ArrayRemoveSentinel(elements);
+}
+
+export function deleteField(): FieldValue {
+  return new DeleteFieldSentinel();
+}
+
+function fieldPathToString(fp: string | FieldPath): string {
+  if (fp instanceof FieldPath) {
+    return fp === DOC_ID_SENTINEL ? '__name__' : fp.toString();
+  }
+  return String(fp);
+}
+
+// ---------------------------------------------------------------------------
+// Value Serialization & Hydration
+// ---------------------------------------------------------------------------
+
+function isTimestampLikeObject(v: unknown): v is { seconds?: number; nanoseconds?: number; _seconds?: number; _nanoseconds?: number; __type?: string } {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
+  const obj = v as Record<string, unknown>;
+  if (obj.__type === 'timestamp' && typeof obj.seconds === 'number') return true;
+  const keys = Object.keys(obj);
+  if (
+    keys.length >= 2 &&
+    keys.length <= 3 &&
+    typeof obj.seconds === 'number' &&
+    typeof obj.nanoseconds === 'number' &&
+    !('__op' in obj)
+  ) {
+    return true;
+  }
+  if (
+    keys.length >= 2 &&
+    keys.length <= 3 &&
+    typeof obj._seconds === 'number' &&
+    typeof obj._nanoseconds === 'number'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function serializeValue(val: unknown): unknown {
+  if (val === undefined || val === null) return val;
+  if (val instanceof Timestamp) {
+    return { __type: 'timestamp', seconds: val.seconds, nanoseconds: val.nanoseconds };
+  }
+  if (val instanceof Date) {
+    const ts = Timestamp.fromDate(val);
+    return { __type: 'timestamp', seconds: ts.seconds, nanoseconds: ts.nanoseconds };
+  }
+  if (val instanceof ServerTimestampSentinel) {
+    return { __op: 'serverTimestamp' };
+  }
+  if (val instanceof IncrementSentinel) {
+    return { __op: 'increment', value: val.value };
+  }
+  if (val instanceof ArrayUnionSentinel) {
+    return { __op: 'arrayUnion', elements: val.elements.map(serializeValue) };
+  }
+  if (val instanceof ArrayRemoveSentinel) {
+    return { __op: 'arrayRemove', elements: val.elements.map(serializeValue) };
+  }
+  if (val instanceof DeleteFieldSentinel) {
+    return { __op: 'deleteField' };
+  }
+  if (val instanceof DocumentReference) {
+    return val.path;
+  }
+  if (Array.isArray(val)) {
+    return val.map(serializeValue);
+  }
+  if (typeof val === 'object') {
+    // Support duck-typed Timestamp from firebase/firestore or plain objects
+    const rec = val as Record<string, unknown>;
+    if (typeof rec.toMillis === 'function' && typeof rec.seconds === 'number' && typeof rec.nanoseconds === 'number') {
+      return { __type: 'timestamp', seconds: rec.seconds, nanoseconds: rec.nanoseconds };
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rec)) {
+      if (v === undefined) continue;
+      out[k] = serializeValue(v);
+    }
+    return out;
+  }
+  return val;
+}
+
+export function hydrateValue(val: unknown): unknown {
+  if (val === null || val === undefined || typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.map(hydrateValue);
+  if (isTimestampLikeObject(val)) {
+    const sec = typeof val.seconds === 'number' ? val.seconds : (val._seconds ?? 0);
+    const ns = typeof val.nanoseconds === 'number' ? val.nanoseconds : (val._nanoseconds ?? 0);
+    return new Timestamp(sec, ns);
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+    out[k] = hydrateValue(v);
+  }
+  return out;
+}
+
+function hydrateData(data: Record<string, unknown>): DocumentData {
+  return hydrateValue(data) as DocumentData;
+}
+
+// ---------------------------------------------------------------------------
+// Database & References
+// ---------------------------------------------------------------------------
+
+export class Firestore {
+  readonly app: unknown;
+  readonly databaseId: string;
+  readonly type = 'firestore';
+  constructor(app?: unknown, databaseId = '(default)') {
+    this.app = app;
+    this.databaseId = databaseId;
+  }
+}
+
+export function getFirestore(app?: unknown): Firestore {
+  return new Firestore(app);
+}
+
+export function initializeFirestore(
+  app?: unknown,
+  _settings?: unknown,
+  databaseId?: string
+): Firestore {
+  return new Firestore(app, databaseId || '(default)');
+}
+
+export function persistentLocalCache(_settings?: unknown): Record<string, unknown> {
+  return { kind: 'persistentLocalCache' };
+}
+
+export function persistentMultipleTabManager(): Record<string, unknown> {
+  return { kind: 'persistentMultipleTabManager' };
+}
+
+function normalizeSegments(...segments: string[]): string[] {
+  return segments
+    .flatMap((s) => String(s).split('/'))
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function generateAutoId(): string {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  let id = '';
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj?.getRandomValues) {
+    const bytes = new Uint8Array(20);
+    cryptoObj.getRandomValues(bytes);
+    for (let i = 0; i < 20; i++) {
+      id += chars.charAt((bytes[i] ?? 0) % chars.length);
+    }
+    return id;
+  }
+  for (let i = 0; i < 20; i++) {
+    id += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return id;
+}
+
+export class DocumentReference<T = DocumentData> {
+  readonly type = 'document' as const;
+  readonly firestore: Firestore;
+  readonly path: string;
+  readonly id: string;
+  readonly colPath: string;
+
+  constructor(firestore: Firestore, path: string) {
+    this.firestore = firestore;
+    this.path = normalizeSegments(path).join('/');
+    const parts = this.path.split('/');
+    this.id = parts[parts.length - 1] || '';
+    this.colPath = parts.slice(0, -1).join('/');
+  }
+
+  get parent(): CollectionReference<T> {
+    return new CollectionReference<T>(this.firestore, this.colPath);
+  }
+
+  withConverter<U>(_converter: unknown): DocumentReference<U> {
+    return this as unknown as DocumentReference<U>;
+  }
+}
+
+export class Query<T = DocumentData> {
+  readonly type: 'query' | 'collection' = 'query';
+  readonly firestore: Firestore;
+  readonly path: string;
+  readonly constraints: QueryConstraint[];
+
+  constructor(firestore: Firestore, path: string, constraints: QueryConstraint[] = []) {
+    this.firestore = firestore;
+    this.path = normalizeSegments(path).join('/');
+    this.constraints = constraints;
+  }
+
+  withConverter<U>(_converter: unknown): Query<U> {
+    return this as unknown as Query<U>;
+  }
+}
+
+export class CollectionReference<T = DocumentData> extends Query<T> {
+  override readonly type = 'collection' as const;
+  readonly id: string;
+
+  constructor(firestore: Firestore, path: string) {
+    const normalized = normalizeSegments(path).join('/');
+    super(firestore, normalized, []);
+    const parts = normalized.split('/');
+    this.id = parts[parts.length - 1] || '';
+  }
+
+  get parent(): DocumentReference<DocumentData> | null {
+    const parts = this.path.split('/');
+    if (parts.length <= 1) return null;
+    return new DocumentReference(this.firestore, parts.slice(0, -1).join('/'));
+  }
+
+  override withConverter<U>(_converter: unknown): CollectionReference<U> {
+    return this as unknown as CollectionReference<U>;
+  }
+}
+
+export function collection(
+  parent: Firestore | CollectionReference<unknown> | DocumentReference<unknown>,
+  ...pathSegments: string[]
+): CollectionReference<DocumentData> {
+  if (parent instanceof Firestore) {
+    return new CollectionReference(parent, normalizeSegments(...pathSegments).join('/'));
+  }
+  const base = parent.path;
+  return new CollectionReference(
+    parent.firestore,
+    normalizeSegments(base, ...pathSegments).join('/')
+  );
+}
+
+export function doc(
+  parent: Firestore | CollectionReference<unknown> | DocumentReference<unknown>,
+  ...pathSegments: string[]
+): DocumentReference<DocumentData> {
+  if (parent instanceof CollectionReference && pathSegments.length === 0) {
+    return new DocumentReference(parent.firestore, `${parent.path}/${generateAutoId()}`);
+  }
+  if (parent instanceof Firestore) {
+    return new DocumentReference(parent, normalizeSegments(...pathSegments).join('/'));
+  }
+  return new DocumentReference(
+    parent.firestore,
+    normalizeSegments(parent.path, ...pathSegments).join('/')
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Snapshots
+// ---------------------------------------------------------------------------
+
+export class DocumentSnapshot<T = DocumentData> {
+  readonly id: string;
+  readonly ref: DocumentReference<T>;
+  readonly metadata = { fromCache: false, hasPendingWrites: false };
+  protected readonly _data: T | undefined;
+
+  constructor(ref: DocumentReference<T>, data: T | undefined) {
+    this.ref = ref;
+    this.id = ref.id;
+    this._data = data;
+  }
+
+  exists(): this is QueryDocumentSnapshot<T> {
+    return this._data !== undefined;
+  }
+
+  data(): T | undefined {
+    return this._data;
+  }
+
+  get(fieldPath: string | FieldPath): unknown {
+    if (!this._data || typeof this._data !== 'object') return undefined;
+    const path = fieldPathToString(fieldPath);
+    if (path === '__name__') return this.id;
+    return path.split('.').reduce<unknown>((acc, key) => {
+      if (acc && typeof acc === 'object') return (acc as Record<string, unknown>)[key];
+      return undefined;
+    }, this._data);
+  }
+}
+
+export class QueryDocumentSnapshot<T = DocumentData> extends DocumentSnapshot<T> {
+  constructor(ref: DocumentReference<T>, data: T) {
+    super(ref, data);
+  }
+
+  override exists(): this is QueryDocumentSnapshot<T> {
+    return true;
+  }
+
+  override data(): T {
+    return this._data as T;
+  }
+}
+
+export class QuerySnapshot<T = DocumentData> {
+  readonly docs: QueryDocumentSnapshot<T>[];
+  readonly query: Query<T>;
+  readonly metadata = { fromCache: false, hasPendingWrites: false };
+
+  constructor(queryObj: Query<T>, docs: QueryDocumentSnapshot<T>[]) {
+    this.query = queryObj;
+    this.docs = docs;
+  }
+
+  get size(): number {
+    return this.docs.length;
+  }
+
+  get empty(): boolean {
+    return this.docs.length === 0;
+  }
+
+  forEach(callback: (result: QueryDocumentSnapshot<T>) => void, thisArg?: unknown): void {
+    for (const d of this.docs) {
+      callback.call(thisArg, d);
+    }
+  }
+
+  docChanges(): Array<{ type: 'added' | 'modified' | 'removed'; doc: QueryDocumentSnapshot<T>; oldIndex: number; newIndex: number }> {
+    return this.docs.map((d, index) => ({
+      type: 'added' as const,
+      doc: d,
+      oldIndex: -1,
+      newIndex: index,
+    }));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Query Constraints & Serialization
+// ---------------------------------------------------------------------------
+
+export type QueryConstraintType =
+  | 'where'
+  | 'or'
+  | 'and'
+  | 'orderBy'
+  | 'limit'
+  | 'limitToLast'
+  | 'startAt'
+  | 'startAfter'
+  | 'endAt'
+  | 'endBefore';
+
+export interface QueryConstraint {
+  readonly type: QueryConstraintType;
+  readonly _payload: unknown;
+}
+
+export interface QueryCompositeFilterConstraint extends QueryConstraint {
+  readonly type: 'or' | 'and';
+}
+
+export interface QueryFieldFilterConstraint extends QueryConstraint {
+  readonly type: 'where';
+}
+
+export function where(
+  fieldPath: string | FieldPath,
+  opStr: WhereFilterOp,
+  value: unknown
+): QueryFieldFilterConstraint {
+  return {
+    type: 'where',
+    _payload: {
+      kind: 'where',
+      field: fieldPathToString(fieldPath),
+      op: opStr,
+      value: serializeValue(value),
+    },
+  };
+}
+
+export function or(
+  ...queryConstraints: Array<QueryFieldFilterConstraint | QueryCompositeFilterConstraint>
+): QueryCompositeFilterConstraint {
+  return {
+    type: 'or',
+    _payload: {
+      kind: 'or',
+      filters: queryConstraints.map((c) => c._payload),
+    },
+  };
+}
+
+export function and(
+  ...queryConstraints: Array<QueryFieldFilterConstraint | QueryCompositeFilterConstraint>
+): QueryCompositeFilterConstraint {
+  return {
+    type: 'and',
+    _payload: {
+      kind: 'and',
+      filters: queryConstraints.map((c) => c._payload),
+    },
+  };
+}
+
+export function orderBy(
+  fieldPath: string | FieldPath,
+  directionStr: 'asc' | 'desc' = 'asc'
+): QueryConstraint {
+  return {
+    type: 'orderBy',
+    _payload: { field: fieldPathToString(fieldPath), dir: directionStr },
+  };
+}
+
+export function limit(n: number): QueryConstraint {
+  return { type: 'limit', _payload: n };
+}
+
+export function limitToLast(n: number): QueryConstraint {
+  return { type: 'limitToLast', _payload: n };
+}
+
+export function startAt(...docOrFieldValues: unknown[]): QueryConstraint {
+  return { type: 'startAt', _payload: docOrFieldValues };
+}
+
+export function startAfter(...docOrFieldValues: unknown[]): QueryConstraint {
+  return { type: 'startAfter', _payload: docOrFieldValues };
+}
+
+export function endAt(...docOrFieldValues: unknown[]): QueryConstraint {
+  return { type: 'endAt', _payload: docOrFieldValues };
+}
+
+export function endBefore(...docOrFieldValues: unknown[]): QueryConstraint {
+  return { type: 'endBefore', _payload: docOrFieldValues };
+}
+
+export function query<T = DocumentData>(
+  baseQuery: Query<T>,
+  ...queryConstraints: QueryConstraint[]
+): Query<T> {
+  const flatConstraints: QueryConstraint[] = [...baseQuery.constraints];
+  for (const c of queryConstraints) {
+    if (c) flatConstraints.push(c);
+  }
+  return new Query<T>(baseQuery.firestore, baseQuery.path, flatConstraints);
+}
+
+function buildCursorBound(
+  rawArgs: unknown[],
+  orderClauses: Array<{ field: string; dir: 'asc' | 'desc' }>,
+  inclusive: boolean
+): { values: unknown[]; docId?: string; inclusive: boolean } {
+  if (rawArgs.length === 1 && rawArgs[0] instanceof DocumentSnapshot) {
+    const snap = rawArgs[0];
+    const effectiveOrder =
+      orderClauses.length > 0 ? orderClauses : [{ field: '__name__', dir: 'asc' as const }];
+    const values = effectiveOrder.map((clause) => serializeValue(snap.get(clause.field)));
+    return { values, docId: snap.id, inclusive };
+  }
+  return {
+    values: rawArgs.map(serializeValue),
+    inclusive,
+  };
+}
+
+function serializeQueryObj(q: Query<unknown>): Record<string, unknown> {
+  const filters: unknown[] = [];
+  const orderClauses: Array<{ field: string; dir: 'asc' | 'desc' }> = [];
+  let limitVal: number | undefined;
+  let limitToLastVal: number | undefined;
+  let startBound: { values: unknown[]; docId?: string; inclusive: boolean } | undefined;
+  let endBound: { values: unknown[]; docId?: string; inclusive: boolean } | undefined;
+
+  // Extract filters & orderBy first so cursor snapshots know orderBy fields
+  for (const c of q.constraints) {
+    if (c.type === 'where' || c.type === 'or' || c.type === 'and') {
+      filters.push(c._payload);
+    } else if (c.type === 'orderBy') {
+      orderClauses.push(c._payload as { field: string; dir: 'asc' | 'desc' });
+    } else if (c.type === 'limit') {
+      limitVal = c._payload as number;
+    } else if (c.type === 'limitToLast') {
+      limitToLastVal = c._payload as number;
+    }
+  }
+
+  for (const c of q.constraints) {
+    if (c.type === 'startAt') {
+      startBound = buildCursorBound(c._payload as unknown[], orderClauses, true);
+    } else if (c.type === 'startAfter') {
+      startBound = buildCursorBound(c._payload as unknown[], orderClauses, false);
+    } else if (c.type === 'endAt') {
+      endBound = buildCursorBound(c._payload as unknown[], orderClauses, true);
+    } else if (c.type === 'endBefore') {
+      endBound = buildCursorBound(c._payload as unknown[], orderClauses, false);
+    }
+  }
+
+  return {
+    colPath: q.path,
+    filters,
+    orderBy: orderClauses,
+    startBound,
+    endBound,
+    limit: limitVal,
+    limitToLast: limitToLastVal,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// CRUD Operations & In-flight Deduplication
+// ---------------------------------------------------------------------------
+
+interface DocApiResponse {
+  exists: boolean;
+  id: string;
+  col: string;
+  data?: Record<string, unknown>;
+}
+
+interface QueryApiResponse {
+  col: string;
+  version: number;
+  docs: Array<{ id: string; data: Record<string, unknown> }>;
+}
+
+const inFlightDocReads = new Map<string, Promise<DocApiResponse>>();
+const inFlightQueryReads = new Map<string, Promise<QueryApiResponse>>();
+
+async function fetchDocRaw(colPath: string, id: string): Promise<DocApiResponse> {
+  const key = `${colPath}\u0000${id}`;
+  const pending = inFlightDocReads.get(key);
+  if (pending) return pending;
+
+  const promise = apiRequest<DocApiResponse>(
+    `/v1/doc?col=${encodeURIComponent(colPath)}&id=${encodeURIComponent(id)}`
+  ).finally(() => {
+    inFlightDocReads.delete(key);
+  });
+  inFlightDocReads.set(key, promise);
+  return promise;
+}
+
+async function fetchQueryRaw(serialized: Record<string, unknown>): Promise<QueryApiResponse> {
+  const key = JSON.stringify(serialized);
+  const pending = inFlightQueryReads.get(key);
+  if (pending) return pending;
+
+  const promise = apiRequest<QueryApiResponse>('/v1/query', {
+    method: 'POST',
+    body: key,
+  }).finally(() => {
+    inFlightQueryReads.delete(key);
+  });
+  inFlightQueryReads.set(key, promise);
+  return promise;
+}
+
+export async function getDoc<T = DocumentData>(
+  reference: DocumentReference<T>
+): Promise<DocumentSnapshot<T>> {
+  const res = await fetchDocRaw(reference.colPath, reference.id);
+  if (!res.exists || !res.data) {
+    return new DocumentSnapshot<T>(reference, undefined);
+  }
+  return new DocumentSnapshot<T>(reference, hydrateData(res.data) as T);
+}
+
+export async function getDocs<T = DocumentData>(
+  queryObj: Query<T>
+): Promise<QuerySnapshot<T>> {
+  const serialized = serializeQueryObj(queryObj);
+  const res = await fetchQueryRaw(serialized);
+  const snaps = res.docs.map((item) => {
+    const ref = new DocumentReference<T>(queryObj.firestore, `${queryObj.path}/${item.id}`);
+    return new QueryDocumentSnapshot<T>(ref, hydrateData(item.data) as T);
+  });
+  return new QuerySnapshot<T>(queryObj, snaps);
+}
+
+export async function setDoc<T = DocumentData>(
+  reference: DocumentReference<T>,
+  data: Partial<T> | DocumentData,
+  options?: SetOptions
+): Promise<void> {
+  const isMerge = Boolean(options?.merge || (options?.mergeFields && options.mergeFields.length > 0));
+  await apiRequest('/v1/doc', {
+    method: 'POST',
+    body: JSON.stringify({
+      col: reference.colPath,
+      id: reference.id,
+      data: serializeValue(data),
+      mode: isMerge ? 'merge' : 'set',
+    }),
+  });
+  notifyLocalCollectionMutation([reference.colPath]);
+}
+
+export async function updateDoc<T = DocumentData>(
+  reference: DocumentReference<T>,
+  dataOrField: DocumentData | string | FieldPath,
+  value?: unknown,
+  ...moreFieldsAndValues: unknown[]
+): Promise<void> {
+  let payload: Record<string, unknown>;
+  if (typeof dataOrField === 'string' || dataOrField instanceof FieldPath) {
+    payload = {};
+    payload[fieldPathToString(dataOrField)] = serializeValue(value);
+    for (let i = 0; i < moreFieldsAndValues.length; i += 2) {
+      const k = fieldPathToString(moreFieldsAndValues[i] as string | FieldPath);
+      payload[k] = serializeValue(moreFieldsAndValues[i + 1]);
+    }
+  } else {
+    payload = serializeValue(dataOrField) as Record<string, unknown>;
+  }
+
+  await apiRequest('/v1/doc', {
+    method: 'PATCH',
+    body: JSON.stringify({
+      col: reference.colPath,
+      id: reference.id,
+      data: payload,
+    }),
+  });
+  notifyLocalCollectionMutation([reference.colPath]);
+}
+
+export async function addDoc<T = DocumentData>(
+  reference: CollectionReference<T>,
+  data: T | DocumentData
+): Promise<DocumentReference<T>> {
+  const res = await apiRequest<{ ok: boolean; id: string }>('/v1/doc', {
+    method: 'POST',
+    body: JSON.stringify({
+      col: reference.path,
+      data: serializeValue(data),
+      mode: 'set',
+    }),
+  });
+  notifyLocalCollectionMutation([reference.path]);
+  return new DocumentReference<T>(reference.firestore, `${reference.path}/${res.id}`);
+}
+
+export async function deleteDoc(reference: DocumentReference<unknown>): Promise<void> {
+  await apiRequest(
+    `/v1/doc?col=${encodeURIComponent(reference.colPath)}&id=${encodeURIComponent(reference.id)}`,
+    { method: 'DELETE' }
+  );
+  notifyLocalCollectionMutation([reference.colPath]);
+}
+
+// ---------------------------------------------------------------------------
+// WriteBatch & Transaction
+// ---------------------------------------------------------------------------
+
+interface BatchOp {
+  type: 'set' | 'merge' | 'update' | 'delete';
+  col: string;
+  id: string;
+  data?: Record<string, unknown>;
+}
+
+export class WriteBatch {
+  private ops: BatchOp[] = [];
+  private committed = false;
+
+  set<T = DocumentData>(
+    documentRef: DocumentReference<T>,
+    data: Partial<T> | DocumentData,
+    options?: SetOptions
+  ): WriteBatch {
+    this.ensureOpen();
+    const isMerge = Boolean(options?.merge || (options?.mergeFields && options.mergeFields.length > 0));
+    this.ops.push({
+      type: isMerge ? 'merge' : 'set',
+      col: documentRef.colPath,
+      id: documentRef.id,
+      data: serializeValue(data) as Record<string, unknown>,
+    });
+    return this;
+  }
+
+  update<T = DocumentData>(
+    documentRef: DocumentReference<T>,
+    data: DocumentData
+  ): WriteBatch {
+    this.ensureOpen();
+    this.ops.push({
+      type: 'update',
+      col: documentRef.colPath,
+      id: documentRef.id,
+      data: serializeValue(data) as Record<string, unknown>,
+    });
+    return this;
+  }
+
+  delete(documentRef: DocumentReference<unknown>): WriteBatch {
+    this.ensureOpen();
+    this.ops.push({
+      type: 'delete',
+      col: documentRef.colPath,
+      id: documentRef.id,
+    });
+    return this;
+  }
+
+  async commit(): Promise<void> {
+    this.ensureOpen();
+    this.committed = true;
+    if (this.ops.length === 0) return;
+
+    await apiRequest('/v1/batch', {
+      method: 'POST',
+      body: JSON.stringify({ ops: this.ops }),
+    });
+    const cols = Array.from(new Set(this.ops.map((o) => o.col)));
+    notifyLocalCollectionMutation(cols);
+  }
+
+  private ensureOpen(): void {
+    if (this.committed) {
+      throw new Error('A WriteBatch can no longer be used after commit() has been called.');
+    }
+  }
+}
+
+export function writeBatch(_firestore?: Firestore): WriteBatch {
+  return new WriteBatch();
+}
+
+export class Transaction {
+  private batch = new WriteBatch();
+
+  async get<T = DocumentData>(documentRef: DocumentReference<T>): Promise<DocumentSnapshot<T>> {
+    return getDoc(documentRef);
+  }
+
+  set<T = DocumentData>(
+    documentRef: DocumentReference<T>,
+    data: Partial<T> | DocumentData,
+    options?: SetOptions
+  ): Transaction {
+    this.batch.set(documentRef, data, options);
+    return this;
+  }
+
+  update<T = DocumentData>(
+    documentRef: DocumentReference<T>,
+    data: DocumentData
+  ): Transaction {
+    this.batch.update(documentRef, data);
+    return this;
+  }
+
+  delete(documentRef: DocumentReference<unknown>): Transaction {
+    this.batch.delete(documentRef);
+    return this;
+  }
+
+  async _commit(): Promise<void> {
+    await this.batch.commit();
+  }
+}
+
+export async function runTransaction<T>(
+  _firestore: Firestore,
+  updateFunction: (transaction: Transaction) => Promise<T>
+): Promise<T> {
+  const tx = new Transaction();
+  const result = await updateFunction(tx);
+  await tx._commit();
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Smart Version-Polling onSnapshot Hub
+// ---------------------------------------------------------------------------
+
+interface SubscriptionEntry {
+  id: number;
+  kind: 'doc' | 'query';
+  colPath: string;
+  docId?: string;
+  serializedQuery?: Record<string, unknown>;
+  refOrQuery: DocumentReference<unknown> | Query<unknown>;
+  onNext: (snapshot: unknown) => void;
+  onError?: (error: Error) => void;
+  lastVersion: number;
+  lastHash: string | null;
+  unsubscribed: boolean;
+}
+
+const activeSubscriptions = new Map<number, SubscriptionEntry>();
+let nextSubId = 1;
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+let pollInFlight = false;
+let lastPollAt = 0;
+let visibilityBound = false;
+
+function ensurePollerStarted(): void {
+  if (!visibilityBound && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    visibilityBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && activeSubscriptions.size > 0) {
+        if (Date.now() - lastPollAt >= 2000) {
+          void pollAllSubscriptions();
+        }
+      }
+    });
+  }
+
+  if (pollTimer !== null || config.pollIntervalMs <= 0) return;
+  pollTimer = setInterval(() => {
+    if (activeSubscriptions.size === 0) {
+      stopPollerIfIdle();
+      return;
+    }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return;
+    }
+    void pollAllSubscriptions();
+  }, config.pollIntervalMs);
+}
+
+function stopPollerIfIdle(): void {
+  if (activeSubscriptions.size === 0 && pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+async function emitEntry(entry: SubscriptionEntry): Promise<void> {
+  if (entry.unsubscribed) return;
+  try {
+    if (entry.kind === 'doc') {
+      const ref = entry.refOrQuery as DocumentReference<DocumentData>;
+      const res = await fetchDocRaw(entry.colPath, ref.id);
+      if (entry.unsubscribed) return;
+      const hash = JSON.stringify({ exists: res.exists, data: res.data ?? null });
+      if (hash !== entry.lastHash) {
+        entry.lastHash = hash;
+        const snap =
+          res.exists && res.data
+            ? new DocumentSnapshot(ref, hydrateData(res.data))
+            : new DocumentSnapshot(ref, undefined);
+        entry.onNext(snap);
+      }
+    } else {
+      const q = entry.refOrQuery as Query<DocumentData>;
+      const res = await fetchQueryRaw(entry.serializedQuery!);
+      if (entry.unsubscribed) return;
+      entry.lastVersion = res.version ?? entry.lastVersion;
+      const hash = JSON.stringify(res.docs);
+      if (hash !== entry.lastHash) {
+        entry.lastHash = hash;
+        const snaps = res.docs.map((item) => {
+          const docRef = new DocumentReference<DocumentData>(q.firestore, `${q.path}/${item.id}`);
+          return new QueryDocumentSnapshot<DocumentData>(docRef, hydrateData(item.data));
+        });
+        entry.onNext(new QuerySnapshot<DocumentData>(q, snaps));
+      }
+    }
+  } catch (err) {
+    if (!entry.unsubscribed && entry.onError) {
+      entry.onError(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+}
+
+async function pollAllSubscriptions(): Promise<void> {
+  if (pollInFlight || activeSubscriptions.size === 0) return;
+  pollInFlight = true;
+  lastPollAt = Date.now();
+  try {
+    const cols = Array.from(new Set(Array.from(activeSubscriptions.values()).map((s) => s.colPath)));
+    if (cols.length === 0) return;
+
+    const { versions } = await apiRequest<{ versions: Record<string, number> }>(
+      `/v1/sync-versions?cols=${encodeURIComponent(cols.join(','))}`
+    );
+
+    const refreshTasks: Promise<void>[] = [];
+    for (const entry of activeSubscriptions.values()) {
+      if (entry.unsubscribed) continue;
+      const serverVer = versions?.[entry.colPath] ?? 0;
+      if (serverVer !== entry.lastVersion) {
+        entry.lastVersion = serverVer;
+        refreshTasks.push(emitEntry(entry));
+      }
+    }
+    if (refreshTasks.length > 0) {
+      await Promise.allSettled(refreshTasks);
+    }
+  } catch {
+    // Transient polling failure should not crash subscribers; retry on next tick
+  } finally {
+    pollInFlight = false;
+  }
+}
+
+function notifyLocalCollectionMutation(colPaths: string[]): void {
+  const colSet = new Set(colPaths);
+  for (const entry of activeSubscriptions.values()) {
+    if (!entry.unsubscribed && colSet.has(entry.colPath)) {
+      void emitEntry(entry);
+    }
+  }
+}
+
+interface SnapshotObserver<T> {
+  next?: (snapshot: T) => void;
+  error?: (error: Error) => void;
+  complete?: () => void;
+}
+
+export function onSnapshot<T = DocumentData>(
+  reference: DocumentReference<T>,
+  onNext: ((snapshot: DocumentSnapshot<T>) => void) | SnapshotObserver<DocumentSnapshot<T>>,
+  onError?: ((error: Error) => void) | SnapshotObserver<DocumentSnapshot<T>>,
+  onCompletion?: (error: Error) => void
+): Unsubscribe;
+export function onSnapshot<T = DocumentData>(
+  queryObj: Query<T>,
+  onNext: ((snapshot: QuerySnapshot<T>) => void) | SnapshotObserver<QuerySnapshot<T>>,
+  onError?: ((error: Error) => void) | SnapshotObserver<QuerySnapshot<T>>,
+  onCompletion?: (error: Error) => void
+): Unsubscribe;
+export function onSnapshot(
+  refOrQuery: DocumentReference<unknown> | Query<unknown>,
+  arg2: unknown,
+  arg3?: unknown,
+  arg4?: unknown
+): Unsubscribe {
+  // Handle overloaded signatures: (ref, options, observerOrFn) OR (ref, observerOrFn, onError)
+  let nextHandler: (snap: unknown) => void;
+  let errorHandler: ((err: Error) => void) | undefined;
+
+  let observerOrFn = arg2;
+  let errArg = arg3;
+  // Detect optional SnapshotListenOptions object { includeMetadataChanges?: boolean }
+  if (
+    observerOrFn &&
+    typeof observerOrFn === 'object' &&
+    !('next' in observerOrFn) &&
+    (typeof arg3 === 'function' || (arg3 && typeof arg3 === 'object'))
+  ) {
+    observerOrFn = arg3;
+    errArg = arg4;
+  }
+
+  if (typeof observerOrFn === 'function') {
+    nextHandler = observerOrFn as (snap: unknown) => void;
+    errorHandler = typeof errArg === 'function' ? (errArg as (e: Error) => void) : undefined;
+  } else if (observerOrFn && typeof observerOrFn === 'object') {
+    const obs = observerOrFn as SnapshotObserver<unknown>;
+    nextHandler = (snap) => obs.next?.(snap);
+    errorHandler = obs.error ? (err) => obs.error?.(err) : undefined;
+  } else {
+    nextHandler = () => {};
+  }
+
+  const isDoc = refOrQuery instanceof DocumentReference;
+  const entry: SubscriptionEntry = {
+    id: nextSubId++,
+    kind: isDoc ? 'doc' : 'query',
+    colPath: isDoc ? refOrQuery.colPath : refOrQuery.path,
+    docId: isDoc ? refOrQuery.id : undefined,
+    serializedQuery: isDoc ? undefined : serializeQueryObj(refOrQuery),
+    refOrQuery,
+    onNext: nextHandler,
+    onError: errorHandler,
+    lastVersion: -1,
+    lastHash: null,
+    unsubscribed: false,
+  };
+
+  activeSubscriptions.set(entry.id, entry);
+  ensurePollerStarted();
+  void emitEntry(entry);
+
+  return () => {
+    entry.unsubscribed = true;
+    activeSubscriptions.delete(entry.id);
+    stopPollerIfIdle();
+  };
+}

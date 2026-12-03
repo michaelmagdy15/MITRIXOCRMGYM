@@ -1,3 +1,5 @@
+import { handleInzanLockerRescue, shouldTriggerLockerRescue } from './lockerRescue.mjs';
+
 async function probeTarget(url, init = {}) {
   const startedAt = Date.now();
   try {
@@ -124,12 +126,23 @@ export default {
 
     const headers = new Headers(request.headers);
     headers.delete('host');
+    headers.delete('x-inzan-d1-key');
     headers.set('x-forwarded-host', url.hostname);
     if (env.PROXY_SHARED_SECRET) {
       headers.set('x-proxy-secret', env.PROXY_SHARED_SECRET);
     }
     const tenantId = url.hostname.toLowerCase().startsWith('vbt.') ? 'vbt' : 'inzanathletics';
     headers.set('x-tenant-id', tenantId);
+    if (tenantId === 'inzanathletics' && env.INZAN_D1_ADMIN_KEY) {
+      headers.set('x-inzan-d1-key', env.INZAN_D1_ADMIN_KEY);
+    }
+
+    const isInzanLockerPath =
+      tenantId === 'inzanathletics' && url.pathname.startsWith('/api/inzan/lockers/');
+    const bodyBuf =
+      isInzanLockerPath && request.method !== 'GET' && request.method !== 'HEAD'
+        ? await request.arrayBuffer()
+        : null;
 
     const init = {
       method: request.method,
@@ -137,10 +150,38 @@ export default {
       redirect: 'manual',
     };
     if (request.method !== 'GET' && request.method !== 'HEAD') {
-      init.body = request.body;
+      init.body = isInzanLockerPath ? bodyBuf : request.body;
     }
 
-    return fetch(targetUrl, init);
+    if (!isInzanLockerPath) {
+      return fetch(targetUrl, init);
+    }
+
+    let upstreamRes = null;
+    try {
+      upstreamRes = await fetch(targetUrl, {
+        ...init,
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch {
+      return handleInzanLockerRescue(request, url, bodyBuf, env);
+    }
+
+    if (upstreamRes.ok) {
+      return upstreamRes;
+    }
+
+    const resClone = upstreamRes.clone();
+    const errText = await resClone.text().catch(() => '');
+    if (shouldTriggerLockerRescue(upstreamRes, errText)) {
+      return handleInzanLockerRescue(request, url, bodyBuf, env);
+    }
+
+    return new Response(errText, {
+      status: upstreamRes.status,
+      statusText: upstreamRes.statusText,
+      headers: upstreamRes.headers,
+    });
   },
 
   async scheduled(event, env, ctx) {

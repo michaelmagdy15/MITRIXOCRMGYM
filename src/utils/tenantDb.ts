@@ -7,6 +7,46 @@ import { getFirestore, Firestore } from 'firebase-admin/firestore';
 import { isStandaloneMode, getStandaloneTenantId } from '../config/environment.js';
 import { strikeDedicatedFirebaseConfig } from '../config/strikeDedicatedConfig.js';
 import { inzanFirebaseConfig } from '../config/inzanFirebaseConfig.js';
+import { createInzanD1AdminFirestore } from './d1AdminFirestore.js';
+
+let cachedInzanD1Key = (process.env.INZAN_D1_ADMIN_KEY || '').trim();
+let cachedInzanD1Db: { key: string; db: Firestore } | null = null;
+
+function resolveInzanD1Key(req?: Request): string {
+  const envKey = (process.env.INZAN_D1_ADMIN_KEY || '').trim();
+  if (envKey) return envKey;
+  if (req) {
+    const enforceProxySecret =
+      process.env.NODE_ENV === 'production' &&
+      !isStandaloneMode() &&
+      Boolean(process.env.PROXY_SHARED_SECRET);
+    const hasTrustedProxyHeader =
+      !enforceProxySecret ||
+      req.headers['x-proxy-secret'] === process.env.PROXY_SHARED_SECRET;
+    const headerKey = String(req.headers['x-inzan-d1-key'] || '').trim();
+    if (hasTrustedProxyHeader && headerKey) {
+      cachedInzanD1Key = headerKey;
+      return headerKey;
+    }
+  }
+  return cachedInzanD1Key;
+}
+
+export function getInzanD1Db(req?: Request): Firestore | null {
+  if (process.env.INZAN_DB_BACKEND === 'firestore') return null;
+  const key = resolveInzanD1Key(req);
+  if (!key) return null;
+  if (!cachedInzanD1Db || cachedInzanD1Db.key !== key) {
+    cachedInzanD1Db = {
+      key,
+      db: createInzanD1AdminFirestore(
+        key,
+        process.env.INZAN_D1_URL || 'https://db.inzanathletics.com'
+      ),
+    };
+  }
+  return cachedInzanD1Db.db;
+}
 
 function parseServiceAccountFromEnv(raw?: string): admin.ServiceAccount | undefined {
   if (!raw || !raw.trim()) return undefined;
@@ -360,6 +400,8 @@ export function getDbForTenant(tenantId: string): Firestore {
     return getFirestore(getAdminAppForProject('vbt-camp-spark-26'));
   }
   if (normalized === 'inzan' || normalized === 'inzanathletics') {
+    const d1Db = getInzanD1Db();
+    if (d1Db) return d1Db;
     const app = getAdminAppForProject(inzanFirebaseConfig.projectId);
     return getFirestore(app);
   }
@@ -390,7 +432,15 @@ export async function getAuthForRequest(req: Request): Promise<admin.auth.Auth> 
 export async function getDbForRequest(req: Request): Promise<Firestore> {
   const hostname = getRequestHostname(req);
   const { config } = await getTenantInfoForHost(hostname);
-  const app = getAdminAppForProject(config?.projectId || defaultFirebaseConfig.projectId);
+  const targetProjectId = config?.projectId || defaultFirebaseConfig.projectId;
+  if (
+    targetProjectId === inzanFirebaseConfig.projectId ||
+    targetProjectId === 'inzan-crm-spark-26'
+  ) {
+    const d1Db = getInzanD1Db(req);
+    if (d1Db) return d1Db;
+  }
+  const app = getAdminAppForProject(targetProjectId);
   if (config && config.firestoreDatabaseId) {
     return getFirestore(app, config.firestoreDatabaseId);
   }

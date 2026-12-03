@@ -2797,6 +2797,8 @@ async function startServer() {
               requestedAt: new Date().toISOString(),
               status: 'sent',
               type: 'member',
+            }).catch((auditErr: any) => {
+              console.warn('[API] Non-fatal passwordResetRequests audit log error:', auditErr?.message || auditErr);
             });
             return res.json({ ok: true, emailSent: true });
           }

@@ -66,6 +66,27 @@ export async function resolveBrevoConfig(db?: Firestore | null): Promise<BrevoCo
         dbKey = String(data.apiKey || '').trim();
         dbSender = String(data.senderEmail || '').trim();
       }
+      // Self-heal once from Firebase Admin if running against D1 and privateConfig/brevo wasn't copied yet
+      if (!dbKey && (db as any)?.__isD1Admin) {
+        try {
+          const [{ getFirestore: getAdminFirestore }, { getAdminAppForProject }] = await Promise.all([
+            import('firebase-admin/firestore'),
+            import('./tenantDb.js'),
+          ]);
+          const fbDb = getAdminFirestore(getAdminAppForProject('inzan-crm-spark-26'));
+          const fbSnap = await fbDb.collection('privateConfig').doc('brevo').get();
+          if (fbSnap.exists) {
+            const fbData = fbSnap.data() || {};
+            dbKey = String(fbData.apiKey || '').trim();
+            dbSender = String(fbData.senderEmail || '').trim();
+            if (dbKey) {
+              await db.collection('privateConfig').doc('brevo').set(fbData, { merge: true }).catch(() => {});
+            }
+          }
+        } catch (healErr: any) {
+          console.warn('[BrevoMailer] Self-heal privateConfig/brevo fallback failed:', healErr?.message || healErr);
+        }
+      }
     } catch (err: any) {
       console.warn('[BrevoMailer] Failed reading privateConfig/brevo:', err?.message || err);
     }

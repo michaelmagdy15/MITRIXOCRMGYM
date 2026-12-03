@@ -1,0 +1,1096 @@
+import { verifyFirebaseIdToken, type VerifiedFirebaseUser } from './auth';
+import {
+  applyFieldOps,
+  executeQueryInMemory,
+  type SerializedQuery,
+  type StoredDoc,
+} from '../shared/queryEngine';
+import {
+  applyOverlayOps,
+  clearSyncedKeysFromShardedOverlay,
+  flushAllOverlayToD1,
+  getOverlayDoc,
+  isD1WriteLimitError,
+  loadOverlayShardsForCollection,
+  loadOverlaySummary,
+  mergeOverlayShardsIntoDocs,
+  type OverlayMutationOp,
+  type OverlaySummary,
+} from '../shared/overlay';
+
+export interface Env {
+  DB: D1Database;
+  FIREBASE_PROJECT_ID: string;
+  ENVIRONMENT?: string;
+  D1_ADMIN_SECRET?: string;
+  WRITE_OVERLAY?: KVNamespace;
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  const len = Math.max(ab.length, bb.length);
+  let diff = ab.length ^ bb.length;
+  for (let i = 0; i < len; i++) {
+    diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  }
+  return diff === 0 && len > 0;
+}
+
+interface StaffProfile {
+  uid: string;
+  email?: string;
+  role: string;
+  isStaff: boolean;
+  isAdmin: boolean;
+}
+
+interface BatchWriteOp {
+  type: 'set' | 'merge' | 'update' | 'delete';
+  col: string;
+  id: string;
+  data?: Record<string, unknown>;
+}
+
+const PUBLIC_SETTINGS_DOCS = new Set([
+  'branding',
+  'features',
+  'theme',
+  'public_config',
+  'branch_config',
+  'club_info',
+  'policies',
+  'app_version',
+  'inzan_loyalty_rules',
+]);
+
+const PUBLIC_CATALOG_COLLECTIONS = new Set([
+  'packages',
+  'classSchedules',
+  'coaches',
+  'exercises',
+  'exerciseLibrary',
+  'kitchenMenu',
+  'products',
+  'branches',
+]);
+
+const ADMIN_DELETE_COLLECTIONS = new Set([
+  'clients',
+  'payments',
+  'transactions',
+  'invoices',
+  'users',
+]);
+
+const ADMIN_WRITE_SETTINGS_DOCS = new Set([
+  'inzan_locker_config',
+  'whatsapp_config',
+  'sms_config',
+  'payment_secrets',
+  'fcm_config',
+]);
+
+const STAFF_ROLES = new Set([
+  'super_admin',
+  'admin',
+  'owner',
+  'manager',
+  'reception',
+  'frontdesk',
+  'staff',
+  'coach',
+  'trainer',
+  'nutritionist',
+  'kitchen',
+  'sales',
+  'support',
+  'ops',
+]);
+
+const ADMIN_ROLES = new Set(['super_admin', 'admin', 'owner']);
+
+function isAllowedOrigin(origin: string): boolean {
+  if (!origin) return false;
+  if (
+    origin === 'https://admin.inzanathletics.com' ||
+    origin === 'https://inzanathletics.mitrixo.com' ||
+    origin === 'https://inzanathletics.com' ||
+    origin === 'https://www.inzanathletics.com' ||
+    origin === 'capacitor://localhost' ||
+    origin === 'ionic://localhost'
+  ) {
+    return true;
+  }
+  if (/^https:\/\/[a-z0-9-]+\.inzan-crm\.pages\.dev$/i.test(origin)) {
+    return true;
+  }
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+    return true;
+  }
+  return false;
+}
+
+function corsHeaders(request: Request): Record<string, string> {
+  const origin = request.headers.get('Origin') || '';
+  const allowOrigin = isAllowedOrigin(origin) ? origin : 'https://admin.inzanathletics.com';
+  return {
+    'Access-Control-Allow-Origin': allowOrigin,
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin',
+  };
+}
+
+function jsonResponse(
+  request: Request,
+  body: unknown,
+  status = 200,
+  extraHeaders: Record<string, string> = {}
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...corsHeaders(request),
+      ...extraHeaders,
+    },
+  });
+}
+
+function normalizePath(path: string): string {
+  return path.replace(/^\/+|\/+$/g, '');
+}
+
+function randomFirestoreId(): string {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  const bytes = new Uint8Array(20);
+  crypto.getRandomValues(bytes);
+  let out = '';
+  for (let i = 0; i < 20; i++) {
+    out += chars[bytes[i] % chars.length];
+  }
+  return out;
+}
+
+async function readD1Doc(
+  db: D1Database,
+  col: string,
+  id: string
+): Promise<{ data: Record<string, unknown>; createdAt: number } | null> {
+  const row = await db
+    .prepare(`SELECT data, created_at FROM fs_docs WHERE col_path = ? AND doc_id = ? LIMIT 1`)
+    .bind(col, id)
+    .first<{ data: string; created_at: number }>();
+  if (!row) return null;
+  return {
+    data: JSON.parse(row.data) as Record<string, unknown>,
+    createdAt: row.created_at,
+  };
+}
+
+async function readManyD1Docs(
+  db: D1Database,
+  col: string,
+  ids: string[]
+): Promise<Map<string, { data: Record<string, unknown>; createdAt: number }>> {
+  const out = new Map<string, { data: Record<string, unknown>; createdAt: number }>();
+  for (let offset = 0; offset < ids.length; offset += 80) {
+    const chunkIds = ids.slice(offset, offset + 80);
+    if (chunkIds.length === 0) continue;
+    const placeholders = chunkIds.map(() => '?').join(',');
+    const res = await db
+      .prepare(`SELECT doc_id, data, created_at FROM fs_docs WHERE col_path = ? AND doc_id IN (${placeholders})`)
+      .bind(col, ...chunkIds)
+      .all<{ doc_id: string; data: string; created_at: number }>();
+    for (const row of res.results ?? []) {
+      out.set(row.doc_id, {
+        data: JSON.parse(row.data) as Record<string, unknown>,
+        createdAt: row.created_at,
+      });
+    }
+  }
+  return out;
+}
+
+async function resolveUserContext(
+  request: Request,
+  env: Env,
+  overlayIndex: OverlaySummary
+): Promise<{ user: VerifiedFirebaseUser | null; profile: StaffProfile | null; authError?: string }> {
+  const adminKey = request.headers.get('X-Inzan-Admin-Key') || '';
+  if (env.D1_ADMIN_SECRET && adminKey && timingSafeEqual(adminKey, env.D1_ADMIN_SECRET)) {
+    return {
+      user: {
+        uid: 'server-admin',
+        email: 'system@inzanathletics.com',
+        emailVerified: true,
+        claims: {},
+      },
+      profile: {
+        uid: 'server-admin',
+        email: 'system@inzanathletics.com',
+        role: 'super_admin',
+        isStaff: true,
+        isAdmin: true,
+      },
+    };
+  }
+
+  const authHeader = request.headers.get('Authorization') || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    return { user: null, profile: null };
+  }
+
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    return { user: null, profile: null, authError: 'Empty bearer token' };
+  }
+
+  let user: VerifiedFirebaseUser;
+  try {
+    user = await verifyFirebaseIdToken(token, env.FIREBASE_PROJECT_ID || 'inzan-crm-spark-26');
+  } catch (err) {
+    return {
+      user: null,
+      profile: null,
+      authError: err instanceof Error ? err.message : 'Invalid token',
+    };
+  }
+
+  let userData: Record<string, unknown> | null = null;
+  const overlayUserState = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, 'users', user.uid);
+  if (overlayUserState && overlayUserState !== 'deleted') {
+    userData = overlayUserState.data;
+  } else if (overlayUserState !== 'deleted') {
+    const row = await env.DB.prepare(
+      `SELECT data FROM fs_docs WHERE col_path = 'users' AND doc_id = ? LIMIT 1`
+    )
+      .bind(user.uid)
+      .first<{ data: string }>();
+    if (row?.data) {
+      try {
+        userData = JSON.parse(row.data) as Record<string, unknown>;
+      } catch {
+        userData = null;
+      }
+    }
+  }
+
+  // Fallback by email if legacy user doc used email as ID
+  if (!userData && user.email) {
+    if (overlayIndex.cols.users) {
+      const userShards = await loadOverlayShardsForCollection(env.WRITE_OVERLAY, overlayIndex, 'users');
+      for (const shard of userShards) {
+        for (const entry of Object.values(shard.upserts)) {
+          if (String(entry.data?.email || '').toLowerCase() === user.email.toLowerCase()) {
+            userData = entry.data;
+            break;
+          }
+        }
+        if (userData) break;
+      }
+    }
+    if (!userData) {
+      const emailRow = await env.DB.prepare(
+        `SELECT data FROM fs_docs WHERE col_path = 'users' AND lower(json_extract(data, '$.email')) = lower(?) LIMIT 1`
+      )
+        .bind(user.email)
+        .first<{ data: string }>();
+      if (emailRow?.data) {
+        try {
+          userData = JSON.parse(emailRow.data) as Record<string, unknown>;
+        } catch {
+          userData = null;
+        }
+      }
+    }
+  }
+
+  const normalizedEmail = (user.email || '').toLowerCase().trim();
+  const isHardcodedSuperAdmin =
+    user.emailVerified === true &&
+    (normalizedEmail === 'michaelmitry13@gmail.com' || normalizedEmail === 'fady@inzanathletics.com');
+
+  const role = isHardcodedSuperAdmin
+    ? 'super_admin'
+    : typeof userData?.role === 'string'
+      ? userData.role.toLowerCase().trim()
+      : 'member';
+  const disabled = !isHardcodedSuperAdmin && (userData?.disabled === true || userData?.status === 'disabled');
+  const isStaff =
+    !disabled &&
+    (isHardcodedSuperAdmin || (!!userData && role !== 'member' && (STAFF_ROLES.has(role) || role.length > 0)));
+  const isAdmin = isStaff && (isHardcodedSuperAdmin || ADMIN_ROLES.has(role));
+
+  return {
+    user,
+    profile: {
+      uid: user.uid,
+      email: user.email,
+      role,
+      isStaff,
+      isAdmin,
+    },
+  };
+}
+
+function isPublicDocRead(col: string, id: string): boolean {
+  const c = normalizePath(col);
+  if (c === 'settings') {
+    return PUBLIC_SETTINGS_DOCS.has(id);
+  }
+  return PUBLIC_CATALOG_COLLECTIONS.has(c);
+}
+
+function isPublicCollectionQuery(col: string): boolean {
+  const c = normalizePath(col);
+  return PUBLIC_CATALOG_COLLECTIONS.has(c);
+}
+
+function canReadDoc(
+  col: string,
+  id: string,
+  user: VerifiedFirebaseUser | null,
+  profile: StaffProfile | null
+): { allowed: boolean; status: number; reason?: string } {
+  const c = normalizePath(col);
+  if (isPublicDocRead(c, id)) {
+    return { allowed: true, status: 200 };
+  }
+  if (!user) {
+    return { allowed: false, status: 401, reason: 'Authentication required' };
+  }
+  if (c === 'privateConfig') {
+    if (profile?.isAdmin) return { allowed: true, status: 200 };
+    return { allowed: false, status: 403, reason: 'Admin permission required for privateConfig' };
+  }
+  if (c === 'settings') {
+    // Non-public settings (e.g. inzan_locker_config, secrets) require staff
+    if (profile?.isStaff) return { allowed: true, status: 200 };
+    return { allowed: false, status: 403, reason: 'Staff permission required for settings doc' };
+  }
+  if (c === 'passwordResetRequests' || c === 'pendingAccounts') {
+    if (profile?.isStaff) return { allowed: true, status: 200 };
+    return { allowed: false, status: 403, reason: 'Staff permission required to read queue documents' };
+  }
+  // Authenticated users (staff or members) can read non-secret app documents;
+  // staff can read everything, members can read member-relevant docs
+  if (profile?.isStaff) {
+    return { allowed: true, status: 200 };
+  }
+  if (c === 'users' && id !== user.uid) {
+    return { allowed: false, status: 403, reason: 'Cannot read other user profiles' };
+  }
+  return { allowed: true, status: 200 };
+}
+
+function canWriteDoc(
+  op: 'set' | 'merge' | 'update' | 'delete',
+  col: string,
+  id: string,
+  user: VerifiedFirebaseUser | null,
+  profile: StaffProfile | null
+): { allowed: boolean; status: number; reason?: string } {
+  const c = normalizePath(col);
+
+  if (c === 'passwordResetRequests' || c === 'pendingAccounts') {
+    if (profile?.isStaff) return { allowed: true, status: 200 };
+    if (op === 'set') return { allowed: true, status: 200 };
+    return { allowed: false, status: user ? 403 : 401, reason: 'Staff permission required to modify queue documents' };
+  }
+
+  if (!user) {
+    return { allowed: false, status: 401, reason: 'Authentication required' };
+  }
+
+  if (c === 'privateConfig') {
+    if (profile?.isAdmin) return { allowed: true, status: 200 };
+    return { allowed: false, status: 403, reason: 'Admin permission required for privateConfig writes' };
+  }
+
+  if (op === 'delete' && ADMIN_DELETE_COLLECTIONS.has(c)) {
+    if (!profile?.isAdmin) {
+      return { allowed: false, status: 403, reason: `Admin permission required to delete from ${c}` };
+    }
+    return { allowed: true, status: 200 };
+  }
+
+  if (c === 'settings' && (ADMIN_WRITE_SETTINGS_DOCS.has(id) || /secret|config|key|token/i.test(id))) {
+    if (!profile?.isAdmin && !profile?.isStaff) {
+      return { allowed: false, status: 403, reason: 'Staff permission required for settings writes' };
+    }
+    if (ADMIN_WRITE_SETTINGS_DOCS.has(id) && !profile?.isAdmin) {
+      return { allowed: false, status: 403, reason: 'Admin permission required for sensitive settings' };
+    }
+    return { allowed: true, status: 200 };
+  }
+
+  if (c === 'users') {
+    if (profile?.isAdmin) return { allowed: true, status: 200 };
+    if (id === user.uid && op !== 'delete') return { allowed: true, status: 200 };
+    return { allowed: false, status: 403, reason: 'Admin permission required to modify users' };
+  }
+
+  if (profile?.isStaff) {
+    return { allowed: true, status: 200 };
+  }
+
+  // Non-staff authenticated members may write to member-scoped collections
+  const memberWritable =
+    c.startsWith(`clients/${user.uid}/`) ||
+    c === 'lockers' ||
+    c === 'workoutLogs' ||
+    c === 'bookings' ||
+    c === 'fcmTokens' ||
+    c === 'nutritionAppointments' ||
+    c === 'memberFeedback';
+  if (memberWritable) {
+    return { allowed: true, status: 200 };
+  }
+
+  return { allowed: false, status: 403, reason: 'Staff permission required for this write' };
+}
+
+function buildBumpMetaStmt(db: D1Database, colPath: string, nowMs: number): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO fs_meta (col_path, version, updated_at)
+       VALUES (?, 1, ?)
+       ON CONFLICT(col_path) DO UPDATE SET
+         version = fs_meta.version + 1,
+         updated_at = excluded.updated_at`
+    )
+    .bind(colPath, nowMs);
+}
+
+async function getColVersion(db: D1Database, colPath: string): Promise<number> {
+  const row = await db
+    .prepare(`SELECT version FROM fs_meta WHERE col_path = ? LIMIT 1`)
+    .bind(colPath)
+    .first<{ version: number }>();
+  return typeof row?.version === 'number' ? row.version : 0;
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders(request) });
+    }
+
+    const url = new URL(request.url);
+    const pathname = url.pathname;
+
+    try {
+      // Load active collection overlay summary (1 tiny KV list, cached 5s when empty)
+      const overlayIndex = await loadOverlaySummary(env.WRITE_OVERLAY);
+
+      // 1. Health endpoint
+      if (pathname === '/v1/health' && request.method === 'GET') {
+        const dbCheck = await env.DB.prepare('SELECT 1 AS ok').first<{ ok: number }>();
+        const pendingDocs = overlayIndex.totalPending;
+        return jsonResponse(request, {
+          ok: dbCheck?.ok === 1,
+          db: 'inzan-crm-db',
+          env: env.ENVIRONMENT || 'production',
+          overlayActive: pendingDocs > 0,
+          overlayPendingDocs: pendingDocs,
+          ts: Date.now(),
+        });
+      }
+
+      // Authenticate caller if bearer token or admin key provided
+      const { user, profile, authError } = await resolveUserContext(request, env, overlayIndex);
+      if (authError) {
+        return jsonResponse(request, { error: authError }, 401);
+      }
+
+      // 2. Efficient version-poller for onSnapshot adapters (1 D1 query, reads ~15 fs_meta rows)
+      if (pathname === '/v1/sync-versions' && request.method === 'GET') {
+        const colsParam = url.searchParams.get('cols') || '';
+        const cols = Array.from(
+          new Set(
+            colsParam
+              .split(',')
+              .map((c) => normalizePath(c.trim()))
+              .filter(Boolean)
+          )
+        ).slice(0, 60);
+
+        const versions: Record<string, number> = {};
+        if (cols.length > 0) {
+          const placeholders = cols.map(() => '?').join(',');
+          const res = await env.DB.prepare(
+            `SELECT col_path, version FROM fs_meta WHERE col_path IN (${placeholders})`
+          )
+            .bind(...cols)
+            .all<{ col_path: string; version: number }>();
+
+          for (const c of cols) {
+            versions[c] = overlayIndex.cols[c]?.version ?? 0;
+          }
+          for (const row of res.results ?? []) {
+            versions[row.col_path] = (Number(row.version) || 0) + (overlayIndex.cols[row.col_path]?.version ?? 0);
+          }
+        }
+
+        return jsonResponse(request, { versions, ts: Date.now() });
+      }
+
+      // 2b. Admin endpoint to flush pending KV write-overlay entries back into D1
+      if (pathname === '/v1/flush-overlay' && request.method === 'POST') {
+        if (!profile?.isAdmin) {
+          return jsonResponse(request, { error: 'Admin permission required' }, user ? 403 : 401);
+        }
+        const flushed = await flushAllOverlayToD1(env.WRITE_OVERLAY, env.DB, buildBumpMetaStmt);
+        return jsonResponse(request, { ok: true, flushed, remaining: 0 });
+      }
+
+      // 3. Single document read/write/delete
+      if (pathname === '/v1/doc') {
+        if (request.method === 'GET') {
+          const col = normalizePath(url.searchParams.get('col') || '');
+          const id = (url.searchParams.get('id') || '').trim();
+          if (!col || !id) {
+            return jsonResponse(request, { error: 'Missing col or id parameter' }, 400);
+          }
+
+          const perm = canReadDoc(col, id, user, profile);
+          if (!perm.allowed) {
+            return jsonResponse(request, { error: perm.reason || 'Forbidden' }, perm.status);
+          }
+
+          const overlayEntry = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, col, id);
+          if (overlayEntry === 'deleted') {
+            return jsonResponse(request, { exists: false, id, col });
+          }
+          if (overlayEntry) {
+            return jsonResponse(request, {
+              exists: true,
+              id,
+              col,
+              data: overlayEntry.data,
+              createdAt: overlayEntry.createdAt,
+              updatedAt: overlayEntry.updatedAt,
+              overlay: true,
+            });
+          }
+
+          const row = await env.DB.prepare(
+            `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE col_path = ? AND doc_id = ? LIMIT 1`
+          )
+            .bind(col, id)
+            .first<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+
+          if (!row) {
+            return jsonResponse(request, { exists: false, id, col });
+          }
+
+          return jsonResponse(request, {
+            exists: true,
+            id: row.doc_id,
+            col,
+            data: JSON.parse(row.data),
+            createdAt: row.created_at,
+            updatedAt: row.updated_at,
+          });
+        }
+
+        if (request.method === 'POST') {
+          const body = (await request.json()) as {
+            col?: string;
+            id?: string;
+            data?: Record<string, unknown>;
+            mode?: 'set' | 'merge';
+          };
+          const col = normalizePath(body.col || '');
+          if (!col || !body.data || typeof body.data !== 'object') {
+            return jsonResponse(request, { error: 'Missing col or data' }, 400);
+          }
+          const explicitId = (body.id || '').trim();
+          const id = explicitId || randomFirestoreId();
+          const mode = body.mode === 'merge' ? 'merge' : 'set';
+
+          const perm = canWriteDoc(mode, col, id, user, profile);
+          if (!perm.allowed) {
+            return jsonResponse(request, { error: perm.reason || 'Forbidden' }, perm.status);
+          }
+
+          if (
+            (col === 'passwordResetRequests' || col === 'pendingAccounts') &&
+            !profile?.isStaff
+          ) {
+            if (explicitId) {
+              return jsonResponse(
+                request,
+                { error: 'Explicit document IDs are not permitted for non-staff submissions' },
+                403
+              );
+            }
+            if (JSON.stringify(body.data).length > 8192) {
+              return jsonResponse(request, { error: 'Submission payload too large' }, 413);
+            }
+          }
+
+          const nowMs = Date.now();
+          let existingData: Record<string, unknown> | null = null;
+          let existingCreatedAt = nowMs;
+
+          if (mode === 'merge') {
+            const ov = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, col, id);
+            if (ov && ov !== 'deleted') {
+              existingData = ov.data;
+              existingCreatedAt = ov.createdAt;
+            } else if (ov !== 'deleted') {
+              const existing = await readD1Doc(env.DB, col, id);
+              if (existing) {
+                existingData = existing.data;
+                existingCreatedAt = existing.createdAt;
+              }
+            }
+          }
+
+          const nextData = applyFieldOps(existingData, body.data, mode, nowMs);
+          const jsonStr = JSON.stringify(nextData);
+
+          try {
+            await env.DB.batch([
+              env.DB.prepare(
+                `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(col_path, doc_id) DO UPDATE SET
+                   data = excluded.data,
+                   updated_at = excluded.updated_at`
+              ).bind(col, id, jsonStr, existingCreatedAt, nowMs),
+              buildBumpMetaStmt(env.DB, col, nowMs),
+            ]);
+            await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
+            return jsonResponse(request, {
+              ok: true,
+              id,
+              col,
+              data: nextData,
+              updatedAt: nowMs,
+            });
+          } catch (writeErr) {
+            if (!isD1WriteLimitError(writeErr) || !env.WRITE_OVERLAY) {
+              throw writeErr;
+            }
+            const applied = await applyOverlayOps(
+              env.WRITE_OVERLAY,
+              [{ type: mode, col, id, data: body.data }],
+              (c, ids) => readManyD1Docs(env.DB, c, ids),
+              nowMs
+            );
+            return jsonResponse(request, {
+              ok: true,
+              id,
+              col,
+              data: applied.results[0]?.data ?? nextData,
+              updatedAt: nowMs,
+              overlayFallback: true,
+            });
+          }
+        }
+
+        if (request.method === 'PATCH') {
+          const body = (await request.json()) as {
+            col?: string;
+            id?: string;
+            data?: Record<string, unknown>;
+          };
+          const col = normalizePath(body.col || '');
+          const id = (body.id || '').trim();
+          if (!col || !id || !body.data || typeof body.data !== 'object') {
+            return jsonResponse(request, { error: 'Missing col, id, or data' }, 400);
+          }
+
+          const perm = canWriteDoc('update', col, id, user, profile);
+          if (!perm.allowed) {
+            return jsonResponse(request, { error: perm.reason || 'Forbidden' }, perm.status);
+          }
+
+          let existing: { data: Record<string, unknown>; createdAt: number } | null = null;
+          const ov = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, col, id);
+          if (ov && ov !== 'deleted') {
+            existing = { data: ov.data, createdAt: ov.createdAt };
+          } else if (ov !== 'deleted') {
+            existing = await readD1Doc(env.DB, col, id);
+          }
+
+          if (!existing) {
+            return jsonResponse(
+              request,
+              { error: `No document to update: ${col}/${id}`, code: 'not-found' },
+              404
+            );
+          }
+
+          const nowMs = Date.now();
+          const nextData = applyFieldOps(existing.data, body.data, 'update', nowMs);
+          const jsonStr = JSON.stringify(nextData);
+
+          try {
+            await env.DB.batch([
+              env.DB.prepare(
+                `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(col_path, doc_id) DO UPDATE SET
+                   data = excluded.data,
+                   updated_at = excluded.updated_at`
+              ).bind(col, id, jsonStr, existing.createdAt, nowMs),
+              buildBumpMetaStmt(env.DB, col, nowMs),
+            ]);
+            await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
+            return jsonResponse(request, {
+              ok: true,
+              id,
+              col,
+              data: nextData,
+              updatedAt: nowMs,
+            });
+          } catch (writeErr) {
+            if (!isD1WriteLimitError(writeErr) || !env.WRITE_OVERLAY) {
+              throw writeErr;
+            }
+            const applied = await applyOverlayOps(
+              env.WRITE_OVERLAY,
+              [{ type: 'update', col, id, data: body.data }],
+              (c, ids) => readManyD1Docs(env.DB, c, ids),
+              nowMs
+            );
+            if (applied.notFoundError) {
+              return jsonResponse(request, { error: applied.notFoundError, code: 'not-found' }, 404);
+            }
+            return jsonResponse(request, {
+              ok: true,
+              id,
+              col,
+              data: applied.results[0]?.data ?? nextData,
+              updatedAt: nowMs,
+              overlayFallback: true,
+            });
+          }
+        }
+
+        if (request.method === 'DELETE') {
+          let col = normalizePath(url.searchParams.get('col') || '');
+          let id = (url.searchParams.get('id') || '').trim();
+          if ((!col || !id) && request.headers.get('Content-Type')?.includes('application/json')) {
+            const body = (await request.json()) as { col?: string; id?: string };
+            col = col || normalizePath(body.col || '');
+            id = id || (body.id || '').trim();
+          }
+
+          if (!col || !id) {
+            return jsonResponse(request, { error: 'Missing col or id' }, 400);
+          }
+
+          const perm = canWriteDoc('delete', col, id, user, profile);
+          if (!perm.allowed) {
+            return jsonResponse(request, { error: perm.reason || 'Forbidden' }, perm.status);
+          }
+
+          const nowMs = Date.now();
+          try {
+            await env.DB.batch([
+              env.DB.prepare(`DELETE FROM fs_docs WHERE col_path = ? AND doc_id = ?`).bind(col, id),
+              buildBumpMetaStmt(env.DB, col, nowMs),
+            ]);
+            await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
+            return jsonResponse(request, { ok: true, id, col });
+          } catch (writeErr) {
+            if (!isD1WriteLimitError(writeErr) || !env.WRITE_OVERLAY) {
+              throw writeErr;
+            }
+            await applyOverlayOps(
+              env.WRITE_OVERLAY,
+              [{ type: 'delete', col, id }],
+              (c, ids) => readManyD1Docs(env.DB, c, ids),
+              nowMs
+            );
+            return jsonResponse(request, { ok: true, id, col, overlayFallback: true });
+          }
+        }
+      }
+
+      // 4. Collection query endpoint
+      if (pathname === '/v1/query' && request.method === 'POST') {
+        const body = (await request.json()) as SerializedQuery;
+        const col = normalizePath(body?.colPath || '');
+        if (!col) {
+          return jsonResponse(request, { error: 'Missing colPath' }, 400);
+        }
+
+        // Security check: unauthenticated can only query public catalog collections or public settings subset
+        if (!user && !isPublicCollectionQuery(col) && col !== 'settings') {
+          return jsonResponse(request, { error: 'Authentication required' }, 401);
+        }
+        if (col === 'privateConfig' && !profile?.isAdmin) {
+          return jsonResponse(request, { error: 'Admin permission required for privateConfig' }, 403);
+        }
+        if ((col === 'passwordResetRequests' || col === 'pendingAccounts') && !profile?.isStaff) {
+          return jsonResponse(request, { error: 'Staff permission required for queue queries' }, 403);
+        }
+        if (col === 'users' && user && !profile?.isStaff) {
+          // Non-staff can only query their own user record
+          body.filters = [
+            ...(body.filters ?? []),
+            { kind: 'where', field: '__name__', op: '==', value: user.uid },
+          ];
+        }
+
+        const sqlClauses: string[] = ['col_path = ?'];
+        const sqlBinds: unknown[] = [col];
+
+        for (const f of body.filters ?? []) {
+          if (!f || typeof f !== 'object' || f.kind !== 'where') continue;
+          if (f.field === '__name__') {
+            if (f.op === '==' && typeof f.value === 'string') {
+              sqlClauses.push('doc_id = ?');
+              sqlBinds.push(f.value);
+            } else if (
+              f.op === 'in' &&
+              Array.isArray(f.value) &&
+              f.value.length > 0 &&
+              f.value.length <= 50 &&
+              f.value.every((v) => typeof v === 'string')
+            ) {
+              sqlClauses.push(`doc_id IN (${f.value.map(() => '?').join(',')})`);
+              sqlBinds.push(...f.value);
+            }
+          } else if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(f.field)) {
+            const expr = `json_extract(data, '$.${f.field}')`;
+            if (f.op === '==' && (typeof f.value === 'string' || typeof f.value === 'number')) {
+              sqlClauses.push(`${expr} = ?`);
+              sqlBinds.push(f.value);
+            } else if (
+              f.op === 'in' &&
+              Array.isArray(f.value) &&
+              f.value.length > 0 &&
+              f.value.length <= 50 &&
+              f.value.every((v) => typeof v === 'string' || typeof v === 'number')
+            ) {
+              sqlClauses.push(`${expr} IN (${f.value.map(() => '?').join(',')})`);
+              sqlBinds.push(...f.value);
+            } else if (f.op === '>=' && typeof f.value === 'string') {
+              sqlClauses.push(`${expr} >= ?`);
+              sqlBinds.push(f.value);
+            }
+          }
+        }
+
+        const rows = await env.DB.prepare(
+          `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE ${sqlClauses.join(' AND ')}`
+        )
+          .bind(...sqlBinds)
+          .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+
+        let docs: StoredDoc[] = [];
+        for (const r of rows.results ?? []) {
+          if (col === 'settings' && !profile?.isStaff && !PUBLIC_SETTINGS_DOCS.has(r.doc_id)) {
+            continue;
+          }
+          try {
+            docs.push({
+              id: r.doc_id,
+              data: JSON.parse(r.data) as Record<string, unknown>,
+              createdAt: r.created_at,
+              updatedAt: r.updated_at,
+            });
+          } catch {
+            // Skip malformed JSON row gracefully
+          }
+        }
+
+        const overlayShards = await loadOverlayShardsForCollection(env.WRITE_OVERLAY, overlayIndex, col);
+        const mergedDocs = mergeOverlayShardsIntoDocs(
+          overlayShards,
+          docs,
+          col === 'settings' && !profile?.isStaff
+            ? (docId) => PUBLIC_SETTINGS_DOCS.has(docId)
+            : undefined
+        );
+        const matched = executeQueryInMemory(mergedDocs, { ...body, colPath: col });
+        const d1Version = await getColVersion(env.DB, col);
+        const version = d1Version + (overlayIndex.cols[col]?.version ?? 0);
+
+        return jsonResponse(request, {
+          col,
+          version,
+          docs: matched,
+        });
+      }
+
+      // 5. Atomic batch write endpoint (for writeBatch & runTransaction)
+      if (pathname === '/v1/batch' && request.method === 'POST') {
+        if (!user) {
+          return jsonResponse(request, { error: 'Authentication required' }, 401);
+        }
+
+        const body = (await request.json()) as { ops?: BatchWriteOp[] };
+        const ops = Array.isArray(body?.ops) ? body.ops : [];
+        if (ops.length === 0) {
+          return jsonResponse(request, { ok: true, count: 0 });
+        }
+        if (ops.length > 500) {
+          return jsonResponse(request, { error: 'Batch exceeds maximum 500 operations' }, 400);
+        }
+
+        for (const op of ops) {
+          const col = normalizePath(op.col || '');
+          const id = (op.id || '').trim();
+          if (!col || !id) {
+            return jsonResponse(request, { error: 'Invalid op: missing col or id' }, 400);
+          }
+          const perm = canWriteDoc(op.type, col, id, user, profile);
+          if (!perm.allowed) {
+            return jsonResponse(request, { error: perm.reason || 'Forbidden' }, perm.status);
+          }
+        }
+
+        // Pre-fetch any existing docs needed for merge/update using batched IN queries
+        const docCache = new Map<string, { data: Record<string, unknown>; createdAt: number } | null>();
+        const needIdsByCol = new Map<string, Set<string>>();
+        for (const op of ops) {
+          const col = normalizePath(op.col);
+          const id = op.id.trim();
+          if (op.type === 'merge' || op.type === 'update') {
+            let set = needIdsByCol.get(col);
+            if (!set) {
+              set = new Set();
+              needIdsByCol.set(col, set);
+            }
+            set.add(id);
+            docCache.set(`${col}\u0000${id}`, null);
+          }
+        }
+
+        for (const [col, idSet] of needIdsByCol.entries()) {
+          const remainingIds: string[] = [];
+          for (const id of idSet) {
+            const ov = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, col, id);
+            if (ov === 'deleted') {
+              docCache.set(`${col}\u0000${id}`, null);
+            } else if (ov) {
+              docCache.set(`${col}\u0000${id}`, { data: ov.data, createdAt: ov.createdAt });
+            } else {
+              remainingIds.push(id);
+            }
+          }
+          const fetched = await readManyD1Docs(env.DB, col, remainingIds);
+          for (const [docId, entry] of fetched.entries()) {
+            docCache.set(`${col}\u0000${docId}`, entry);
+          }
+        }
+
+        const nowMs = Date.now();
+        const stmts: D1PreparedStatement[] = [];
+        const touchedCols = new Set<string>();
+
+        for (const op of ops) {
+          const col = normalizePath(op.col);
+          const id = op.id.trim();
+          const key = `${col}\u0000${id}`;
+          touchedCols.add(col);
+
+          if (op.type === 'delete') {
+            docCache.set(key, null);
+            stmts.push(
+              env.DB.prepare(`DELETE FROM fs_docs WHERE col_path = ? AND doc_id = ?`).bind(col, id)
+            );
+            continue;
+          }
+
+          if (op.type === 'update') {
+            const existing = docCache.get(key) ?? null;
+            if (!existing) {
+              return jsonResponse(
+                request,
+                { error: `No document to update in batch: ${col}/${id}`, code: 'not-found' },
+                404
+              );
+            }
+            const nextData = applyFieldOps(existing.data, op.data ?? {}, 'update', nowMs);
+            docCache.set(key, { data: nextData, createdAt: existing.createdAt });
+            stmts.push(
+              env.DB.prepare(
+                `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(col_path, doc_id) DO UPDATE SET
+                   data = excluded.data,
+                   updated_at = excluded.updated_at`
+              ).bind(col, id, JSON.stringify(nextData), existing.createdAt, nowMs)
+            );
+            continue;
+          }
+
+          const existing = op.type === 'merge' ? docCache.get(key) ?? null : null;
+          const nextData = applyFieldOps(
+            existing ? existing.data : null,
+            op.data ?? {},
+            op.type,
+            nowMs
+          );
+          const createdAt = existing?.createdAt ?? nowMs;
+          docCache.set(key, { data: nextData, createdAt });
+          stmts.push(
+            env.DB.prepare(
+              `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(col_path, doc_id) DO UPDATE SET
+                 data = excluded.data,
+                 updated_at = excluded.updated_at`
+            ).bind(col, id, JSON.stringify(nextData), createdAt, nowMs)
+          );
+        }
+
+        for (const col of touchedCols) {
+          stmts.push(buildBumpMetaStmt(env.DB, col, nowMs));
+        }
+
+        try {
+          await env.DB.batch(stmts);
+          await clearSyncedKeysFromShardedOverlay(
+            env.WRITE_OVERLAY,
+            overlayIndex,
+            ops.map((op) => ({ col: normalizePath(op.col), id: op.id.trim() }))
+          );
+          return jsonResponse(request, { ok: true, count: ops.length, updatedAt: nowMs });
+        } catch (writeErr) {
+          if (!isD1WriteLimitError(writeErr) || !env.WRITE_OVERLAY) {
+            throw writeErr;
+          }
+          const normalizedOps: OverlayMutationOp[] = ops.map((op) => ({
+            type: op.type,
+            col: normalizePath(op.col),
+            id: op.id.trim(),
+            data: op.data,
+          }));
+          const applied = await applyOverlayOps(
+            env.WRITE_OVERLAY,
+            normalizedOps,
+            (c, ids) => readManyD1Docs(env.DB, c, ids),
+            nowMs
+          );
+          if (applied.notFoundError) {
+            return jsonResponse(request, { error: applied.notFoundError, code: 'not-found' }, 404);
+          }
+          return jsonResponse(request, {
+            ok: true,
+            count: ops.length,
+            updatedAt: nowMs,
+            overlayFallback: true,
+          });
+        }
+      }
+
+      return jsonResponse(request, { error: 'Not found' }, 404);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Internal server error';
+      return jsonResponse(request, { error: message }, 500);
+    }
+  },
+};

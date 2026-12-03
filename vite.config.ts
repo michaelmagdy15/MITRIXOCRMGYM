@@ -187,6 +187,9 @@ export default defineConfig(({ mode }) => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
+        ...((process.env.VITE_DB_BACKEND || env['VITE_DB_BACKEND']) === 'd1'
+          ? { 'firebase/firestore': path.resolve(__dirname, 'src/lib/d1FirestoreAdapter.ts') }
+          : {}),
       },
     },
     build: {
