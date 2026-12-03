@@ -1066,63 +1066,26 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
             });
             return jsonResponse({ ok: true, locker: directOpen?.locker || directOpen });
           } catch {
-            // fall through to Tier 4
+            // continue trying direct endpoints
           }
         }
 
-        // Tier 4: safe temporary session pulse ONLY for available lockers (verifies locker.id === lockerId)
-        const rawSnap = await lockerApi(cfg, '/api/frontdesk/lockers');
-        const { lockers, groups } = normalizeSnapshot(rawSnap);
+        // Note: Do NOT call /api/frontdesk/assign for an unassigned door pulse, because Aywana's
+        // /api/frontdesk/assign allocates a random available locker in the group rather than the targeted lockerId.
+        const rawSnap = await lockerApi(cfg, '/api/frontdesk/lockers').catch(() => null);
+        const { lockers } = rawSnap ? normalizeSnapshot(rawSnap) : { lockers: [] };
         const hwLocker = lockers.find((l) => Number(l.id) === lockerId);
         const hwStatus = String(hwLocker?.status || '').toLowerCase();
         const isAvailable = Boolean(hwLocker) && hwStatus === 'available' && hwLocker.has_assignment !== true;
-        const matchedGroup =
-          hwLocker?.group_id ||
-          hwLocker?.groupId ||
-          groups.find((g) => Array.isArray(g.locker_ids) && g.locker_ids.includes(lockerId))?.id;
 
-        if (isAvailable && matchedGroup) {
-          let tempToken = '';
-          try {
-            const assignRes = await lockerApi(cfg, '/api/frontdesk/assign', {
-              method: 'POST',
-              body: {
-                group_id: Number(matchedGroup),
-                locker_id: lockerId,
-                request_id: crypto.randomUUID(),
-              },
-            });
-            const assignedLockerId = Number(assignRes?.locker?.id);
-            const tempPin = String(assignRes?.pin || '').trim();
-            if (tempPin) {
-              const unlockRes = await lockerApi(cfg, '/api/public/unlock', {
-                method: 'POST',
-                body: { pin: tempPin },
-                isPublic: true,
-              });
-              tempToken = String(unlockRes?.session?.token || '').trim();
-            }
-            if (assignedLockerId === lockerId && tempToken) {
-              const openRes = await lockerApi(cfg, '/api/public/session/open', {
-                method: 'POST',
-                body: { token: tempToken },
-                isPublic: true,
-              });
-              return jsonResponse({ ok: true, locker: openRes?.locker || openRes });
-            }
-            return jsonResponse({ error: `Targeted locker #${lockerId} unavailable for direct remote pulse.` }, 400);
-          } finally {
-            if (tempToken) {
-              await lockerApi(cfg, '/api/public/session/release', {
-                method: 'POST',
-                body: { token: tempToken },
-                isPublic: true,
-              }).catch(() => {});
-            }
-          }
-        }
-
-        return jsonResponse({ error: 'Unable to open locker via frontdesk rescue.' }, 400);
+        return jsonResponse(
+          {
+            error: isAvailable
+              ? 'Door is Available in Frontdesk mode — assign a member first to issue a PIN/open, or configure Admin credentials in Heartbeat & Settings to pulse empty doors directly.'
+              : 'Remote unlock failed in frontdesk mode (no active PIN session and server rejected direct open). Release/re-assign this locker or configure Admin credentials in Heartbeat & Settings.',
+          },
+          400
+        );
       }
     }
 

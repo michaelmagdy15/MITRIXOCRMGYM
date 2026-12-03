@@ -99,9 +99,12 @@ export interface InzanLockerReader {
 export interface InzanLockerOverviewResponse {
   ok: boolean;
   serverUrl: string;
+  serverUsername?: string;
+  serverMode?: 'frontdesk' | 'admin' | string;
   status: {
     mqtt: string;
     connected: boolean;
+    mode?: string;
     config?: Record<string, any>;
     circuitBreaker?: Record<string, any>;
   };
@@ -287,15 +290,18 @@ export async function assignInzanLockerToMember(
     phone?: string;
     rfidTag?: string;
     userId?: number;
+    groupId?: number;
     expiryHours?: number;
     expiryDate?: string;
   }
 ): Promise<{
   ok: boolean;
   locker: InzanHardwareLocker;
-  user: InzanLockerUser;
+  user?: InzanLockerUser;
   pin: string | null;
   expiresAt: string;
+  assignedDifferentLocker?: boolean;
+  mode?: string;
 }> {
   return requestJson(`/api/inzan/lockers/${lockerId}/assign`, {
     method: 'POST',
@@ -490,7 +496,7 @@ export async function saveInzanLockerSettings(payload: {
     username?: string;
     password?: string;
   };
-}): Promise<{ ok: boolean }> {
+}): Promise<{ ok: boolean; mode?: string; hardwareSettingsSynced?: boolean; message?: string }> {
   return requestJson('/api/inzan/lockers/settings', {
     method: 'POST',
     body: JSON.stringify(payload),

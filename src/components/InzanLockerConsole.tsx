@@ -290,6 +290,7 @@ export default function InzanLockerConsole() {
       }
       setExpiryHoursSetting(Number(data.lockerExpiryHours || 3));
       if (data.serverUrl) setServerBaseUrl(data.serverUrl);
+      if (data.serverUsername) setServerAdminUser(data.serverUsername);
       if (data.status?.config?.brokerUrl) setMqttBrokerUrl(String(data.status.config.brokerUrl));
       if (data.settings?.timezone) setTimezoneSetting(String(data.settings.timezone));
     } catch (err: any) {
@@ -367,6 +368,11 @@ export default function InzanLockerConsole() {
       .catch(() => setUserLogs([]))
       .finally(() => setLoadingLogs(false));
   }, [selectedLocker?.occupant?.id]);
+
+  const isFrontdeskMode =
+    overview?.serverMode === 'frontdesk' ||
+    (overview?.status as any)?.mode === 'frontdesk' ||
+    serverAdminUser.trim().toLowerCase() === 'frontdesk';
 
   const stats = useMemo(() => {
     const total = activeLockers.length;
@@ -517,32 +523,23 @@ export default function InzanLockerConsole() {
         lastName: nameParts.slice(1).join(' ') || '',
         email: chosenClient?.email,
         phone: chosenClient?.phone,
+        groupId: selectedLocker.group?.id,
         expiryHours: assignExpiryHours,
       });
       if (res.pin) setDrawerPin(res.pin);
-      toast.success(
-        `Assigned Locker ${selectedLocker.name} to ${memberDisplayName}${res.pin ? ` (PIN: ${res.pin})` : ''}`
-      );
+      if (res.locker?.id && res.locker.id !== selectedLocker.id) {
+        setSelectedLockerId(res.locker.id);
+        toast.success(
+          `Frontdesk mode assigned Locker ${res.locker.name} to ${memberDisplayName}${res.pin ? ` (PIN: ${res.pin})` : ''}`
+        );
+      } else {
+        toast.success(
+          `Assigned Locker ${selectedLocker.name} to ${memberDisplayName}${res.pin ? ` (PIN: ${res.pin})` : ''}`
+        );
+      }
       await loadOverview(true);
     } catch (err: any) {
-      // Also persist assignment in Firestore `lockers` collection so CRM always reflects who holds the locker
-      try {
-        const generatedPin = String(Math.floor(100000 + Math.random() * 900000));
-        const expiresAt = new Date(Date.now() + assignExpiryHours * 3600 * 1000).toISOString();
-        await updateDoc(doc(db, 'lockers', String(selectedLocker.id)), {
-          status: 'Assigned',
-          hardwareStatus: 'occupied',
-          assignedTo: chosenClient?.id || memberDisplayName,
-          assignedToName: memberDisplayName,
-          code: generatedPin,
-          expiresAt,
-          updatedAt: new Date().toISOString(),
-        });
-        setDrawerPin(generatedPin);
-        toast.success(`Assigned Locker ${selectedLocker.name} to ${memberDisplayName} (PIN: ${generatedPin})`);
-      } catch {
-        toast.error(err?.message || 'Failed to assign locker');
-      }
+      toast.error(err?.message || 'Failed to assign locker');
     } finally {
       setActionBusy(null);
     }
@@ -563,15 +560,17 @@ export default function InzanLockerConsole() {
   };
 
   const handleExtendExpiry = async (locker: InzanHardwareLocker, hours = 3) => {
-    if (!locker.occupant?.id) return;
+    if (!locker.occupant?.id && !isLockerOccupied(locker)) return;
     setActionBusy(`ext-${locker.id}`);
     try {
-      const baseMs = locker.occupant.valid_until
+      const baseMs = locker.occupant?.valid_until
         ? Math.max(Date.now(), new Date(locker.occupant.valid_until).getTime())
         : Date.now();
       const newExpiryDate = new Date(baseMs + hours * 3600 * 1000).toISOString();
-      await extendInzanLockerUserExpiry(locker.occupant.id, newExpiryDate, locker.id);
-      toast.success(`Extended ${locker.name} session by +${hours}h`);
+      const res = await extendInzanLockerUserExpiry(locker.occupant?.id || 0, newExpiryDate, locker.id);
+      toast.success(
+        `Extended ${locker.name} session${res?.valid_until ? ` until ${new Date(res.valid_until).toLocaleTimeString()}` : ` by +${hours}h`}`
+      );
       await loadOverview(true);
     } catch (err: any) {
       toast.error(err?.message || 'Failed to extend session');
@@ -842,7 +841,7 @@ export default function InzanLockerConsole() {
     e.preventDefault();
     setActionBusy('save-settings');
     try {
-      await saveInzanLockerSettings({
+      const res = await saveInzanLockerSettings({
         mqttConfig: mqttBrokerUrl
           ? {
               brokerUrl: mqttBrokerUrl.trim(),
@@ -860,7 +859,7 @@ export default function InzanLockerConsole() {
           ...(serverAdminPass ? { password: serverAdminPass } : {}),
         },
       });
-      toast.success('Smart Locker settings saved and synced');
+      toast.success(res?.message || 'Smart Locker settings saved and synced');
       setServerAdminPass('');
       await loadOverview(true);
     } catch (err: any) {
@@ -978,21 +977,27 @@ export default function InzanLockerConsole() {
         )}
 
         {/* Bottom Row: Direct Open Locker + Quick Release (when assigned) + Assign/Manage Member */}
-        <div className={`grid ${isOccupied ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5 pt-1 border-t border-white/5`}>
-          <Button
-            type="button"
-            size="sm"
-            variant="default"
-            disabled={isOpeningThis}
-            onClick={(e) => {
-              e.stopPropagation();
-              handleLockerCommand(locker, 'openlock');
-            }}
-            className="h-7 px-2 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white"
-          >
-            <Unlock className="h-3 w-3 mr-1" />
-            {isOpeningThis ? '...' : 'Open'}
-          </Button>
+        <div
+          className={`grid ${
+            isOccupied ? 'grid-cols-3' : isFrontdeskMode ? 'grid-cols-1' : 'grid-cols-2'
+          } gap-1.5 pt-1 border-t border-white/5`}
+        >
+          {(isOccupied || !isFrontdeskMode) && (
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              disabled={isOpeningThis}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleLockerCommand(locker, 'openlock');
+              }}
+              className="h-7 px-2 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white"
+            >
+              <Unlock className="h-3 w-3 mr-1" />
+              {isOpeningThis ? '...' : 'Open'}
+            </Button>
+          )}
 
           {isOccupied && (
             <Button
@@ -1014,7 +1019,7 @@ export default function InzanLockerConsole() {
           <Button
             type="button"
             size="sm"
-            variant="outline"
+            variant={isFrontdeskMode && !isOccupied ? 'default' : 'outline'}
             onClick={(e) => {
               e.stopPropagation();
               setSelectedLockerId(locker.id);
@@ -1022,7 +1027,11 @@ export default function InzanLockerConsole() {
               setSelectedClientId(matchedCrmClient?.id || '');
               setDrawerMemberSearch(occupantDisplayName || '');
             }}
-            className="h-7 px-2 text-[10px] font-bold border-zinc-700 hover:bg-zinc-800"
+            className={`h-7 px-2 text-[10px] font-bold ${
+              isFrontdeskMode && !isOccupied
+                ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+                : 'border-zinc-700 hover:bg-zinc-800'
+            }`}
           >
             {isOccupied ? (
               <>
@@ -1030,7 +1039,8 @@ export default function InzanLockerConsole() {
               </>
             ) : (
               <>
-                <UserPlus className="h-3 w-3 mr-1 text-primary" /> Assign
+                <UserPlus className={`h-3 w-3 mr-1 ${isFrontdeskMode ? '' : 'text-primary'}`} />{' '}
+                {isFrontdeskMode ? 'Assign & Open' : 'Assign'}
               </>
             )}
           </Button>
@@ -1195,7 +1205,8 @@ export default function InzanLockerConsole() {
             variant="outline"
             className="h-8 text-xs font-bold border-rose-500/30 text-rose-400 hover:bg-rose-500/10"
             onClick={handleBulkUnlockAll}
-            disabled={actionBusy === 'bulk-unlock-all'}
+            disabled={actionBusy === 'bulk-unlock-all' || isFrontdeskMode}
+            title={isFrontdeskMode ? 'Bulk unlock requires an Admin locker server account' : undefined}
           >
             <Unlock className="h-3.5 w-3.5 mr-1.5" /> Unlock All Online
           </Button>
@@ -1305,7 +1316,8 @@ export default function InzanLockerConsole() {
                   size="sm"
                   variant="outline"
                   onClick={() => handleGroupBulkOp(40, "Men's", 'unlock')}
-                  disabled={actionBusy === 'group-40-unlock'}
+                  disabled={actionBusy === 'group-40-unlock' || isFrontdeskMode}
+                  title={isFrontdeskMode ? 'Bulk unlock requires an Admin locker server account' : undefined}
                   className="h-8 text-xs font-bold border-sky-500/40 text-sky-400 hover:bg-sky-500/15"
                 >
                   <Unlock className="h-3.5 w-3.5 mr-1.5" /> Unlock All Male Lockers (M)
@@ -1349,7 +1361,8 @@ export default function InzanLockerConsole() {
                   size="sm"
                   variant="outline"
                   onClick={() => handleGroupBulkOp(41, "Women's", 'unlock')}
-                  disabled={actionBusy === 'group-41-unlock'}
+                  disabled={actionBusy === 'group-41-unlock' || isFrontdeskMode}
+                  title={isFrontdeskMode ? 'Bulk unlock requires an Admin locker server account' : undefined}
                   className="h-8 text-xs font-bold border-pink-500/40 text-pink-400 hover:bg-pink-500/15"
                 >
                   <Unlock className="h-3.5 w-3.5 mr-1.5" /> Unlock All Female Lockers (F)
@@ -1422,7 +1435,10 @@ export default function InzanLockerConsole() {
                   <div className="grid grid-cols-2 gap-2">
                     <Button
                       onClick={() => handleLockerCommand(selectedLocker, 'openlock')}
-                      disabled={actionBusy === `cmd-${selectedLocker.id}-openlock`}
+                      disabled={
+                        actionBusy === `cmd-${selectedLocker.id}-openlock` ||
+                        (isFrontdeskMode && !isLockerOccupied(selectedLocker))
+                      }
                       className="font-bold text-xs h-10 bg-emerald-600 hover:bg-emerald-500 text-white"
                     >
                       <Unlock className="h-4 w-4 mr-1.5" /> Open Locker Now
@@ -1445,6 +1461,12 @@ export default function InzanLockerConsole() {
                       </Button>
                     )}
                   </div>
+                  {isFrontdeskMode && !isLockerOccupied(selectedLocker) && (
+                    <p className="text-[11px] text-amber-400/90 leading-snug rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5">
+                      Frontdesk mode: Assign a member below to open and issue a 6-digit PIN. Direct empty-door unlock
+                      requires an Admin locker server account.
+                    </p>
+                  )}
                   {isLockerOccupied(selectedLocker) && (
                     <Button
                       variant="destructive"
@@ -2416,9 +2438,21 @@ export default function InzanLockerConsole() {
 
           <Card className="border bg-zinc-950/60">
             <CardHeader>
-              <CardTitle className="text-sm font-black flex items-center gap-2">
-                <Settings className="h-4 w-4 text-primary" /> Locker Server & Auto-Release Configuration
-              </CardTitle>
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle className="text-sm font-black flex items-center gap-2">
+                  <Settings className="h-4 w-4 text-primary" /> Locker Server & Auto-Release Configuration
+                </CardTitle>
+                <Badge
+                  variant="outline"
+                  className={
+                    isFrontdeskMode
+                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-400 text-[10px] font-bold'
+                      : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 text-[10px] font-bold'
+                  }
+                >
+                  {isFrontdeskMode ? 'FRONTDESK MODE' : 'ADMIN MODE'}
+                </Badge>
+              </div>
             </CardHeader>
             <CardContent>
               <form onSubmit={handleSaveSettings} className="space-y-3">
@@ -2455,7 +2489,7 @@ export default function InzanLockerConsole() {
 
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <Label className="text-xs">Admin Username</Label>
+                    <Label className="text-xs">Locker Server Username (frontdesk / admin)</Label>
                     <Input
                       value={serverAdminUser}
                       onChange={(e) => setServerAdminUser(e.target.value)}
@@ -2463,7 +2497,7 @@ export default function InzanLockerConsole() {
                     />
                   </div>
                   <div>
-                    <Label className="text-xs">Update Admin Password (Optional)</Label>
+                    <Label className="text-xs">Update Password (Optional)</Label>
                     <Input
                       type="password"
                       placeholder="Leave blank to keep existing"

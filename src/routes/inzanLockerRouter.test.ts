@@ -8,6 +8,7 @@ import {
   canCallerAccessClientLocker,
   upsertInMemoryLockerDoc,
   findLockerDocInMemoryOrBackup,
+  shouldSkipHardwareSettingsSync,
 } from './inzanLockerRouter.js';
 
 console.log('--- Running Inzan Locker Helper Unit Tests ---');
@@ -250,5 +251,12 @@ assert.ok(foundByClient);
 assert.equal(foundByClient.id, 424);
 assert.equal(foundByClient.data.code, '987654');
 assert.equal(foundByClient.data.sessionToken, 'sess_tok_live_424');
+
+// 8. shouldSkipHardwareSettingsSync skips hardware /api/settings calls in frontdesk mode or on 403/404
+assert.equal(shouldSkipHardwareSettingsSync(true), true);
+assert.equal(shouldSkipHardwareSettingsSync(false, 403), true);
+assert.equal(shouldSkipHardwareSettingsSync(false, 404), true);
+assert.equal(shouldSkipHardwareSettingsSync(false, 500), false);
+assert.equal(shouldSkipHardwareSettingsSync(false), false);
 
 console.log('✅ All Inzan Locker Helper Unit Tests Passed!');

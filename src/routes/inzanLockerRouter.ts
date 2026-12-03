@@ -25,6 +25,12 @@ interface LockerServerConfig {
   baseUrl: string;
   username: string;
   password: string;
+  lockerExpiryHours?: number;
+  timezone?: string;
+}
+
+export function shouldSkipHardwareSettingsSync(isFrontdesk: boolean, errStatus?: number): boolean {
+  return Boolean(isFrontdesk) || errStatus === 403 || errStatus === 404;
 }
 
 interface AuthenticatedCaller {
@@ -739,6 +745,8 @@ async function getLockerServerConfig(forceRefresh = false): Promise<LockerServer
   let storedBaseUrl = '';
   let storedUsername = '';
   let storedPassword = '';
+  let storedExpiryHours: number | undefined;
+  let storedTimezone: string | undefined;
 
   const skipFirestore =
     (lastLockerConfigQuotaErrAt > 0 && now - lastLockerConfigQuotaErrAt < 5 * 60_000) ||
@@ -750,10 +758,17 @@ async function getLockerServerConfig(forceRefresh = false): Promise<LockerServer
       const snap = await inzanDb.collection('settings').doc('inzan_locker_config').get();
       recordFirestoreReads('inzanathletics', 1);
       if (snap.exists) {
-        const extracted = extractLockerConfigFromSettingsDoc(snap.data());
+        const snapData = snap.data();
+        const extracted = extractLockerConfigFromSettingsDoc(snapData);
         storedBaseUrl = extracted.baseUrl;
         storedUsername = extracted.username;
         storedPassword = extracted.password;
+        if (Number(snapData?.lockerExpiryHours) > 0) {
+          storedExpiryHours = Number(snapData?.lockerExpiryHours);
+        }
+        if (snapData?.timezone) {
+          storedTimezone = String(snapData.timezone).trim() || undefined;
+        }
       }
     } catch (err) {
       if (isFirestoreQuotaOrUnavailableError(err)) {
@@ -773,6 +788,12 @@ async function getLockerServerConfig(forceRefresh = false): Promise<LockerServer
         if (!storedBaseUrl && extracted.baseUrl) storedBaseUrl = extracted.baseUrl;
         if (!storedUsername && extracted.username) storedUsername = extracted.username;
         if (!storedPassword && extracted.password) storedPassword = extracted.password;
+        if (!storedExpiryHours && Number(backupCfg?.lockerExpiryHours) > 0) {
+          storedExpiryHours = Number(backupCfg?.lockerExpiryHours);
+        }
+        if (!storedTimezone && backupCfg?.timezone) {
+          storedTimezone = String(backupCfg.timezone).trim() || undefined;
+        }
       }
     } catch (backupErr) {
       console.warn('[API] [InzanLockers] KV backup config fallback failed:', backupErr);
@@ -783,7 +804,13 @@ async function getLockerServerConfig(forceRefresh = false): Promise<LockerServer
   const username = process.env.INZAN_LOCKER_USERNAME || storedUsername || DEFAULT_LOCKER_USERNAME;
   const password = process.env.INZAN_LOCKER_PASSWORD || storedPassword || '';
 
-  const config: LockerServerConfig = { baseUrl, username, password };
+  const config: LockerServerConfig = {
+    baseUrl,
+    username,
+    password,
+    ...(storedExpiryHours ? { lockerExpiryHours: storedExpiryHours } : {}),
+    ...(storedTimezone ? { timezone: storedTimezone } : {}),
+  };
   if (password) {
     cachedConfig = { config, fetchedAt: Date.now() };
   }
@@ -827,7 +854,11 @@ async function getLockerServerJwt(forceLogin = false): Promise<{ token: string; 
   }
 
   if (!loginRes.ok || !data?.token) {
-    throw new Error(data?.error || data?.message || `Locker server login failed (HTTP ${loginRes.status})`);
+    const authErr: any = new Error(
+      data?.error || data?.message || `Locker server login failed (HTTP ${loginRes.status})`
+    );
+    authErr.status = loginRes.status === 401 || loginRes.status === 403 ? 401 : loginRes.status || 502;
+    throw authErr;
   }
 
   const resolvedRole =
@@ -1643,6 +1674,8 @@ inzanLockerRouter.get('/overview', async (req: Request, res: Response) => {
       return;
     }
 
+    const cfg = await getLockerServerConfig().catch(() => null);
+    const frontdesk = await isFrontdeskSession().catch(() => false);
     const snapshot = await fetchLockerSnapshotData();
     const rawLockers = snapshot.lockers;
     const rawGroups = snapshot.groups;
@@ -1693,10 +1726,16 @@ inzanLockerRouter.get('/overview', async (req: Request, res: Response) => {
     res.json({
       ok: true,
       serverUrl: snapshot.baseUrl,
+      serverUsername: cfg?.username || DEFAULT_LOCKER_USERNAME,
+      serverMode: frontdesk ? 'frontdesk' : 'admin',
       status: snapshot.status,
       heartbeat: snapshot.heartbeat,
-      lockerExpiryHours: snapshot.lockerExpiryHours || 3,
-      settings: snapshot.settings,
+      lockerExpiryHours: !frontdesk && snapshot.lockerExpiryHours
+        ? snapshot.lockerExpiryHours
+        : cfg?.lockerExpiryHours || snapshot.lockerExpiryHours || 3,
+      settings: cfg?.timezone
+        ? { ...(snapshot.settings || {}), timezone: cfg.timezone }
+        : snapshot.settings,
       lockers: enrichedLockers,
       groups: rawGroups,
       controllers: enrichedControllers,
@@ -3111,6 +3150,38 @@ inzanLockerRouter.put('/users/:userId/extend-expiry', async (req: Request, res: 
 
     const userId = Number(req.params.userId);
     const { newExpiryDate, lockerId } = req.body || {};
+    const frontdesk = await isFrontdeskSession();
+    if (frontdesk && lockerId) {
+      const targetLockerId = Number(lockerId);
+      let tok = await resolvePublicSessionTokenForLocker(targetLockerId);
+      if (!tok) {
+        const reissued = await reissueAndLinkFrontdeskSessionToken(targetLockerId);
+        tok = reissued?.token || null;
+      }
+      if (!tok) {
+        res.status(400).json({ error: 'No active session token found to extend this locker.' });
+        return;
+      }
+      const extRes = await lockerApiRequest('/api/public/session/extend', {
+        method: 'POST',
+        body: { token: tok },
+        isPublic: true,
+      });
+      const extendedUntil =
+        extRes.data?.session?.expires_at ||
+        extRes.data?.expires_at ||
+        extRes.data?.valid_until ||
+        newExpiryDate ||
+        new Date(Date.now() + 3 * 3600 * 1000).toISOString();
+      await safeMirrorLockerDoc(targetLockerId, {
+        expiresAt: extendedUntil,
+        updatedAt: new Date().toISOString(),
+      });
+      clearMemberStatusCache(null);
+      res.json({ ok: true, valid_until: extendedUntil, mode: 'frontdesk' });
+      return;
+    }
+
     if (!userId || !newExpiryDate) {
       res.status(400).json({ error: 'userId and newExpiryDate are required.' });
       return;
@@ -3424,25 +3495,69 @@ inzanLockerRouter.post('/settings', async (req: Request, res: Response) => {
 
     const { mqttConfig, systemSettings, serverConfig } = req.body || {};
 
-    if (serverConfig && typeof serverConfig === 'object') {
+    if ((serverConfig && typeof serverConfig === 'object') || (systemSettings && typeof systemSettings === 'object')) {
       const inzanDb = getInzanFirestore();
       const updateObj: Record<string, any> = { updatedAt: new Date().toISOString(), updatedBy: caller.email };
-      if (serverConfig.baseUrl) updateObj.baseUrl = String(serverConfig.baseUrl).trim().replace(/\/+$/, '');
-      if (serverConfig.username) updateObj.username = String(serverConfig.username).trim();
-      if (serverConfig.password) updateObj.password = String(serverConfig.password);
+      if (serverConfig?.baseUrl) updateObj.baseUrl = String(serverConfig.baseUrl).trim().replace(/\/+$/, '');
+      if (serverConfig?.username) updateObj.username = String(serverConfig.username).trim();
+      if (serverConfig?.password) updateObj.password = String(serverConfig.password);
+      if (systemSettings?.locker_expiry_hours !== undefined) {
+        const hrs = Number(systemSettings.locker_expiry_hours);
+        if (hrs > 0) updateObj.lockerExpiryHours = hrs;
+      }
+      if (systemSettings?.timezone) {
+        updateObj.timezone = String(systemSettings.timezone).trim();
+      }
       await inzanDb.collection('settings').doc('inzan_locker_config').set(updateObj, { merge: true });
       cachedConfig = null;
       cachedJwt = null;
     }
 
+    await getLockerServerJwt(true);
+    const frontdesk = await isFrontdeskSession();
+
     if (mqttConfig || systemSettings) {
-      await lockerApiRequest('/api/settings', {
-        method: 'POST',
-        body: stripUndefinedDeep({ mqttConfig, systemSettings }),
-      });
+      if (shouldSkipHardwareSettingsSync(frontdesk)) {
+        res.json({
+          ok: true,
+          mode: 'frontdesk',
+          hardwareSettingsSynced: false,
+          message:
+            'Credentials verified and saved (Frontdesk mode — hardware MQTT/expiry sync requires an Admin locker account).',
+        });
+        return;
+      }
+
+      try {
+        await lockerApiRequest('/api/settings', {
+          method: 'POST',
+          body: stripUndefinedDeep({ mqttConfig, systemSettings }),
+        });
+      } catch (syncErr: any) {
+        const errStatus = Number(syncErr?.status);
+        if (shouldSkipHardwareSettingsSync(false, errStatus)) {
+          console.warn(
+            `[API] [InzanLockers] Hardware /api/settings sync skipped (HTTP ${errStatus}); local config preserved.`
+          );
+          res.json({
+            ok: true,
+            mode: frontdesk ? 'frontdesk' : 'restricted',
+            hardwareSettingsSynced: false,
+            message:
+              'Credentials verified and saved (locker server does not expose /api/settings for this role).',
+          });
+          return;
+        }
+        throw syncErr;
+      }
     }
 
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      mode: frontdesk ? 'frontdesk' : 'admin',
+      hardwareSettingsSynced: true,
+      message: 'Smart Locker settings saved and synced.',
+    });
   } catch (err: any) {
     console.error('[API] [InzanLockers] POST /settings error:', err);
     res.status(err.status || 500).json({ error: err.message || 'Failed to save locker settings' });
@@ -4253,7 +4368,121 @@ inzanLockerRouter.post('/:lockerId/assign', async (req: Request, res: Response) 
       userId,
       expiryHours,
       expiryDate,
+      groupId,
     } = req.body || {};
+
+    const frontdesk = await isFrontdeskSession();
+    if (frontdesk) {
+      const snapshot = await fetchLockerSnapshotData();
+      const hwLocker = (snapshot.lockers || []).find((l: any) => Number(l.id) === lockerId);
+      const isWomenLocker =
+        String(hwLocker?.gender || '').toLowerCase() === 'women' ||
+        /^F\d/i.test(String(hwLocker?.name || ''));
+
+      const resolvedGroupId =
+        Number(groupId) ||
+        Number(hwLocker?.group_id || hwLocker?.group?.id) ||
+        Number(
+          (snapshot.groups || []).find(
+            (g: any) => Array.isArray(g.locker_ids) && g.locker_ids.includes(lockerId)
+          )?.id
+        ) ||
+        Number(
+          (snapshot.groups || []).find((g: any) => {
+            const slug = String(g?.slug || '').toLowerCase();
+            const gName = String(g?.name || '').toLowerCase();
+            return isWomenLocker
+              ? slug === 'women' || gName.includes('women') || gName.includes('female')
+              : slug === 'men' || gName.includes('men') || gName.includes('male');
+          })?.id
+        ) ||
+        Number(snapshot.groups?.[0]?.id) ||
+        0;
+
+      if (!resolvedGroupId) {
+        res.status(400).json({ error: 'Could not resolve locker room group for frontdesk assignment.' });
+        return;
+      }
+
+      const { data: assignData } = await lockerApiRequest('/api/frontdesk/assign', {
+        method: 'POST',
+        body: {
+          group_id: Number(resolvedGroupId),
+          request_id: makeFrontdeskRequestId('assign'),
+          ...(rfidTag ? { card: String(rfidTag).trim() } : {}),
+        },
+      });
+
+      const assignedLocker = assignData?.locker || assignData;
+      const assignedUser = assignData?.user || null;
+      const targetLockerId = Number(assignedLocker?.id || lockerId);
+      const pin = assignData?.pin ? String(assignData.pin) : null;
+      const hours = Number(expiryHours) || 3;
+      const resolvedExpiry =
+        assignData?.expires_at ||
+        assignData?.valid_until ||
+        expiryDate ||
+        new Date(Date.now() + hours * 3600 * 1000).toISOString();
+
+      const displayName =
+        clientName ||
+        (assignedUser
+          ? `${assignedUser.first_name || ''} ${assignedUser.last_name || ''}`.trim()
+          : '') ||
+        'Assigned Member';
+
+      let sessionToken = '';
+      if (pin) {
+        try {
+          const unlockRes = await lockerApiRequest('/api/public/unlock', {
+            method: 'POST',
+            body: { pin },
+            isPublic: true,
+          });
+          if (unlockRes.data?.session?.token) {
+            sessionToken = String(unlockRes.data.session.token);
+          }
+        } catch {
+          // Ignore optional pre-linking error
+        }
+      }
+
+      await safeMirrorLockerDoc(targetLockerId, {
+        id: String(targetLockerId),
+        hardwareId: targetLockerId,
+        number: assignedLocker?.name || String(targetLockerId),
+        branch: 'Garden 8',
+        status: 'Assigned',
+        hardwareStatus: 'occupied',
+        hardwareUserId: assignedUser?.id ? Number(assignedUser.id) : null,
+        assignedTo: clientId || assignedUser?.gym_id || (assignedUser?.id ? `user_${assignedUser.id}` : 'frontdesk_guest'),
+        assignedToName: displayName,
+        code: pin || '',
+        sessionToken,
+        expiresAt: resolvedExpiry,
+        updatedAt: new Date().toISOString(),
+      });
+
+      await writeLockerAuditLog(
+        caller,
+        'UPDATE',
+        String(targetLockerId),
+        `Assigned locker ${assignedLocker?.name || targetLockerId} to ${displayName} (frontdesk mode)`
+      );
+
+      clearMemberStatusCache(clientId ? String(clientId) : assignedUser?.gym_id ? String(assignedUser.gym_id) : null);
+
+      res.json({
+        ok: true,
+        locker: assignedLocker,
+        ...(assignedUser ? { user: assignedUser } : {}),
+        pin,
+        expiresAt: resolvedExpiry,
+        assignedDifferentLocker: Boolean(assignedLocker?.id && Number(assignedLocker.id) !== lockerId),
+        mode: 'frontdesk',
+      });
+      return;
+    }
 
     let resolvedUser: any = null;
     if (userId) {
