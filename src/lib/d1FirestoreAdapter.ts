@@ -49,7 +49,7 @@ const envBaseUrl =
 
 const config: AdapterConfig = {
   baseUrl: (envBaseUrl || 'https://db.inzanathletics.com').replace(/\/+$/, ''),
-  pollIntervalMs: 20000,
+  pollIntervalMs: 30000,
 };
 
 export function configureD1Adapter(partial: Partial<AdapterConfig>): void {
@@ -1284,14 +1284,44 @@ let nextSubId = 1;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pollInFlight = false;
 let lastPollAt = 0;
+let lastUserActivityAt = Date.now();
 let visibilityBound = false;
+let activityBound = false;
+
+function markUserActivity(): void {
+  const now = Date.now();
+  if (now - lastUserActivityAt >= 1000) {
+    lastUserActivityAt = now;
+  }
+}
+
+function getEffectivePollIntervalMs(): number {
+  const baseMs = config.pollIntervalMs;
+  if (baseMs < 1000 || typeof window === 'undefined') {
+    return baseMs;
+  }
+  const idleMs = Date.now() - lastUserActivityAt;
+  if (idleMs >= 10 * 60_000) return baseMs * 6; // 180s deep idle
+  if (idleMs >= 2 * 60_000) return baseMs * 2;  // 60s idle
+  return baseMs;                                 // 30s active
+}
 
 function ensurePollerStarted(): void {
+  if (!activityBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    activityBound = true;
+    lastUserActivityAt = Date.now();
+    window.addEventListener('pointerdown', markUserActivity, { passive: true });
+    window.addEventListener('keydown', markUserActivity, { passive: true });
+    window.addEventListener('touchstart', markUserActivity, { passive: true });
+    window.addEventListener('focus', markUserActivity, { passive: true });
+  }
+
   if (!visibilityBound && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     visibilityBound = true;
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && activeSubscriptions.size > 0) {
-        if (Date.now() - lastPollAt >= 2000) {
+        lastUserActivityAt = Date.now();
+        if (Date.now() - lastPollAt >= 5000) {
           void pollAllSubscriptions();
         }
       }
@@ -1305,6 +1335,9 @@ function ensurePollerStarted(): void {
       return;
     }
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return;
+    }
+    if (Date.now() - lastPollAt < getEffectivePollIntervalMs() - 250) {
       return;
     }
     void pollAllSubscriptions();

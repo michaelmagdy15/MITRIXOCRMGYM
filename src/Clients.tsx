@@ -320,6 +320,34 @@ function Clients() {
     return rawActiveClient;
   }, [rawActiveClient, allClients, clients]);
 
+  const findMemberById = React.useCallback(
+    (id: string | null | undefined): Client | undefined => {
+      if (!id) return undefined;
+      if (activeClient && activeClient.id === id) return activeClient;
+      if (fetchedFallbackClient && fetchedFallbackClient.id === id) return fetchedFallbackClient;
+      return (
+        (allClients || []).find((c) => c.id === id) ||
+        clients.find((c) => c.id === id)
+      );
+    },
+    [activeClient, fetchedFallbackClient, allClients, clients]
+  );
+
+  const refreshFallbackClientIfNeeded = React.useCallback(
+    async (clientId: string) => {
+      if (fetchedFallbackClient?.id !== clientId) return;
+      try {
+        const snap = await getDoc(doc(db, 'clients', clientId));
+        if (snap.exists()) {
+          setFetchedFallbackClient({ ...snap.data(), id: snap.id } as Client);
+        }
+      } catch {
+        // Non-fatal fallback refresh
+      }
+    },
+    [fetchedFallbackClient]
+  );
+
   // Sales reps and managers may download member contracts.
   const canDownloadContract = ['rep', 'manager', 'admin', 'super_admin', 'crm_admin'].includes(currentUser?.role || '');
 
@@ -578,8 +606,8 @@ function Clients() {
     }));
   };
 
-  const clientsRef = useRef(clients);
-  clientsRef.current = clients;
+  const findMemberByIdRef = useRef(findMemberById);
+  findMemberByIdRef.current = findMemberById;
   const usersRef = useRef(users);
   usersRef.current = users;
   const currentUserRef = useRef(currentUser);
@@ -589,7 +617,7 @@ function Clients() {
 
   React.useEffect(() => {
     if (!renewDialogClientId) return;
-    const c = clientsRef.current.find(cl => cl.id === renewDialogClientId);
+    const c = findMemberByIdRef.current(renewDialogClientId);
     const resolvedRep = resolveClientSalesRep(c, usersRef.current, currentUserRef.current);
     setRenewSalesRep(resolvedRep.repId);
     setRenewNationalId(c?.nationalId || '');
@@ -600,11 +628,11 @@ function Clients() {
       const comp = corporateCompaniesRef.current.find(co => co.id === cCorpId) || null;
       if (comp) applyCorporateDealToPricing(comp, setRenewPricing);
     }
-  }, [renewDialogClientId]);
+  }, [renewDialogClientId, fetchedFallbackClient?.id]);
 
   React.useEffect(() => {
     if (!upgradeDialogClientId) return;
-    const c = clientsRef.current.find(cl => cl.id === upgradeDialogClientId);
+    const c = findMemberByIdRef.current(upgradeDialogClientId);
     const resolvedRep = resolveClientSalesRep(c, usersRef.current, currentUserRef.current);
     setUpgradeSalesRep(resolvedRep.repId);
     setUpgradeNationalId(c?.nationalId || '');
@@ -615,11 +643,11 @@ function Clients() {
       const comp = corporateCompaniesRef.current.find(co => co.id === cCorpId) || null;
       if (comp) applyCorporateDealToPricing(comp, setUpgradePricing);
     }
-  }, [upgradeDialogClientId]);
+  }, [upgradeDialogClientId, fetchedFallbackClient?.id]);
 
   React.useEffect(() => {
     if (!addPackageDialogClientId) return;
-    const c = clientsRef.current.find(cl => cl.id === addPackageDialogClientId);
+    const c = findMemberByIdRef.current(addPackageDialogClientId);
     const resolvedRep = resolveClientSalesRep(c, usersRef.current, currentUserRef.current);
     setAddPackageSalesRep(resolvedRep.repId);
     const existingCoach = c?.assignedCoachName || (c as any)?.trainerName || (c as any)?.coach || c?.staffAssignments?.coach?.staffName || '';
@@ -636,7 +664,7 @@ function Clients() {
       const comp = corporateCompaniesRef.current.find(co => co.id === cCorpId) || null;
       if (comp) applyCorporateDealToPricing(comp, setAddPackagePricing);
     }
-  }, [addPackageDialogClientId]);
+  }, [addPackageDialogClientId, fetchedFallbackClient?.id]);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [idSearchTerm, setIdSearchTerm] = useState('');
@@ -974,8 +1002,11 @@ function Clients() {
 
   const handleUpgradePackage = async () => {
     if (!upgradeDialogClientId || !upgradePkgName) return;
-    const client = clients.find(c => c.id === upgradeDialogClientId);
-    if (!client) return;
+    const client = findMemberById(upgradeDialogClientId);
+    if (!client) {
+      toast.error('Member record is still loading — please close and reopen this dialog.');
+      return;
+    }
     const pkg = packages.find(p => p.name === upgradePkgName);
     if (!pkg) return;
 
@@ -1126,6 +1157,7 @@ function Clients() {
           date: new Date().toISOString(),
         });
       }
+      await refreshFallbackClientIfNeeded(client.id);
     } catch (error) {
       console.error("Error during upgrade transaction:", error);
       alert(error instanceof Error ? error.message : "Failed to process upgrade. Please try again.");
@@ -1142,8 +1174,11 @@ function Clients() {
 
   const handleRenewPackage = async () => {
     if (!renewDialogClientId || !renewPkgName) return;
-    const client = clients.find(c => c.id === renewDialogClientId);
-    if (!client) return;
+    const client = findMemberById(renewDialogClientId);
+    if (!client) {
+      toast.error('Member record is still loading — please close and reopen this dialog.');
+      return;
+    }
     const pkg = packages.find(p => p.name === renewPkgName);
     if (!pkg) return;
 
@@ -1264,6 +1299,7 @@ function Clients() {
         corporateCompanyName: selectedCorp ? (selectedCorp.code || selectedCorp.name) : undefined,
         operationId: renewOperationId,
       });
+      await refreshFallbackClientIfNeeded(client.id);
     } catch (error) {
       console.error("Error during renewal transaction:", error);
       alert(error instanceof Error ? error.message : "Failed to process renewal. Please try again.");
@@ -1280,8 +1316,11 @@ function Clients() {
 
   const handleAddPackageToMember = async () => {
     if (!addPackageDialogClientId || !addPackageName) return;
-    const client = clients.find(c => c.id === addPackageDialogClientId);
-    if (!client) return;
+    const client = findMemberById(addPackageDialogClientId);
+    if (!client) {
+      toast.error('Member record is still loading — please close and reopen this dialog.');
+      return;
+    }
     const pkg = packages.find(p => p.name === addPackageName);
     if (!pkg) return;
 
@@ -1496,7 +1535,10 @@ function Clients() {
       }
       if (cleanAddCoachName) {
         toast.success(`Assigned Coach ${cleanAddCoachName} notified and ${client.name} added to their clients.`);
+      } else {
+        toast.success(`Added "${pkg.name}" for ${client.name}.`);
       }
+      await refreshFallbackClientIfNeeded(client.id);
     } catch (error: any) {
       console.error("Error adding package:", error);
       alert(error?.message || "Failed to add package.");
@@ -2573,7 +2615,7 @@ function Clients() {
   };
 
   const changeClientPackage = async (clientId: string, newPackageName: string) => {
-    const client = clients.find(c => c.id === clientId);
+    const client = findMemberById(clientId);
     if (!client) return;
 
     const sysPkg = packages.find(p => p.name === newPackageName);
@@ -2639,7 +2681,7 @@ function Clients() {
   };
 
   const assignMemberToCoach = async (clientId: string, coachIdOrName: string) => {
-    const client = clients.find(c => c.id === clientId);
+    const client = findMemberById(clientId);
     if (!client) return;
 
     if (!coachIdOrName || coachIdOrName === 'unassigned') {
@@ -4146,7 +4188,10 @@ function Clients() {
             <InzanMemberShow
               client={activeClient}
               onClose={() => setActiveClientId(null)}
-              onUpdateClient={updateClient}
+              onUpdateClient={async (id, data) => {
+                await updateClient(id, data);
+                await refreshFallbackClientIfNeeded(id);
+              }}
               payments={payments}
               attendances={attendances}
               users={users}
@@ -7363,7 +7408,7 @@ function Clients() {
                 {isInzanTenant && (
                   <div className="space-y-3 pt-1">
                     <NationalIdVerificationControl
-                      client={clients.find(c => c.id === upgradeDialogClientId) || null}
+                      client={findMemberById(upgradeDialogClientId) || null}
                       nationalId={upgradeNationalId}
                       onNationalIdChange={setUpgradeNationalId}
                       scanUrl={upgradeIdScanUrl}
@@ -7391,7 +7436,7 @@ function Clients() {
                   const pkg = packages.find(p => p.name === upgradePkgName);
                   if (!pkg) return null;
                   const endDate = safeFormatDate(safeAddDays(upgradeStartDate, pkg.expiryDays), 'dd MMM yyyy');
-                  const upgradeClient = upgradeDialogClientId ? clients.find(c => c.id === upgradeDialogClientId) : null;
+                  const upgradeClient = upgradeDialogClientId ? findMemberById(upgradeDialogClientId) : null;
                   const currentActivePkg = upgradeClient?.packages?.find(p => p.status === 'Active');
                   const currentSysPkg = currentActivePkg ? packages.find(p => p.name === currentActivePkg.packageName) : null;
                   const priceDiff = currentSysPkg ? pkg.price - currentSysPkg.price : pkg.price;
@@ -7427,7 +7472,7 @@ function Clients() {
 
                 {upgradePkgName && (() => {
                   const pkg = packages.find(p => p.name === upgradePkgName);
-                  const upgradeClient = upgradeDialogClientId ? clients.find(c => c.id === upgradeDialogClientId) : null;
+                  const upgradeClient = upgradeDialogClientId ? findMemberById(upgradeDialogClientId) : null;
                   const currentActivePkg = upgradeClient?.packages?.find(p => p.status === 'Active');
                   const currentSysPkg = currentActivePkg ? packages.find(p => p.name === currentActivePkg.packageName) : null;
                   const priceDiff = currentSysPkg ? (pkg?.price || 0) - currentSysPkg.price : (pkg?.price || 0);
@@ -7465,7 +7510,7 @@ function Clients() {
                         )}
 
                         {(() => {
-                          const client = clients.find(c => c.id === upgradeDialogClientId);
+                          const client = findMemberById(upgradeDialogClientId);
                           const resolvedClientRep = resolveClientSalesRep(client, users, currentUser);
                           const isRepLocked = isInzanTenant && resolvedClientRep.hasAssignedRep;
                           const canReassign = isInzanTenant ? canReassignMemberSalesRep(currentUser) : true;
@@ -7522,7 +7567,7 @@ function Clients() {
                         })()}
 
                         {(() => {
-                          const upgradeClient = upgradeDialogClientId ? clients.find(c => c.id === upgradeDialogClientId) : null;
+                          const upgradeClient = upgradeDialogClientId ? findMemberById(upgradeDialogClientId) : null;
                           const currentActivePkg = upgradeClient?.packages?.find(p => p.status === 'Active');
                           const currentSysPkg = currentActivePkg ? packages.find(p => p.name === currentActivePkg.packageName) : null;
                           const prevPrice = currentSysPkg ? currentSysPkg.price : (currentActivePkg?.price || 0);
@@ -7627,7 +7672,7 @@ function Clients() {
 
           <div className="py-3">
             {renewDialogClientId && (() => {
-              const renewClient = clients.find(c => c.id === renewDialogClientId);
+              const renewClient = findMemberById(renewDialogClientId);
               return renewClient ? (
                 <div className="text-xs text-muted-foreground bg-muted/40 p-3 rounded-2xl flex flex-wrap items-center justify-between gap-2 mb-4 border border-border/40">
                   <span>Member: <strong className="text-foreground font-semibold">{renewClient.name}</strong> (#{renewClient.memberId || 'N/A'})</span>
@@ -7642,7 +7687,7 @@ function Clients() {
                 <div className="space-y-2">
                   <Label className="text-sm font-semibold">Select Package</Label>
                   {(() => {
-                    const renewClient = renewDialogClientId ? clients.find(c => c.id === renewDialogClientId) : null;
+                    const renewClient = renewDialogClientId ? findMemberById(renewDialogClientId) : null;
                     return (
                       <CascadingPackageSelector
                         packages={visiblePackages}
@@ -7671,7 +7716,7 @@ function Clients() {
                 {isInzanTenant && (
                   <div className="space-y-3 pt-1">
                     <NationalIdVerificationControl
-                      client={clients.find(c => c.id === renewDialogClientId) || null}
+                      client={findMemberById(renewDialogClientId) || null}
                       nationalId={renewNationalId}
                       onNationalIdChange={setRenewNationalId}
                       scanUrl={renewIdScanUrl}
@@ -7751,7 +7796,7 @@ function Clients() {
                     )}
 
                     {(() => {
-                      const client = clients.find(c => c.id === renewDialogClientId);
+                      const client = findMemberById(renewDialogClientId);
                       const resolvedClientRep = resolveClientSalesRep(client, users, currentUser);
                       const isRepLocked = isInzanTenant && resolvedClientRep.hasAssignedRep;
                       const canReassign = isInzanTenant ? canReassignMemberSalesRep(currentUser) : true;
@@ -7880,7 +7925,7 @@ function Clients() {
 
           <div className="py-3">
             {addPackageDialogClientId && (() => {
-              const client = clients.find(c => c.id === addPackageDialogClientId);
+              const client = findMemberById(addPackageDialogClientId);
               return client ? (
                 <div className="text-xs text-muted-foreground bg-muted/40 p-3 rounded-2xl flex flex-wrap items-center justify-between gap-2 mb-4 border border-border/40">
                   <span>Member: <strong className="text-foreground font-semibold">{client.name}</strong> (#{client.memberId || 'N/A'})</span>
@@ -7991,7 +8036,7 @@ function Clients() {
                 {isInzanTenant && (
                   <div className="space-y-3 pt-1">
                     <NationalIdVerificationControl
-                      client={clients.find(c => c.id === addPackageDialogClientId) || null}
+                      client={findMemberById(addPackageDialogClientId) || null}
                       nationalId={addPackageNationalId}
                       onNationalIdChange={setAddPackageNationalId}
                       scanUrl={addPackageIdScanUrl}
@@ -8016,7 +8061,7 @@ function Clients() {
                   const pkg = packages.find(p => p.name === addPackageName);
                   if (!pkg) return null;
                   const endDate = safeFormatDate(safeAddDays(addPackageStartDate, pkg.expiryDays), 'dd MMM yyyy');
-                  const client = clients.find(c => c.id === addPackageDialogClientId);
+                  const client = findMemberById(addPackageDialogClientId);
                   const isAlreadyActive = (client?.packages || []).some(p => p.status === 'Active' && p.packageName === pkg.name);
                   const eligibility = (isInzanTenant && client)
                     ? validateMembershipEligibility(client, pkg)
@@ -8149,7 +8194,7 @@ function Clients() {
                       )}
 
                       {(() => {
-                        const client = clients.find(c => c.id === addPackageDialogClientId);
+                        const client = findMemberById(addPackageDialogClientId);
                         const resolvedClientRep = resolveClientSalesRep(client, users, currentUser);
                         const isRepLocked = isInzanTenant && resolvedClientRep.hasAssignedRep;
                         const canReassign = isInzanTenant ? canReassignMemberSalesRep(currentUser) : true;

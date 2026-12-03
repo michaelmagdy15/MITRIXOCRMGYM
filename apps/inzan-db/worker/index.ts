@@ -1323,8 +1323,11 @@ export default {
             ) {
               sqlClauses.push(`${expr} IN (${f.value.map(() => '?').join(',')})`);
               sqlBinds.push(...f.value);
-            } else if (f.op === '>=' && typeof f.value === 'string') {
-              sqlClauses.push(`${expr} >= ?`);
+            } else if (
+              (f.op === '>=' || f.op === '<=' || f.op === '>' || f.op === '<') &&
+              (typeof f.value === 'string' || typeof f.value === 'number')
+            ) {
+              sqlClauses.push(`${expr} ${f.op} ?`);
               sqlBinds.push(f.value);
             }
           }

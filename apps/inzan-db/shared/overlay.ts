@@ -68,6 +68,7 @@ export function colIndexKey(colPath: string): string {
 let cachedSummary: OverlaySummary | null = null;
 let cachedSummaryUntil = 0;
 const SUMMARY_CACHE_TTL_MS = 10_000;
+const EMPTY_SUMMARY_CACHE_TTL_MS = 60_000;
 
 export function resetOverlayCache(): void {
   cachedSummary = null;
@@ -94,17 +95,17 @@ export async function loadOverlaySummary(
       typeof raw.totalPending === 'number'
     ) {
       cachedSummary = raw;
-      cachedSummaryUntil = now + SUMMARY_CACHE_TTL_MS;
+      cachedSummaryUntil = now + (raw.totalPending > 0 ? SUMMARY_CACHE_TTL_MS : EMPTY_SUMMARY_CACHE_TTL_MS);
       return raw;
     }
     const emptySummary: OverlaySummary = { cols: {}, totalPending: 0 };
     cachedSummary = emptySummary;
-    cachedSummaryUntil = now + SUMMARY_CACHE_TTL_MS;
+    cachedSummaryUntil = now + EMPTY_SUMMARY_CACHE_TTL_MS;
     return emptySummary;
   } catch (err) {
     console.warn('[inzan-db] KV get(overlay:summary) failed:', err instanceof Error ? err.message : String(err));
     cachedSummary = { cols: {}, totalPending: 0 };
-    cachedSummaryUntil = now + 60_000;
+    cachedSummaryUntil = now + EMPTY_SUMMARY_CACHE_TTL_MS;
     return cachedSummary;
   }
 }
@@ -131,7 +132,7 @@ async function syncOverlaySummaryKey(
   }
   const nextSummary: OverlaySummary = { cols: nextCols, totalPending };
   cachedSummary = nextSummary;
-  cachedSummaryUntil = Date.now() + SUMMARY_CACHE_TTL_MS;
+  cachedSummaryUntil = Date.now() + (totalPending > 0 ? SUMMARY_CACHE_TTL_MS : EMPTY_SUMMARY_CACHE_TTL_MS);
   await kv.put(OVERLAY_SUMMARY_KEY, JSON.stringify(nextSummary)).catch(() => {});
 }
 
@@ -476,7 +477,7 @@ export async function flushAllOverlayToD1(
   if (colPaths.length === 0) {
     const emptySummary: OverlaySummary = { cols: {}, totalPending: 0 };
     cachedSummary = emptySummary;
-    cachedSummaryUntil = Date.now() + SUMMARY_CACHE_TTL_MS;
+    cachedSummaryUntil = Date.now() + EMPTY_SUMMARY_CACHE_TTL_MS;
     await kv.put(OVERLAY_SUMMARY_KEY, JSON.stringify(emptySummary)).catch(() => {});
     return 0;
   }
@@ -538,7 +539,7 @@ export async function flushAllOverlayToD1(
   await Promise.all(deleteKeys.map((k) => kv.delete(k).catch(() => {})));
   const emptySummary: OverlaySummary = { cols: {}, totalPending: 0 };
   cachedSummary = emptySummary;
-  cachedSummaryUntil = Date.now() + SUMMARY_CACHE_TTL_MS;
+  cachedSummaryUntil = Date.now() + EMPTY_SUMMARY_CACHE_TTL_MS;
   await kv.put(OVERLAY_SUMMARY_KEY, JSON.stringify(emptySummary)).catch(() => {});
   return totalFlushed;
 }

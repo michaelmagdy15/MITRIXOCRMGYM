@@ -159,11 +159,16 @@ export function InzanMemberShow({
   const preferredMemberCode = getPreferredMemberCode(client, true);
   const memberReferrals: any[] = Array.isArray((client as any).referrals) ? (client as any).referrals : [];
   const canAdjustDates = canOverridePackageDates(currentUser);
+  const canDeleteMemberPackage = ['crm_admin', 'super_admin', 'admin'].includes((currentUser?.role || '').toLowerCase());
   const [adjustPkgId, setAdjustPkgId] = useState<string | null>(null);
-  const [deletePkgId, setDeletePkgId] = useState<string | null>(null);
+  const [deletePkgTarget, setDeletePkgTarget] = useState<{
+    id?: string;
+    packageName: string;
+    startDate?: string;
+    isLegacyOnly?: boolean;
+  } | null>(null);
   const isLeadAccount = (client.status || '').toLowerCase().trim() === 'lead';
   const adjustPkg = adjustPkgId ? (client.packages || []).find(p => p.id === adjustPkgId) ?? null : null;
-  const deletePkg = deletePkgId ? (client.packages || []).find(p => p.id === deletePkgId) ?? null : null;
   const [isEditing, setIsEditing] = useState(false);
   const [formData, setFormData] = useState<Partial<Client>>({});
   const [isSaving, setIsSaving] = useState(false);
@@ -3371,6 +3376,23 @@ export function InzanMemberShow({
                               <CalendarClock className="h-3.5 w-3.5 mr-1" /> Admin Date Override
                             </Button>
                           )}
+                          {canDeleteMemberPackage && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="text-xs h-7 text-rose-600 hover:text-rose-700 hover:bg-rose-500/10"
+                              onClick={() =>
+                                setDeletePkgTarget({
+                                  id: pkg.id,
+                                  packageName: pkg.packageName || 'this package',
+                                  startDate: pkg.startDate,
+                                  isLegacyOnly: !client.packages || client.packages.length === 0,
+                                })
+                              }
+                            >
+                              <Trash2 className="h-3.5 w-3.5 mr-1" /> Delete
+                            </Button>
+                          )}
                         </div>
                       </div>
                     );
@@ -4281,24 +4303,47 @@ export function InzanMemberShow({
       />
 
       <ConfirmDialog
-        isOpen={!!deletePkg}
-        onOpenChange={(open) => { if (!open) setDeletePkgId(null); }}
+        isOpen={!!deletePkgTarget}
+        onOpenChange={(open) => { if (!open) setDeletePkgTarget(null); }}
         title="Delete Package"
-        description={`Are you sure you want to permanently delete "${deletePkg?.packageName || 'this package'}"? This action cannot be undone.`}
+        description={`Are you sure you want to permanently delete "${deletePkgTarget?.packageName || 'this package'}" from ${client.name}? This action cannot be undone.`}
         variant="destructive"
         confirmText="Yes, Delete"
         onConfirm={async () => {
-          if (!deletePkg) return;
+          if (!deletePkgTarget) return;
           try {
-            const updated = (client.packages || []).filter(p => p.id !== deletePkg.id);
-            await onUpdateClient(client.id, buildPackageUpdates(updated) as Partial<Client>);
-            await addAuditLog('DELETE', 'PACKAGE_RECORD', client.id, `Deleted package "${deletePkg.packageName}" from ${client.name}`, currentUser?.name);
+            if (deletePkgTarget.isLegacyOnly) {
+              await onUpdateClient(client.id, {
+                packages: [],
+                packageType: '',
+                membershipExpiry: '',
+                status: 'Expired',
+              } as Partial<Client>);
+            } else {
+              const existingPkgs = client.packages || [];
+              const hasIdMatch = Boolean(deletePkgTarget.id && existingPkgs.some(p => p.id === deletePkgTarget.id));
+              let removedFallback = false;
+              const updated = existingPkgs.filter((p) => {
+                if (hasIdMatch) return p.id !== deletePkgTarget.id;
+                if (
+                  !removedFallback &&
+                  p.packageName === deletePkgTarget.packageName &&
+                  String(p.startDate || '') === String(deletePkgTarget.startDate || '')
+                ) {
+                  removedFallback = true;
+                  return false;
+                }
+                return true;
+              });
+              await onUpdateClient(client.id, buildPackageUpdates(updated) as Partial<Client>);
+            }
+            await addAuditLog('DELETE', 'PACKAGE_RECORD', client.id, `Deleted package "${deletePkgTarget.packageName}" from ${client.name}`, currentUser?.name);
             toast.success('Package deleted.');
           } catch (err) {
             console.error('[InzanMemberShow] Failed to delete package:', err);
             toast.error('Failed to delete package.');
           } finally {
-            setDeletePkgId(null);
+            setDeletePkgTarget(null);
           }
         }}
       />

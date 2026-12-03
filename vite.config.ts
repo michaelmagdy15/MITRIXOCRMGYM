@@ -95,17 +95,17 @@ export default defineConfig(({ mode }) => {
           ],
         },
         workbox: {
+          mode: 'production',
           skipWaiting: true,
           clientsClaim: true,
           // Raise precache limit so core shell chunks are accepted
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+          navigateFallback: null,
           globPatterns: [
-            'index.html',
             'assets/index-*.{js,css}',
             'assets/vendor-react-*.js',
             'assets/firebase-core-*.js',
             'assets/firebase-auth-*.js',
-            'assets/firebase-firestore-*.js',
             'favicon.png',
             'inzan-favicon.png',
             'inzanlogo.png',
@@ -114,19 +114,22 @@ export default defineConfig(({ mode }) => {
           ],
           ignoreURLParametersMatching: [/^cb$/, /^sw_reloaded$/, /^_v$/],
           cleanupOutdatedCaches: true,
-          navigateFallbackDenylist: [
-            /^\/version\.json/,
-            /^\/quote-generator\.html/,
-            /^\/help-guide\.html/,
-            /^\/privacy\.html/,
-            /^\/manifest\.webmanifest/,
-            /^\/manifest\.json/,
-            /^\/api/,
-            /^\/contracts\//,
-            /^\/assets\//,
-            /\.(?:js|mjs|css|map|wasm|json|png|jpg|jpeg|svg|ico|woff2?)(?:\?.*)?$/i
-          ],
           runtimeCaching: [
+            {
+              urlPattern: ({ request }) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'gym-html-shell',
+                networkTimeoutSeconds: 4,
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
             {
               urlPattern: /\/version\.json(?:\?.*)?$/i,
               handler: 'NetworkOnly',

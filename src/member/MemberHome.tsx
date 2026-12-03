@@ -248,12 +248,28 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
     return () => unsubAssigned();
   }, [client?.id]);
 
-  // ─── Fetch gym traffic data ───
+  // ─── Fetch gym traffic data (cached 6h in localStorage + 14-day indexed window) ───
   useEffect(() => {
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+    const CACHE_KEY = 'inzan_gym_traffic_v1';
+    const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(CACHE_KEY) : null;
+      if (raw) {
+        const parsed = JSON.parse(raw) as { ts?: number; data?: Array<{ hour: number; label: string; count: number }> };
+        if (parsed && typeof parsed.ts === 'number' && Date.now() - parsed.ts < CACHE_TTL_MS && Array.isArray(parsed.data)) {
+          setTrafficData(parsed.data);
+          setLoadingTraffic(false);
+          return;
+        }
+      }
+    } catch {
+      // Ignore corrupt cache and re-fetch
+    }
+
+    const fourteenDaysAgo = new Date();
+    fourteenDaysAgo.setDate(fourteenDaysAgo.getDate() - 14);
     const attendanceRef = collection(db, 'attendance');
-    const q = query(attendanceRef, where('date', '>=', thirtyDaysAgo.toISOString()));
+    const q = query(attendanceRef, where('date', '>=', fourteenDaysAgo.toISOString()));
 
     getDocs(q)
       .then((snapshot) => {
@@ -276,6 +292,13 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
             }
           } catch (e) { /* ignore */ }
         });
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), data: hoursMap }));
+          }
+        } catch {
+          // Ignore storage quota errors
+        }
         setTrafficData(hoursMap);
         setLoadingTraffic(false);
       })
