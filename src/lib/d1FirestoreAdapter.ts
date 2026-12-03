@@ -49,7 +49,7 @@ const envBaseUrl =
 
 const config: AdapterConfig = {
   baseUrl: (envBaseUrl || 'https://db.inzanathletics.com').replace(/\/+$/, ''),
-  pollIntervalMs: 8000,
+  pollIntervalMs: 20000,
 };
 
 export function configureD1Adapter(partial: Partial<AdapterConfig>): void {
@@ -1302,6 +1302,29 @@ function stopPollerIfIdle(): void {
   }
 }
 
+let localMutationEpoch = 0;
+const pendingMutationTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+function computeDocsSignature(
+  docs: Array<{ id: string; data: Record<string, unknown> }>,
+  version: number
+): string {
+  if (docs.length <= 200) {
+    return `${version}:${localMutationEpoch}:${JSON.stringify(docs)}`;
+  }
+  const firstId = docs[0]?.id ?? '';
+  const lastId = docs[docs.length - 1]?.id ?? '';
+  let digest = 0;
+  const step = Math.max(1, Math.floor(docs.length / 64));
+  for (let i = 0; i < docs.length; i += step) {
+    const d = docs[i];
+    const idStr = d?.id || '';
+    const upd = String((d?.data as any)?.updatedAt ?? (d?.data as any)?.status ?? '');
+    digest = (digest * 31 + idStr.length + upd.length + (upd.charCodeAt(0) || 0)) >>> 0;
+  }
+  return `v:${version}|m:${localMutationEpoch}|len:${docs.length}|${firstId}|${lastId}|h:${digest}`;
+}
+
 async function emitFromCacheIfAvailable(entry: SubscriptionEntry): Promise<void> {
   if (entry.unsubscribed || entry.lastHash !== null) return;
   try {
@@ -1363,7 +1386,7 @@ async function emitEntry(entry: SubscriptionEntry): Promise<void> {
       if (entry.unsubscribed) return;
       void cacheDocs(entry.colPath, res.docs);
       entry.lastVersion = res.version ?? entry.lastVersion;
-      const hash = JSON.stringify(res.docs);
+      const hash = computeDocsSignature(res.docs, res.version ?? entry.lastVersion);
       if (hash !== entry.lastHash) {
         entry.lastHash = hash;
         const snaps = res.docs.map((item) => {
@@ -1417,10 +1440,21 @@ async function pollAllSubscriptions(): Promise<void> {
 }
 
 function notifyLocalCollectionMutation(colPaths: string[]): void {
+  localMutationEpoch += 1;
   const colSet = new Set(colPaths);
   for (const entry of activeSubscriptions.values()) {
     if (!entry.unsubscribed && colSet.has(entry.colPath)) {
-      void emitEntry(entry);
+      const existingTimer = pendingMutationTimers.get(entry.id);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+      }
+      const timer = setTimeout(() => {
+        pendingMutationTimers.delete(entry.id);
+        if (!entry.unsubscribed) {
+          void emitEntry(entry);
+        }
+      }, 120);
+      pendingMutationTimers.set(entry.id, timer);
     }
   }
 }

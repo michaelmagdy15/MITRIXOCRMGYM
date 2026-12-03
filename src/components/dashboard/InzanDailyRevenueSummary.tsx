@@ -160,9 +160,11 @@ function getCategoryBadgeClasses(category: SummaryCategory): string {
 export function InzanDailyRevenueSummary({
   payments,
   users = [],
+  onSelectMember,
 }: {
   payments: Payment[];
   users?: User[];
+  onSelectMember?: (clientId: string) => void;
 }) {
   const [selectedTab, setSelectedTab] = useState<'today' | 'yesterday'>('today');
 
@@ -602,7 +604,19 @@ export function InzanDailyRevenueSummary({
                         </span>
                       </td>
                       <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                        {memberName}
+                        {onSelectMember && payment.clientId ? (
+                          <button
+                            type="button"
+                            onClick={() => onSelectMember(payment.clientId)}
+                            title={`Open ${memberName} profile`}
+                            className="inline-flex items-center gap-1 font-bold text-indigo-600 dark:text-indigo-400 hover:text-indigo-500 hover:bg-indigo-500/10 underline decoration-indigo-500/30 underline-offset-2 px-1.5 py-0.5 -mx-1.5 rounded-md transition-colors cursor-pointer group"
+                          >
+                            <span>{memberName}</span>
+                            <ArrowUpRight className="w-3 h-3 opacity-70 group-hover:opacity-100 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+                          </button>
+                        ) : (
+                          memberName
+                        )}
                       </td>
                       <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300 font-medium max-w-[200px] truncate">
                         {payment.packageType || '—'}

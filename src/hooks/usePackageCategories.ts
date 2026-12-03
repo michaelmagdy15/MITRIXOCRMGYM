@@ -18,7 +18,7 @@ import { addAuditLog } from '../services/auditService';
 export const INZAN_DEFAULT_PACKAGE_CATEGORIES: string[] = [
   'Membership',
   'Classes',
-  'SGF (Small Group Fitness)',
+  'SGF Academy',
   'Personal Training',
   'Gymnastics',
   'Nutrition',
@@ -67,15 +67,25 @@ export function usePackageCategories(): {
       (snapshot) => {
         const docs: FirestorePackageCategoryDoc[] = snapshot.docs.map((d) => {
           const data = d.data();
+          const rawName = String(data.name || '').trim();
+          const normalizedName =
+            rawName.toLowerCase() === 'sgf (small group fitness)' || rawName.toLowerCase() === 'sgf'
+              ? 'SGF Academy'
+              : rawName;
+          const rawOriginal = data.originalDefaultName ? String(data.originalDefaultName).trim() : undefined;
+          const normalizedOriginal =
+            rawOriginal && (rawOriginal.toLowerCase() === 'sgf (small group fitness)' || rawOriginal.toLowerCase() === 'sgf')
+              ? 'SGF Academy'
+              : rawOriginal;
           return {
             id: d.id,
-            name: String(data.name || ''),
+            name: normalizedName,
             description: data.description ? String(data.description) : undefined,
             isSystem: Boolean(data.isSystem),
             createdAt: String(data.createdAt || ''),
             createdBy: data.createdBy ? String(data.createdBy) : undefined,
             isDeleted: Boolean(data.isDeleted),
-            originalDefaultName: data.originalDefaultName ? String(data.originalDefaultName) : undefined,
+            originalDefaultName: normalizedOriginal,
             updatedAt: data.updatedAt ? String(data.updatedAt) : undefined,
           };
         });

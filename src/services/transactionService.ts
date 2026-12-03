@@ -10,6 +10,184 @@ import { toCanonicalBranchId } from '../utils/memberCategories';
 import { normalizeBranchName } from '../utils/branchUtils';
 import { toValidDate, safeIsoDate, safeAddDays, safeFormatDate } from '../utils/dateUtils';
 import { normalizeBasePackageName, isPrimaryMembershipPackage } from '../utils/inzanNote2Helpers';
+import { isAcademyOrExemptPackage } from '../utils/membershipRules';
+import { awardSpendLoyaltyForPayment, awardPaidReferralBonus } from './pointsService';
+
+/**
+ * Session-based, Secondary, PT, SGF, and Academy packages can be purchased
+ * multiple times concurrently (e.g. a member buying two 8-session SGF packs
+ * in one visit) without expiring the existing active pack.
+ */
+export function isStackableSessionOrAcademyPackage(pkg?: {
+  name?: string;
+  packageName?: string;
+  sessions?: number | string;
+  sessionsTotal?: number | string;
+  totalSessions?: number | string;
+  category?: string;
+  hierarchy?: string;
+  hierarchyType?: string;
+  type?: string;
+} | null): boolean {
+  if (!pkg) return false;
+  const sessionCount = Number(pkg.sessions ?? pkg.sessionsTotal ?? pkg.totalSessions ?? 0);
+  if (Number.isFinite(sessionCount) && sessionCount > 0) return true;
+  if (pkg.hierarchy === 'Secondary' || pkg.hierarchyType === 'Secondary') return true;
+  if (pkg.type === 'Private') return true;
+  if (isAcademyOrExemptPackage(pkg)) return true;
+  const cat = String(pkg.category || '').toLowerCase().trim();
+  if (
+    cat === 'sgf' ||
+    cat === 'sgf academy' ||
+    cat === 'personal training' ||
+    cat === 'personal training (pt)' ||
+    cat === 'classes' ||
+    cat === 'gymnastics' ||
+    cat === 'mma' ||
+    cat === 'nutrition' ||
+    cat === 'physiotherapy'
+  ) {
+    return true;
+  }
+  const name = String(pkg.packageName || pkg.name || '').toLowerCase();
+  return /\b(sgf|academy|mma|gymnastic|pt|private|session|sessions|partner)\b/.test(name);
+}
+
+export function resolveClientPackagesForPurchase(options: {
+  clientPackages: any[];
+  packageType: string;
+  systemPackage?: Package | null;
+  effectiveCategory: string;
+  resolvedStartDateIso: string;
+  todayDayStr: string;
+  todayStartMs: number;
+  isRenewal?: boolean;
+  isUpgradePayment?: boolean;
+  previousPackageName?: string;
+  nowIso: string;
+  auditCreatedBy: string;
+  auditCreatedByName: string;
+}): {
+  updatedPkgs: any[];
+  newPkgIsPrimary: boolean;
+  newPkgIsStackable: boolean;
+  shouldQueueNewPackage: boolean;
+} {
+  const {
+    clientPackages,
+    packageType,
+    systemPackage,
+    effectiveCategory,
+    resolvedStartDateIso,
+    todayDayStr,
+    todayStartMs,
+    isRenewal,
+    isUpgradePayment,
+    previousPackageName,
+    nowIso,
+    auditCreatedBy,
+    auditCreatedByName,
+  } = options;
+
+  const newPkgIsPrimary = isPrimaryMembershipPackage(
+    {
+      packageName: packageType,
+      hierarchy: systemPackage?.hierarchy,
+      type: systemPackage?.type,
+    },
+    systemPackage?.category || effectiveCategory,
+    systemPackage?.hierarchy
+  );
+
+  const newPkgIsStackable = isStackableSessionOrAcademyPackage({
+    name: packageType,
+    packageName: packageType,
+    sessions: systemPackage?.sessions,
+    category: systemPackage?.category || effectiveCategory,
+    hierarchy: systemPackage?.hierarchy,
+    type: systemPackage?.type,
+  });
+
+  const newBaseName = normalizeBasePackageName(packageType);
+  const resolvedStartDay = resolvedStartDateIso.slice(0, 10);
+  let hasOtherCurrentPrimary = false;
+
+  const updatedPkgs = (clientPackages || []).map((p: any) => {
+    const basePkg = {
+      ...p,
+      createdAt: p.createdAt || nowIso,
+      createdBy: p.createdBy || auditCreatedBy,
+      createdByName: p.createdByName || auditCreatedByName,
+    };
+    if (p.status !== 'Active') return basePkg;
+
+    const pIsPrimary = isPrimaryMembershipPackage(p);
+    const pEndDt = p.endDate ? toValidDate(p.endDate) : null;
+    if (pEndDt && pEndDt.getTime() < todayStartMs) {
+      return { ...basePkg, status: 'Expired' };
+    }
+
+    const sameNormalizedBase =
+      newBaseName && normalizeBasePackageName(p.packageName || p.name) === newBaseName;
+    const isQueuedFutureStart = resolvedStartDay > todayDayStr;
+
+    const pTotalSessions = Number(p.totalSessions ?? p.sessionsTotal ?? 0);
+    const pRemSessions = Number(p.sessionsRemaining ?? pTotalSessions);
+    const pHasRemainingSessions = pTotalSessions > 0 && pRemSessions > 0;
+    const preserveStackablePack =
+      newPkgIsStackable && (pHasRemainingSessions || isStackableSessionOrAcademyPackage(p));
+
+    if (isRenewal && sameNormalizedBase) {
+      if (preserveStackablePack || isQueuedFutureStart) {
+        return basePkg;
+      }
+      return { ...basePkg, status: 'Expired' };
+    }
+
+    if (
+      isUpgradePayment &&
+      previousPackageName &&
+      (p.packageName === previousPackageName ||
+        normalizeBasePackageName(p.packageName || p.name) ===
+          normalizeBasePackageName(previousPackageName))
+    ) {
+      return {
+        ...basePkg,
+        status: 'Expired',
+        upgradedTo: packageType,
+        upgradedAt: nowIso,
+        upgradeNote: `Upgraded to ${packageType}`,
+      };
+    }
+
+    if (newPkgIsPrimary && pIsPrimary && sameNormalizedBase) {
+      if (preserveStackablePack) {
+        return basePkg;
+      }
+      if (isQueuedFutureStart) {
+        hasOtherCurrentPrimary = true;
+        return basePkg;
+      }
+      return { ...basePkg, status: 'Expired' };
+    }
+
+    if (newPkgIsPrimary && !newPkgIsStackable && pIsPrimary && isQueuedFutureStart) {
+      hasOtherCurrentPrimary = true;
+    }
+
+    return basePkg;
+  });
+
+  const shouldQueueNewPackage =
+    newPkgIsPrimary && !newPkgIsStackable && hasOtherCurrentPrimary && resolvedStartDay > todayDayStr;
+
+  return {
+    updatedPkgs,
+    newPkgIsPrimary,
+    newPkgIsStackable,
+    shouldQueueNewPackage,
+  };
+}
 
 function resolveTransactionDateIso(rawDate: any): string {
   if (typeof rawDate === 'string') {
@@ -426,6 +604,12 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
   }
 
   // 2. Run Firestore transaction for write atomicity and read consistency
+  const isInzanTenant = getTenantId() === 'inzanathletics';
+  let createdPaymentId = '';
+  let capturedReferredBy = '';
+  let capturedReferredById = '';
+  let capturedPendingOrFailed = false;
+
   await runTransaction(db, async (transaction) => {
     // 0. Concurrency lock check: ensure this operation has not already been processed
     if (lockRef) {
@@ -452,7 +636,7 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       (isPrimaryWallet ? (params.primaryTenderAmount !== undefined ? Number(params.primaryTenderAmount) : actualAmountPaid) : 0) +
       (isSecondaryWallet ? Number(params.secondaryTenderAmount || 0) : 0);
     const nonWalletCashCollected = Math.max(0, actualAmountPaid - walletDeductionEGP);
-    const pointsEarned = Math.floor(nonWalletCashCollected / 100);
+    const pointsEarned = isInzanTenant ? 0 : Math.floor(nonWalletCashCollected / 100);
     const walletRef = doc(db, 'pointsWallets', params.clientId);
     let walletSnap: any = null;
     if (pointsEarned > 0 || walletDeductionEGP > 0) {
@@ -481,8 +665,18 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       } catch {}
     }
 
-    // A. Validation: Prevent duplicate active packages if not an upgrade payment and not a renewal
-    if (!params.isUpgradePayment && !params.isRenewal) {
+    const isStackablePurchase = isStackableSessionOrAcademyPackage({
+      name: params.packageType,
+      packageName: params.packageType,
+      sessions: params.systemPackage?.sessions,
+      category: params.systemPackage?.category || effectiveCategory,
+      hierarchy: params.systemPackage?.hierarchy,
+      type: params.systemPackage?.type,
+    });
+
+    // A. Validation: Prevent duplicate active time-based Primary packages if not upgrading/renewing.
+    // Stackable session / SGF / Academy / PT packages may be purchased multiple times concurrently.
+    if (!params.isUpgradePayment && !params.isRenewal && !isStackablePurchase) {
       const existingActivePackage = clientPackages.find((p: any) => p.status === 'Active' && p.packageName === params.packageType);
       if (existingActivePackage) {
         throw new Error(`Member already has an active "${params.packageType}" package. Choose Renew to renew this package, or expire the existing package first.`);
@@ -539,6 +733,10 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
 
     // D. Create Payment and Entitlement documents atomically
     const paymentRef = doc(collection(db, 'payments'));
+    createdPaymentId = paymentRef.id;
+    capturedReferredBy = String(clientData.referredBy || '').trim();
+    capturedReferredById = String((clientData as any).referredByClientId || '').trim();
+    capturedPendingOrFailed = isPendingOrFailed;
     const entitlementRef = params.systemPackage ? doc(collection(db, 'entitlements')) : null;
     const paymentData: Partial<Payment> = {
       id: paymentRef.id,
@@ -626,66 +824,32 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       const todayStartMs = new Date().setHours(0, 0, 0, 0);
       const auditCreatedBy = params.recordedBy || 'system';
       const auditCreatedByName = params.recordedByName || params.salesName || 'Staff';
-      const newPkgIsPrimary = isPrimaryMembershipPackage(
-        { packageName: params.packageType, hierarchy: params.systemPackage?.hierarchy, type: params.systemPackage?.type },
-        params.systemPackage?.category || effectiveCategory,
-        params.systemPackage?.hierarchy
-      );
-      const newBaseName = normalizeBasePackageName(params.packageType);
-      const resolvedStartDay = resolvedStartDateIso.slice(0, 10);
 
-      let hasOtherCurrentPrimary = false;
-      // Expire previous active primary memberships on renewal, upgrade, date expiry, or duplicate same-name primary purchase
-      const updatedPkgs = clientPackages.map((p: any) => {
-        const basePkg = {
-          ...p,
-          createdAt: p.createdAt || nowIso,
-          createdBy: p.createdBy || auditCreatedBy,
-          createdByName: p.createdByName || auditCreatedByName,
-        };
-        if (p.status !== 'Active') return basePkg;
-        const pIsPrimary = isPrimaryMembershipPackage(p);
-        const pEndDt = p.endDate ? toValidDate(p.endDate) : null;
-        if (pEndDt && pEndDt.getTime() < todayStartMs) {
-          return { ...basePkg, status: 'Expired' };
-        }
-        const sameNormalizedBase = newBaseName && normalizeBasePackageName(p.packageName || p.name) === newBaseName;
-        const isQueuedFutureStart = resolvedStartDay > todayDayStr;
-        if (params.isRenewal && sameNormalizedBase) {
-          return isQueuedFutureStart ? basePkg : { ...basePkg, status: 'Expired' };
-        }
-        if (
-          params.isUpgradePayment &&
-          params.previousPackageName &&
-          (p.packageName === params.previousPackageName ||
-            normalizeBasePackageName(p.packageName || p.name) === normalizeBasePackageName(params.previousPackageName))
-        ) {
-          return {
-            ...basePkg,
-            status: 'Expired',
-            upgradedTo: params.packageType,
-            upgradedAt: nowIso,
-            upgradeNote: `Upgraded to ${params.packageType}`,
-          };
-        }
-        // Prevent duplicate concurrent active Basic/Primary memberships
-        if (newPkgIsPrimary && pIsPrimary && sameNormalizedBase) {
-          if (isQueuedFutureStart) {
-            hasOtherCurrentPrimary = true;
-            return basePkg;
-          }
-          return { ...basePkg, status: 'Expired' };
-        }
-        if (newPkgIsPrimary && pIsPrimary && isQueuedFutureStart) {
-          hasOtherCurrentPrimary = true;
-        }
-        return basePkg;
+      const {
+        updatedPkgs,
+        newPkgIsPrimary,
+        shouldQueueNewPackage,
+      } = resolveClientPackagesForPurchase({
+        clientPackages,
+        packageType: params.packageType,
+        systemPackage: params.systemPackage,
+        effectiveCategory,
+        resolvedStartDateIso,
+        todayDayStr,
+        todayStartMs,
+        isRenewal: params.isRenewal,
+        isUpgradePayment: params.isUpgradePayment,
+        previousPackageName: params.previousPackageName,
+        nowIso,
+        auditCreatedBy,
+        auditCreatedByName,
       });
 
-      const shouldQueueNewPackage = newPkgIsPrimary && hasOtherCurrentPrimary && resolvedStartDay > todayDayStr;
       let newClientPackage: any = {
         id: Math.random().toString(36).substr(2, 9),
         packageName: params.packageType,
+        category: params.systemPackage?.category || effectiveCategory,
+        hierarchy: params.systemPackage?.hierarchy || (newPkgIsPrimary ? 'Primary' : 'Secondary'),
         startDate: resolvedStartDateIso,
         endDate: resolvedEndDate,
         status: shouldQueueNewPackage ? 'Queued' : 'Active',
@@ -974,6 +1138,47 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       author: params.recordedByName || 'System'
     });
   });
+
+  if (isInzanTenant && createdPaymentId && !capturedPendingOrFailed && !params.isComplimentary && actualAmountPaid > 0) {
+    await awardSpendLoyaltyForPayment({
+      memberId: params.clientId,
+      memberName: params.clientName,
+      amountPaidEGP: actualAmountPaid,
+      category: effectiveCategory,
+      packageName: params.packageType,
+      referenceId: createdPaymentId,
+      createdBy: params.recordedByName || 'System',
+    }).catch((err) => console.warn('[InzanLoyalty] spend award failed:', err));
+
+    if (capturedReferredBy || capturedReferredById) {
+      (async () => {
+        let referrerId = capturedReferredById;
+        let referrerName: string | undefined;
+        if (!referrerId && capturedReferredBy) {
+          const refSnap = await getDocs(
+            query(collection(db, 'clients'), where('referralCode', '==', capturedReferredBy))
+          );
+          if (!refSnap.empty) {
+            const refDoc = refSnap.docs[0];
+            if (refDoc) {
+              referrerId = refDoc.id;
+              referrerName = String((refDoc.data() as any)?.name || '').trim() || undefined;
+            }
+          }
+        }
+        if (referrerId && referrerId !== params.clientId) {
+          await awardPaidReferralBonus({
+            referrerMemberId: referrerId,
+            referrerName,
+            referredMemberId: params.clientId,
+            referredName: params.clientName,
+            paymentRefId: `first_paid_ref_${params.clientId}`,
+            createdBy: params.recordedByName || 'Inzan Referral Program',
+          });
+        }
+      })().catch((err) => console.warn('[InzanLoyalty] referral bonus failed:', err));
+    }
+  }
 
   if (resolvedCoachInfo && params.paymentStatus !== 'pending' && params.paymentStatus !== 'failed') {
     await notifyCoachClientAssigned({

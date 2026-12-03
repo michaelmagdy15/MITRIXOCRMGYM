@@ -1,4 +1,8 @@
 import assert from 'assert';
+import {
+  isStackableSessionOrAcademyPackage,
+  resolveClientPackagesForPurchase,
+} from './transactionService';
 import { calculatePricing } from '../utils/pricing';
 import { buildEntitlementPayload } from './entitlementService';
 import { Package, Payment } from '../types';
@@ -646,6 +650,74 @@ async function runTests() {
     assert.strictEqual(client.points, 25);
     const wallet = sim.pointsWallets.get('c13');
     assert.strictEqual(wallet.balance, 25);
+  });
+
+  // Test 14: Concurrent SGF / Session Package Stacking (Primary or Secondary)
+  await test('14. Buying 2 SGF - 8 Sessions Partner packages concurrently keeps BOTH Active even if marked Primary', async () => {
+    const sgfPkg = {
+      id: 'redgits-pkg-84',
+      name: 'SGF - 8 Sessions Partner',
+      sessions: 8,
+      price: 4550,
+      expiryDays: 30,
+      branch: 'Garden 8',
+      category: 'SGF',
+      type: 'Group',
+      hierarchy: 'Primary',
+    } as any;
+
+    assert.strictEqual(isStackableSessionOrAcademyPackage(sgfPkg), true);
+
+    const todayIso = new Date().toISOString();
+    const todayDayStr = todayIso.slice(0, 10);
+    const existingActiveSgf = {
+      id: 'sgf-pack-1',
+      packageName: 'SGF - 8 Sessions Partner',
+      category: 'SGF',
+      hierarchy: 'Primary',
+      status: 'Active',
+      startDate: todayIso,
+      endDate: new Date(Date.now() + 30 * 86400000).toISOString(),
+      totalSessions: 8,
+      sessionsTotal: 8,
+      sessionsRemaining: 8,
+    };
+
+    const res = resolveClientPackagesForPurchase({
+      clientPackages: [existingActiveSgf],
+      packageType: 'SGF - 8 Sessions Partner',
+      systemPackage: sgfPkg,
+      effectiveCategory: 'Classes',
+      resolvedStartDateIso: todayIso,
+      todayDayStr,
+      todayStartMs: new Date().setHours(0, 0, 0, 0),
+      isRenewal: false,
+      isUpgradePayment: false,
+      nowIso: todayIso,
+      auditCreatedBy: 'staff-1',
+      auditCreatedByName: 'Semary',
+    });
+
+    assert.strictEqual(res.newPkgIsStackable, true);
+    assert.strictEqual(res.shouldQueueNewPackage, false);
+    assert.strictEqual(res.updatedPkgs[0].status, 'Active');
+
+    // Also verify even if isRenewal: true was passed for an active pack with remaining sessions
+    const resRenewalFlag = resolveClientPackagesForPurchase({
+      clientPackages: [existingActiveSgf],
+      packageType: 'SGF - 8 Sessions Partner',
+      systemPackage: sgfPkg,
+      effectiveCategory: 'Classes',
+      resolvedStartDateIso: todayIso,
+      todayDayStr,
+      todayStartMs: new Date().setHours(0, 0, 0, 0),
+      isRenewal: true,
+      isUpgradePayment: false,
+      nowIso: todayIso,
+      auditCreatedBy: 'staff-1',
+      auditCreatedByName: 'Semary',
+    });
+    assert.strictEqual(resRenewalFlag.updatedPkgs[0].status, 'Active');
   });
 
   console.log('All Payment & Entitlement Integrity tests passed successfully! ✅\n');

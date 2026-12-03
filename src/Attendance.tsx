@@ -222,28 +222,37 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
   const clientLookupMap = useMemo(() => {
     const map = new Map<string, typeof clients[0]>();
     const pool = allClients && allClients.length > 0 ? allClients : clients;
+    const indexCode = (raw: unknown, c: typeof clients[0]) => {
+      if (raw === null || raw === undefined || typeof raw === 'object') return;
+      const clean = String(raw).replace(/^#/, '').trim();
+      if (!clean || clean === '{}' || clean.includes('[object Object]') || clean === 'null' || clean === 'undefined') {
+        return;
+      }
+      const lower = clean.toLowerCase();
+      const compact = lower.replace(/\s|-/g, '');
+      map.set(clean, c);
+      map.set(lower, c);
+      map.set(compact, c);
+      map.set(`#${clean}`, c);
+      map.set(`#${lower}`, c);
+    };
+
     for (const c of pool) {
       if (c.id) map.set(c.id, c);
-      if (c.memberId) {
-        const cleanMid = String(c.memberId).replace(/^#/, '').trim();
-        if (cleanMid) {
-          map.set(cleanMid, c);
-          map.set(cleanMid.toLowerCase(), c);
-          map.set(`#${cleanMid}`, c);
+      indexCode(c.memberId, c);
+      indexCode((c as any).barcode, c);
+      indexCode((c as any).memberCode, c);
+      indexCode((c as any).cardId, c);
+      if (Array.isArray((c as any).secondaryBarcodes)) {
+        for (const sec of (c as any).secondaryBarcodes) {
+          indexCode(sec, c);
         }
       }
-      if ((c as any).barcode) {
-        const cleanBc = String((c as any).barcode).replace(/^#/, '').trim();
-        if (cleanBc) {
-          map.set(cleanBc, c);
-          map.set(cleanBc.toLowerCase(), c);
-          map.set(`#${cleanBc}`, c);
-        }
-      }
-      if ((c as any).redgitsId) {
+      if ((c as any).redgitsId && typeof (c as any).redgitsId !== 'object') {
         const rg = String((c as any).redgitsId).trim();
-        if (rg && !map.has(`redgits-${rg}`)) {
-          map.set(`redgits-${rg}`, c);
+        if (rg && !rg.includes('[object Object]')) {
+          if (!map.has(rg)) map.set(rg, c);
+          if (!map.has(`redgits-${rg}`)) map.set(`redgits-${rg}`, c);
         }
       }
     }
@@ -353,7 +362,13 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
     const checkinMap = new Map<string, typeof scopedCheckins[0]>();
     scopedCheckins.forEach(c => {
       if (c.clientId) checkinMap.set(c.clientId, c);
-      if ((c as any).memberId) checkinMap.set((c as any).memberId, c);
+      const rawMid = (c as any).memberId;
+      if (rawMid && typeof rawMid !== 'object') {
+        const cleanMid = String(rawMid).trim();
+        if (cleanMid && !cleanMid.includes('[object Object]') && cleanMid !== '{}') {
+          checkinMap.set(cleanMid, c);
+        }
+      }
       if (c.sessionId && c.clientId) checkinMap.set(`${c.sessionId}_${c.clientId}`, c);
     });
 
@@ -686,7 +701,11 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
       toast.error("Please select a session or walk-in, and a member.");
       return;
     }
-    const client = clients.find(c => c.id === quickAddMemberId || c.memberId === quickAddMemberId);
+    const rawQuick = quickAddMemberId.replace(/^#/, '').trim();
+    const client =
+      clientLookupMap.get(rawQuick) ||
+      clientLookupMap.get(rawQuick.toLowerCase()) ||
+      clients.find(c => c.id === quickAddMemberId || c.memberId === rawQuick);
     if (!client) {
       toast.error("Member not found.");
       return;
@@ -830,17 +849,17 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
   const [alreadyCheckedInToday, setAlreadyCheckedInToday] = useState<any | null>(null);
   const [autoCheckInOnScan, setAutoCheckInOnScan] = useState<boolean>(() => {
     try {
-      const saved = localStorage.getItem('mitrixo_desk_auto_checkin');
-      return saved === null ? true : saved === 'true';
+      const saved = localStorage.getItem('mitrixo_desk_auto_checkin_v2');
+      return saved === 'true';
     } catch {
-      return true;
+      return false;
     }
   });
   const toggleAutoCheckInOnScan = () => {
     setAutoCheckInOnScan((prev) => {
       const next = !prev;
       try {
-        localStorage.setItem('mitrixo_desk_auto_checkin', next ? 'true' : 'false');
+        localStorage.setItem('mitrixo_desk_auto_checkin_v2', next ? 'true' : 'false');
       } catch {}
       return next;
     });
@@ -1714,12 +1733,44 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
     handleScanSuccessRef.current = handleScanSuccess;
   }, [handleScanSuccess, clients, selectedBranch, language]);
 
-  // Press "/" anywhere to focus ID input, or "Escape" to clear the active check-in card and focus ID input
+  const pendingConfirmStateRef = useRef<{
+    pending: boolean;
+    allowed: boolean;
+    busy: boolean;
+    confirmFn: () => Promise<void>;
+  }>({
+    pending: false,
+    allowed: false,
+    busy: false,
+    confirmFn: async () => {},
+  });
+
+  useEffect(() => {
+    pendingConfirmStateRef.current = {
+      pending: pendingCheckinConfirmation,
+      allowed: Boolean(lastScannedMember && gatekeeperEval?.allowed && turnstileEval?.allowRelayOpen !== false && !alreadyCheckedInToday),
+      busy: isRecording,
+      confirmFn: () => confirmManualCheckIn(),
+    };
+  });
+
+  // Press "/" anywhere to focus ID input, "Escape" to clear the active check-in card, or 2nd "Enter" to confirm check-in
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         clearCurrentCheckinCard(true);
         return;
+      }
+      if (e.key === 'Enter') {
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && tag !== 'BUTTON') {
+          const st = pendingConfirmStateRef.current;
+          if (st.pending && st.allowed && !st.busy) {
+            e.preventDefault();
+            void st.confirmFn();
+            return;
+          }
+        }
       }
       if (e.key !== '/') return;
       const tag = (e.target as HTMLElement).tagName;
@@ -2243,6 +2294,14 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       const val = e.currentTarget.value.trim();
+                      if (pendingCheckinConfirmation && lastScannedMember && gatekeeperEval?.allowed) {
+                        const prevCode = lastScannedCodeRef.current.code.trim().toLowerCase();
+                        if (!val || val.toLowerCase() === prevCode) {
+                          e.preventDefault();
+                          void confirmManualCheckIn();
+                          return;
+                        }
+                      }
                       if (val) {
                         handleScanSuccess(val);
                       } else if (pendingCheckinConfirmation && lastScannedMember && gatekeeperEval?.allowed) {
@@ -2263,7 +2322,9 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
               </div>
               <p className="text-[11px] text-muted-foreground ml-1">
                 {isInzan
-                  ? 'Enter ID (e.g. P20, Q1496, 112) & press Enter — auto-clears for the next check-in. Press Esc to dismiss.'
+                  ? autoCheckInOnScan
+                    ? 'Auto Check-in ON: Enter ID (P20, Q1681, 112) & press Enter to check in immediately • Esc to clear.'
+                    : '2-Step Check-In: 1st Enter previews member data • 2nd Enter confirms Check-In • Esc clears (P, Q, C, O & numeric IDs).'
                   : t('attendance.hint')}
               </p>
 

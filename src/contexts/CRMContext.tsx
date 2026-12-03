@@ -96,14 +96,41 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [userTargets, setUserTargets] = useState<UserTarget[]>([]);
 
   const fullClients = useMemo(() => {
-    return baseClients.map(c => ({
-      ...c,
-      name: c.name != null ? String(c.name) : '',
-      phone: c.phone != null ? String(c.phone) : '',
-      memberId: c.memberId != null && c.memberId !== '' ? String(c.memberId) : undefined,
-      leadId: c.leadId != null && c.leadId !== '' ? String(c.leadId) : undefined,
-      comments: (c as any).comments || []
-    })) as Client[];
+    const cleanCodeStr = (val: unknown): string | undefined => {
+      if (val === null || val === undefined || typeof val === 'object') return undefined;
+      const s = String(val).replace(/^#/, '').trim();
+      if (!s || s === '{}' || s === 'null' || s === 'undefined' || s.includes('[object Object]')) {
+        return undefined;
+      }
+      return s;
+    };
+
+    return baseClients.map(c => {
+      const anyC = c as any;
+      const cleanSec = Array.isArray(anyC.secondaryBarcodes)
+        ? (anyC.secondaryBarcodes.map((b: unknown) => cleanCodeStr(b)).filter(Boolean) as string[])
+        : undefined;
+      const letterSec = cleanSec?.find((b) => /^[qcpo]\s*-?\s*\d+$/i.test(b));
+      const cleanBc = cleanCodeStr(anyC.barcode);
+      const cleanMid =
+        cleanCodeStr(c.memberId) ||
+        letterSec ||
+        cleanBc ||
+        cleanCodeStr(anyC.memberCode) ||
+        cleanCodeStr(anyC.cardId) ||
+        cleanCodeStr(anyC.redgitsId);
+
+      return {
+        ...c,
+        name: c.name != null ? String(c.name) : '',
+        phone: c.phone != null ? String(c.phone) : '',
+        memberId: cleanMid,
+        barcode: cleanBc || letterSec || cleanCodeStr(anyC.memberCode) || cleanCodeStr(anyC.cardId) || cleanMid,
+        ...(cleanSec ? { secondaryBarcodes: cleanSec } : {}),
+        leadId: cleanCodeStr(c.leadId),
+        comments: anyC.comments || []
+      };
+    }) as Client[];
   }, [baseClients]);
 
   useEffect(() => {
@@ -194,14 +221,14 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const visiblePayments = useMemo(() => {
     if (!currentUser) return [];
-    if (['manager', 'admin'].includes(effectiveRole || '')) return payments;
+    if (['manager', 'admin', 'super_admin', 'crm_admin'].includes(effectiveRole || '')) return payments;
     const visibleClientIds = new Set(visibleClients.map(c => c.id));
     return payments.filter(p => visibleClientIds.has(p.clientId));
   }, [payments, visibleClients, currentUser, effectiveRole]);
 
   const visibleTasks = useMemo(() => {
     if (!currentUser) return [];
-    if (['manager', 'admin'].includes(effectiveRole || '')) return tasks;
+    if (['manager', 'admin', 'super_admin', 'crm_admin'].includes(effectiveRole || '')) return tasks;
     return tasks.filter(t => t.assignedTo === currentUser.id || t.createdBy === currentUser.id);
   }, [tasks, currentUser, effectiveRole]);
 

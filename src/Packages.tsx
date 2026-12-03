@@ -11,8 +11,12 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Package, Branch } from './types';
-import { Plus, Edit, Upload, X, Archive, RotateCcw, HelpCircle, ChevronDown, ChevronUp, Layers, Tag, FolderCog, PauseCircle, PlayCircle, Target, Calendar, User as UserIcon, Search, ArrowUpDown } from 'lucide-react';
-import { getTenantId } from './firebase';
+import { Plus, Edit, Upload, X, Archive, RotateCcw, HelpCircle, ChevronDown, ChevronUp, Layers, Tag, FolderCog, PauseCircle, PlayCircle, Target, Calendar, User as UserIcon, Search, ArrowUpDown, CheckSquare } from 'lucide-react';
+import { getTenantId, db } from './firebase';
+import { writeBatch, doc } from 'firebase/firestore';
+import { toast } from 'sonner';
+import { cleanData } from './utils';
+import { addAuditLog } from './services/auditService';
 import { isTenantInzan } from './utils/inzanOrg';
 import { getEffectivePackageHierarchy, getEffectivePackageCategory } from './utils/membershipRules';
 import { uploadTenantAsset } from './services/storageService';
@@ -23,7 +27,7 @@ import { RedgitsLiveSyncDialog } from './components/RedgitsLiveSyncDialog';
 export const INZAN_PACKAGE_CATEGORIES = [
   'Membership',
   'Personal Training',
-  'SGF',
+  'SGF Academy',
   'Gymnastics',
   'Nutrition',
   'Complimentary',
@@ -34,6 +38,25 @@ export const INZAN_PACKAGE_CATEGORIES = [
   'Drop-in / Day Pass',
   'Other'
 ] as const;
+
+export function normalizePackageCategoryKey(cat?: string): string {
+  const lower = String(cat || '').toLowerCase().trim();
+  if (lower === 'sgf' || lower === 'sgf academy' || lower === 'sgf (small group fitness)') {
+    return 'sgf';
+  }
+  if (lower === 'membership' || lower === 'gym memberships') {
+    return 'membership';
+  }
+  if (lower === 'personal training' || lower === 'personal training (pt)') {
+    return 'personal training';
+  }
+  return lower;
+}
+
+export function matchesPackageCategory(pkgCat: string | undefined, selectedCat: string): boolean {
+  if (selectedCat === 'ALL') return true;
+  return normalizePackageCategoryKey(pkgCat) === normalizePackageCategoryKey(selectedCat);
+}
 
 export const STANDARD_PACKAGE_CATEGORIES = [
   'Gym Memberships',
@@ -78,6 +101,8 @@ export default function Packages() {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortBy, setSortBy] = useState<'default' | 'price-asc' | 'price-desc' | 'duration-desc' | 'name-asc' | 'type'>('default');
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'Primary' | 'Secondary' | 'Private' | 'Group'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'Active' | 'Hold'>('ALL');
+  const [selectedPackageIds, setSelectedPackageIds] = useState<Set<string>>(() => new Set());
   const [imageUrl, setImageUrl] = useState('');
   const [enhancements, setEnhancements] = useState<PackageEnhancementsState>(DEFAULT_PACKAGE_ENHANCEMENTS);
   const [uploading, setUploading] = useState(false);
@@ -225,7 +250,59 @@ export default function Packages() {
 
   const isOnHold = (pkg: Package) => {
     if (isArchived(pkg)) return false;
-    return pkg.status === 'Hold' || pkg.isActive === false || pkg.is_active === false;
+    return pkg.status === 'Hold' || (pkg.status as string) === 'Inactive' || pkg.isActive === false || pkg.is_active === false;
+  };
+
+  const togglePackageSelected = (pkgId: string) => {
+    setSelectedPackageIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(pkgId)) next.delete(pkgId);
+      else next.add(pkgId);
+      return next;
+    });
+  };
+
+  const handleBulkSetHold = async (hold: boolean) => {
+    const ids = Array.from(selectedPackageIds).filter((id) => {
+      const p = packages.find((item) => item.id === id);
+      return p && !isArchived(p);
+    });
+    if (ids.length === 0) return;
+
+    setIsSubmitting(true);
+    try {
+      const newStatus = hold ? 'Hold' : 'Active';
+      const nowIso = new Date().toISOString();
+      for (let i = 0; i < ids.length; i += 400) {
+        const chunk = ids.slice(i, i + 400);
+        const batch = writeBatch(db);
+        for (const id of chunk) {
+          batch.update(
+            doc(db, 'packages', id),
+            cleanData({
+              status: newStatus,
+              isActive: !hold,
+              is_active: !hold,
+              updatedAt: nowIso,
+            })
+          );
+        }
+        await batch.commit();
+      }
+      await addAuditLog(
+        'UPDATE',
+        'CLIENT',
+        ids[0] || '',
+        `Bulk updated ${ids.length} package(s) to ${newStatus}`,
+        currentUser?.name
+      );
+      toast.success(`${ids.length} package(s) set to ${hold ? 'On Hold' : 'Active'}`);
+      setSelectedPackageIds(new Set());
+    } catch (err: any) {
+      toast.error(`Bulk package update failed: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleToggleHold = async (pkg: Package) => {
@@ -342,6 +419,7 @@ export default function Packages() {
       case 'Personal Training (PT)':
         return 'bg-purple-500/10 text-purple-500 border-purple-500/20';
       case 'SGF':
+      case 'SGF Academy':
       case 'SGF (Small Group Fitness)':
         return 'bg-amber-500/10 text-amber-500 border-amber-500/20';
       case 'Gymnastics':
@@ -420,7 +498,12 @@ export default function Packages() {
     .filter(pkg => {
       if (selectedCategory === 'ALL') return true;
       const cat = pkg.category || (pkg.type === 'Private' ? 'Personal Training (PT)' : 'Gym Memberships');
-      return cat === selectedCategory;
+      return matchesPackageCategory(cat, selectedCategory);
+    })
+    .filter(pkg => {
+      if (statusFilter === 'ALL') return true;
+      if (statusFilter === 'Hold') return isOnHold(pkg);
+      return !isArchived(pkg) && !isOnHold(pkg);
     })
     .filter(pkg => {
       if (!isInzan || typeFilter === 'ALL') return true;
@@ -721,6 +804,26 @@ export default function Packages() {
                 </button>
               ))}
             </div>
+            <div className="flex items-center gap-1 bg-background border rounded-xl p-1">
+              {([
+                { id: 'ALL', label: 'All Statuses' },
+                { id: 'Active', label: 'Active' },
+                { id: 'Hold', label: 'On Hold' },
+              ] as const).map((sf) => (
+                <button
+                  key={sf.id}
+                  type="button"
+                  onClick={() => setStatusFilter(sf.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                    statusFilter === sf.id
+                      ? 'bg-primary text-primary-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {sf.label}
+                </button>
+              ))}
+            </div>
             <div className="flex items-center gap-1.5">
               <ArrowUpDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
               <select
@@ -751,7 +854,7 @@ export default function Packages() {
           All Categories ({packages.length})
         </Button>
         {effectiveCategories.map(cat => {
-          const count = packages.filter(p => (p.category || (p.type === 'Private' ? 'Personal Training (PT)' : 'Gym Memberships')) === cat).length;
+          const count = packages.filter(p => matchesPackageCategory(p.category || (p.type === 'Private' ? 'Personal Training (PT)' : 'Gym Memberships'), cat)).length;
           return (
             <Button
               key={cat}
@@ -767,6 +870,81 @@ export default function Packages() {
         })}
       </div>
 
+      {/* Bulk Hold / Activate Bar */}
+      {(() => {
+        const selectableVisible = filteredPackages.filter((p) => !isArchived(p));
+        const selectedVisibleCount = selectableVisible.filter((p) => selectedPackageIds.has(p.id)).length;
+        const allVisibleSelected = selectableVisible.length > 0 && selectedVisibleCount === selectableVisible.length;
+        if (selectedPackageIds.size === 0 && selectableVisible.length === 0) return null;
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/40 px-3.5 py-2.5">
+            <div className="flex items-center gap-2.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs gap-1.5"
+                onClick={() => {
+                  setSelectedPackageIds((prev) => {
+                    const next = new Set(prev);
+                    if (allVisibleSelected) {
+                      for (const p of selectableVisible) next.delete(p.id);
+                    } else {
+                      for (const p of selectableVisible) next.add(p.id);
+                    }
+                    return next;
+                  });
+                }}
+              >
+                <CheckSquare className="h-3.5 w-3.5" />
+                {allVisibleSelected ? 'Deselect All Visible' : `Select All Visible (${selectableVisible.length})`}
+              </Button>
+              {selectedPackageIds.size > 0 && (
+                <span className="text-xs font-semibold text-foreground">
+                  {selectedPackageIds.size} selected
+                </span>
+              )}
+            </div>
+            {selectedPackageIds.size > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={isSubmitting}
+                  onClick={() => handleBulkSetHold(true)}
+                  className="h-8 text-xs gap-1.5 text-amber-600 border-amber-500/40 hover:bg-amber-500/10"
+                >
+                  <PauseCircle className="h-3.5 w-3.5" />
+                  Put Selected On Hold
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={isSubmitting}
+                  onClick={() => handleBulkSetHold(false)}
+                  className="h-8 text-xs gap-1.5 text-emerald-600 border-emerald-500/40 hover:bg-emerald-500/10"
+                >
+                  <PlayCircle className="h-3.5 w-3.5" />
+                  Activate Selected
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={isSubmitting}
+                  onClick={() => setSelectedPackageIds(new Set())}
+                  className="h-8 text-xs"
+                >
+                  Clear
+                </Button>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Mobile & Compact Card View (< md) */}
       <div className="md:hidden space-y-2.5">
         {filteredPackages.map(pkg => {
@@ -779,8 +957,18 @@ export default function Packages() {
             <Card key={pkg.id} className={`overflow-hidden ${archived ? 'opacity-60 bg-muted/30' : onHold ? 'bg-amber-500/5 border-amber-500/30' : ''}`}>
               <CardContent className="p-3.5 space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    {!archived && (
+                      <input
+                        type="checkbox"
+                        checked={selectedPackageIds.has(pkg.id)}
+                        onChange={() => togglePackageSelected(pkg.id)}
+                        aria-label={`Select package ${pkg.name}`}
+                        className="mt-1 h-4 w-4 accent-primary rounded border-border cursor-pointer shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="font-bold text-sm text-foreground">{pkg.name}</span>
                       {archived ? (
                         <span className="inline-flex items-center rounded-full bg-rose-500/10 border border-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-600">Archived</span>
@@ -793,6 +981,7 @@ export default function Packages() {
                     <div className="text-[11px] text-muted-foreground mt-0.5">
                       Branch: {pkg.branch} {isInzan ? `• Target: ${targetTeam}` : ''}
                     </div>
+                  </div>
                   </div>
                   <div className="text-right shrink-0">
                     <div className="text-base font-extrabold text-emerald-600 dark:text-emerald-400">
@@ -870,7 +1059,30 @@ export default function Packages() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="pl-4">Package & Details</TableHead>
+                <TableHead className="w-10 pl-4">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all visible packages"
+                    checked={
+                      filteredPackages.some((p) => !isArchived(p)) &&
+                      filteredPackages.filter((p) => !isArchived(p)).every((p) => selectedPackageIds.has(p.id))
+                    }
+                    onChange={(e) => {
+                      const selectable = filteredPackages.filter((p) => !isArchived(p));
+                      setSelectedPackageIds((prev) => {
+                        const next = new Set(prev);
+                        if (e.target.checked) {
+                          for (const p of selectable) next.add(p.id);
+                        } else {
+                          for (const p of selectable) next.delete(p.id);
+                        }
+                        return next;
+                      });
+                    }}
+                    className="h-4 w-4 accent-primary rounded border-border cursor-pointer"
+                  />
+                </TableHead>
+                <TableHead>Package & Details</TableHead>
                 <TableHead>Price & Validity</TableHead>
                 <TableHead>{isInzan ? 'Category & Tier' : 'Category'}</TableHead>
                 {isInzan && <TableHead>Benefits & Access</TableHead>}
@@ -894,7 +1106,18 @@ export default function Packages() {
                     }}
                     className={`${archived ? 'opacity-60 bg-muted/30' : onHold ? 'bg-amber-500/5' : 'cursor-pointer'} group hover:bg-muted/40 transition-colors`}
                   >
-                    <TableCell className="pl-4 py-3 font-medium">
+                    <TableCell className="pl-4 py-3 w-10">
+                      {!archived && (
+                        <input
+                          type="checkbox"
+                          checked={selectedPackageIds.has(pkg.id)}
+                          onChange={() => togglePackageSelected(pkg.id)}
+                          aria-label={`Select package ${pkg.name}`}
+                          className="h-4 w-4 accent-primary rounded border-border cursor-pointer"
+                        />
+                      )}
+                    </TableCell>
+                    <TableCell className="py-3 font-medium">
                       <div className="flex flex-col gap-1">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-bold text-sm text-foreground">{pkg.name}</span>
@@ -1020,7 +1243,7 @@ export default function Packages() {
               })}
               {filteredPackages.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={isInzan ? 5 : 4} className="text-center text-muted-foreground py-8">
+                  <TableCell colSpan={isInzan ? 6 : 5} className="text-center text-muted-foreground py-8">
                     No packages found in this category.
                   </TableCell>
                 </TableRow>

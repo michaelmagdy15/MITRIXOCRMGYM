@@ -1324,7 +1324,14 @@ function Dashboard() {
       </div>
 
       {canViewGlobalDashboard && !hideFinancialTargetsForFrontDesk && (
-        <InzanDailyRevenueSummary payments={payments} users={users} />
+        <InzanDailyRevenueSummary
+          payments={payments}
+          users={users}
+          onSelectMember={(clientId) => {
+            setActiveClientId(clientId);
+            setActiveTab('clients');
+          }}
+        />
       )}
 
       <TodayClassesWidget />

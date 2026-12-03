@@ -234,8 +234,13 @@ export function getPreferredMemberCode(client: any, _isInzanTenant = false): str
   };
   const mid = cleanStr(client.memberId);
   const bc = cleanStr(client.barcode);
+  const mc = cleanStr(client.memberCode);
   const rgId = cleanStr(client.redgitsId);
   const cardId = cleanStr(client.cardId);
+  const secCodes = Array.isArray(client.secondaryBarcodes)
+    ? client.secondaryBarcodes.map(cleanStr).filter(Boolean)
+    : [];
+  const letterSec = secCodes.find((s: string) => /^[qcpo]\s*-?\s*\d+$/i.test(s));
 
   if (bc && /^[qcpo]\s*-?\s*\d+$/i.test(bc)) {
     if (!mid || mid === rgId || mid === cardId || /^redgits-/i.test(mid)) {
@@ -245,7 +250,10 @@ export function getPreferredMemberCode(client: any, _isInzanTenant = false): str
   if (mid && /^[qcpo]\s*-?\s*\d+$/i.test(mid)) {
     return mid.replace(/\s+/g, '').toUpperCase();
   }
-  return mid || (bc ? (/^[qcpo]/i.test(bc) ? bc.toUpperCase() : bc) : '');
+  if (letterSec && (!mid || mid === rgId || mid === cardId || mid === mc || /^redgits-/i.test(mid))) {
+    return letterSec.replace(/\s+/g, '').toUpperCase();
+  }
+  return mid || (bc ? (/^[qcpo]/i.test(bc) ? bc.toUpperCase() : bc) : '') || letterSec || mc || cardId || rgId;
 }
 
 /**

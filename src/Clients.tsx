@@ -67,7 +67,7 @@ import { openClickToCallModal } from './services/clickToCallService';
 import { creditPoints } from './services/pointsService';
 import { ClientAuditLogs } from './components/ClientAuditLogs';
 import { canReassignMemberSalesRep, isFrontDeskUser, isSalesManagerUser } from './utils/permissions';
-import { validateMembershipEligibility, validateFreezeDurationLimits } from './utils/membershipRules';
+import { validateMembershipEligibility, validateFreezeDurationLimits, isAcademyOrExemptPackage } from './utils/membershipRules';
 import { validateNormalFreezeRequest, isSecondaryPackageLike } from './utils/inzanNote2Helpers';
 import { isTenantInzan } from './utils/inzanOrg';
 import { normalizeBranchName } from './utils/memberCategories';
@@ -1296,8 +1296,16 @@ function Clients() {
     const repName = users.find(u => u.id === repId)?.name || '';
     const grossAmount = addPackageAmount ? parseFloat(addPackageAmount) : pkg.price;
 
-    // Check if client already has an active package of this type -> treat as renewal
-    const isAlreadyActive = (client.packages || []).some(p => p.status === 'Active' && p.packageName === pkg.name);
+    const isStackableSessionPkg =
+      Number(pkg.sessions || 0) > 0 ||
+      pkg.hierarchy === 'Secondary' ||
+      pkg.type === 'Private' ||
+      isAcademyOrExemptPackage(pkg);
+
+    // Check if client already has an active package of this type -> treat as renewal ONLY for non-stackable primary memberships
+    const isAlreadyActive =
+      !isStackableSessionPkg &&
+      (client.packages || []).some(p => p.status === 'Active' && p.packageName === pkg.name);
     const selectedAddCoach = availableCoaches.find(
       c => c.name.toLowerCase() === (addPackageCoachName || '').toLowerCase() || c.id === addPackageCoachName
     );

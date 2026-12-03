@@ -31,6 +31,9 @@ const STORE_OUTBOX = 'outbox';
 
 // In-memory fallback store for SSR / Node / Vitest environments without IndexedDB
 const memDocs = new Map<string, CachedDocRecord>();
+const lastColCacheWriteMs = new Map<string, number>();
+const LARGE_COL_CACHE_THRESHOLD = 250;
+const LARGE_COL_CACHE_COOLDOWN_MS = 60_000;
 let memOutbox: OfflineOutboxEntry[] = [];
 let memOutboxSeq = 1;
 
@@ -150,14 +153,29 @@ export async function cacheDocs(
     return rec;
   });
 
+  if (
+    docs.length > LARGE_COL_CACHE_THRESHOLD &&
+    nowMs - (lastColCacheWriteMs.get(colPath) ?? 0) < LARGE_COL_CACHE_COOLDOWN_MS
+  ) {
+    return;
+  }
+  lastColCacheWriteMs.set(colPath, nowMs);
+
   try {
     const db = await getDb();
     if (db) {
-      const tx = db.transaction(STORE_DOCS, 'readwrite');
-      for (const rec of records) {
-        void tx.store.put(rec);
+      const chunkSize = 250;
+      for (let i = 0; i < records.length; i += chunkSize) {
+        const chunk = records.slice(i, i + chunkSize);
+        const tx = db.transaction(STORE_DOCS, 'readwrite');
+        for (const rec of chunk) {
+          void tx.store.put(rec);
+        }
+        await tx.done;
+        if (i + chunkSize < records.length) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
       }
-      await tx.done;
     }
   } catch {
     // Non-fatal cache write error
@@ -464,6 +482,7 @@ export async function flushOutbox(
 
 export async function resetOfflineCacheForTests(): Promise<void> {
   memDocs.clear();
+  lastColCacheWriteMs.clear();
   memOutbox = [];
   memOutboxSeq = 1;
   try {
