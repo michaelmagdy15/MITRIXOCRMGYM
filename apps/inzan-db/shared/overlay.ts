@@ -1,6 +1,7 @@
 import { applyFieldOps, type StoredDoc } from './queryEngine';
 
 export const OVERLAY_COL_INDEX_PREFIX = 'overlay:ci:';
+export const OVERLAY_SUMMARY_KEY = 'overlay:summary';
 const SHARDED_COLS = new Set(['clients', 'attendance', 'payments']);
 
 export interface OverlayDocEntry {
@@ -64,10 +65,16 @@ export function colIndexKey(colPath: string): string {
   return `${OVERLAY_COL_INDEX_PREFIX}${colPath}`;
 }
 
-let emptySummaryCacheUntil = 0;
+let cachedSummary: OverlaySummary | null = null;
+let cachedSummaryUntil = 0;
+let kvListBackoffUntil = 0;
+const SUMMARY_CACHE_TTL_MS = 10_000;
+const KV_ERROR_BACKOFF_MS = 300_000;
 
 export function resetOverlayCache(): void {
-  emptySummaryCacheUntil = 0;
+  cachedSummary = null;
+  cachedSummaryUntil = 0;
+  kvListBackoffUntil = 0;
 }
 
 export async function loadOverlaySummary(
@@ -76,25 +83,85 @@ export async function loadOverlaySummary(
 ): Promise<OverlaySummary> {
   if (!kv) return { cols: {}, totalPending: 0 };
   const now = Date.now();
-  if (!bypassCache && emptySummaryCacheUntil > now) {
-    return { cols: {}, totalPending: 0 };
+  if (!bypassCache && cachedSummary && cachedSummaryUntil > now) {
+    return cachedSummary;
   }
-  const listed = await kv.list<OverlayIndexMeta>({ prefix: OVERLAY_COL_INDEX_PREFIX, limit: 200 });
-  if (!listed.keys || listed.keys.length === 0) {
-    emptySummaryCacheUntil = now + 5000;
-    return { cols: {}, totalPending: 0 };
+
+  let stored: OverlaySummary | null = null;
+  try {
+    const raw = await kv.get<OverlaySummary>(OVERLAY_SUMMARY_KEY, 'json');
+    if (
+      raw &&
+      typeof raw === 'object' &&
+      raw.cols &&
+      typeof raw.cols === 'object' &&
+      typeof raw.totalPending === 'number'
+    ) {
+      cachedSummary = raw;
+      cachedSummaryUntil = now + SUMMARY_CACHE_TTL_MS;
+      return raw;
+    }
+    stored = raw;
+  } catch (err) {
+    console.warn('[inzan-db] KV get(overlay:summary) failed:', err instanceof Error ? err.message : String(err));
+    cachedSummary = { cols: {}, totalPending: 0 };
+    cachedSummaryUntil = now + 60_000;
+    return cachedSummary;
   }
-  emptySummaryCacheUntil = 0;
-  const cols: Record<string, { version: number; count: number }> = {};
+
+  if (stored === null && now >= kvListBackoffUntil) {
+    try {
+      const listed = await kv.list<OverlayIndexMeta>({ prefix: OVERLAY_COL_INDEX_PREFIX, limit: 200 });
+      const cols: Record<string, { version: number; count: number }> = {};
+      let totalPending = 0;
+      for (const k of listed.keys ?? []) {
+        const colPath = k.name.slice(OVERLAY_COL_INDEX_PREFIX.length);
+        const version = Number(k.metadata?.v ?? 1);
+        const count = Number(k.metadata?.c ?? 1);
+        cols[colPath] = { version, count };
+        totalPending += count;
+      }
+      const summary: OverlaySummary = { cols, totalPending };
+      cachedSummary = summary;
+      cachedSummaryUntil = now + SUMMARY_CACHE_TTL_MS;
+      await kv.put(OVERLAY_SUMMARY_KEY, JSON.stringify(summary)).catch(() => {});
+      return summary;
+    } catch (err) {
+      console.warn('[inzan-db] KV list(overlay:ci:) failed:', err instanceof Error ? err.message : String(err));
+      kvListBackoffUntil = now + KV_ERROR_BACKOFF_MS;
+      cachedSummary = { cols: {}, totalPending: 0 };
+      cachedSummaryUntil = now + 60_000;
+      return cachedSummary;
+    }
+  }
+
+  return { cols: {}, totalPending: 0 };
+}
+
+async function syncOverlaySummaryKey(
+  kv: KVNamespace,
+  colUpdates: Record<string, { version: number; count: number } | null>
+): Promise<void> {
+  const base =
+    cachedSummary ??
+    (await kv.get<OverlaySummary>(OVERLAY_SUMMARY_KEY, 'json').catch(() => null)) ??
+    { cols: {}, totalPending: 0 };
+  const nextCols: Record<string, { version: number; count: number }> = { ...(base.cols || {}) };
+  for (const [col, val] of Object.entries(colUpdates)) {
+    if (val === null) {
+      delete nextCols[col];
+    } else {
+      nextCols[col] = val;
+    }
+  }
   let totalPending = 0;
-  for (const k of listed.keys) {
-    const colPath = k.name.slice(OVERLAY_COL_INDEX_PREFIX.length);
-    const version = Number(k.metadata?.v ?? 1);
-    const count = Number(k.metadata?.c ?? 1);
-    cols[colPath] = { version, count };
-    totalPending += count;
+  for (const entry of Object.values(nextCols)) {
+    totalPending += Number(entry.count) || 0;
   }
-  return { cols, totalPending };
+  const nextSummary: OverlaySummary = { cols: nextCols, totalPending };
+  cachedSummary = nextSummary;
+  cachedSummaryUntil = Date.now() + SUMMARY_CACHE_TTL_MS;
+  await kv.put(OVERLAY_SUMMARY_KEY, JSON.stringify(nextSummary)).catch(() => {});
 }
 
 async function loadColIndex(kv: KVNamespace, colPath: string): Promise<OverlayColIndex | null> {
@@ -109,18 +176,19 @@ async function persistColIndex(
   kv: KVNamespace,
   colPath: string,
   colIndex: OverlayColIndex
-): Promise<void> {
+): Promise<number> {
   let count = 0;
   for (const n of Object.values(colIndex.shards)) {
     count += n;
   }
   if (count === 0 || Object.keys(colIndex.shards).length === 0) {
     await kv.delete(colIndexKey(colPath));
+    return 0;
   } else {
-    emptySummaryCacheUntil = 0;
     await kv.put(colIndexKey(colPath), JSON.stringify(colIndex), {
       metadata: { v: colIndex.version, c: count } satisfies OverlayIndexMeta,
     });
+    return count;
   }
 }
 
@@ -146,15 +214,20 @@ export async function getOverlayDoc(
   docId: string
 ): Promise<'deleted' | OverlayDocEntry | null> {
   if (!kv || !summary.cols[colPath]) return null;
-  const colIndex = await loadColIndex(kv, colPath);
-  if (!colIndex) return null;
-  const sid = String(getShardId(colPath, docId));
-  if (!(sid in colIndex.shards)) return null;
+  try {
+    const colIndex = await loadColIndex(kv, colPath);
+    if (!colIndex) return null;
+    const sid = String(getShardId(colPath, docId));
+    if (!(sid in colIndex.shards)) return null;
 
-  const shard = await loadShard(kv, colPath, sid);
-  if (docId in shard.upserts) return shard.upserts[docId]!;
-  if (docId in shard.deletes) return 'deleted';
-  return null;
+    const shard = await loadShard(kv, colPath, sid);
+    if (docId in shard.upserts) return shard.upserts[docId]!;
+    if (docId in shard.deletes) return 'deleted';
+    return null;
+  } catch (err) {
+    console.warn('[inzan-db] KV getOverlayDoc failed:', err instanceof Error ? err.message : String(err));
+    return null;
+  }
 }
 
 export async function loadOverlayShardsForCollection(
@@ -163,11 +236,16 @@ export async function loadOverlayShardsForCollection(
   colPath: string
 ): Promise<OverlayShardData[]> {
   if (!kv || !summary.cols[colPath]) return [];
-  const colIndex = await loadColIndex(kv, colPath);
-  if (!colIndex) return [];
-  const shardIds = Object.keys(colIndex.shards);
-  if (shardIds.length === 0) return [];
-  return Promise.all(shardIds.map((sid) => loadShard(kv, colPath, sid)));
+  try {
+    const colIndex = await loadColIndex(kv, colPath);
+    if (!colIndex) return [];
+    const shardIds = Object.keys(colIndex.shards);
+    if (shardIds.length === 0) return [];
+    return await Promise.all(shardIds.map((sid) => loadShard(kv, colPath, sid)));
+  } catch (err) {
+    console.warn('[inzan-db] KV loadOverlayShardsForCollection failed:', err instanceof Error ? err.message : String(err));
+    return [];
+  }
 }
 
 export function mergeOverlayShardsIntoDocs(
@@ -210,65 +288,76 @@ export async function clearSyncedKeysFromShardedOverlay(
 ): Promise<void> {
   if (!kv || summary.totalPending === 0 || keys.length === 0) return;
 
-  const byCol = new Map<string, string[]>();
-  for (const { col, id } of keys) {
-    if (!summary.cols[col]) continue;
-    let list = byCol.get(col);
-    if (!list) {
-      list = [];
-      byCol.set(col, list);
-    }
-    list.push(id);
-  }
-
-  for (const [col, docIds] of byCol.entries()) {
-    const colIndex = await loadColIndex(kv, col);
-    if (!colIndex) continue;
-
-    const shardGroups = new Map<string, string[]>();
-    for (const id of docIds) {
-      const sid = String(getShardId(col, id));
-      if (!(sid in colIndex.shards)) continue;
-      let list = shardGroups.get(sid);
+  try {
+    const byCol = new Map<string, string[]>();
+    for (const { col, id } of keys) {
+      if (!summary.cols[col]) continue;
+      let list = byCol.get(col);
       if (!list) {
         list = [];
-        shardGroups.set(sid, list);
+        byCol.set(col, list);
       }
       list.push(id);
     }
 
-    let colDirty = false;
-    const writes: Array<Promise<void>> = [];
+    const colUpdates: Record<string, { version: number; count: number } | null> = {};
 
-    for (const [sid, ids] of shardGroups.entries()) {
-      const shard = await loadShard(kv, col, sid);
-      let shardDirty = false;
-      for (const id of ids) {
-        if (id in shard.upserts) {
-          delete shard.upserts[id];
-          shardDirty = true;
+    for (const [col, docIds] of byCol.entries()) {
+      const colIndex = await loadColIndex(kv, col);
+      if (!colIndex) continue;
+
+      const shardGroups = new Map<string, string[]>();
+      for (const id of docIds) {
+        const sid = String(getShardId(col, id));
+        if (!(sid in colIndex.shards)) continue;
+        let list = shardGroups.get(sid);
+        if (!list) {
+          list = [];
+          shardGroups.set(sid, list);
         }
-        if (id in shard.deletes) {
-          delete shard.deletes[id];
-          shardDirty = true;
+        list.push(id);
+      }
+
+      let colDirty = false;
+      const writes: Array<Promise<unknown>> = [];
+
+      for (const [sid, ids] of shardGroups.entries()) {
+        const shard = await loadShard(kv, col, sid);
+        let shardDirty = false;
+        for (const id of ids) {
+          if (id in shard.upserts) {
+            delete shard.upserts[id];
+            shardDirty = true;
+          }
+          if (id in shard.deletes) {
+            delete shard.deletes[id];
+            shardDirty = true;
+          }
+        }
+        if (!shardDirty) continue;
+        colDirty = true;
+        const count = Object.keys(shard.upserts).length + Object.keys(shard.deletes).length;
+        if (count === 0) {
+          delete colIndex.shards[sid];
+          writes.push(kv.delete(shardKey(col, sid)));
+        } else {
+          colIndex.shards[sid] = count;
+          writes.push(kv.put(shardKey(col, sid), JSON.stringify(shard)));
         }
       }
-      if (!shardDirty) continue;
-      colDirty = true;
-      const count = Object.keys(shard.upserts).length + Object.keys(shard.deletes).length;
-      if (count === 0) {
-        delete colIndex.shards[sid];
-        writes.push(kv.delete(shardKey(col, sid)));
-      } else {
-        colIndex.shards[sid] = count;
-        writes.push(kv.put(shardKey(col, sid), JSON.stringify(shard)));
+
+      if (colDirty) {
+        const remainingCount = await persistColIndex(kv, col, colIndex);
+        await Promise.all(writes);
+        colUpdates[col] = remainingCount === 0 ? null : { version: colIndex.version, count: remainingCount };
       }
     }
 
-    if (colDirty) {
-      writes.push(persistColIndex(kv, col, colIndex));
-      await Promise.all(writes);
+    if (Object.keys(colUpdates).length > 0) {
+      await syncOverlaySummaryKey(kv, colUpdates);
     }
+  } catch (err) {
+    console.warn('[inzan-db] KV clearSyncedKeysFromShardedOverlay failed:', err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -371,7 +460,7 @@ export async function applyOverlayOps(
     results.push({ col: op.col, id: op.id, data: nextData });
   }
 
-  const kvWrites: Array<Promise<void>> = [];
+  const kvWrites: Array<Promise<unknown>> = [];
   for (const sKey of dirtyShards) {
     const [col, sid] = sKey.split('\u0000') as [string, string];
     const shard = shardMap.get(sKey)!;
@@ -386,13 +475,20 @@ export async function applyOverlayOps(
     }
   }
 
+  const colUpdates: Record<string, { version: number; count: number } | null> = {};
   for (const col of touchedCols) {
     const colIndex = colIndices.get(col)!;
     colIndex.version += 1;
+    let totalCount = 0;
+    for (const n of Object.values(colIndex.shards)) {
+      totalCount += n;
+    }
+    colUpdates[col] = totalCount === 0 ? null : { version: colIndex.version, count: totalCount };
     kvWrites.push(persistColIndex(kv, col, colIndex));
   }
 
   await Promise.all(kvWrites);
+  await syncOverlaySummaryKey(kv, colUpdates);
   return { results };
 }
 
@@ -403,10 +499,20 @@ export async function flushAllOverlayToD1(
 ): Promise<number> {
   if (!kv) return 0;
   // Discover all shards directly so nothing in KV is ever orphaned
-  const shardListed = await kv.list({ prefix: 'overlay:s:', limit: 500 });
-  const ciListed = await kv.list({ prefix: OVERLAY_COL_INDEX_PREFIX, limit: 200 });
+  let shardListed: { keys: Array<{ name: string }> } = { keys: [] };
+  let ciListed: { keys: Array<{ name: string }> } = { keys: [] };
+  try {
+    shardListed = await kv.list({ prefix: 'overlay:s:', limit: 500 });
+    ciListed = await kv.list({ prefix: OVERLAY_COL_INDEX_PREFIX, limit: 200 });
+  } catch (err) {
+    console.warn('[inzan-db] KV list() failed during flushAllOverlayToD1:', err instanceof Error ? err.message : String(err));
+    return 0;
+  }
   if (shardListed.keys.length === 0 && ciListed.keys.length === 0) {
-    resetOverlayCache();
+    const emptySummary: OverlaySummary = { cols: {}, totalPending: 0 };
+    cachedSummary = emptySummary;
+    cachedSummaryUntil = Date.now() + SUMMARY_CACHE_TTL_MS;
+    await kv.put(OVERLAY_SUMMARY_KEY, JSON.stringify(emptySummary)).catch(() => {});
     return 0;
   }
 
@@ -465,6 +571,9 @@ export async function flushAllOverlayToD1(
     deleteKeys.push(k.name);
   }
   await Promise.all(deleteKeys.map((k) => kv.delete(k)));
-  resetOverlayCache();
+  const emptySummary: OverlaySummary = { cols: {}, totalPending: 0 };
+  cachedSummary = emptySummary;
+  cachedSummaryUntil = Date.now() + SUMMARY_CACHE_TTL_MS;
+  await kv.put(OVERLAY_SUMMARY_KEY, JSON.stringify(emptySummary)).catch(() => {});
   return totalFlushed;
 }

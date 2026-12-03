@@ -1325,41 +1325,45 @@ function computeDocsSignature(
   return `v:${version}|m:${localMutationEpoch}|len:${docs.length}|${firstId}|${lastId}|h:${digest}`;
 }
 
-async function emitFromCacheIfAvailable(entry: SubscriptionEntry): Promise<void> {
-  if (entry.unsubscribed || entry.lastHash !== null) return;
+async function emitFromCacheIfAvailable(entry: SubscriptionEntry, forceEmit = false): Promise<void> {
+  if (entry.unsubscribed || (!forceEmit && entry.lastHash !== null)) return;
   try {
     if (entry.kind === 'doc') {
       const ref = entry.refOrQuery as DocumentReference<DocumentData>;
       const cached = await getCachedDoc(entry.colPath, ref.id);
-      if (entry.unsubscribed || entry.lastHash !== null || !cached.hit) return;
+      if (entry.unsubscribed || (!forceEmit && entry.lastHash !== null) || !cached.hit) return;
       const hash = JSON.stringify({ exists: cached.exists, data: cached.data ?? null });
-      entry.lastHash = hash;
-      const snap =
-        cached.exists && cached.data
-          ? new DocumentSnapshot(ref, hydrateData(cached.data), { fromCache: true, hasPendingWrites: false })
-          : new DocumentSnapshot(ref, undefined, { fromCache: true, hasPendingWrites: false });
-      entry.onNext(snap);
+      if (hash !== entry.lastHash) {
+        entry.lastHash = hash;
+        const snap =
+          cached.exists && cached.data
+            ? new DocumentSnapshot(ref, hydrateData(cached.data), { fromCache: true, hasPendingWrites: false })
+            : new DocumentSnapshot(ref, undefined, { fromCache: true, hasPendingWrites: false });
+        entry.onNext(snap);
+      }
     } else if (entry.serializedQuery) {
       const q = entry.refOrQuery as Query<DocumentData>;
       const cached = await queryCachedDocs(entry.serializedQuery);
-      if (entry.unsubscribed || entry.lastHash !== null || !cached.hit) return;
-      const hash = JSON.stringify(cached.docs);
-      entry.lastHash = hash;
-      const snaps = cached.docs.map((item) => {
-        const docRef = new DocumentReference<DocumentData>(q.firestore, `${q.path}/${item.id}`);
-        return new QueryDocumentSnapshot<DocumentData>(docRef, hydrateData(item.data), {
-          fromCache: true,
-          hasPendingWrites: false,
+      if (entry.unsubscribed || (!forceEmit && entry.lastHash !== null) || !cached.hit) return;
+      const hash = computeDocsSignature(cached.docs, entry.lastVersion);
+      if (hash !== entry.lastHash) {
+        entry.lastHash = hash;
+        const snaps = cached.docs.map((item) => {
+          const docRef = new DocumentReference<DocumentData>(q.firestore, `${q.path}/${item.id}`);
+          return new QueryDocumentSnapshot<DocumentData>(docRef, hydrateData(item.data), {
+            fromCache: true,
+            hasPendingWrites: false,
+          });
         });
-      });
-      entry.onNext(new QuerySnapshot<DocumentData>(q, snaps, { fromCache: true, hasPendingWrites: false }));
+        entry.onNext(new QuerySnapshot<DocumentData>(q, snaps, { fromCache: true, hasPendingWrites: false }));
+      }
     }
   } catch {
     // Cache hydration is best-effort only
   }
 }
 
-async function emitEntry(entry: SubscriptionEntry): Promise<void> {
+async function emitEntry(entry: SubscriptionEntry, forceCacheEmit = false): Promise<void> {
   if (entry.unsubscribed) return;
   try {
     if (entry.kind === 'doc') {
@@ -1398,7 +1402,7 @@ async function emitEntry(entry: SubscriptionEntry): Promise<void> {
     }
   } catch (err) {
     if (isRetryableOfflineError(err)) {
-      await emitFromCacheIfAvailable(entry);
+      await emitFromCacheIfAvailable(entry, forceCacheEmit);
       return;
     }
     if (!entry.unsubscribed && entry.onError) {
@@ -1451,7 +1455,7 @@ function notifyLocalCollectionMutation(colPaths: string[]): void {
       const timer = setTimeout(() => {
         pendingMutationTimers.delete(entry.id);
         if (!entry.unsubscribed) {
-          void emitEntry(entry);
+          void emitEntry(entry, true);
         }
       }, 120);
       pendingMutationTimers.set(entry.id, timer);

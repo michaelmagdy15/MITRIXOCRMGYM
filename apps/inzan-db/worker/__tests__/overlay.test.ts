@@ -2,34 +2,42 @@ import { describe, expect, it } from 'vitest';
 import worker, { type Env } from '../index';
 import { resetOverlayCache } from '../../shared/overlay';
 
-function makeMockKv() {
+function makeMockKv(options: { failList?: boolean } = {}) {
   const store = new Map<string, { value: string; metadata?: unknown }>();
+  let listCalls = 0;
   return {
     store,
+    get listCalls() {
+      return listCalls;
+    },
     async get<T = unknown>(key: string, type?: string): Promise<T | null> {
       const entry = store.get(key);
       if (entry === undefined) return null;
       return (type === 'json' ? JSON.parse(entry.value) : entry.value) as T;
     },
-    async put(key: string, value: string, options?: { metadata?: unknown }): Promise<void> {
-      store.set(key, { value, metadata: options?.metadata });
+    async put(key: string, value: string, putOpts?: { metadata?: unknown }): Promise<void> {
+      store.set(key, { value, metadata: putOpts?.metadata });
     },
     async delete(key: string): Promise<void> {
       store.delete(key);
     },
-    async list<T = unknown>(options?: { prefix?: string; limit?: number }): Promise<{
+    async list<T = unknown>(listOpts?: { prefix?: string; limit?: number }): Promise<{
       keys: Array<{ name: string; metadata?: T }>;
       list_complete: boolean;
       cursor: string;
     }> {
-      const prefix = options?.prefix || '';
+      listCalls += 1;
+      if (options.failList) {
+        throw new Error('KV list() limit exceeded for the day.');
+      }
+      const prefix = listOpts?.prefix || '';
       const keys = Array.from(store.entries())
         .filter(([name]) => name.startsWith(prefix))
-        .slice(0, options?.limit ?? 1000)
+        .slice(0, listOpts?.limit ?? 1000)
         .map(([name, entry]) => ({ name, metadata: entry.metadata as T | undefined }));
       return { keys, list_complete: true, cursor: '' };
     },
-  } as unknown as KVNamespace & { store: Map<string, { value: string; metadata?: unknown }> };
+  } as unknown as KVNamespace & { store: Map<string, { value: string; metadata?: unknown }>; listCalls: number };
 }
 
 function makeMockD1(initialDocs: Array<{ col_path: string; doc_id: string; data: Record<string, unknown> }> = []) {
@@ -317,5 +325,48 @@ describe('worker overlay failover & RBAC', () => {
     ).json()) as { overlayActive: boolean; overlayPendingDocs: number };
     expect(health2.overlayActive).toBe(false);
     expect(health2.overlayPendingDocs).toBe(0);
+    // Only the initial cold-start check + the explicit flushAllOverlayToD1 (2 lists) ever called kv.list()
+    expect(kv.listCalls).toBeLessThanOrEqual(3);
+  });
+
+  it('survives KV list() daily limit errors cleanly for health, writes, and DELETE', async () => {
+    resetOverlayCache();
+    const db = makeMockD1([
+      { col_path: 'tasks', doc_id: 't1', data: { title: 'Test Task' } },
+    ]);
+    const kv = makeMockKv({ failList: true });
+    const env: Env = {
+      DB: db,
+      FIREBASE_PROJECT_ID: 'inzan-crm-spark-26',
+      ENVIRONMENT: 'test',
+      D1_ADMIN_SECRET: 'super-secret-admin-key',
+      WRITE_OVERLAY: kv,
+    };
+
+    const healthRes = await worker.fetch(new Request('https://db.inzanathletics.com/v1/health'), env);
+    expect(healthRes.status).toBe(200);
+    const healthJson = (await healthRes.json()) as { ok: boolean };
+    expect(healthJson.ok).toBe(true);
+
+    const postRes = await worker.fetch(
+      new Request('https://db.inzanathletics.com/v1/doc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Inzan-Admin-Key': 'super-secret-admin-key' },
+        body: JSON.stringify({ col: 'tasks', id: 't2', data: { title: 'Created' }, mode: 'set' }),
+      }),
+      env
+    );
+    expect(postRes.status).toBe(200);
+    expect(db.docs.has('tasks\u0000t2')).toBe(true);
+
+    const delRes = await worker.fetch(
+      new Request('https://db.inzanathletics.com/v1/doc?col=tasks&id=t1', {
+        method: 'DELETE',
+        headers: { 'X-Inzan-Admin-Key': 'super-secret-admin-key' },
+      }),
+      env
+    );
+    expect(delRes.status).toBe(200);
+    expect(db.docs.has('tasks\u0000t1')).toBe(false);
   });
 });
