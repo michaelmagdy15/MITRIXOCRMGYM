@@ -572,7 +572,7 @@ export default {
     };
 
     try {
-      // Load active collection overlay summary (1 tiny KV list, cached 5s when empty)
+      // Load active collection overlay summary (1 tiny KV get, cached 10s, zero KV list calls)
       const overlayIndex = await loadOverlaySummary(env.WRITE_OVERLAY);
 
       // 1. Health endpoint (probes D1 primary + Neon Postgres secondary + KV overlay + circuit breaker)

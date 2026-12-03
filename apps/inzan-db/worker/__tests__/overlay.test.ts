@@ -325,11 +325,11 @@ describe('worker overlay failover & RBAC', () => {
     ).json()) as { overlayActive: boolean; overlayPendingDocs: number };
     expect(health2.overlayActive).toBe(false);
     expect(health2.overlayPendingDocs).toBe(0);
-    // Only the initial cold-start check + the explicit flushAllOverlayToD1 (2 lists) ever called kv.list()
-    expect(kv.listCalls).toBeLessThanOrEqual(3);
+    // Strictly ZERO kv.list() calls across cold start, writes, reads, health, sync-versions, and flush
+    expect(kv.listCalls).toBe(0);
   });
 
-  it('survives KV list() daily limit errors cleanly for health, writes, and DELETE', async () => {
+  it('survives KV list() daily limit errors cleanly for health, writes, DELETE, and full flush-overlay', async () => {
     resetOverlayCache();
     const db = makeMockD1([
       { col_path: 'tasks', doc_id: 't1', data: { title: 'Test Task' } },
@@ -368,5 +368,44 @@ describe('worker overlay failover & RBAC', () => {
     );
     expect(delRes.status).toBe(200);
     expect(db.docs.has('tasks\u0000t1')).toBe(false);
+
+    // Simulate D1 write quota error -> failover write to KV -> D1 recovery -> flush-overlay without kv.list()
+    db.setFailWrites(true);
+    const ovWriteRes = await worker.fetch(
+      new Request('https://db.inzanathletics.com/v1/doc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Inzan-Admin-Key': 'super-secret-admin-key' },
+        body: JSON.stringify({ col: 'tasks', id: 't3', data: { title: 'Overlay Only' }, mode: 'set' }),
+      }),
+      env
+    );
+    expect(ovWriteRes.status).toBe(200);
+
+    const ovReadRes = await worker.fetch(
+      new Request('https://db.inzanathletics.com/v1/doc?col=tasks&id=t3', {
+        headers: { 'X-Inzan-Admin-Key': 'super-secret-admin-key' },
+      }),
+      env
+    );
+    expect(ovReadRes.status).toBe(200);
+    const ovReadJson = (await ovReadRes.json()) as { exists: boolean; data: { title: string } };
+    expect(ovReadJson.exists).toBe(true);
+    expect(ovReadJson.data.title).toBe('Overlay Only');
+
+    db.setFailWrites(false);
+    const flushRes = await worker.fetch(
+      new Request('https://db.inzanathletics.com/v1/flush-overlay', {
+        method: 'POST',
+        headers: { 'X-Inzan-Admin-Key': 'super-secret-admin-key' },
+      }),
+      env
+    );
+    expect(flushRes.status).toBe(200);
+    const flushJson = (await flushRes.json()) as { ok: boolean; flushed: number; remaining: number };
+    expect(flushJson.ok).toBe(true);
+    expect(flushJson.flushed).toBe(1);
+    expect(flushJson.remaining).toBe(0);
+    expect(JSON.parse(db.docs.get('tasks\u0000t3')!.data).title).toBe('Overlay Only');
+    expect(kv.listCalls).toBe(0);
   });
 });
