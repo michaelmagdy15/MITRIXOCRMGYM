@@ -76,6 +76,8 @@ import { getEffectivePackageHierarchy, getEffectivePackageCategory } from './uti
 import { createMemberReferralWithProfile } from './services/guestReferralService';
 import { MemberAttendanceHistoryTab } from './components/MemberAttendanceHistoryTab';
 import { MemberGuestInvitationsTab } from './components/member/MemberGuestInvitationsTab';
+import { MemberReferralsDirectory } from './components/MemberReferralsDirectory';
+import { buildReferralRelationships } from './utils/referralLinkHelpers';
 import { MemberDocumentUploader } from './components/member/MemberDocumentUploader';
 import { MemberBenefitsWallet } from './components/member/MemberBenefitsWallet';
 import { MemberPhotoCapture } from './components/member/MemberPhotoCapture';
@@ -753,7 +755,7 @@ function Clients() {
   }, [activeClientId]);
 
   React.useEffect(() => {
-    if (activeTab === 'expired') {
+    if (activeTab === 'expired' || activeTab === 'referrals') {
       fetchExpiredMembers();
     }
   }, [activeTab, fetchExpiredMembers]);
@@ -2288,10 +2290,15 @@ function Clients() {
   }, [allClients, clients, isInzanTenant]);
 
   React.useEffect(() => {
-    if (activeTab === 'expired' && !expiredLoaded && !loadingExpired && fetchExpiredMembers) {
+    if ((activeTab === 'expired' || activeTab === 'referrals') && !expiredLoaded && !loadingExpired && fetchExpiredMembers) {
       fetchExpiredMembers();
     }
   }, [activeTab, expiredLoaded, loadingExpired, fetchExpiredMembers]);
+
+  const referralRelationshipsCount = React.useMemo(
+    () => buildReferralRelationships(allClients).length,
+    [allClients]
+  );
 
   const totalPaidByClientId = React.useMemo(() => {
     const map = new Map<string, number>();
@@ -3956,10 +3963,23 @@ function Clients() {
             <TabsTrigger value="renewal" className="px-4 text-xs sm:text-sm bg-blue-500/10 text-blue-700 dark:text-blue-400 data-[state=active]:bg-blue-600 data-[state=active]:text-white transition-all">
               {t('members.tabs.renewal_pipeline')}
             </TabsTrigger>
+            <TabsTrigger value="referrals" className="px-4 text-xs sm:text-sm bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 data-[state=active]:bg-emerald-600 data-[state=active]:text-white transition-all">
+              Referrals ({referralRelationshipsCount})
+            </TabsTrigger>
           </TabsList>
         </div>
 
-         {activeTab !== 'renewal' ? (
+         {activeTab === 'renewal' ? (
+          <RenewalPipeline />
+        ) : activeTab === 'referrals' ? (
+          <div className="mt-4">
+            <MemberReferralsDirectory
+              clients={allClients}
+              branches={branches}
+              onOpenProfile={(id) => setActiveClientId(id)}
+            />
+          </div>
+        ) : (
           <>
             {selectedClientIds.length > 0 && (
               <div className="bg-primary/10 border border-primary/20 text-primary p-3 rounded-lg flex flex-wrap items-center justify-between gap-4 mb-4">
@@ -4038,8 +4058,6 @@ function Clients() {
               </div>
             )}
           </>
-        ) : (
-          <RenewalPipeline />
         )}
       </Tabs>
 

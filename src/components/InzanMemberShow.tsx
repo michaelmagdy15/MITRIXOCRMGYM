@@ -49,7 +49,7 @@ import { canReassignMemberSalesRep, isSalesManagerUser, isGeneralManagerOrCEO, i
 import { Trash2, CalendarClock, TrendingUp, Key, ExternalLink } from 'lucide-react';
 import { MemberGuestInvitationsTab } from './member/MemberGuestInvitationsTab';
 import { createMemberReferralWithProfile } from '../services/guestReferralService';
-import { resolveReferralTargetClient } from '../utils/referralLinkHelpers';
+import { resolveReferralTargetClient, resolveReferrerClient, buildReferralRelationships } from '../utils/referralLinkHelpers';
 import { MemberDocumentUploader } from './member/MemberDocumentUploader';
 import { isFieldLockedForUser, sanitizeMemberProfileUpdates } from '../utils/memberProfileLocking';
 import { useAppContext } from '../context';
@@ -160,6 +160,13 @@ export function InzanMemberShow({
   const [showPortalControls, setShowPortalControls] = useState(false);
   const preferredMemberCode = getPreferredMemberCode(client, true);
   const memberReferrals: any[] = Array.isArray((client as any).referrals) ? (client as any).referrals : [];
+  const referrerInfo = React.useMemo(() => resolveReferrerClient(client, ctxAllClients), [client, ctxAllClients]);
+  const allReferredByThisMember = React.useMemo(() => {
+    const withCurrentHost = ctxAllClients.some((c) => c.id === client.id)
+      ? ctxAllClients
+      : [client, ...ctxAllClients];
+    return buildReferralRelationships(withCurrentHost).filter((r) => r.referrerClientId === client.id);
+  }, [ctxAllClients, client]);
   const canAdjustDates = canOverridePackageDates(currentUser);
   const canDeleteMemberPackage = ['crm_admin', 'super_admin', 'admin'].includes((currentUser?.role || '').toLowerCase());
   const [adjustPkgId, setAdjustPkgId] = useState<string | null>(null);
@@ -1543,6 +1550,30 @@ export function InzanMemberShow({
                       Unpaid: {unpaidAmount.toLocaleString()} LE
                     </Badge>
                   )}
+                  {referrerInfo.referrerLabel && (
+                    referrerInfo.referrerClientId ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAppActiveTab('clients');
+                          setActiveClientId(referrerInfo.referrerClientId!);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold transition-colors cursor-pointer"
+                        title={`Open referrer profile: ${referrerInfo.referrerLabel}`}
+                      >
+                        <span>
+                          Referred by: {referrerInfo.referrerLabel}
+                          {referrerInfo.referrerMemberId ? ` (#${referrerInfo.referrerMemberId})` : ''}
+                        </span>
+                        <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                      </button>
+                    ) : (
+                      <Badge className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">
+                        Referred by: {referrerInfo.referrerLabel}
+                        {referrerInfo.referrerMemberId ? ` (#${referrerInfo.referrerMemberId})` : ''}
+                      </Badge>
+                    )
+                  )}
                 </div>
               </div>
             </div>
@@ -2207,7 +2238,7 @@ export function InzanMemberShow({
                 </span>
                 <span className="text-border">|</span>
                 <span className="text-muted-foreground">
-                  Referrals: <strong className="text-foreground">{memberReferrals.length}</strong>
+                  Referrals: <strong className="text-foreground">{allReferredByThisMember.length}</strong>
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -3469,7 +3500,29 @@ export function InzanMemberShow({
                       </div>
                       <div className="flex items-center justify-between pt-2 border-t border-border/60 text-xs">
                         <span className="text-muted-foreground">
-                          Referred By: <strong className="text-foreground">{client.referredByName || client.referredBy || 'Direct / Walk-in'}</strong>
+                          Referred By:{' '}
+                          {referrerInfo.referrerLabel ? (
+                            referrerInfo.referrerClientId ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAppActiveTab('clients');
+                                  setActiveClientId(referrerInfo.referrerClientId!);
+                                }}
+                                className="inline-flex items-center gap-1 font-bold text-primary hover:underline cursor-pointer"
+                              >
+                                <span>
+                                  {referrerInfo.referrerLabel}
+                                  {referrerInfo.referrerMemberId ? ` (#${referrerInfo.referrerMemberId})` : ''}
+                                </span>
+                                <ExternalLink className="h-3 w-3 shrink-0" />
+                              </button>
+                            ) : (
+                              <strong className="text-foreground">{referrerInfo.referrerLabel}</strong>
+                            )
+                          ) : (
+                            <strong className="text-foreground">Direct / Walk-in</strong>
+                          )}
                         </span>
                         <span className="font-mono font-bold text-primary">
                           Remaining: {b.invRem} Pass(es)
@@ -3485,7 +3538,7 @@ export function InzanMemberShow({
                             <Sparkles className="h-4 w-4" /> Unlimited Member Referrals
                           </span>
                           <Badge className="bg-emerald-600 text-white text-xs font-bold">
-                            ∞ Unlimited ({memberReferrals.length} Referred)
+                            ∞ Unlimited ({allReferredByThisMember.length} Referred)
                           </Badge>
                         </div>
                         <p className="text-xs text-muted-foreground mt-1.5">
@@ -3537,8 +3590,8 @@ export function InzanMemberShow({
                       ) : (
                         <div className="flex items-center justify-between pt-2 border-t border-emerald-500/20">
                           <div className="text-[11px] text-muted-foreground truncate max-w-[60%]">
-                            {memberReferrals.length > 0
-                              ? `Latest: ${memberReferrals[0].name} (${memberReferrals[0].phone})`
+                            {allReferredByThisMember.length > 0
+                              ? `Latest: ${allReferredByThisMember[0]!.referredName} (${allReferredByThisMember[0]!.referredPhone || '—'})`
                               : 'No referrals submitted yet.'}
                           </div>
                           <Button
@@ -3556,12 +3609,12 @@ export function InzanMemberShow({
               })()}
 
               {/* Member Referrals Table */}
-              {Array.isArray((client as any).referrals) && (client as any).referrals.length > 0 && (
+              {allReferredByThisMember.length > 0 && (
                 <div className="space-y-2.5 text-left">
                   <div className="flex items-center justify-between">
                     <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
                       <Sparkles className="h-3.5 w-3.5" />
-                      Member Referrals Submitted ({(client as any).referrals.length})
+                      Member Referrals Submitted ({allReferredByThisMember.length})
                     </h4>
                     <span className="text-[11px] text-muted-foreground">
                       Each referral automatically creates a deduplicated Lead profile in the Sales Leads pipeline
@@ -3580,54 +3633,44 @@ export function InzanMemberShow({
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {(client as any).referrals.map((refItem: any, idx: number) => {
-                          const { targetClientId, matchedClient } = resolveReferralTargetClient(refItem, ctxAllClients);
-                          const isConvertedMember = Boolean(
-                            matchedClient &&
-                            (String(matchedClient.status || '').toLowerCase() !== 'lead' ||
-                              matchedClient.stage === 'Converted' ||
-                              Boolean(matchedClient.memberId))
-                          );
-                          const statusBadgeLabel = isConvertedMember
-                            ? `Member${matchedClient?.memberId ? ` #${matchedClient.memberId}` : ''}`
-                            : 'Lead Profile Created';
-                          return (
-                            <TableRow key={refItem.id || idx} className="border-b border-border/50 hover:bg-muted/30">
-                              <TableCell className="py-2.5 px-4 text-xs font-mono text-muted-foreground">{idx + 1}</TableCell>
-                              <TableCell className="py-2.5 px-4 text-xs font-bold text-foreground">
-                                {targetClientId ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setAppActiveTab('clients');
-                                      setActiveClientId(targetClientId);
-                                    }}
-                                    className="inline-flex items-center gap-1.5 font-bold text-primary hover:underline cursor-pointer text-left"
-                                    title={`Open ${matchedClient?.name || refItem.name}'s profile`}
-                                  >
-                                    <span>{matchedClient?.name || refItem.name}</span>
-                                    <ExternalLink className="h-3 w-3 shrink-0" />
-                                  </button>
-                                ) : (
-                                  <span>{refItem.name}</span>
-                                )}
-                                <Badge
-                                  className={`ml-2 text-[9px] border ${
-                                    isConvertedMember
-                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
-                                      : 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20'
-                                  }`}
+                        {allReferredByThisMember.map((rel, idx) => (
+                          <TableRow key={rel.id || idx} className="border-b border-border/50 hover:bg-muted/30">
+                            <TableCell className="py-2.5 px-4 text-xs font-mono text-muted-foreground">{idx + 1}</TableCell>
+                            <TableCell className="py-2.5 px-4 text-xs font-bold text-foreground">
+                              {rel.referredClientId ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setAppActiveTab('clients');
+                                    setActiveClientId(rel.referredClientId!);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 font-bold text-primary hover:underline cursor-pointer text-left"
+                                  title={`Open ${rel.referredName}'s profile`}
                                 >
-                                  {statusBadgeLabel}
-                                </Badge>
-                              </TableCell>
-                              <TableCell className="py-2.5 px-4 text-xs font-mono text-muted-foreground">{refItem.phone}</TableCell>
-                              <TableCell className="py-2.5 px-4 text-xs text-muted-foreground">{refItem.notes || '—'}</TableCell>
-                              <TableCell className="py-2.5 px-4 text-xs text-muted-foreground">{refItem.createdBy || 'Staff'}</TableCell>
-                              <TableCell className="py-2.5 px-4 text-xs text-muted-foreground">{safeFormatDate(refItem.createdAt, 'dd MMM yyyy HH:mm')}</TableCell>
-                            </TableRow>
-                          );
-                        })}
+                                  <span>{rel.referredName}</span>
+                                  <ExternalLink className="h-3 w-3 shrink-0" />
+                                </button>
+                              ) : (
+                                <span>{rel.referredName}</span>
+                              )}
+                              <Badge
+                                className={`ml-2 text-[9px] border ${
+                                  rel.isConverted
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                                    : 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20'
+                                }`}
+                              >
+                                {rel.isConverted
+                                  ? `${rel.statusLabel}${rel.referredMemberId ? ` #${rel.referredMemberId}` : ''}`
+                                  : 'Lead Profile'}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="py-2.5 px-4 text-xs font-mono text-muted-foreground">{rel.referredPhone || '—'}</TableCell>
+                            <TableCell className="py-2.5 px-4 text-xs text-muted-foreground">{rel.notes || '—'}</TableCell>
+                            <TableCell className="py-2.5 px-4 text-xs text-muted-foreground">{rel.createdBy || 'Staff'}</TableCell>
+                            <TableCell className="py-2.5 px-4 text-xs text-muted-foreground">{rel.createdAt ? safeFormatDate(rel.createdAt, 'dd MMM yyyy HH:mm') : '—'}</TableCell>
+                          </TableRow>
+                        ))}
                       </TableBody>
                     </Table>
                   </div>

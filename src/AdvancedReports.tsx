@@ -18,6 +18,7 @@ import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, PieCha
 import { findSimilarPhoneClusters } from './utils/phoneSimilarity';
 import { computeMemberGlobalStatus, GlobalMemberLifecycleStatus } from './utils/memberLifecycle';
 import { getEffectivePaymentCollected } from './utils/pricing';
+import { MemberReferralsDirectory } from './components/MemberReferralsDirectory';
 
 function inferPackageClassification(
   name: string,
@@ -143,7 +144,7 @@ export default function AdvancedReports({
   useEffect(() => {
     const isInzan = getTenantId() === 'inzanathletics';
     const thirtyDaysAgoStr = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-    const needsExpired = !isInzan || activeReport === 'expired-members';
+    const needsExpired = !isInzan || activeReport === 'expired-members' || activeReport === 'referrals';
     const needsHistorical = !isInzan || (Boolean(dateFrom) && dateFrom < thirtyDaysAgoStr);
 
     if (needsExpired && !expiredLoaded && !loadingExpired && typeof fetchExpiredMembers === 'function') {
@@ -2585,29 +2586,14 @@ export default function AdvancedReports({
   );
 
   const renderReferrals = () => (
-    <>
-      <FilterRow showDateRange={false} />
-      <div className="flex items-center justify-between mb-3">
-        <Badge variant="secondary">{referralsData.length} referred members</Badge>
-        <ExportMenu data={
-          referralsData.map(c => ({ Member: c.name, ReferredBy: c.referredByName || c.referredBy, DateJoined: formatDate(c.createdAt), Package: c.packageType }))} filename="referrals"><Download className="h-4 w-4 mr-1" /> Export</ExportMenu>
-      </div>
-      {referralsData.length === 0 ? <EmptyState message="No referral data found." /> : (
-        <TableWrapper>
-          <thead><tr><Th>Member</Th><Th>Referred By</Th><Th>Date Joined</Th><Th>Package</Th></tr></thead>
-          <tbody>
-            {referralsData.slice(0, 200).map((c, i) => (
-              <tr key={c.id || i} className="border-t border-border hover:bg-muted/30 transition-colors">
-                <Td className="font-medium">{c.name}</Td>
-                <Td>{c.referredByName || c.referredBy || '—'}</Td>
-                <Td>{formatDate(c.createdAt)}</Td>
-                <Td><Badge variant="outline" className="text-xs">{c.packageType || '—'}</Badge></Td>
-              </tr>
-            ))}
-          </tbody>
-        </TableWrapper>
-      )}
-    </>
+    <MemberReferralsDirectory
+      clients={clients}
+      branches={branches}
+      onOpenProfile={(id) => {
+        setActiveClientId(id);
+        setNavTab('clients');
+      }}
+    />
   );
 
   const renderNationalMembers = () => (
