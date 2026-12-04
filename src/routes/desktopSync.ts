@@ -671,8 +671,40 @@ desktopSyncRouter.post('/sync/push', async (req: Request, res: Response) => {
           const clientDoc = await clientRef.get();
           const clientData = clientDoc.exists ? clientDoc.data() : null;
 
-          const attendanceRef = db.collection('attendance').doc();
+          const requestedAttendanceId =
+            typeof payload.attendanceId === 'string' && payload.attendanceId.trim()
+              ? payload.attendanceId.trim()
+              : '';
+          const attendanceRef = requestedAttendanceId
+            ? db.collection('attendance').doc(requestedAttendanceId)
+            : db.collection('attendance').doc();
           const attendanceId = attendanceRef.id;
+
+          if (requestedAttendanceId) {
+            const existingAtt = await attendanceRef.get();
+            if (existingAtt.exists) {
+              await ledgerRef.set({
+                operationId,
+                deviceId: device.deviceId,
+                tenantId: resolvedTenantId,
+                actorUserId: op.actorUserId || null,
+                operationType: op.operationType,
+                entityType: 'attendance',
+                entityId: attendanceId,
+                appliedAt: now,
+                status: 'applied',
+                result: { attendanceId, clientUpdated: false },
+              });
+              results.push({
+                operationId,
+                status: 'acknowledged',
+                deduplicated: true,
+                appliedAt: (existingAtt.data() as any)?.date || now,
+                result: { attendanceId, clientUpdated: false },
+              });
+              continue;
+            }
+          }
 
           const attendanceRecord = {
             clientId,

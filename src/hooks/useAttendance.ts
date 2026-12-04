@@ -397,9 +397,10 @@ export const useAttendance = (currentUser: User | null, clients: Client[]) => {
         return;
       }
 
-      // If online, commit to Firestore with timeout
+      // If online, commit to Firestore / D1 with deterministic doc ID so outbox retries never double-write
+      let attendanceDocWritten = false;
       try {
-        const docRef = doc(collection(db, 'attendance'));
+        const docRef = doc(db, 'attendance', attendanceId);
         const firestoreAttendanceData = {
           clientId,
           ...(hasValidMemberId ? { memberId: clientMemberIdStr } : {}),
@@ -413,26 +414,31 @@ export const useAttendance = (currentUser: User | null, clients: Client[]) => {
 
         const commitPromise = async () => {
           await setDoc(docRef, firestoreAttendanceData);
+          attendanceDocWritten = true;
           if (Object.keys(updateData).length > 0) {
             await updateDoc(doc(db, 'clients', clientId), updateData);
           }
-          await addAuditLog(
+          void addAuditLog(
             'CREATE',
             'ATTENDANCE',
             clientId,
             `Attendance: ${client.name} at ${branch}`,
             currentUser?.name
-          );
+          ).catch(() => {});
         };
 
         await Promise.race([
           commitPromise(),
           new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Network timeout writing attendance')), 3500)
+            setTimeout(() => reject(new Error('Network timeout writing attendance')), 12000)
           ),
         ]);
       } catch (networkError) {
         if (isNetworkOrOfflineError(networkError)) {
+          if (attendanceDocWritten) {
+            // Attendance doc was already persisted remotely; do not enqueue a duplicate outbox check-in
+            return;
+          }
           console.warn(
             '[Attendance] Network write failed, enqueuing to outbox for background sync:',
             networkError
