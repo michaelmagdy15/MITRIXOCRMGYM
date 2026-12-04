@@ -2868,7 +2868,7 @@ function AppContent() {
           <CommandPalette isOpen={isCommandPaletteOpen} onClose={() => setIsCommandPaletteOpen(false)} />
         </React.Suspense>
       )}
-      {isInzan && effectiveRole !== 'client' && (
+      {isInzan && effectiveRole !== 'client' && (features as any)?.monthlyPlanReminders === true && (
         <React.Suspense fallback={null}>
           <InzanMonthlyPlanReminderModal
             onOpenMonthlyWizard={() => {
