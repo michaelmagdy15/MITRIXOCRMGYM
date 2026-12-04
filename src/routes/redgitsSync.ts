@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import zlib from 'node:zlib';
 import { getRequestHostname, getTenantInfoForHost } from '../utils/tenantDb.js';
 import { getInzanApp, getInzanFirestore, isInzanBridgeOnline, notifyRedgitsJobEnqueued } from './inzanLockerRouter.js';
+import { computeContiguousMaxMemberId } from '../utils/memberIdAllocator.js';
 
 export const redgitsSyncRouter = Router();
 
@@ -1623,7 +1624,7 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
     let syncedActiveCount = 0;
     let syncedExpiredCount = 0;
     let syncedLeadsCount = 0;
-    let maxRealMemberIdNum = 0;
+    const realNumericMemberIds: number[] = [];
     let maxLeadIdNum = 0;
 
     const sortedIds = Array.from(listByRedgitsId.keys()).sort((a, b) => Number(b) - Number(a));
@@ -1896,9 +1897,14 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
       if (!isNaN(numericLeadId) && numericLeadId > maxLeadIdNum) {
         maxLeadIdNum = numericLeadId;
       }
-      const numericMemberId = parseInt(resolvedMemberId, 10);
-      if (!isNaN(numericMemberId) && numericMemberId > 0 && numericMemberId < 100000 && numericMemberId > maxRealMemberIdNum) {
-        maxRealMemberIdNum = numericMemberId;
+      const numericMemberId = /^\d+$/.test(resolvedMemberId) ? parseInt(resolvedMemberId, 10) : NaN;
+      if (
+        !isNaN(numericMemberId) &&
+        numericMemberId > 0 &&
+        numericMemberId < 100000 &&
+        resolvedMemberId !== resolvedLeadId
+      ) {
+        realNumericMemberIds.push(numericMemberId);
       }
 
       const guestReportEntry = guestReportByRedgitsId.get(rId);
@@ -2214,11 +2220,12 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
     }
 
     // 12. Sync sequential counters (`counters/clients` for real Member IDs, `counters/leads` for Lead IDs)
+    const maxRealMemberIdNum = computeContiguousMaxMemberId(realNumericMemberIds);
     if (maxRealMemberIdNum > 0) {
       const clientCounterRef = inzanDb.collection('counters').doc('clients');
       const clientCounterSnap = await clientCounterRef.get();
       const existingClientLastId = Number(clientCounterSnap.data()?.lastId || 0);
-      if (maxRealMemberIdNum > existingClientLastId || existingClientLastId > 10000) {
+      if (maxRealMemberIdNum > existingClientLastId || existingClientLastId > maxRealMemberIdNum + 200) {
         await clientCounterRef.set({ lastId: maxRealMemberIdNum, updatedAt: nowIso }, { merge: true });
       }
     }

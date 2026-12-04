@@ -35,6 +35,7 @@ import {
   CalendarCheck,
   Search,
   Ticket,
+  ExternalLink,
 } from 'lucide-react';
 import { format, isValid } from 'date-fns';
 import { toast } from 'sonner';
@@ -42,6 +43,8 @@ import {
   createGuestInvitationWithProfile,
   activatePendingGuestInvite,
 } from '../../services/guestReferralService';
+import { useAppContext } from '../../context';
+import { resolveReferralTargetClient } from '../../utils/referralLinkHelpers';
 
 interface NormalizedInvite extends GuestInvite {
   sourceCollection: 'guestInvites' | 'guests';
@@ -136,6 +139,7 @@ function formatDisplayDate(dateStr?: string, includeTime = false): string {
 }
 
 export function MemberGuestInvitationsTab({ client }: { client: Client }) {
+  const { allClients: ctxAllClients, setActiveClientId, setActiveTab: setAppActiveTab } = useAppContext();
   const [invites, setInvites] = useState<NormalizedInvite[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -651,7 +655,28 @@ export function MemberGuestInvitationsTab({ client }: { client: Client }) {
                         {idx + 1}
                       </TableCell>
                       <TableCell className="py-3 px-4 text-xs font-bold text-foreground">
-                        {invite.guestName}
+                        {(() => {
+                          const { targetClientId, matchedClient } = resolveReferralTargetClient(
+                            { guestClientId: invite.guestClientId, guestPhone: invite.guestPhone },
+                            ctxAllClients
+                          );
+                          return targetClientId ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAppActiveTab('clients');
+                                setActiveClientId(targetClientId);
+                              }}
+                              className="inline-flex items-center gap-1.5 font-bold text-primary hover:underline cursor-pointer text-left"
+                              title={`Open ${matchedClient?.name || invite.guestName}'s profile`}
+                            >
+                              <span>{matchedClient?.name || invite.guestName}</span>
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                            </button>
+                          ) : (
+                            <span>{invite.guestName}</span>
+                          );
+                        })()}
                       </TableCell>
                       <TableCell className="py-3 px-4 text-xs text-muted-foreground font-mono">
                         <div>{invite.guestPhone}</div>

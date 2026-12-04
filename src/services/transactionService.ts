@@ -1,4 +1,5 @@
-import { runTransaction, doc, collection, query, where, getDocs, setDoc, addDoc } from 'firebase/firestore';
+import { runTransaction, doc, collection, query, where, getDoc, getDocs, setDoc, addDoc } from 'firebase/firestore';
+import { pickNextAvailableNumericId } from '../utils/memberIdAllocator';
 import { db, getTenantId, auth } from '../firebase';
 import { cleanData } from '../utils';
 import { Payment, Package } from '../types';
@@ -714,6 +715,55 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
     }
   }
 
+  // 1b. Pre-probe next sequential Member ID before entering runTransaction so conversions skip occupied IDs cleanly
+  let probedNextMemberId: number | null = null;
+  if (params.paymentStatus !== 'pending' && params.paymentStatus !== 'failed') {
+    try {
+      const preClientSnap = await getDoc(clientRef);
+      if (preClientSnap.exists()) {
+        const preData = preClientSnap.data() || {};
+        const preExistingMemberId = sanitizeMemberCodeValue(preData.memberId);
+        const preLetterCode = extractPreferredLetterCode([
+          preData.memberId,
+          preData.barcode,
+          preData.secondaryBarcodes,
+        ]);
+        const preLeadId = sanitizeMemberCodeValue(preData.leadId || preData.redgitsId);
+        const preNeedsNewId =
+          !preLetterCode &&
+          (preData.status === 'Lead' ||
+            !preExistingMemberId ||
+            (preLeadId !== '' && preExistingMemberId === preLeadId));
+
+        if (preNeedsNewId) {
+          const preCounterSnap = await getDoc(doc(db, 'counters', 'clients'));
+          const baseLastId = preCounterSnap.exists() ? Number(preCounterSnap.data()?.lastId || 111) : 111;
+          let cursor = Math.max(Number.isFinite(baseLastId) ? Math.floor(baseLastId) : 111, 111);
+          probedNextMemberId = cursor + 1;
+
+          for (let b = 0; b < 50; b++) {
+            const batch = Array.from({ length: 10 }, (_, idx) => String(cursor + 1 + idx));
+            const existingSnap = await getDocs(
+              query(collection(db, 'clients'), where('memberId', 'in', batch))
+            );
+            const occupied = new Set<string>(
+              existingSnap.docs.map((d) => String(d.data()?.memberId || '').trim()).filter(Boolean)
+            );
+            const nextFree = pickNextAvailableNumericId(cursor, occupied, 112);
+            if (nextFree <= cursor + 10) {
+              probedNextMemberId = nextFree;
+              break;
+            }
+            cursor += 10;
+            probedNextMemberId = cursor + 1;
+          }
+        }
+      }
+    } catch (probeErr) {
+      console.warn('[processPaymentTransaction] Pre-probe next memberId failed, using counter fallback:', probeErr);
+    }
+  }
+
   // 2. Run Firestore transaction for write atomicity and read consistency
   const isInzanTenant = getTenantId() === 'inzanathletics';
   let createdPaymentId = '';
@@ -1187,8 +1237,12 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
         resolvedClientMemberId = existingLetterCode;
       } else if (needsNewMemberId) {
         const lastId = memberCounterSnap?.exists?.() ? Number(memberCounterSnap.data()?.lastId || 111) : 111;
-        const nextMemberId = lastId + 1;
-        transaction.set(memberCounterRef, { lastId: nextMemberId }, { merge: true });
+        const nextMemberId = Math.max(
+          probedNextMemberId || 0,
+          (Number.isFinite(lastId) ? Math.floor(lastId) : 111) + 1,
+          112
+        );
+        transaction.set(memberCounterRef, { lastId: nextMemberId, updatedAt: nowIso }, { merge: true });
         clientUpdate.memberId = String(nextMemberId);
         resolvedClientMemberId = String(nextMemberId);
         if (existingLeadId && !clientData.leadId) {

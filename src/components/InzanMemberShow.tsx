@@ -46,9 +46,10 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { addAuditLog } from '../services/auditService';
 import { resolveCoachAssignmentInfo, notifyCoachClientAssigned } from '../services/transactionService';
 import { canReassignMemberSalesRep, isSalesManagerUser, isGeneralManagerOrCEO, isFitnessManagerUser } from '../utils/permissions';
-import { Trash2, CalendarClock, TrendingUp, Key } from 'lucide-react';
+import { Trash2, CalendarClock, TrendingUp, Key, ExternalLink } from 'lucide-react';
 import { MemberGuestInvitationsTab } from './member/MemberGuestInvitationsTab';
 import { createMemberReferralWithProfile } from '../services/guestReferralService';
+import { resolveReferralTargetClient } from '../utils/referralLinkHelpers';
 import { MemberDocumentUploader } from './member/MemberDocumentUploader';
 import { isFieldLockedForUser, sanitizeMemberProfileUpdates } from '../utils/memberProfileLocking';
 import { useAppContext } from '../context';
@@ -125,7 +126,7 @@ export function InzanMemberShow({
   setRenewPkgName,
   setRenewStartDate
 }: InzanMemberShowProps) {
-  const { createClientAccount, resetClientPortalPassword, allClients: ctxAllClients } = useAppContext();
+  const { createClientAccount, resetClientPortalPassword, allClients: ctxAllClients, setActiveClientId, setActiveTab: setAppActiveTab } = useAppContext();
   const [activeTab, setActiveTabState] = useState<TabType>(() => {
     if (typeof window === 'undefined') return 'member_data';
     const sec = new URLSearchParams(window.location.search).get('section') as TabType | null;
@@ -1463,9 +1464,9 @@ export function InzanMemberShow({
       {/* Main Container */}
       <div className="flex-1 overflow-y-auto p-5 sm:p-8">
         {/* View Header with Action Buttons */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5 mb-8 border-b border-border pb-6">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-4 text-left">
-            <div className="flex items-center gap-3.5 min-w-0">
+        <div className="flex flex-col gap-4 mb-8 border-b border-border pb-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-left">
+            <div className="flex items-center gap-3.5 min-w-0 flex-1">
               {(() => {
                 const headerPhotoUrl = resolveMemberPhotoUrl(client.photoURL, (client as any).photoLocal);
                 return headerPhotoUrl ? (
@@ -1494,13 +1495,16 @@ export function InzanMemberShow({
                 );
               })()}
               <div className="min-w-0 flex-1">
-                <h2 className="text-base sm:text-lg font-bold text-foreground flex items-center gap-2 flex-wrap">
-                  <span className="truncate">View Member Info - ( {client.name} )</span>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block">
+                  {isLeadAccount ? 'Lead Profile' : 'Member Profile'}
+                </span>
+                <h2 className="text-xl sm:text-2xl font-extrabold text-foreground flex items-center gap-2 flex-wrap leading-tight break-words">
+                  <span>{client.name || 'Unnamed Member'}</span>
                   {client.colorLabel && (
                     <span className="inline-block h-3 w-3 rounded-full shrink-0" style={{ backgroundColor: client.colorLabel }} />
                   )}
                 </h2>
-                <div className="flex items-center gap-1.5 flex-wrap text-xs text-muted-foreground mt-0.5">
+                <div className="flex items-center gap-1.5 flex-wrap text-xs text-muted-foreground mt-1">
                   <button
                     type="button"
                     onClick={() =>
@@ -3576,21 +3580,54 @@ export function InzanMemberShow({
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {(client as any).referrals.map((refItem: any, idx: number) => (
-                          <TableRow key={refItem.id || idx} className="border-b border-border/50 hover:bg-muted/30">
-                            <TableCell className="py-2.5 px-4 text-xs font-mono text-muted-foreground">{idx + 1}</TableCell>
-                            <TableCell className="py-2.5 px-4 text-xs font-bold text-foreground">
-                              {refItem.name}
-                              <Badge className="ml-2 bg-emerald-500/10 text-emerald-600 border border-emerald-500/20 text-[9px]">
-                                Lead Profile Created
-                              </Badge>
-                            </TableCell>
-                            <TableCell className="py-2.5 px-4 text-xs font-mono text-muted-foreground">{refItem.phone}</TableCell>
-                            <TableCell className="py-2.5 px-4 text-xs text-muted-foreground">{refItem.notes || '—'}</TableCell>
-                            <TableCell className="py-2.5 px-4 text-xs text-muted-foreground">{refItem.createdBy || 'Staff'}</TableCell>
-                            <TableCell className="py-2.5 px-4 text-xs text-muted-foreground">{safeFormatDate(refItem.createdAt, 'dd MMM yyyy HH:mm')}</TableCell>
-                          </TableRow>
-                        ))}
+                        {(client as any).referrals.map((refItem: any, idx: number) => {
+                          const { targetClientId, matchedClient } = resolveReferralTargetClient(refItem, ctxAllClients);
+                          const isConvertedMember = Boolean(
+                            matchedClient &&
+                            (String(matchedClient.status || '').toLowerCase() !== 'lead' ||
+                              matchedClient.stage === 'Converted' ||
+                              Boolean(matchedClient.memberId))
+                          );
+                          const statusBadgeLabel = isConvertedMember
+                            ? `Member${matchedClient?.memberId ? ` #${matchedClient.memberId}` : ''}`
+                            : 'Lead Profile Created';
+                          return (
+                            <TableRow key={refItem.id || idx} className="border-b border-border/50 hover:bg-muted/30">
+                              <TableCell className="py-2.5 px-4 text-xs font-mono text-muted-foreground">{idx + 1}</TableCell>
+                              <TableCell className="py-2.5 px-4 text-xs font-bold text-foreground">
+                                {targetClientId ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setAppActiveTab('clients');
+                                      setActiveClientId(targetClientId);
+                                    }}
+                                    className="inline-flex items-center gap-1.5 font-bold text-primary hover:underline cursor-pointer text-left"
+                                    title={`Open ${matchedClient?.name || refItem.name}'s profile`}
+                                  >
+                                    <span>{matchedClient?.name || refItem.name}</span>
+                                    <ExternalLink className="h-3 w-3 shrink-0" />
+                                  </button>
+                                ) : (
+                                  <span>{refItem.name}</span>
+                                )}
+                                <Badge
+                                  className={`ml-2 text-[9px] border ${
+                                    isConvertedMember
+                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                                      : 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20'
+                                  }`}
+                                >
+                                  {statusBadgeLabel}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="py-2.5 px-4 text-xs font-mono text-muted-foreground">{refItem.phone}</TableCell>
+                              <TableCell className="py-2.5 px-4 text-xs text-muted-foreground">{refItem.notes || '—'}</TableCell>
+                              <TableCell className="py-2.5 px-4 text-xs text-muted-foreground">{refItem.createdBy || 'Staff'}</TableCell>
+                              <TableCell className="py-2.5 px-4 text-xs text-muted-foreground">{safeFormatDate(refItem.createdAt, 'dd MMM yyyy HH:mm')}</TableCell>
+                            </TableRow>
+                          );
+                        })}
                       </TableBody>
                     </Table>
                   </div>

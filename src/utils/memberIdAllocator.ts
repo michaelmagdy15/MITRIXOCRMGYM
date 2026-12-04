@@ -19,6 +19,53 @@ export function pickNextAvailableNumericId(
 }
 
 /**
+ * Computes the contiguous high-water numeric Member ID from a collection of IDs,
+ * ignoring isolated high outlier IDs / clusters (e.g. mistakenly entered 4-5 digit lead/phone numbers
+ * such as 6317, 7962, 8895 after contiguous range 112..5717) so a single outlier never jumps the sequence.
+ */
+export function computeContiguousMaxMemberId(
+  memberIds: Array<string | number | null | undefined>,
+  maxGap: number = 100,
+  minClusterSize: number = 5
+): number {
+  const unique = new Set<number>();
+  for (const raw of memberIds) {
+    if (raw === null || raw === undefined) continue;
+    const trimmed = String(raw).trim();
+    if (!/^\d+$/.test(trimmed)) continue;
+    const n = Number.parseInt(trimmed, 10);
+    if (Number.isFinite(n) && n > 0 && n < 100000) {
+      unique.add(n);
+    }
+  }
+
+  const sorted = Array.from(unique).sort((a, b) => a - b);
+  if (sorted.length === 0) return 0;
+
+  let highWater = sorted[0]!;
+  for (let i = 1; i < sorted.length; i++) {
+    const id = sorted[i]!;
+    if (id - highWater <= maxGap) {
+      highWater = id;
+      continue;
+    }
+
+    // Large gap detected: only jump highWater if a genuine contiguous cluster starts at `id`.
+    const clusterCeiling = id + maxGap * 2;
+    let clusterCount = 0;
+    for (let j = i; j < sorted.length && sorted[j]! <= clusterCeiling; j++) {
+      clusterCount++;
+      if (clusterCount >= minClusterSize) break;
+    }
+    if (clusterCount >= minClusterSize) {
+      highWater = id;
+    }
+  }
+
+  return highWater;
+}
+
+/**
  * Allocates the next sequential numeric member ID in a tenant's Firestore `counters/clients` document,
  * probing `clients.memberId` in batches of 10 so legacy/imported IDs (such as RedGITS imports) are skipped
  * cleanly without generating duplicate member IDs.
