@@ -639,3 +639,15 @@ html, body, #root {
     flex: 0 0 auto !important;
   }
 }
+
+@keyframes indeterminate-progress {
+  0% {
+    transform: translateX(-100%);
+  }
+  50% {
+    transform: translateX(120%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}

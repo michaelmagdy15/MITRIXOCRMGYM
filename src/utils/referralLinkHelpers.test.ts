@@ -148,4 +148,30 @@ assert.equal(leaderboard[0]?.totalReferred, 3);
 assert.equal(leaderboard[0]?.convertedCount, 1);
 assert.equal(leaderboard[0]?.leadCount, 2);
 
+// 5. Large-dataset O(N) performance benchmark (7,500 clients)
+const largeClients: Client[] = [];
+for (let i = 0; i < 7500; i++) {
+  const isHost = i < 250;
+  const isReferred = i >= 7250;
+  const hostIdx = i - 7250;
+  largeClients.push(
+    makeClient({
+      id: `bench-${i}`,
+      name: `Benchmark User ${i}`,
+      phone: `010${String(10000000 + i).slice(-8)}`,
+      memberId: String(1000 + i),
+      status: isHost ? 'Active' : isReferred ? 'Lead' : 'Expired',
+      referredBy: isReferred ? (hostIdx % 2 === 0 ? `bench-${hostIdx}` : `#${1000 + hostIdx}`) : undefined,
+      referredByName: isReferred ? `Benchmark User ${hostIdx}` : undefined,
+      createdAt: '2026-12-01T10:00:00.000Z',
+    })
+  );
+}
+const t0 = performance.now();
+const largeRels = buildReferralRelationships(largeClients);
+const elapsedMs = performance.now() - t0;
+assert.ok(largeRels.length >= 250, `Expected >= 250 referral relationships, got ${largeRels.length}`);
+assert.ok(elapsedMs < 150, `Expected O(N) buildReferralRelationships on 7,500 clients < 150ms, got ${elapsedMs.toFixed(1)}ms`);
+console.log(`⚡ 7,500-client buildReferralRelationships ran in ${elapsedMs.toFixed(1)}ms (${largeRels.length} edges)`);
+
 console.log('✅ All Referral Link & Graph Helper Unit Tests Passed!');

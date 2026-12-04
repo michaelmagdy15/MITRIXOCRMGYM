@@ -21,6 +21,8 @@ export interface CreateGuestInviteInput {
   status?: 'Pending' | 'Attended';
   visitDate?: string;
   createdBy?: string;
+  branch?: string;
+  resolvedRemainingOverride?: number;
 }
 
 export interface CreateGuestInviteResult {
@@ -28,6 +30,48 @@ export interface CreateGuestInviteResult {
   inviteCode: string;
   guestClientId: string;
   newRemaining: number;
+  activatedExistingPending?: boolean;
+}
+
+export interface PendingGuestInviteMatch {
+  inviteId: string;
+  data: Record<string, any>;
+}
+
+function throwWithMatchedClientId(message: string, matchedClientId?: string): never {
+  const err = new Error(message);
+  if (matchedClientId) {
+    (err as any).matchedClientId = matchedClientId;
+  }
+  throw err;
+}
+
+async function recordGuestAttendanceEntry(params: {
+  guestClientId: string;
+  guestName: string;
+  branch: string;
+  attendanceIso: string;
+  confirmedBy: string;
+  inviteCode: string;
+  hostClientId: string;
+  hostName: string;
+}): Promise<void> {
+  const sessionDate = new Date(params.attendanceIso).toLocaleDateString('en-CA', {
+    timeZone: 'Africa/Cairo',
+  });
+  await addDoc(collection(db, 'attendance'), {
+    clientId: params.guestClientId,
+    clientName: params.guestName,
+    branch: params.branch,
+    date: params.attendanceIso,
+    recordedBy: params.confirmedBy,
+    sessionDate,
+    packageName: 'Guest Invitation',
+    isGuestPass: true,
+    guestInviteCode: params.inviteCode,
+    hostClientId: params.hostClientId,
+    hostName: params.hostName,
+  });
 }
 
 export interface CreateReferralInput {
@@ -64,33 +108,44 @@ export function generateInviteCode(prefix = 'INV'): string {
 export async function checkGuestEligibilityAndDuplicates(
   guestPhone: string,
   guestNationalId: string
-): Promise<{ existingUninvitedLeadDoc: { id: string; data: Record<string, any> } | null }> {
+): Promise<{
+  existingUninvitedLeadDoc: { id: string; data: Record<string, any> } | null;
+  existingPendingInvite: PendingGuestInviteMatch | null;
+}> {
   const phoneVariants = getEgyptPhoneVariants(guestPhone).slice(0, 10);
   const cleanNatId = normalizeNationalId(guestNationalId);
 
-  // 1. Check `guestInvites` by phone variants & National ID
+  // 1. Check `guestInvites` by phone variants (raw + normalized) & National ID
+  const matchedInvites = new Map<string, Record<string, any>>();
   if (phoneVariants.length > 0) {
-    const invByPhoneSnap = await getDocs(
-      query(collection(db, 'guestInvites'), where('guestPhone', 'in', phoneVariants))
-    ).catch(() => null);
-    if (invByPhoneSnap && !invByPhoneSnap.empty) {
-      const prev = invByPhoneSnap.docs[0]!.data();
-      throw new Error(
-        `"${prev.guestName || 'This visitor'}" (${guestPhone}) has already been invited before by ${prev.hostName || 'a member'} (Code: ${prev.inviteCode || 'N/A'}, Status: ${prev.status || 'Invited'}). A guest cannot be invited twice — their Lead profile is already in the system!`
-      );
-    }
+    const [invByPhoneSnap, invByNormSnap] = await Promise.all([
+      getDocs(query(collection(db, 'guestInvites'), where('guestPhone', 'in', phoneVariants))).catch(() => null),
+      getDocs(query(collection(db, 'guestInvites'), where('normalizedPhone', 'in', phoneVariants))).catch(() => null),
+    ]);
+    invByPhoneSnap?.forEach((d) => matchedInvites.set(d.id, d.data()));
+    invByNormSnap?.forEach((d) => matchedInvites.set(d.id, d.data()));
   }
 
   if (cleanNatId.length >= 5) {
     const invByNatSnap = await getDocs(
       query(collection(db, 'guestInvites'), where('guestNationalId', '==', cleanNatId))
     ).catch(() => null);
-    if (invByNatSnap && !invByNatSnap.empty) {
-      const prev = invByNatSnap.docs[0]!.data();
-      throw new Error(
-        `National ID ${cleanNatId} ("${prev.guestName || 'Visitor'}") has already been invited before by ${prev.hostName || 'a member'} (Code: ${prev.inviteCode || 'N/A'}). A guest cannot be invited twice!`
-      );
+    invByNatSnap?.forEach((d) => matchedInvites.set(d.id, d.data()));
+  }
+
+  let existingPendingInvite: PendingGuestInviteMatch | null = null;
+  for (const [invId, prev] of matchedInvites.entries()) {
+    const invStatus = String(prev.status || '').trim().toLowerCase();
+    if (invStatus === 'pending') {
+      if (!existingPendingInvite) {
+        existingPendingInvite = { inviteId: invId, data: prev };
+      }
+      continue;
     }
+    throwWithMatchedClientId(
+      `"${prev.guestName || 'This visitor'}" (${guestPhone}) has already used their guest invitation by ${prev.hostName || 'a member'} (Code: ${prev.inviteCode || 'N/A'}, Status: ${prev.status || 'Attended'}). A guest cannot use a guest pass twice — view their profile!`,
+      prev.guestClientId
+    );
   }
 
   // 2. Check `clients` by phone variants & National ID
@@ -120,20 +175,36 @@ export async function checkGuestEligibilityAndDuplicates(
 
     // Already a gym member (Active, Expired, Hold, etc.)
     if (statusLower && statusLower !== 'lead') {
-      throw new Error(
-        `Cannot invite "${data.name || 'Member'}" (#${data.memberId || docId}) as a guest — this Phone Number or National ID already belongs to an existing gym member (${data.status})!`
+      throwWithMatchedClientId(
+        `Cannot invite "${data.name || 'Member'}" (#${data.memberId || docId}) as a guest — this Phone Number or National ID already belongs to an existing gym member (${data.status})!`,
+        docId
       );
     }
 
-    // Already a Lead who was previously invited as a guest
-    if (
+    // Check if an existing guest Lead actually maps to a Pending invite code we haven't seen yet
+    const alreadyInvitedFlag =
       data.invitedAsGuest === true ||
       Boolean(data.guestSerial) ||
       String(data.advertisingSource || '').toLowerCase().includes('guest') ||
-      String(data.typeOfClient || '').toLowerCase().includes('guest')
-    ) {
-      throw new Error(
-        `"${data.name || 'This guest'}" already has a Guest Lead profile in the system (Invited by ${data.referredByName || 'a member'}, Code: ${data.guestSerial || 'N/A'}). They cannot be invited twice — view their profile in Leads!`
+      String(data.typeOfClient || '').toLowerCase().includes('guest');
+
+    if (alreadyInvitedFlag && !existingPendingInvite && data.guestSerial) {
+      const codeSnap = await getDocs(
+        query(collection(db, 'guestInvites'), where('inviteCode', '==', data.guestSerial))
+      ).catch(() => null);
+      const pendingDoc = codeSnap?.docs.find(
+        (d) => String(d.data()?.status || '').trim().toLowerCase() === 'pending'
+      );
+      if (pendingDoc) {
+        existingPendingInvite = { inviteId: pendingDoc.id, data: pendingDoc.data() };
+      }
+    }
+
+    // Already a Lead who was previously attended/invited as a guest (not Pending)
+    if (alreadyInvitedFlag && !existingPendingInvite) {
+      throwWithMatchedClientId(
+        `"${data.name || 'This guest'}" already has a Guest Lead profile in the system (Invited by ${data.referredByName || 'a member'}, Code: ${data.guestSerial || 'N/A'}). View or convert their existing profile instead of inviting twice.`,
+        docId
       );
     }
 
@@ -142,7 +213,7 @@ export async function checkGuestEligibilityAndDuplicates(
     }
   }
 
-  return { existingUninvitedLeadDoc };
+  return { existingUninvitedLeadDoc, existingPendingInvite };
 }
 
 /**
@@ -170,56 +241,61 @@ export async function createGuestInvitationWithProfile(
 
   const hostClient = input.hostClient;
   const tenantId = getTenantId();
+  const isD1Backend = import.meta.env?.VITE_DB_BACKEND === 'd1';
 
-  // 1. Try server-side endpoint first (works for both Member Portal clients and Staff)
-  try {
-    const token = await auth.currentUser?.getIdToken();
-    const res = await fetch('/api/member/guest-invite', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        'x-tenant-id': tenantId,
-      },
-      body: JSON.stringify({
-        clientId: hostClient.id,
-        guestName: trimmedName,
-        guestPhone: trimmedPhone,
-        guestNationalId: cleanNatId,
-        status,
-        visitDate: input.visitDate,
-        createdBy: input.createdBy,
-      }),
-    });
+  // 1. On Firestore/Render backend, try server-side endpoint first; skip on D1 to prevent split-brain writes.
+  if (!isD1Backend) {
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      const res = await fetch('/api/member/guest-invite', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          'x-tenant-id': tenantId,
+        },
+        body: JSON.stringify({
+          clientId: hostClient.id,
+          guestName: trimmedName,
+          guestPhone: trimmedPhone,
+          guestNationalId: cleanNatId,
+          status,
+          visitDate: input.visitDate,
+          createdBy: input.createdBy,
+        }),
+      });
 
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data.inviteCode) {
-      return {
-        inviteId: data.inviteId || '',
-        inviteCode: data.inviteCode,
-        guestClientId: data.guestClientId || '',
-        newRemaining: typeof data.remaining === 'number' ? data.remaining : 0,
-      };
-    }
-    if (res.status === 400 || res.status === 409) {
-      throw new Error(data.error || 'Could not create guest invitation.');
-    }
-  } catch (err: any) {
-    // Re-throw validation / conflict errors from server
-    if (
-      err?.message &&
-      (err.message.includes('already') ||
-        err.message.includes('Cannot invite') ||
-        err.message.includes('remaining') ||
-        err.message.includes('National ID'))
-    ) {
-      throw err;
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.inviteCode) {
+        return {
+          inviteId: data.inviteId || '',
+          inviteCode: data.inviteCode,
+          guestClientId: data.guestClientId || '',
+          newRemaining: typeof data.remaining === 'number' ? data.remaining : 0,
+        };
+      }
+      if (res.status === 400 || res.status === 409) {
+        throw new Error(data.error || 'Could not create guest invitation.');
+      }
+    } catch (err: any) {
+      // Re-throw validation / conflict errors from server
+      if (
+        err?.message &&
+        (err.message.includes('already') ||
+          err.message.includes('Cannot invite') ||
+          err.message.includes('remaining') ||
+          err.message.includes('National ID'))
+      ) {
+        throw err;
+      }
     }
   }
 
-  // 2. Staff direct Firestore execution (with full duplicate + eligibility check)
+  // 2. Staff direct DB execution (D1 or Firestore fallback with full duplicate + eligibility check)
   const curRemaining =
-    typeof hostClient.guestInvitesRemaining === 'number'
+    typeof input.resolvedRemainingOverride === 'number'
+      ? input.resolvedRemainingOverride
+      : typeof hostClient.guestInvitesRemaining === 'number'
       ? hostClient.guestInvitesRemaining
       : typeof (hostClient as any).invitationsRemaining === 'number'
       ? (hostClient as any).invitationsRemaining
@@ -229,14 +305,60 @@ export async function createGuestInvitationWithProfile(
             Number((hostClient as any).invitationsUsed ?? 0)
         );
 
+  const { existingUninvitedLeadDoc, existingPendingInvite } = await checkGuestEligibilityAndDuplicates(
+    trimmedPhone,
+    cleanNatId
+  );
+
+  const isInzan = tenantId.toLowerCase().includes('inzan');
+  const resolvedBranch =
+    input.branch ||
+    hostClient.branch ||
+    hostClient.homeBranch ||
+    (isInzan ? 'Garden 8' : 'Maxim Compound');
+
+  // If the visitor already has a Pending invitation and Staff is checking them in now,
+  // activate that Pending invite instead of rejecting or double-deducting a pass!
+  if (existingPendingInvite && status === 'Attended') {
+    const invData = existingPendingInvite.data;
+    const activated = await activatePendingGuestInvite({
+      inviteId: existingPendingInvite.inviteId,
+      sourceCollection: 'guestInvites',
+      inviteData: {
+        inviteCode: invData.inviteCode || generateInviteCode(isInzan ? 'INV' : 'ST'),
+        guestName: trimmedName || invData.guestName || 'Guest',
+        guestPhone: trimmedPhone || invData.guestPhone || '',
+        guestNationalId: cleanNatId || invData.guestNationalId || '',
+        guestClientId: invData.guestClientId || existingUninvitedLeadDoc?.id || '',
+        hostClientId: invData.hostClientId || invData.hostId || hostClient.id,
+        hostMemberId: invData.hostMemberId || hostClient.memberId || hostClient.legacyMemberId || '',
+        hostName: invData.hostName || hostClient.name || '',
+        branch: resolvedBranch,
+      },
+      confirmedBy: input.createdBy || 'Reception',
+    });
+
+    return {
+      inviteId: existingPendingInvite.inviteId,
+      inviteCode: invData.inviteCode || '',
+      guestClientId: activated.guestClientId,
+      newRemaining: curRemaining,
+      activatedExistingPending: true,
+    };
+  }
+
+  if (existingPendingInvite && status === 'Pending') {
+    throwWithMatchedClientId(
+      `"${existingPendingInvite.data.guestName || trimmedName}" already has a Pending guest invitation (Code: ${existingPendingInvite.data.inviteCode || 'N/A'}). Check them in directly instead of creating another pending invite.`,
+      existingPendingInvite.data.guestClientId || existingUninvitedLeadDoc?.id
+    );
+  }
+
   if (curRemaining <= 0) {
     throw new Error(`${hostClient.name} has used all guest invitations included in their package.`);
   }
 
-  const { existingUninvitedLeadDoc } = await checkGuestEligibilityAndDuplicates(trimmedPhone, cleanNatId);
-
   const nowIso = new Date().toISOString();
-  const isInzan = tenantId.toLowerCase().includes('inzan');
   const inviteCode = generateInviteCode(isInzan ? 'INV' : 'ST');
   const normPhone = normalizeEgyptPhone(trimmedPhone);
   const chosenAttendanceIso = input.visitDate
@@ -332,6 +454,19 @@ export async function createGuestInvitationWithProfile(
     userName: input.createdBy || hostClient.name,
   });
 
+  if (status === 'Attended') {
+    await recordGuestAttendanceEntry({
+      guestClientId: leadDocRef.id,
+      guestName: trimmedName,
+      branch: resolvedBranch,
+      attendanceIso: chosenAttendanceIso,
+      confirmedBy: input.createdBy || 'Reception',
+      inviteCode,
+      hostClientId: hostClient.id,
+      hostName: hostClient.name || '',
+    });
+  }
+
   return {
     inviteId: inviteDocRef.id,
     inviteCode,
@@ -395,6 +530,9 @@ export async function activatePendingGuestInvite(params: {
   const normPhone = normalizeEgyptPhone(inviteData.guestPhone);
   const noteText = `Guest Invite ${inviteData.inviteCode} confirmed at reception by ${confirmedBy} (Invited by ${inviteData.hostName})`;
 
+  const resolvedBranch =
+    inviteData.branch || (getTenantId().toLowerCase().includes('inzan') ? 'Garden 8' : 'Maxim Compound');
+
   const leadUpdate: Record<string, any> = {
     id: leadRef.id,
     name: inviteData.guestName,
@@ -415,7 +553,7 @@ export async function activatePendingGuestInvite(params: {
     guestSerial: inviteData.inviteCode,
     trialDate: nowIso.slice(0, 10),
     frontDeskNote: noteText,
-    branch: inviteData.branch || (getTenantId().toLowerCase().includes('inzan') ? 'Garden 8' : 'Maxim Compound'),
+    branch: resolvedBranch,
     updatedAt: nowIso,
   };
   if (!targetLeadId) {
@@ -431,6 +569,17 @@ export async function activatePendingGuestInvite(params: {
       guestClientId: leadRef.id,
     }).catch(() => {});
   }
+
+  await recordGuestAttendanceEntry({
+    guestClientId: leadRef.id,
+    guestName: inviteData.guestName || 'Guest',
+    branch: resolvedBranch,
+    attendanceIso: nowIso,
+    confirmedBy,
+    inviteCode: inviteData.inviteCode,
+    hostClientId: inviteData.hostClientId,
+    hostName: inviteData.hostName || '',
+  });
 
   await addDoc(collection(db, 'auditLogs'), {
     action: 'UPDATE',

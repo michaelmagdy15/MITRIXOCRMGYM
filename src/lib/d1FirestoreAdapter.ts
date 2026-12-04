@@ -968,7 +968,7 @@ export async function setDoc<T = DocumentData>(
       isMerge && prev?.exists && prev.data
         ? { ...prev.data, ...serializedData }
         : serializedData;
-    void cacheDoc(reference.colPath, reference.id, nextCacheData);
+    await cacheDoc(reference.colPath, reference.id, nextCacheData);
     void flushOfflineOutbox();
     notifyLocalCollectionMutation([reference.colPath]);
   } catch (err) {
@@ -1020,7 +1020,9 @@ export async function updateDoc<T = DocumentData>(
     await apiRequest('/v1/doc', { method: 'PATCH', body });
     const prev = await getCachedDoc(reference.colPath, reference.id);
     if (prev.exists && prev.data) {
-      void cacheDoc(reference.colPath, reference.id, { ...prev.data, ...payload });
+      await cacheDoc(reference.colPath, reference.id, { ...prev.data, ...payload });
+    } else {
+      await cacheDoc(reference.colPath, reference.id, payload);
     }
     void flushOfflineOutbox();
     notifyLocalCollectionMutation([reference.colPath]);
@@ -1056,7 +1058,7 @@ export async function addDoc<T = DocumentData>(
         mode: 'set',
       }),
     });
-    void cacheDoc(reference.path, res.id, serializedData);
+    await cacheDoc(reference.path, res.id, serializedData);
     void flushOfflineOutbox();
     notifyLocalCollectionMutation([reference.path]);
     return new DocumentReference<T>(reference.firestore, `${reference.path}/${res.id}`);
@@ -1088,7 +1090,7 @@ export async function deleteDoc(reference: DocumentReference<unknown>): Promise<
   ensureOnlineOutboxListener();
   try {
     await apiRequest(deletePath, { method: 'DELETE' });
-    void removeCachedDoc(reference.colPath, reference.id);
+    await removeCachedDoc(reference.colPath, reference.id);
     void flushOfflineOutbox();
     notifyLocalCollectionMutation([reference.colPath]);
   } catch (err) {
@@ -1185,7 +1187,7 @@ export class WriteBatch {
     ensureOnlineOutboxListener();
     try {
       await apiRequest('/v1/batch', { method: 'POST', body });
-      void applyOptimisticCache();
+      await applyOptimisticCache();
       void flushOfflineOutbox();
       notifyLocalCollectionMutation(cols);
     } catch (err) {
@@ -1383,29 +1385,35 @@ function buildIncrementalQuerySnapshot(
   entry: SubscriptionEntry,
   rawDocs: Array<{ id: string; data: Record<string, unknown> }>,
   metadata: SnapshotMetadata
-): QuerySnapshot<DocumentData> | null {
+): { snapshot: QuerySnapshot<DocumentData> | null; changedDocs: Array<{ id: string; data: Record<string, unknown> }> } {
   const prevMap = entry.prevDocSigMap;
   const nextMap = new Map<string, { sig: string; index: number; snap: QueryDocumentSnapshot<DocumentData> }>();
   const snaps: QueryDocumentSnapshot<DocumentData>[] = [];
   const changes: DocumentChange<DocumentData>[] = [];
+  const changedDocs: Array<{ id: string; data: Record<string, unknown> }> = [];
 
   for (let i = 0; i < rawDocs.length; i++) {
     const item = rawDocs[i]!;
+    const sig = computeDocChangeSig(item);
+    const prev = prevMap?.get(item.id);
+
+    if (prev && prev.sig === sig) {
+      // Reuse existing hydrated snapshot instance when document payload is unchanged (saves ~7k allocations on large collections)
+      snaps.push(prev.snap);
+      nextMap.set(item.id, { sig, index: i, snap: prev.snap });
+      continue;
+    }
+
     const docRef = new DocumentReference<DocumentData>(q.firestore, `${q.path}/${item.id}`);
     const snap = new QueryDocumentSnapshot<DocumentData>(docRef, hydrateData(item.data), metadata);
-    const sig = computeDocChangeSig(item);
     snaps.push(snap);
     nextMap.set(item.id, { sig, index: i, snap });
+    changedDocs.push(item);
 
-    if (!prevMap) {
+    if (!prevMap || !prev) {
       changes.push({ type: 'added', doc: snap, oldIndex: -1, newIndex: i });
     } else {
-      const prev = prevMap.get(item.id);
-      if (!prev) {
-        changes.push({ type: 'added', doc: snap, oldIndex: -1, newIndex: i });
-      } else if (prev.sig !== sig) {
-        changes.push({ type: 'modified', doc: snap, oldIndex: prev.index, newIndex: i });
-      }
+      changes.push({ type: 'modified', doc: snap, oldIndex: prev.index, newIndex: i });
     }
   }
 
@@ -1420,9 +1428,12 @@ function buildIncrementalQuerySnapshot(
   entry.prevDocSigMap = nextMap;
   // On subsequent updates with 0 added/modified/removed docs, suppress redundant empty-diff re-emissions
   if (prevMap && changes.length === 0) {
-    return null;
+    return { snapshot: null, changedDocs: [] };
   }
-  return new QuerySnapshot<DocumentData>(q, snaps, metadata, changes);
+  return {
+    snapshot: new QuerySnapshot<DocumentData>(q, snaps, metadata, changes),
+    changedDocs,
+  };
 }
 
 async function emitFromCacheIfAvailable(entry: SubscriptionEntry, forceEmit = false): Promise<void> {
@@ -1448,11 +1459,11 @@ async function emitFromCacheIfAvailable(entry: SubscriptionEntry, forceEmit = fa
       const hash = computeDocsSignature(cached.docs, entry.lastVersion);
       if (hash !== entry.lastHash) {
         entry.lastHash = hash;
-        const snap = buildIncrementalQuerySnapshot(q, entry, cached.docs, {
+        const { snapshot } = buildIncrementalQuerySnapshot(q, entry, cached.docs, {
           fromCache: true,
           hasPendingWrites: false,
         });
-        if (snap) entry.onNext(snap);
+        if (snapshot) entry.onNext(snapshot);
       }
     }
   } catch {
@@ -1488,18 +1499,27 @@ async function emitEntry(entry: SubscriptionEntry, forceCacheEmit = false): Prom
       }
     } else {
       const q = entry.refOrQuery as Query<DocumentData>;
+      const hadPrevMap = Boolean(entry.prevDocSigMap);
       const res = await fetchQueryRaw(entry.serializedQuery!);
       if (entry.unsubscribed) return;
-      void cacheDocs(entry.colPath, res.docs);
       entry.lastVersion = res.version ?? entry.lastVersion;
       const hash = computeDocsSignature(res.docs, res.version ?? entry.lastVersion);
+      let docsToCache = res.docs;
       if (hash !== entry.lastHash) {
         entry.lastHash = hash;
-        const snap = buildIncrementalQuerySnapshot(q, entry, res.docs, {
+        const { snapshot, changedDocs } = buildIncrementalQuerySnapshot(q, entry, res.docs, {
           fromCache: false,
           hasPendingWrites: false,
         });
-        if (snap) entry.onNext(snap);
+        if (hadPrevMap) {
+          docsToCache = changedDocs;
+        }
+        if (snapshot) entry.onNext(snapshot);
+      } else if (hadPrevMap) {
+        docsToCache = [];
+      }
+      if (docsToCache.length > 0) {
+        void cacheDocs(entry.colPath, docsToCache);
       }
     }
   } catch (err) {
@@ -1551,6 +1571,8 @@ async function pollAllSubscriptions(): Promise<void> {
   }
 }
 
+const LARGE_DEBOUNCED_COLS = new Set(['clients', 'payments', 'attendance']);
+
 function notifyLocalCollectionMutation(colPaths: string[]): void {
   localMutationEpoch += 1;
   const colSet = new Set(colPaths);
@@ -1562,12 +1584,13 @@ function notifyLocalCollectionMutation(colPaths: string[]): void {
       if (existingTimer) {
         clearTimeout(existingTimer);
       }
+      const delayMs = LARGE_DEBOUNCED_COLS.has(entry.colPath) ? 2500 : 350;
       const timer = setTimeout(() => {
         pendingMutationTimers.delete(entry.id);
         if (!entry.unsubscribed) {
           void emitEntry(entry, true);
         }
-      }, 350);
+      }, delayMs);
       pendingMutationTimers.set(entry.id, timer);
     }
   }

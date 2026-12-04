@@ -55,6 +55,7 @@ import {
   safeFormatDistanceToNow 
 } from './utils/dateUtils';
 import { Branch } from './types';
+import { ActionProgressBar } from './components/ui/ActionProgressBar';
 import { useLanguage } from './contexts/LanguageContext';
 import { db, getTenantId, auth } from './firebase';
 import { collection, query, where, getDoc, getDocs, limit, onSnapshot, doc, updateDoc, setDoc, arrayUnion, arrayRemove } from 'firebase/firestore';
@@ -154,6 +155,8 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
   const [guestPhone, setGuestPhone] = useState('');
   const [guestNationalId, setGuestNationalId] = useState('');
   const [guestInviteCodeToActivate, setGuestInviteCodeToActivate] = useState('');
+  const [guestInviteError, setGuestInviteError] = useState<string | null>(null);
+  const [guestInviteErrorClientId, setGuestInviteErrorClientId] = useState<string | null>(null);
   const [isQuickFreezeOpen, setIsQuickFreezeOpen] = useState(false);
   const [quickFreezeDays, setQuickFreezeDays] = useState<number>(7);
   const [quickFreezeReason, setQuickFreezeReason] = useState<string>('');
@@ -845,6 +848,8 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
   }, [branches, selectedBranch]);
   const [lastScannedMember, setLastScannedMember] = useState<any>(null);
   const [isRecording, setIsRecording] = useState(false);
+  const isRecordingRef = useRef(false);
+  const [processingLabel, setProcessingLabel] = useState<string>('Processing check-in…');
   const [pendingCheckinConfirmation, setPendingCheckinConfirmation] = useState(false);
   const [alreadyCheckedInToday, setAlreadyCheckedInToday] = useState<any | null>(null);
   const [autoCheckInOnScan, setAutoCheckInOnScan] = useState<boolean>(() => {
@@ -885,6 +890,67 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
     () => computeLiveFloorOccupancy(attendances, clients, selectedBranch, checkedOutClientIds),
     [attendances, clients, selectedBranch, checkedOutClientIds]
   );
+
+  // Memoized referred people list for the currently scanned member (avoids O(N) filter every keystroke)
+  const scannedMemberReferrals = useMemo(() => {
+    if (!lastScannedMember) return [];
+    const targetId = lastScannedMember.id;
+    const targetNameLower = (lastScannedMember.name || '').toLowerCase();
+    return clients.filter(
+      (c) =>
+        c.id !== targetId &&
+        ((c as any).referredByClientId === targetId ||
+          (c as any).invitedByClientId === targetId ||
+          (c.referredBy &&
+            (c.referredBy === targetId ||
+              c.referredBy.toLowerCase() === targetNameLower)))
+    );
+  }, [clients, lastScannedMember]);
+
+  // Memoized 7-digit similarity & exact Lead/Member matches for guest phone/National ID inputs
+  const guestPhoneSimMatches = useMemo(() => {
+    if (!isGuestInviteOpen || !guestPhone || guestPhone.replace(/\D/g, '').length < 8) return [];
+    return checkPhoneSimilarityForCandidate(guestPhone, clients);
+  }, [isGuestInviteOpen, guestPhone, clients]);
+
+  const guestExactClientMatch = useMemo(() => {
+    if (!isGuestInviteOpen) return null;
+    const digits = guestPhone.replace(/\D/g, '');
+    const cleanNat = guestNationalId.replace(/[^a-zA-Z0-9]/g, '').trim().toUpperCase();
+    if (digits.length < 8 && cleanNat.length < 5) return null;
+    const phoneVars = digits.length >= 8 ? new Set(getEgyptPhoneVariants(guestPhone)) : null;
+    return (
+      clients.find((c) => {
+        if ((c as any).isDeleted) return false;
+        if (phoneVars) {
+          const p = String(c.phone || '').trim();
+          const np = String((c as any).normalized_phone || '').trim();
+          if ((p && phoneVars.has(p)) || (np && phoneVars.has(np))) return true;
+        }
+        if (cleanNat.length >= 5) {
+          const cNat = String((c as any).nationalId || '').replace(/[^a-zA-Z0-9]/g, '').trim().toUpperCase();
+          if (cNat && cNat === cleanNat) return true;
+        }
+        return false;
+      }) || null
+    );
+  }, [isGuestInviteOpen, guestPhone, guestNationalId, clients]);
+
+  const resolveMemberGuestPassesRemaining = (m: any): number => {
+    if (!m) return 0;
+    const pkgStr = String(m.packageType || m.activePackageName || '').toLowerCase();
+    const pkgs: any[] = Array.isArray(m.packages) ? m.packages : [];
+    const primaryPkg = pkgs.find((p) => p.status === 'Active') || pkgs[0];
+    let rawInvTot = Number(m.invitationsTotal ?? primaryPkg?.benefits?.invitationsTotal ?? m.guestInvitations ?? 0);
+    if (rawInvTot <= 0) {
+      if (pkgStr.includes('12') || pkgStr.includes('year') || pkgStr.includes('annual')) rawInvTot = 8;
+      else if (pkgStr.includes('6') || pkgStr.includes('half')) rawInvTot = 4;
+      else if (pkgStr.includes('3') || pkgStr.includes('quarter')) rawInvTot = 2;
+      else if (pkgStr.includes('1') || pkgStr.includes('month') || pkgStr.includes('30')) rawInvTot = 1;
+    }
+    const invUsed = Number(m.invitationsUsed ?? primaryPkg?.benefits?.invitationsUsed ?? 0);
+    return Number(m.invitationsRemaining ?? m.guestInvitesRemaining ?? Math.max(0, rawInvTot - invUsed));
+  };
 
   const appendWrongEntryLog = (entry: Omit<WrongEntryLogRecord, 'id' | 'timestamp' | 'stationFingerprint'>) => {
     const newRecord: WrongEntryLogRecord = {
@@ -1305,7 +1371,9 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
   };
 
   const handleBreakFreezeAndCheckin = async () => {
-    if (!lastScannedMember || isRecording) return;
+    if (!lastScannedMember || isRecordingRef.current) return;
+    isRecordingRef.current = true;
+    setProcessingLabel(`Breaking freeze & checking in ${lastScannedMember.name}…`);
     setIsRecording(true);
     setError(null);
     try {
@@ -1332,6 +1400,7 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
     } catch (err: any) {
       setError(err instanceof Error ? err.message : 'Failed to break freeze and record attendance');
     } finally {
+      isRecordingRef.current = false;
       setIsRecording(false);
     }
   };
@@ -1358,6 +1427,8 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
     setPendingCheckinConfirmation(false);
     setAlreadyCheckedInToday(null);
     setError(null);
+    setGuestInviteError(null);
+    setGuestInviteErrorClientId(null);
     setIsQuickFreezeOpen(false);
     setIsGuestInviteOpen(false);
     setShowDeskActions(false);
@@ -1369,8 +1440,10 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
     targetEval: CheckinGatekeeperEvaluation | null = gatekeeperEval,
     targetTurnstileEval: any = turnstileEval
   ) => {
-    if (!targetMember || isRecording) return;
+    if (!targetMember || isRecordingRef.current) return;
+    isRecordingRef.current = true;
     const displayCode = getPreferredMemberCode(targetMember, isInzan) || targetMember.id;
+    setProcessingLabel(`Checking in ${targetMember.name}…`);
     setIsRecording(true);
     setPendingCheckinConfirmation(false);
     setError(null);
@@ -1417,11 +1490,13 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
         setError(null);
       }, 4000);
     } finally {
+      isRecordingRef.current = false;
       setIsRecording(false);
     }
   };
 
   const handleScanSuccess = async (decodedId: string) => {
+    if (isRecordingRef.current) return;
     const isArabic = language === 'ar';
     const rawTrimmed = String(decodedId || '').trim();
     if (!rawTrimmed) return;
@@ -1944,14 +2019,16 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
   }, [isScanning]);
 
   const handleRecordAttendance = async () => {
-    if (!lastScannedMember || isRecording) return;
+    if (!lastScannedMember || isRecordingRef.current) return;
     if (isInzan && !isKiosk && isSalesRepOnly(currentUser)) {
       const msg = 'Sales Representatives are not permitted to check in members. Only Front Desk, Sales Manager, Fitness Manager, GM, or CEO can perform check-in.';
       setError(msg);
       toast.error(msg);
       return;
     }
-    
+
+    isRecordingRef.current = true;
+    setProcessingLabel(`Recording check-in for ${lastScannedMember.name}…`);
     setIsRecording(true);
     setError(null);
     setSuccessMessage(null);
@@ -1986,33 +2063,41 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
       setError(err instanceof Error ? err.message : t('attendance.failed_record_attendance'));
       resetInputForNextCheckin();
     } finally {
+      isRecordingRef.current = false;
       setIsRecording(false);
     }
   };
 
   const handleRedeemGuestInvitation = async () => {
-    if (!lastScannedMember || isRecording) return;
+    if (!lastScannedMember || isRecordingRef.current) return;
 
     // Mode A: Reception is activating an existing mobile-generated Invite Code (INV-XXXXXX)
     if (guestInviteCodeToActivate.trim()) {
+      isRecordingRef.current = true;
+      const cleanCode = guestInviteCodeToActivate.trim().toUpperCase();
+      setProcessingLabel(`Activating invite ${cleanCode} & checking in guest…`);
       setIsRecording(true);
       setError(null);
+      setGuestInviteError(null);
+      setGuestInviteErrorClientId(null);
       setSuccessMessage(null);
       try {
-        const cleanCode = guestInviteCodeToActivate.trim().toUpperCase();
         const { getDocs: fsGetDocs, query: fsQuery, where: fsWhere } = await import('firebase/firestore');
         const snap = await fsGetDocs(
           fsQuery(collection(db, 'guestInvites'), fsWhere('inviteCode', '==', cleanCode))
         );
         if (snap.empty) {
-          throw new Error(`Invite Code "${cleanCode}" not found. Check the code or create a new Guest Pass below.`);
+          throw new Error(`Invite Code "${cleanCode}" not found. Check the code or enter guest details below.`);
         }
         const invDoc = snap.docs[0]!;
         const invData = invDoc.data() as any;
-        if (invData.status === 'Attended') {
-          throw new Error(`Invite Code "${cleanCode}" (${invData.guestName}) was already activated & attended on ${String(invData.attendedAt || '').slice(0, 10)}!`);
+        if (String(invData.status || '').trim().toLowerCase() === 'attended') {
+          const err = new Error(`Invite Code "${cleanCode}" (${invData.guestName}) was already activated & attended on ${String(invData.attendedAt || '').slice(0, 10)}!`);
+          (err as any).matchedClientId = invData.guestClientId || null;
+          throw err;
         }
 
+        const resolvedGuestBranch = selectedBranch || invData.branch || lastScannedMember.branch || branches[0] || 'MAIN';
         await activatePendingGuestInvite({
           inviteId: invDoc.id,
           sourceCollection: 'guestInvites',
@@ -2025,40 +2110,56 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
             hostClientId: invData.hostClientId || lastScannedMember.id,
             hostMemberId: invData.hostMemberId || lastScannedMember.memberId || '',
             hostName: invData.hostName || lastScannedMember.name,
-            branch: selectedBranch || invData.branch || lastScannedMember.branch || branches[0] || 'MAIN',
+            branch: resolvedGuestBranch,
           },
           confirmedBy: currentUser?.name || 'Reception',
         });
 
-        setSuccessMessage(
-          `Invite Code ${cleanCode} confirmed! Guest "${invData.guestName}" checked in & Lead profile activated in Trial stage.`
-        );
+        const doneText = `Invite Code ${cleanCode} confirmed! Guest "${invData.guestName}" checked in & moved to Trial stage ✓`;
+        setSuccessMessage(doneText);
+        toast.success(doneText);
         setGuestInviteCodeToActivate('');
         setGuestName('');
         setGuestPhone('');
         setGuestNationalId('');
+        setGuestInviteError(null);
+        setGuestInviteErrorClientId(null);
         setIsGuestInviteOpen(false);
       } catch (err: any) {
-        setError(err instanceof Error ? err.message : 'Failed to activate invite code');
+        const msg = err instanceof Error ? err.message : 'Failed to activate invite code';
+        setGuestInviteError(msg);
+        setGuestInviteErrorClientId((err as any)?.matchedClientId || null);
+        setError(msg);
+        toast.error(msg);
       } finally {
+        isRecordingRef.current = false;
         setIsRecording(false);
       }
       return;
     }
 
-    // Mode B: Creating & redeeming a new Guest Pass at Reception (Full Name + Phone + National ID required)
+    // Mode B: Creating & redeeming a new Guest Pass (or activating matching Pending invite / linking uninvited Lead)
     const trimmedName = guestName.trim();
     const trimmedPhone = guestPhone.trim();
     const trimmedNatId = guestNationalId.trim();
     if (!trimmedName || !trimmedPhone || !trimmedNatId) {
-      setError('Please enter Guest Full Name, Phone Number, and National ID (or enter an existing INV-XXXXXX code to activate).');
+      const msg = 'Please enter Guest Full Name, Phone Number, and National ID (or enter an existing INV-XXXXXX code above).';
+      setGuestInviteError(msg);
+      setGuestInviteErrorClientId(guestExactClientMatch?.id || null);
+      toast.error(msg);
       return;
     }
 
+    isRecordingRef.current = true;
+    setProcessingLabel(`Checking in guest ${trimmedName}…`);
     setIsRecording(true);
     setError(null);
+    setGuestInviteError(null);
+    setGuestInviteErrorClientId(null);
     setSuccessMessage(null);
     try {
+      const resolvedRem = resolveMemberGuestPassesRemaining(lastScannedMember);
+      const resolvedGuestBranch = selectedBranch || lastScannedMember.branch || branches[0] || 'MAIN';
       const result = await createGuestInvitationWithProfile({
         hostClient: lastScannedMember,
         guestName: trimmedName,
@@ -2066,28 +2167,46 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
         guestNationalId: trimmedNatId,
         status: 'Attended',
         createdBy: currentUser?.name || 'Reception',
+        branch: resolvedGuestBranch,
+        resolvedRemainingOverride: resolvedRem,
       });
 
-      await recordAttendance(lastScannedMember.id, selectedBranch);
-      if (turnstileConfig.enabled && turnstileEval) {
-        triggerTurnstileRelay(turnstileConfig, turnstileEval, lastScannedMember).catch(() => {});
-      }
-      setSuccessMessage(
-        `Guest "${trimmedName}" checked in (Code: ${result.inviteCode}, ${result.newRemaining} passes left) & Lead profile created in Sales Leads!`
+      const updatedUsed = result.activatedExistingPending
+        ? Number((lastScannedMember as any).invitationsUsed ?? 0)
+        : Number((lastScannedMember as any).invitationsUsed ?? 0) + 1;
+
+      setLastScannedMember((prev: any) =>
+        prev
+          ? {
+              ...prev,
+              guestInvitesRemaining: result.newRemaining,
+              invitationsRemaining: result.newRemaining,
+              invitationsUsed: updatedUsed,
+            }
+          : prev
       );
+
+      const doneMsg = result.activatedExistingPending
+        ? `Pending Invite (${result.inviteCode}) confirmed! Guest "${trimmedName}" checked in ✓ (${result.newRemaining} passes left)`
+        : `Guest "${trimmedName}" checked in ✓ (Code: ${result.inviteCode}, ${result.newRemaining} passes left) & Lead profile updated in Sales Leads!`;
+
+      setSuccessMessage(doneMsg);
+      toast.success(doneMsg);
       setGuestName('');
       setGuestPhone('');
       setGuestNationalId('');
+      setGuestInviteCodeToActivate('');
+      setGuestInviteError(null);
+      setGuestInviteErrorClientId(null);
       setIsGuestInviteOpen(false);
-      setTimeout(() => {
-        setLastScannedMember(null);
-        setGatekeeperEval(null);
-        setTurnstileEval(null);
-        setSuccessMessage(null);
-      }, 3500);
     } catch (err: any) {
-      setError(err instanceof Error ? err.message : 'Failed to redeem guest invitation pass');
+      const msg = err instanceof Error ? err.message : 'Failed to redeem guest invitation pass';
+      setGuestInviteError(msg);
+      setGuestInviteErrorClientId((err as any)?.matchedClientId || guestExactClientMatch?.id || null);
+      setError(msg);
+      toast.error(msg);
     } finally {
+      isRecordingRef.current = false;
       setIsRecording(false);
     }
   };
@@ -2284,6 +2403,10 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
               className="min-w-0 flex-1 h-16 sm:h-20 text-2xl sm:text-3xl font-mono font-bold tracking-wider px-5 sm:px-6 rounded-xl border-2 border-primary/50 bg-background text-foreground placeholder:text-muted-foreground/60 placeholder:font-sans placeholder:text-xl sm:placeholder:text-2xl placeholder:font-medium focus-visible:border-primary focus-visible:ring-4 focus-visible:ring-primary/20 shadow-sm"
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
+                  if (isRecordingRef.current) {
+                    e.preventDefault();
+                    return;
+                  }
                   const val = e.currentTarget.value.trim();
                   if (pendingCheckinConfirmation && lastScannedMember && gatekeeperEval?.allowed) {
                     const prevCode = lastScannedCodeRef.current.code.trim().toLowerCase();
@@ -2304,7 +2427,9 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
             <Button
               variant="default"
               className="h-16 sm:h-20 px-8 sm:px-12 text-lg sm:text-xl font-bold rounded-xl shrink-0 shadow-md"
+              disabled={isRecording}
               onClick={() => {
+                if (isRecordingRef.current) return;
                 handleScanSuccess(manualInputRef.current?.value || '');
               }}
             >
@@ -2312,6 +2437,12 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
               {t('attendance.find_member')}
             </Button>
           </div>
+
+          <ActionProgressBar
+            active={isRecording}
+            label={processingLabel}
+            sublabel="Saving to cloud & local cache…"
+          />
 
           {!isKiosk && isInzan && lastCheckinDoneBanner && (
             <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 flex items-center justify-between gap-3 animate-in fade-in duration-200">
@@ -3363,15 +3494,7 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
 
                         {/* Member Referral & Conversion Counter Strip */}
                         {(() => {
-                          const referredPeople = clients.filter(
-                            (c) =>
-                              c.id !== lastScannedMember.id &&
-                              ((c as any).referredByClientId === lastScannedMember.id ||
-                                (c as any).invitedByClientId === lastScannedMember.id ||
-                                (c.referredBy &&
-                                  (c.referredBy === lastScannedMember.id ||
-                                    c.referredBy.toLowerCase() === (lastScannedMember.name || '').toLowerCase())))
-                          );
+                          const referredPeople = scannedMemberReferrals;
                           const localRefs: any[] = Array.isArray((lastScannedMember as any).referrals)
                             ? (lastScannedMember as any).referrals
                             : [];
@@ -3437,44 +3560,127 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                           <Input
                             placeholder="Enter INV-XXXXXX code to confirm & activate..."
                             value={guestInviteCodeToActivate}
-                            onChange={(e) => setGuestInviteCodeToActivate(e.target.value.toUpperCase())}
+                            onChange={(e) => {
+                              setGuestInviteCodeToActivate(e.target.value.toUpperCase());
+                              setGuestInviteError(null);
+                            }}
                             className="h-8 bg-background text-xs font-mono uppercase"
                           />
                         </div>
                         <div className="text-[10px] font-bold uppercase text-muted-foreground text-center">
-                          — OR Register New Guest Visit (Full Name + Phone + National ID) —
+                          — OR Register / Check-In Guest Visit (Full Name + Phone + National ID) —
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                           <Input
                             placeholder="Guest Full Name *"
                             value={guestName}
-                            onChange={(e) => setGuestName(e.target.value)}
+                            onChange={(e) => {
+                              setGuestName(e.target.value);
+                              setGuestInviteError(null);
+                            }}
                             className="h-9 bg-background text-xs"
                           />
                           <Input
                             placeholder="Guest Phone (01XXXXXXXXX) *"
                             value={guestPhone}
-                            onChange={(e) => setGuestPhone(e.target.value)}
+                            onChange={(e) => {
+                              setGuestPhone(e.target.value);
+                              setGuestInviteError(null);
+                            }}
                             className="h-9 bg-background text-xs font-mono"
                           />
                           <Input
                             placeholder="Guest National ID *"
                             value={guestNationalId}
-                            onChange={(e) => setGuestNationalId(e.target.value)}
+                            onChange={(e) => {
+                              setGuestNationalId(e.target.value);
+                              setGuestInviteError(null);
+                            }}
                             className="h-9 bg-background text-xs font-mono"
                           />
                         </div>
-                        {(() => {
-                          if (!guestPhone || guestPhone.replace(/\D/g, '').length < 8) return null;
-                          const simMatches = checkPhoneSimilarityForCandidate(guestPhone, clients);
-                          if (simMatches.length === 0) return null;
-                          return (
-                            <div className="p-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-300">
-                              <span className="font-bold">⚠️ 7-Digit Phone Match:</span>{' '}
-                              {simMatches.slice(0, 2).map((m) => `${m.matchedClient.name} (${maskEgyptianPhone(m.matchedClient.phone)})`).join(', ')}
+                        {guestExactClientMatch && (
+                          <div
+                            className={`p-2.5 rounded-lg border text-[11px] flex items-center justify-between gap-2 ${
+                              String(guestExactClientMatch.status || '').toLowerCase() !== 'lead'
+                                ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                                : 'border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <span className="font-bold">
+                                {String(guestExactClientMatch.status || '').toLowerCase() !== 'lead'
+                                  ? `Already a Member (${guestExactClientMatch.status}): `
+                                  : (guestExactClientMatch as any).invitedAsGuest
+                                  ? 'Invited Guest Lead Found: '
+                                  : 'Existing Lead Found: '}
+                              </span>
+                              <span className="font-semibold">
+                                {guestExactClientMatch.name}
+                              </span>
+                              {(guestExactClientMatch as any).guestSerial && (
+                                <span className="ml-1 font-mono opacity-80">
+                                  ({(guestExactClientMatch as any).guestSerial})
+                                </span>
+                              )}
+                              {String(guestExactClientMatch.status || '').toLowerCase() === 'lead' && (
+                                <span className="block text-[10px] opacity-85 mt-0.5">
+                                  {(guestExactClientMatch as any).invitedAsGuest
+                                    ? 'If their invite is still Pending, pressing confirm below activates & checks them in.'
+                                    : 'Pressing confirm below links this Lead to the guest pass & checks them in.'}
+                                </span>
+                              )}
                             </div>
-                          );
-                        })()}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2.5 text-[11px] font-bold shrink-0 gap-1"
+                              onClick={() => {
+                                setActiveClientId(guestExactClientMatch.id);
+                                setActiveTab('clients');
+                              }}
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                              Open Profile
+                            </Button>
+                          </div>
+                        )}
+                        {guestPhoneSimMatches.length > 0 && !guestExactClientMatch && (
+                          <div className="p-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-300">
+                            <span className="font-bold">⚠️ 7-Digit Phone Match:</span>{' '}
+                            {guestPhoneSimMatches.slice(0, 2).map((m) => `${m.matchedClient.name} (${maskEgyptianPhone(m.matchedClient.phone)})`).join(', ')}
+                          </div>
+                        )}
+                        {guestInviteError && (
+                          <div className="p-2.5 rounded-lg border border-rose-500/45 bg-rose-500/10 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
+                            <div className="min-w-0 flex items-start gap-1.5">
+                              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                              <span className="font-semibold leading-snug">{guestInviteError}</span>
+                            </div>
+                            {guestInviteErrorClientId && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2.5 text-[11px] font-bold shrink-0 gap-1 border-rose-500/40"
+                                onClick={() => {
+                                  setActiveClientId(guestInviteErrorClientId);
+                                  setActiveTab('clients');
+                                }}
+                              >
+                                <ExternalLink className="h-3 w-3" />
+                                Open Profile
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                        <ActionProgressBar
+                          active={isRecording}
+                          label={processingLabel}
+                          sublabel="Checking eligibility & recording guest…"
+                          compact
+                        />
                         <Button
                           type="button"
                           size="sm"
@@ -3483,7 +3689,7 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                           disabled={isRecording}
                         >
                           <Ticket className="h-3.5 w-3.5" />
-                          Redeem 1 Guest Pass, Create Lead & Check-In
+                          {isRecording ? 'Processing Guest Check-In…' : 'Redeem 1 Guest Pass, Create Lead & Check-In'}
                         </Button>
                       </div>
                     )}
@@ -3491,6 +3697,12 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                 )}
 
                 <div className="space-y-3 pt-2">
+                  <ActionProgressBar
+                    active={isRecording}
+                    label={processingLabel}
+                    sublabel="Please wait, do not double-click…"
+                    compact
+                  />
                   <Button 
                     className="w-full py-6 text-lg font-bold shadow-lg"
                     onClick={handleRecordAttendance}

@@ -37,6 +37,7 @@ import { getTenantId } from './firebase';
 import { uploadTenantAsset } from './services/storageService';
 import { addAuditLog } from './services/auditService';
 import { useOperationId } from './hooks/useOperationId';
+import { ActionProgressBar } from './components/ui/ActionProgressBar';
 import { ShieldAlert, Paperclip, MessageCircle, CheckCircle, Clock, Download } from 'lucide-react';
 import { calculateSplitTenderRemaining, splitInstallmentsEvenly } from './utils/installmentSplitter';
 import { buildWhatsAppPaymentReceiptUrl, openWhatsAppUrl } from './utils/whatsappTemplates';
@@ -141,6 +142,9 @@ function Payments() {
   const [corporateProofUrl, setCorporateProofUrl] = useState<string>('');
   const [corporateProofFileName, setCorporateProofFileName] = useState<string>('');
   const [isUploadingCorporateProof, setIsUploadingCorporateProof] = useState<boolean>(false);
+  const [isSubmittingPayment, setIsSubmittingPayment] = useState<boolean>(false);
+  const [submittingPaymentLabel, setSubmittingPaymentLabel] = useState<string>('Processing payment…');
+  const isSubmittingPaymentRef = useRef<boolean>(false);
 
   // Pre-Payment Verification Gate (National ID) State
   const [inlineNationalId, setInlineNationalId] = useState<string>('');
@@ -511,7 +515,12 @@ function Payments() {
   };
 
   const handleAddPayment = async () => {
-    const finalPackageType = packageType === 'Custom' ? customPackage : packageType;
+    if (isSubmittingPaymentRef.current) return;
+    isSubmittingPaymentRef.current = true;
+    setSubmittingPaymentLabel('Recording transaction & updating membership…');
+    setIsSubmittingPayment(true);
+    try {
+      const finalPackageType = packageType === 'Custom' ? customPackage : packageType;
     const isGuest = clientId === 'WALK-IN-GUEST' || isWalkInGuest;
     const resolvedGuestName = (guestClientName || clientSearch).trim();
     const selectedClient = !isGuest ? clients.find(c => c.id === clientId) : null;
@@ -822,6 +831,10 @@ function Payments() {
       setPrimaryTenderAmount('');
       setSecondaryMethod('Credit Card');
       setInstallmentCount(2);
+    } finally {
+      isSubmittingPaymentRef.current = false;
+      setIsSubmittingPayment(false);
+    }
   };
 
   const handleHoldPayment = async () => {
@@ -885,6 +898,7 @@ function Payments() {
   };
 
   const handleUpgradePackage = async () => {
+    if (isSubmittingPaymentRef.current) return;
     if (!upgradePaymentId || !upgradePackageType) {
       setAlertTitle('Missing Information');
       setAlertDescription('Please select a package and date.');
@@ -892,6 +906,9 @@ function Payments() {
       return;
     }
 
+    isSubmittingPaymentRef.current = true;
+    setSubmittingPaymentLabel('Processing package upgrade…');
+    setIsSubmittingPayment(true);
     try {
       const payment = payments.find(p => p.id === upgradePaymentId);
       const client = clients.find(c => c.id === payment?.clientId);
@@ -948,6 +965,9 @@ function Payments() {
       setAlertTitle('Error');
       setAlertDescription(error instanceof Error ? error.message : 'Failed to upgrade package. Please try again.');
       setAlertOpen(true);
+    } finally {
+      isSubmittingPaymentRef.current = false;
+      setIsSubmittingPayment(false);
     }
   };
 
@@ -2834,9 +2854,17 @@ function Payments() {
             </div>
           )}
 
+          <ActionProgressBar
+            active={isSubmittingPayment}
+            label={submittingPaymentLabel}
+            sublabel="Please wait — do not click confirm twice…"
+            className="mt-6"
+          />
+
           <div className="mt-8 flex flex-wrap gap-3">
             <Button 
               variant="outline" 
+              disabled={isSubmittingPayment}
               className="h-12 md:h-14 px-6 md:px-10 rounded-xl md:rounded-2xl text-sm md:text-base font-bold border-white/10 hover:bg-muted/50 transition-all"
               onClick={() => setIsNewPaymentOpen(false)}
             >
@@ -2844,10 +2872,10 @@ function Payments() {
             </Button>
             <Button 
               onClick={handleAddPayment} 
-              disabled={inzanGateIssues.length > 0 || isUploadingCorporateProof}
+              disabled={inzanGateIssues.length > 0 || isUploadingCorporateProof || isSubmittingPayment}
               className="flex-1 h-12 md:h-14 rounded-xl md:rounded-2xl text-base md:text-lg font-extrabold shadow-xl shadow-primary/30 hover:shadow-primary/50 transition-all"
             >
-              {t('payments.complete_transaction')}
+              {isSubmittingPayment ? 'Processing Transaction…' : t('payments.complete_transaction')}
             </Button>
           </div>
         </div>
@@ -3727,12 +3755,19 @@ function Payments() {
                                       />
                                     </div>
                                   )}
+                                  <ActionProgressBar
+                                    active={isSubmittingPayment}
+                                    label={submittingPaymentLabel}
+                                    sublabel="Please wait…"
+                                    compact
+                                    className="mt-3"
+                                  />
                                   <div className="flex gap-2 justify-end pt-4">
-                                    <Button variant="outline" onClick={() => setIsUpgradeDialogOpen(false)}>
+                                    <Button variant="outline" disabled={isSubmittingPayment} onClick={() => setIsUpgradeDialogOpen(false)}>
                                       {t('common.cancel')}
                                     </Button>
-                                    <Button onClick={handleUpgradePackage} className="bg-blue-600 hover:bg-blue-700">
-                                      {t('payments.upgrade.process_upgrade')}
+                                    <Button onClick={handleUpgradePackage} disabled={isSubmittingPayment} className="bg-blue-600 hover:bg-blue-700">
+                                      {isSubmittingPayment ? 'Processing Upgrade…' : t('payments.upgrade.process_upgrade')}
                                     </Button>
                                   </div>
                                 </div>

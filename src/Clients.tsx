@@ -15,6 +15,7 @@ import {
 } from './constants';
 import { matchMemberAccountInfo } from './utils/memberSearch';
 import { useOperationId } from './hooks/useOperationId';
+import { ActionProgressBar } from './components/ui/ActionProgressBar';
 import CascadingPackageSelector from './components/CascadingPackageSelector';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -464,6 +465,9 @@ function Clients() {
   const [quickReferralPhone, setQuickReferralPhone] = useState('');
   const [quickReferralNotes, setQuickReferralNotes] = useState('');
   const [isSubmittingQuickReferral, setIsSubmittingQuickReferral] = useState(false);
+  const [isSubmittingMemberAction, setIsSubmittingMemberAction] = useState(false);
+  const [memberActionLabel, setMemberActionLabel] = useState('Saving changes…');
+  const isSubmittingMemberActionRef = useRef(false);
   const [transferPkgIdx, setTransferPkgIdx] = useState<number | null>(null);
   const [transferRecipientQuery, setTransferRecipientQuery] = useState('');
   const [isTransferringClientPkg, setIsTransferringClientPkg] = useState(false);
@@ -785,6 +789,7 @@ function Clients() {
   };
 
   const handleAddMember = async () => {
+    if (isSubmittingMemberActionRef.current) return;
     const nameCheck = validateMemberName(newMemberName);
     if (!nameCheck.valid) {
       alert(nameCheck.error || 'Please enter a valid member name (at least 2 characters).');
@@ -841,7 +846,10 @@ function Clients() {
         return;
       }
     }
-    
+
+    isSubmittingMemberActionRef.current = true;
+    setMemberActionLabel('Creating member profile & syncing…');
+    setIsSubmittingMemberAction(true);
     try {
       const selectedCorp = corporateCompanies.find(c => c.id === newMemberCorporateId) || null;
       const initialDocs = newMemberIdScanUrl
@@ -976,6 +984,9 @@ function Clients() {
     } catch (err: any) {
       console.error('Error creating member with package:', err);
       alert(err?.message || 'Failed to create member profile.');
+    } finally {
+      isSubmittingMemberActionRef.current = false;
+      setIsSubmittingMemberAction(false);
     }
   };
 
@@ -1003,6 +1014,7 @@ function Clients() {
   };
 
   const handleUpgradePackage = async () => {
+    if (isSubmittingMemberActionRef.current) return;
     if (!upgradeDialogClientId || !upgradePkgName) return;
     const client = findMemberById(upgradeDialogClientId);
     if (!client) {
@@ -1078,6 +1090,9 @@ function Clients() {
       return;
     }
 
+    isSubmittingMemberActionRef.current = true;
+    setMemberActionLabel(`Upgrading ${client.name} to ${pkg.name}…`);
+    setIsSubmittingMemberAction(true);
     try {
       const selectedCorp = corporateCompanies.find(c => c.id === upgradeCorporateId) || null;
       const effectivePkg = buildPackageWithCorporateDeal(pkg, upgradeCorporateId);
@@ -1171,10 +1186,13 @@ function Clients() {
       setUpgradeInstapayRef('');
       setUpgradeSalesRep('unassigned');
       setUpgradePricing(DEFAULT_PRICING_STATE);
+      isSubmittingMemberActionRef.current = false;
+      setIsSubmittingMemberAction(false);
     }
   };
 
   const handleRenewPackage = async () => {
+    if (isSubmittingMemberActionRef.current) return;
     if (!renewDialogClientId || !renewPkgName) return;
     const client = findMemberById(renewDialogClientId);
     if (!client) {
@@ -1239,6 +1257,9 @@ function Clients() {
       return;
     }
 
+    isSubmittingMemberActionRef.current = true;
+    setMemberActionLabel(`Renewing ${client.name} with ${pkg.name}…`);
+    setIsSubmittingMemberAction(true);
     try {
       const selectedCorp = corporateCompanies.find(c => c.id === renewCorporateId) || null;
       const effectivePkg = buildPackageWithCorporateDeal(pkg, renewCorporateId);
@@ -1313,10 +1334,13 @@ function Clients() {
       setRenewInstapayRef('');
       setRenewSalesRep('unassigned');
       setRenewPricing(DEFAULT_PRICING_STATE);
+      isSubmittingMemberActionRef.current = false;
+      setIsSubmittingMemberAction(false);
     }
   };
 
   const handleAddPackageToMember = async () => {
+    if (isSubmittingMemberActionRef.current) return;
     if (!addPackageDialogClientId || !addPackageName) return;
     const client = findMemberById(addPackageDialogClientId);
     if (!client) {
@@ -1404,6 +1428,9 @@ function Clients() {
       }
     }
 
+    isSubmittingMemberActionRef.current = true;
+    setMemberActionLabel(`Adding ${pkg.name} to ${client.name}…`);
+    setIsSubmittingMemberAction(true);
     try {
       const selectedCorp = corporateCompanies.find(c => c.id === addPackageCorporateId) || null;
       const effectivePkg = buildPackageWithCorporateDeal(pkg, addPackageCorporateId);
@@ -1556,6 +1583,8 @@ function Clients() {
       setAddPackageNotes('');
       setAddPackageRecordPayment(true);
       setAddPackagePricing(DEFAULT_PRICING_STATE);
+      isSubmittingMemberActionRef.current = false;
+      setIsSubmittingMemberAction(false);
     }
   };
 
@@ -3689,9 +3718,18 @@ function Clients() {
                   </div>
                 )}
               </div>
-              <div className="mt-6">
-                <Button onClick={handleAddMember} className="w-full h-16 rounded-2xl text-xl font-extrabold shadow-2xl shadow-primary/30 hover:shadow-primary/50 transition-all hover:scale-[1.01] active:scale-[0.99]">
-                  {t('members.create_member_profile')}
+              <div className="mt-6 space-y-3">
+                <ActionProgressBar
+                  active={isSubmittingMemberAction}
+                  label={memberActionLabel}
+                  sublabel="Please wait — do not click twice…"
+                />
+                <Button
+                  onClick={handleAddMember}
+                  disabled={isSubmittingMemberAction}
+                  className="w-full h-16 rounded-2xl text-xl font-extrabold shadow-2xl shadow-primary/30 hover:shadow-primary/50 transition-all hover:scale-[1.01] active:scale-[0.99]"
+                >
+                  {isSubmittingMemberAction ? 'Creating Member Profile…' : t('members.create_member_profile')}
                 </Button>
               </div>
             </div>
@@ -7645,9 +7683,17 @@ function Clients() {
             </div>
           </div>
 
+          <ActionProgressBar
+            active={isSubmittingMemberAction}
+            label={memberActionLabel}
+            sublabel="Please wait — do not click twice…"
+            compact
+            className="mt-3"
+          />
           <div className="flex flex-col-reverse sm:flex-row gap-3 pt-4 border-t mt-3">
             <Button
               variant="outline"
+              disabled={isSubmittingMemberAction}
               className="flex-1 rounded-xl h-11"
               onClick={() => {
                 setUpgradeDialogClientId(null);
@@ -7663,10 +7709,10 @@ function Clients() {
             </Button>
             <Button
               className="flex-1 rounded-xl font-bold h-11 shadow-sm"
-              disabled={!upgradePkgName}
+              disabled={!upgradePkgName || isSubmittingMemberAction}
               onClick={handleUpgradePackage}
             >
-              Confirm Upgrade
+              {isSubmittingMemberAction ? 'Processing…' : 'Confirm Upgrade'}
             </Button>
           </div>
         </DialogContent>
@@ -7892,9 +7938,17 @@ function Clients() {
             </div>
           </div>
 
+          <ActionProgressBar
+            active={isSubmittingMemberAction}
+            label={memberActionLabel}
+            sublabel="Please wait — do not click twice…"
+            compact
+            className="mt-3"
+          />
           <div className="flex flex-col-reverse sm:flex-row gap-3 pt-4 border-t mt-3">
             <Button
               variant="outline"
+              disabled={isSubmittingMemberAction}
               className="flex-1 rounded-xl h-11"
               onClick={() => {
                 setRenewDialogClientId(null);
@@ -7909,10 +7963,10 @@ function Clients() {
             </Button>
             <Button
               className="flex-1 rounded-xl font-bold h-11 bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
-              disabled={!renewPkgName}
+              disabled={!renewPkgName || isSubmittingMemberAction}
               onClick={handleRenewPackage}
             >
-              Confirm Renewal
+              {isSubmittingMemberAction ? 'Processing…' : 'Confirm Renewal'}
             </Button>
           </div>
         </DialogContent>
@@ -8284,9 +8338,17 @@ function Clients() {
             </div>
           </div>
 
+          <ActionProgressBar
+            active={isSubmittingMemberAction}
+            label={memberActionLabel}
+            sublabel="Please wait — do not click twice…"
+            compact
+            className="mt-3"
+          />
           <div className="flex flex-col-reverse sm:flex-row gap-3 pt-4 border-t mt-3">
             <Button
               variant="outline"
+              disabled={isSubmittingMemberAction}
               className="flex-1 rounded-xl h-11"
               onClick={() => { 
                 setAddPackageDialogClientId(null); 
@@ -8302,10 +8364,10 @@ function Clients() {
             </Button>
             <Button
               className="flex-1 rounded-xl font-bold h-11 bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
-              disabled={!addPackageName}
+              disabled={!addPackageName || isSubmittingMemberAction}
               onClick={handleAddPackageToMember}
             >
-              Confirm & Add Package
+              {isSubmittingMemberAction ? 'Processing…' : 'Confirm & Add Package'}
             </Button>
           </div>
         </DialogContent>
