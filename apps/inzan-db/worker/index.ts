@@ -65,6 +65,15 @@ interface StaffProfile {
   isAdmin: boolean;
 }
 
+const STAFF_PROFILE_CACHE_TTL_MS = 60_000;
+const staffProfileCache = new Map<string, { profile: StaffProfile; expiresAt: number }>();
+
+function invalidateStaffProfileCacheForCol(col: string): void {
+  if (col === 'users') {
+    staffProfileCache.clear();
+  }
+}
+
 interface BatchWriteOp {
   type: 'set' | 'merge' | 'update' | 'delete';
   col: string;
@@ -316,6 +325,32 @@ async function resolveUserContext(
     };
   }
 
+  const normalizedEmail = (user.email || '').toLowerCase().trim();
+  const isHardcodedSuperAdmin =
+    user.emailVerified === true &&
+    (normalizedEmail === 'michaelmitry13@gmail.com' || normalizedEmail === 'fady@inzanathletics.com');
+
+  const nowMs = Date.now();
+  if (isHardcodedSuperAdmin) {
+    return {
+      user,
+      profile: {
+        uid: user.uid,
+        email: user.email,
+        role: 'super_admin',
+        isStaff: true,
+        isAdmin: true,
+      },
+    };
+  }
+
+  if (!overlayIndex.cols.users) {
+    const cached = staffProfileCache.get(user.uid);
+    if (cached && cached.expiresAt > nowMs) {
+      return { user, profile: cached.profile };
+    }
+  }
+
   let userData: Record<string, unknown> | null = null;
   const overlayUserState = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, 'users', user.uid);
   if (overlayUserState && overlayUserState !== 'deleted') {
@@ -326,16 +361,21 @@ async function resolveUserContext(
       label: 'readUserProfile',
       primaryFn: async () => {
         const row = await env.DB.prepare(
-          `SELECT data FROM fs_docs WHERE col_path = 'users' AND doc_id = ? LIMIT 1`
+          `SELECT json_extract(data, '$.role') AS role,
+                  json_extract(data, '$.disabled') AS disabled,
+                  json_extract(data, '$.status') AS status,
+                  json_extract(data, '$.email') AS email
+           FROM fs_docs WHERE col_path = 'users' AND doc_id = ? LIMIT 1`
         )
           .bind(user.uid)
-          .first<{ data: string }>();
-        if (!row?.data) return null;
-        try {
-          return JSON.parse(row.data) as Record<string, unknown>;
-        } catch {
-          return null;
-        }
+          .first<{ role?: unknown; disabled?: unknown; status?: unknown; email?: unknown }>();
+        if (!row) return null;
+        return {
+          role: row.role,
+          disabled: row.disabled === 1 || row.disabled === true || row.disabled === 'true',
+          status: row.status,
+          email: row.email,
+        } as Record<string, unknown>;
       },
       secondaryFn: secondary
         ? async () => (await secondary.getDoc('users', user.uid))?.data ?? null
@@ -364,16 +404,22 @@ async function resolveUserContext(
         label: 'readUserProfileByEmail',
         primaryFn: async () => {
           const emailRow = await env.DB.prepare(
-            `SELECT data FROM fs_docs WHERE col_path = 'users' AND lower(json_extract(data, '$.email')) = lower(?) LIMIT 1`
+            `SELECT json_extract(data, '$.role') AS role,
+                    json_extract(data, '$.disabled') AS disabled,
+                    json_extract(data, '$.status') AS status,
+                    json_extract(data, '$.email') AS email
+             FROM fs_docs WHERE col_path = 'users' AND lower(json_extract(data, '$.email')) = lower(?) LIMIT 1`
           )
             .bind(user.email)
-            .first<{ data: string }>();
-          if (!emailRow?.data) return null;
-          try {
-            return JSON.parse(emailRow.data) as Record<string, unknown>;
-          } catch {
-            return null;
-          }
+            .first<{ role?: unknown; disabled?: unknown; status?: unknown; email?: unknown }>();
+          if (!emailRow) return null;
+          return {
+            role: emailRow.role,
+            disabled:
+              emailRow.disabled === 1 || emailRow.disabled === true || emailRow.disabled === 'true',
+            status: emailRow.status,
+            email: emailRow.email,
+          } as Record<string, unknown>;
         },
         secondaryFn: secondary
           ? async () => {
@@ -389,31 +435,37 @@ async function resolveUserContext(
     }
   }
 
-  const normalizedEmail = (user.email || '').toLowerCase().trim();
-  const isHardcodedSuperAdmin =
-    user.emailVerified === true &&
-    (normalizedEmail === 'michaelmitry13@gmail.com' || normalizedEmail === 'fady@inzanathletics.com');
-
-  const role = isHardcodedSuperAdmin
-    ? 'super_admin'
-    : typeof userData?.role === 'string'
-      ? userData.role.toLowerCase().trim()
-      : 'member';
-  const disabled = !isHardcodedSuperAdmin && (userData?.disabled === true || userData?.status === 'disabled');
+  const role =
+    typeof userData?.role === 'string' ? userData.role.toLowerCase().trim() : 'member';
+  const disabled = userData?.disabled === true || userData?.status === 'disabled';
   const isStaff =
     !disabled &&
-    (isHardcodedSuperAdmin || (!!userData && role !== 'member' && (STAFF_ROLES.has(role) || role.length > 0)));
-  const isAdmin = isStaff && (isHardcodedSuperAdmin || ADMIN_ROLES.has(role));
+    !!userData &&
+    role !== 'member' &&
+    (STAFF_ROLES.has(role) || role.length > 0);
+  const isAdmin = isStaff && ADMIN_ROLES.has(role);
+
+  const profile: StaffProfile = {
+    uid: user.uid,
+    email: user.email,
+    role,
+    isStaff,
+    isAdmin,
+  };
+
+  if (!overlayIndex.cols.users) {
+    if (staffProfileCache.size >= 500) {
+      staffProfileCache.clear();
+    }
+    staffProfileCache.set(user.uid, {
+      profile,
+      expiresAt: nowMs + STAFF_PROFILE_CACHE_TTL_MS,
+    });
+  }
 
   return {
     user,
-    profile: {
-      uid: user.uid,
-      email: user.email,
-      role,
-      isStaff,
-      isAdmin,
-    },
+    profile,
   };
 }
 
@@ -977,6 +1029,7 @@ export default {
                   buildBumpMetaStmt(env.DB, col, nowMs),
                 ]);
                 await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
+                invalidateStaffProfileCacheForCol(col);
                 return { data: nextData };
               },
               secondaryFn: secondary
@@ -1111,6 +1164,7 @@ export default {
                   buildBumpMetaStmt(env.DB, col, nowMs),
                 ]);
                 await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
+                invalidateStaffProfileCacheForCol(col);
                 return { data: nextData };
               },
               secondaryFn: secondary
@@ -1216,6 +1270,7 @@ export default {
                   buildBumpMetaStmt(env.DB, col, nowMs),
                 ]);
                 await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
+                invalidateStaffProfileCacheForCol(col);
                 return true;
               },
               secondaryFn: secondary
@@ -1266,7 +1321,7 @@ export default {
 
       // 4. Collection query endpoint
       if (pathname === '/v1/query' && request.method === 'POST') {
-        const body = (await request.json()) as SerializedQuery;
+        const body = (await request.json()) as SerializedQuery & { sinceUpdatedAt?: number };
         const col = normalizePath(body?.colPath || '');
         if (!col) {
           return jsonResponse(request, { error: 'Missing colPath' }, 400);
@@ -1292,9 +1347,13 @@ export default {
 
         const sqlClauses: string[] = ['col_path = ?'];
         const sqlBinds: unknown[] = [col];
+        let allFiltersPushedToSql = !(col === 'settings' && !profile?.isStaff);
 
         for (const f of body.filters ?? []) {
-          if (!f || typeof f !== 'object' || f.kind !== 'where') continue;
+          if (!f || typeof f !== 'object' || f.kind !== 'where') {
+            allFiltersPushedToSql = false;
+            continue;
+          }
           if (f.field === '__name__') {
             if (f.op === '==' && typeof f.value === 'string') {
               sqlClauses.push('doc_id = ?');
@@ -1308,6 +1367,8 @@ export default {
             ) {
               sqlClauses.push(`doc_id IN (${f.value.map(() => '?').join(',')})`);
               sqlBinds.push(...f.value);
+            } else {
+              allFiltersPushedToSql = false;
             }
           } else if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(f.field)) {
             const expr = `json_extract(data, '$.${f.field}')`;
@@ -1329,16 +1390,90 @@ export default {
             ) {
               sqlClauses.push(`${expr} ${f.op} ?`);
               sqlBinds.push(f.value);
+            } else {
+              allFiltersPushedToSql = false;
             }
+          } else {
+            allFiltersPushedToSql = false;
           }
         }
+
+        const sinceUpdatedAt =
+          typeof body.sinceUpdatedAt === 'number' &&
+          Number.isFinite(body.sinceUpdatedAt) &&
+          body.sinceUpdatedAt > 0
+            ? body.sinceUpdatedAt
+            : 0;
+        const canUseDelta =
+          sinceUpdatedAt > 0 &&
+          allFiltersPushedToSql &&
+          !body.limit &&
+          !body.limitToLast &&
+          !body.startBound &&
+          !body.endBound &&
+          !(Array.isArray(body.orderBy) && body.orderBy.length > 0) &&
+          !overlayIndex.cols[col];
 
         const readRes = await executeReadWithFailover({
           breaker: circuitBreaker,
           label: `POST /v1/query ${col}`,
           primaryFn: async () => {
+            const whereClause = sqlClauses.join(' AND ');
+            if (canUseDelta) {
+              const batchResults = await env.DB.batch([
+                env.DB.prepare(`SELECT doc_id, updated_at FROM fs_docs WHERE ${whereClause}`).bind(
+                  ...sqlBinds
+                ),
+                env.DB.prepare(
+                  `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE ${whereClause} AND updated_at > ?`
+                ).bind(...sqlBinds, sinceUpdatedAt),
+                env.DB.prepare(`SELECT version FROM fs_meta WHERE col_path = ? LIMIT 1`).bind(col),
+              ]);
+              const metaRows =
+                (batchResults[0]?.results as Array<{ doc_id: string; updated_at: number }> | undefined) ??
+                [];
+              const changedRows =
+                (batchResults[1]?.results as
+                  | Array<{ doc_id: string; data: string; created_at: number; updated_at: number }>
+                  | undefined) ?? [];
+              const verRow = batchResults[2]?.results?.[0] as { version?: number } | undefined;
+              const d1Version = typeof verRow?.version === 'number' ? verRow.version : 0;
+
+              if (changedRows.length <= 500) {
+                const activeIds: string[] = [];
+                let maxUpdatedAt = sinceUpdatedAt;
+                for (const m of metaRows) {
+                  activeIds.push(m.doc_id);
+                  if (typeof m.updated_at === 'number' && m.updated_at > maxUpdatedAt) {
+                    maxUpdatedAt = m.updated_at;
+                  }
+                }
+                const deltaList: StoredDoc[] = [];
+                for (const r of changedRows) {
+                  try {
+                    deltaList.push({
+                      id: r.doc_id,
+                      data: JSON.parse(r.data) as Record<string, unknown>,
+                      createdAt: r.created_at,
+                      updatedAt: r.updated_at,
+                    });
+                  } catch {
+                    // Skip malformed JSON row gracefully
+                  }
+                }
+                const matchedDelta = executeQueryInMemory(deltaList, { ...body, colPath: col });
+                return {
+                  mode: 'delta' as const,
+                  docs: matchedDelta,
+                  activeIds,
+                  maxUpdatedAt,
+                  dbVersion: d1Version,
+                };
+              }
+            }
+
             const rows = await env.DB.prepare(
-              `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE ${sqlClauses.join(' AND ')}`
+              `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE ${whereClause}`
             )
               .bind(...sqlBinds)
               .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
@@ -1360,7 +1495,7 @@ export default {
               }
             }
             const d1Version = await getColVersion(env.DB, col);
-            return { docs: list, dbVersion: d1Version };
+            return { mode: 'full' as const, docs: list, dbVersion: d1Version };
           },
           secondaryFn: secondary
             ? async () => {
@@ -1371,10 +1506,22 @@ export default {
                 const filtered = secDocs.filter(
                   (d) => col !== 'settings' || profile?.isStaff || PUBLIC_SETTINGS_DOCS.has(d.id)
                 );
-                return { docs: filtered, dbVersion: versionsMap[col] ?? 0 };
+                return { mode: 'full' as const, docs: filtered, dbVersion: versionsMap[col] ?? 0 };
               }
             : null,
         });
+
+        if (readRes.value.mode === 'delta' && !overlayIndex.cols[col]) {
+          return jsonResponse(request, {
+            col,
+            version: readRes.value.dbVersion,
+            mode: 'delta',
+            docs: readRes.value.docs,
+            activeIds: readRes.value.activeIds,
+            maxUpdatedAt: readRes.value.maxUpdatedAt,
+            source: readRes.source,
+          });
+        }
 
         const overlayShards = await loadOverlayShardsForCollection(env.WRITE_OVERLAY, overlayIndex, col);
         const mergedDocs = mergeOverlayShardsIntoDocs(
@@ -1386,10 +1533,18 @@ export default {
         );
         const matched = executeQueryInMemory(mergedDocs, { ...body, colPath: col });
         const version = readRes.value.dbVersion + (overlayIndex.cols[col]?.version ?? 0);
+        let maxUpdatedAt = 0;
+        for (const d of matched) {
+          if (typeof d.updatedAt === 'number' && d.updatedAt > maxUpdatedAt) {
+            maxUpdatedAt = d.updatedAt;
+          }
+        }
 
         return jsonResponse(request, {
           col,
           version,
+          mode: 'full',
+          maxUpdatedAt,
           docs: matched,
           source: readRes.source,
           ...(readRes.failoverUsed ? { secondaryFallback: true } : {}),
@@ -1555,6 +1710,9 @@ export default {
                 overlayIndex,
                 normalizedOps.map((op) => ({ col: op.col, id: op.id }))
               );
+              for (const col of touchedCols) {
+                invalidateStaffProfileCacheForCol(col);
+              }
               return true;
             },
             secondaryFn: secondary

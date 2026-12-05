@@ -43,6 +43,8 @@ import {
 class MockD1Backend {
   docs = new Map<string, Map<string, StoredDoc>>();
   versions = new Map<string, number>();
+  transient503Count = 0;
+  lastQueryPayloads: Array<Record<string, unknown>> = [];
 
   private getCol(colPath: string): Map<string, StoredDoc> {
     let m = this.docs.get(colPath);
@@ -67,6 +69,11 @@ class MockD1Backend {
         status,
         headers: { 'Content-Type': 'application/json' },
       });
+
+    if (this.transient503Count > 0 && (method === 'GET' || url.pathname === '/v1/query')) {
+      this.transient503Count -= 1;
+      return jsonRes({ error: 'Temporary Edge 503' }, 503);
+    }
 
     if (url.pathname === '/v1/sync-versions' && method === 'GET') {
       const cols = (url.searchParams.get('cols') || '').split(',').filter(Boolean);
@@ -96,7 +103,7 @@ class MockD1Backend {
         const colMap = this.getCol(body.col);
         const existing = body.mode === 'merge' ? colMap.get(id)?.data ?? null : null;
         const nextData = applyFieldOps(existing, body.data, body.mode || 'set');
-        colMap.set(id, { id, data: nextData });
+        colMap.set(id, { id, data: nextData, updatedAt: Date.now() });
         this.bumpVersion(body.col);
         return jsonRes({ ok: true, id, col: body.col, data: nextData });
       }
@@ -112,7 +119,7 @@ class MockD1Backend {
           return jsonRes({ error: 'Not found', code: 'not-found' }, 404);
         }
         const nextData = applyFieldOps(existing.data, body.data, 'update');
-        colMap.set(body.id, { id: body.id, data: nextData });
+        colMap.set(body.id, { id: body.id, data: nextData, updatedAt: Date.now() });
         this.bumpVersion(body.col);
         return jsonRes({ ok: true, id: body.id, col: body.col, data: nextData });
       }
@@ -126,12 +133,30 @@ class MockD1Backend {
     }
 
     if (url.pathname === '/v1/query' && method === 'POST') {
-      const q = JSON.parse(String(init?.body || '{}')) as SerializedQuery;
+      const q = JSON.parse(String(init?.body || '{}')) as SerializedQuery & { sinceUpdatedAt?: number };
+      this.lastQueryPayloads.push(q as unknown as Record<string, unknown>);
       const allDocs = Array.from(this.getCol(q.colPath).values());
       const docs = executeQueryInMemory(allDocs, q);
+      const maxUpdatedAt = docs.reduce(
+        (acc, d) => Math.max(acc, typeof d.updatedAt === 'number' ? d.updatedAt : 0),
+        0
+      );
+      if (typeof q.sinceUpdatedAt === 'number' && q.sinceUpdatedAt > 0) {
+        const deltaDocs = docs.filter((d) => (d.updatedAt ?? 0) > q.sinceUpdatedAt!);
+        return jsonRes({
+          col: q.colPath,
+          version: this.versions.get(q.colPath) ?? 0,
+          mode: 'delta',
+          docs: deltaDocs,
+          activeIds: docs.map((d) => d.id),
+          maxUpdatedAt: Math.max(q.sinceUpdatedAt, maxUpdatedAt),
+        });
+      }
       return jsonRes({
         col: q.colPath,
         version: this.versions.get(q.colPath) ?? 0,
+        mode: 'full',
+        maxUpdatedAt,
         docs,
       });
     }
@@ -342,6 +367,46 @@ async function runTests() {
   assert.deepEqual(latestBatch, [{ type: 'modified', id: 'c1' }]);
 
   unsubCol();
+
+  // 9. Incremental delta sync (no orderBy/limit) merges remote upserts & deletes via activeIds
+  const nowBase = Date.now();
+  backend.docs.set(
+    'deltaCol',
+    new Map([
+      ['d1', { id: 'd1', data: { name: 'One', status: 'Active' }, updatedAt: nowBase }],
+      ['d2', { id: 'd2', data: { name: 'Two', status: 'Active' }, updatedAt: nowBase }],
+    ])
+  );
+  backend.bumpVersion('deltaCol');
+  const deltaSnapshots: Array<string[]> = [];
+  const unsubDelta = onSnapshot(query(collection(db, 'deltaCol'), where('status', '==', 'Active')), (snap) => {
+    deltaSnapshots.push(snap.docs.map((d) => `${d.id}:${String(d.data().name)}`).sort());
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(deltaSnapshots[deltaSnapshots.length - 1], ['d1:One', 'd2:Two']);
+
+  // Remote adds d3 + removes d2
+  backend.docs.get('deltaCol')!.set('d3', {
+    id: 'd3',
+    data: { name: 'Three', status: 'Active' },
+    updatedAt: nowBase + 50,
+  });
+  backend.docs.get('deltaCol')!.delete('d2');
+  backend.bumpVersion('deltaCol');
+  await new Promise((r) => setTimeout(r, 100));
+
+  assert.deepEqual(deltaSnapshots[deltaSnapshots.length - 1], ['d1:One', 'd3:Three']);
+  const deltaQueryCall = backend.lastQueryPayloads.find(
+    (p) => p.colPath === 'deltaCol' && typeof p.sinceUpdatedAt === 'number'
+  );
+  assert.ok(deltaQueryCall, 'Expected follow-up query to send sinceUpdatedAt delta watermark');
+  unsubDelta();
+
+  // 10. Idempotent read retry recovers automatically from transient 503
+  backend.transient503Count = 2;
+  const recoveredSnap = await getDoc(doc(db, 'clients', 'c1'));
+  assert.equal(recoveredSnap.exists(), true);
+  assert.equal(backend.transient503Count, 0);
 
   console.log('✅ All d1FirestoreAdapter integration tests passed!');
 }

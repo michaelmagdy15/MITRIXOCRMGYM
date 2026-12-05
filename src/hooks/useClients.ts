@@ -159,22 +159,48 @@ function predictGender(clientName: string): 'Male' | 'Female' | null {
   return null;
 }
 
+const normalizedClientCache = new WeakMap<object, Client>();
+const snapshotRawDocCache = new WeakMap<object, Omit<Client, 'comments' | 'interactions'>>();
+
+function extractSnapshotClientRecord(d: any): Omit<Client, 'comments' | 'interactions'> {
+  if (d && typeof d === 'object') {
+    const cached = snapshotRawDocCache.get(d);
+    if (cached) return cached;
+  }
+  const raw = d.data();
+  const record = (raw && (raw as any).id === d.id
+    ? raw
+    : { ...raw, id: d.id }) as Omit<Client, 'comments' | 'interactions'>;
+  if (d && typeof d === 'object') {
+    snapshotRawDocCache.set(d, record);
+  }
+  return record;
+}
+
 function normalizeClientSlice(list: Omit<Client, 'comments' | 'interactions'>[]): Client[] {
-  return list
-    .filter(c => !c.isDeleted)
-    .map(c => {
-      const normalized = {
-        ...c,
-        name: c.name != null ? String(c.name) : '',
-        phone: c.phone != null ? String(c.phone) : '',
-        memberId: c.memberId != null && c.memberId !== '' ? String(c.memberId) : undefined,
-        leadId: c.leadId != null && c.leadId !== '' ? String(c.leadId) : undefined,
-        comments: Array.isArray((c as any).comments) ? (c as any).comments : [],
-        interactions: Array.isArray((c as any).interactions) ? (c as any).interactions : [],
-      };
-      (normalized as any)._lifecycle = computeMemberGlobalStatus(normalized as Partial<Client>);
-      return normalized as Client;
-    });
+  const out: Client[] = [];
+  for (const c of list) {
+    if (c.isDeleted) continue;
+    const cached = normalizedClientCache.get(c as unknown as object);
+    if (cached) {
+      out.push(cached);
+      continue;
+    }
+    const normalized = {
+      ...c,
+      name: c.name != null ? String(c.name) : '',
+      phone: c.phone != null ? String(c.phone) : '',
+      memberId: c.memberId != null && c.memberId !== '' ? String(c.memberId) : undefined,
+      leadId: c.leadId != null && c.leadId !== '' ? String(c.leadId) : undefined,
+      comments: Array.isArray((c as any).comments) ? (c as any).comments : [],
+      interactions: Array.isArray((c as any).interactions) ? (c as any).interactions : [],
+    };
+    (normalized as any)._lifecycle = computeMemberGlobalStatus(normalized as Partial<Client>);
+    const typed = normalized as Client;
+    normalizedClientCache.set(c as unknown as object, typed);
+    out.push(typed);
+  }
+  return out;
 }
 
 export const useClients = (currentUser: User | null, searchTerm: string = '') => {
@@ -323,9 +349,7 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
           backupFailoverActiveRef.current = false;
           dispatchQuotaFailoverEvent({ active: false });
         }
-        const fetched = snapshot.docs.map(
-          (d) => ({ ...d.data(), id: d.id } as Omit<Client, 'comments' | 'interactions'>)
-        );
+        const fetched = snapshot.docs.map(extractSnapshotClientRecord);
         setMembersList(fetched);
         setLoading(false);
 
@@ -440,9 +464,7 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
     const unsubLeads = onSnapshot(
       q,
       (snapshot) => {
-        setLeadsList(
-          snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Omit<Client, 'comments' | 'interactions'>))
-        );
+        setLeadsList(snapshot.docs.map(extractSnapshotClientRecord));
       },
       (error) => {
         if (isFirestoreQuotaOrUnavailableError(error)) {

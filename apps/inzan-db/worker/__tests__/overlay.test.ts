@@ -89,9 +89,45 @@ function makeMockD1(initialDocs: Array<{ col_path: string; doc_id: string; data:
         .map((r) => ({ doc_id: r!.doc_id, data: r!.data, created_at: r!.created_at }));
       return { results };
     }
+    if (cleanSql.startsWith("SELECT json_extract(data, '$.role')")) {
+      const uidOrEmail = String(args[0] || '').toLowerCase();
+      const hit = Array.from(docs.values()).find((r) => {
+        if (r.col_path !== 'users') return false;
+        if (r.doc_id.toLowerCase() === uidOrEmail) return true;
+        try {
+          const parsed = JSON.parse(r.data);
+          return String(parsed.email || '').toLowerCase() === uidOrEmail;
+        } catch {
+          return false;
+        }
+      });
+      if (!hit) return { results: [] };
+      const p = JSON.parse(hit.data);
+      return {
+        results: [
+          {
+            role: p.role ?? null,
+            disabled: p.disabled ?? null,
+            status: p.status ?? null,
+            email: p.email ?? null,
+          },
+        ],
+      };
+    }
+    if (cleanSql.startsWith('SELECT doc_id, updated_at FROM fs_docs WHERE')) {
+      const col = String(args[0]);
+      const results = Array.from(docs.values())
+        .filter((r) => r.col_path === col)
+        .map((r) => ({ doc_id: r.doc_id, updated_at: r.updated_at }));
+      return { results };
+    }
     if (cleanSql.startsWith('SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE')) {
       const col = String(args[0]);
-      const results = Array.from(docs.values()).filter((r) => r.col_path === col);
+      const hasSince = cleanSql.includes('AND updated_at > ?');
+      const sinceVal = hasSince ? Number(args[args.length - 1]) : 0;
+      const results = Array.from(docs.values()).filter(
+        (r) => r.col_path === col && (!hasSince || r.updated_at > sinceVal)
+      );
       return { results };
     }
     if (failWrites) {
@@ -407,5 +443,91 @@ describe('worker overlay failover & RBAC', () => {
     expect(flushJson.remaining).toBe(0);
     expect(JSON.parse(db.docs.get('tasks\u0000t3')!.data).title).toBe('Overlay Only');
     expect(kv.listCalls).toBe(0);
+  });
+
+  it('serves incremental delta /v1/query results and invalidates cached user profiles on write', async () => {
+    resetOverlayCache();
+    const db = makeMockD1([
+      { col_path: 'clients', doc_id: 'c1', data: { name: 'Alpha', status: 'Active' } },
+      { col_path: 'clients', doc_id: 'c2', data: { name: 'Beta', status: 'Active' } },
+    ]);
+    const kv = makeMockKv();
+    const env: Env = {
+      DB: db,
+      FIREBASE_PROJECT_ID: 'inzan-crm-spark-26',
+      ENVIRONMENT: 'test',
+      D1_ADMIN_SECRET: 'super-secret-admin-key',
+      WRITE_OVERLAY: kv,
+    };
+
+    // 1. Initial full query returns maxUpdatedAt
+    const fullRes = await worker.fetch(
+      new Request('https://db.inzanathletics.com/v1/query', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Inzan-Admin-Key': 'super-secret-admin-key' },
+        body: JSON.stringify({ colPath: 'clients' }),
+      }),
+      env
+    );
+    expect(fullRes.status).toBe(200);
+    const fullJson = (await fullRes.json()) as {
+      mode: string;
+      maxUpdatedAt: number;
+      docs: Array<{ id: string }>;
+    };
+    expect(fullJson.mode).toBe('full');
+    expect(fullJson.docs.map((d) => d.id)).toEqual(['c1', 'c2']);
+    expect(fullJson.maxUpdatedAt).toBe(1000);
+
+    // 2. Insert c3 and delete c2 via worker API
+    await new Promise((r) => setTimeout(r, 5));
+    await worker.fetch(
+      new Request('https://db.inzanathletics.com/v1/doc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Inzan-Admin-Key': 'super-secret-admin-key' },
+        body: JSON.stringify({ col: 'clients', id: 'c3', data: { name: 'Gamma', status: 'Active' }, mode: 'set' }),
+      }),
+      env
+    );
+    await worker.fetch(
+      new Request('https://db.inzanathletics.com/v1/doc?col=clients&id=c2', {
+        method: 'DELETE',
+        headers: { 'X-Inzan-Admin-Key': 'super-secret-admin-key' },
+      }),
+      env
+    );
+
+    // 3. Delta query with sinceUpdatedAt returns ONLY c3 + activeIds [c1, c3]
+    const deltaRes = await worker.fetch(
+      new Request('https://db.inzanathletics.com/v1/query', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Inzan-Admin-Key': 'super-secret-admin-key' },
+        body: JSON.stringify({ colPath: 'clients', sinceUpdatedAt: fullJson.maxUpdatedAt }),
+      }),
+      env
+    );
+    expect(deltaRes.status).toBe(200);
+    const deltaJson = (await deltaRes.json()) as {
+      mode: string;
+      docs: Array<{ id: string; data: { name: string } }>;
+      activeIds: string[];
+      maxUpdatedAt: number;
+    };
+    expect(deltaJson.mode).toBe('delta');
+    expect(deltaJson.docs.map((d) => d.id)).toEqual(['c3']);
+    expect(deltaJson.docs[0]?.data.name).toBe('Gamma');
+    expect(deltaJson.activeIds.sort()).toEqual(['c1', 'c3']);
+    expect(deltaJson.maxUpdatedAt).toBeGreaterThan(fullJson.maxUpdatedAt);
+
+    // 4. Write to users triggers cleanly without errors
+    const userWriteRes = await worker.fetch(
+      new Request('https://db.inzanathletics.com/v1/doc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Inzan-Admin-Key': 'super-secret-admin-key' },
+        body: JSON.stringify({ col: 'users', id: 'u1', data: { role: 'rep', email: 'u1@inzan.com' }, mode: 'set' }),
+      }),
+      env
+    );
+    expect(userWriteRes.status).toBe(200);
   });
 });

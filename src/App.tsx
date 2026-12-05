@@ -2527,6 +2527,7 @@ function AppContent() {
               </div>
             )}
             <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4 sm:space-y-6">
+            <ErrorBoundary compact resetKey={activeTab}>
             <TabsContent value="notifications" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
               <NotificationsPage />
             </TabsContent>
@@ -2772,6 +2773,7 @@ function AppContent() {
               </TabsContent>
             )}
 
+            </ErrorBoundary>
             </Tabs>
           </main>
         </div>

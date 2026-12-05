@@ -67,15 +67,34 @@ export function configureD1Adapter(partial: Partial<AdapterConfig>): void {
   }
 }
 
-async function resolveAuthToken(): Promise<string | null> {
+let cachedAuthToken: { uid: string; token: string; expiresAt: number } | null = null;
+const AUTH_TOKEN_CACHE_TTL_MS = 45_000;
+
+async function resolveAuthToken(forceRefresh = false): Promise<string | null> {
   if (config.getToken) {
     return config.getToken();
   }
   try {
     const auth = getAuth();
     const user = auth?.currentUser;
-    if (!user) return null;
-    return await user.getIdToken();
+    if (!user) {
+      cachedAuthToken = null;
+      return null;
+    }
+    const now = Date.now();
+    if (
+      !forceRefresh &&
+      cachedAuthToken &&
+      cachedAuthToken.uid === user.uid &&
+      cachedAuthToken.expiresAt > now
+    ) {
+      return cachedAuthToken.token;
+    }
+    const token = await user.getIdToken(forceRefresh);
+    if (token) {
+      cachedAuthToken = { uid: user.uid, token, expiresAt: now + AUTH_TOKEN_CACHE_TTL_MS };
+    }
+    return token;
   } catch {
     return null;
   }
@@ -83,47 +102,94 @@ async function resolveAuthToken(): Promise<string | null> {
 
 async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const fetcher = config.fetchImpl ?? globalThis.fetch;
-  const token = await resolveAuthToken();
-  const headers: Record<string, string> = {
-    ...(init.headers as Record<string, string> | undefined),
-  };
-  if (init.body !== undefined && !headers['Content-Type']) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
+  const method = (init.method || 'GET').toUpperCase();
+  const isIdempotentRead = method === 'GET' || path === '/v1/query';
+  const timeoutMs = isIdempotentRead ? 15_000 : 25_000;
+  const maxAttempts = isIdempotentRead ? 3 : 1;
 
-  const res = await fetcher(`${config.baseUrl}${path}`, {
-    ...init,
-    headers,
-  });
+  let retriedAuth = false;
+  let lastError: unknown;
 
-  const text = await res.text();
-  let parsed: unknown = null;
-  if (text) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const token = await resolveAuthToken(retriedAuth);
+    const headers: Record<string, string> = {
+      ...(init.headers as Record<string, string> | undefined),
+    };
+    if (init.body !== undefined && !headers['Content-Type']) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+
+    const useController = typeof AbortController !== 'undefined' && !init.signal;
+    const controller = useController ? new AbortController() : null;
+    const timeoutId = controller
+      ? setTimeout(() => controller.abort(new Error(`D1 request timeout (${timeoutMs}ms): ${path}`)), timeoutMs)
+      : null;
+
     try {
-      parsed = JSON.parse(text);
-    } catch {
-      parsed = { error: text };
+      const res = await fetcher(`${config.baseUrl}${path}`, {
+        ...init,
+        headers,
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+
+      const text = await res.text();
+      let parsed: unknown = null;
+      if (text) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = { error: text };
+        }
+      }
+
+      if (res.status === 401 && !retriedAuth && !config.getToken) {
+        retriedAuth = true;
+        cachedAuthToken = null;
+        attempt -= 1;
+        continue;
+      }
+
+      if (!res.ok) {
+        const errObj = (parsed && typeof parsed === 'object' ? parsed : {}) as {
+          error?: string;
+          code?: string;
+        };
+        const error = new Error(errObj.error || `D1 API error (${res.status})`) as Error & {
+          code?: string;
+          status?: number;
+        };
+        error.code =
+          errObj.code ||
+          (res.status === 404 ? 'not-found' : res.status === 403 ? 'permission-denied' : 'unavailable');
+        error.status = res.status;
+
+        if (isIdempotentRead && attempt + 1 < maxAttempts && (res.status === 408 || res.status === 429 || res.status >= 500)) {
+          lastError = error;
+          const delayMs = config.fetchImpl ? 25 : 300 * Math.pow(3, attempt);
+          await new Promise((r) => setTimeout(r, delayMs));
+          continue;
+        }
+        throw error;
+      }
+
+      return parsed as T;
+    } catch (err) {
+      lastError = err;
+      if (isIdempotentRead && attempt + 1 < maxAttempts && isRetryableOfflineError(err)) {
+        const delayMs = config.fetchImpl ? 25 : 300 * Math.pow(3, attempt);
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+      throw err;
+    } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId);
     }
   }
 
-  if (!res.ok) {
-    const errObj = (parsed && typeof parsed === 'object' ? parsed : {}) as {
-      error?: string;
-      code?: string;
-    };
-    const error = new Error(errObj.error || `D1 API error (${res.status})`) as Error & {
-      code?: string;
-      status?: number;
-    };
-    error.code = errObj.code || (res.status === 404 ? 'not-found' : res.status === 403 ? 'permission-denied' : 'unavailable');
-    error.status = res.status;
-    throw error;
-  }
-
-  return parsed as T;
+  throw lastError;
 }
 
 // ---------------------------------------------------------------------------
@@ -811,10 +877,19 @@ interface DocApiResponse {
   data?: Record<string, unknown>;
 }
 
+interface StoredQueryDocItem {
+  id: string;
+  data: Record<string, unknown>;
+  updatedAt?: number;
+}
+
 interface QueryApiResponse {
   col: string;
   version: number;
-  docs: Array<{ id: string; data: Record<string, unknown> }>;
+  mode?: 'full' | 'delta';
+  activeIds?: string[];
+  maxUpdatedAt?: number;
+  docs: StoredQueryDocItem[];
 }
 
 const inFlightDocReads = new Map<string, Promise<DocApiResponse>>();
@@ -1275,8 +1350,13 @@ interface SubscriptionEntry {
   onError?: (error: Error) => void;
   lastVersion: number;
   lastHash: string | null;
+  lastMaxUpdatedAt?: number;
+  rawDocMap?: Map<string, StoredQueryDocItem>;
   unsubscribed: boolean;
-  prevDocSigMap?: Map<string, { sig: string; index: number; snap: QueryDocumentSnapshot<DocumentData> }>;
+  prevDocSigMap?: Map<
+    string,
+    { sig: string; updatedAt?: number; index: number; snap: QueryDocumentSnapshot<DocumentData> }
+  >;
   inFlight?: boolean;
   pendingReload?: boolean;
 }
@@ -1309,6 +1389,7 @@ function getEffectivePollIntervalMs(): number {
 }
 
 function ensurePollerStarted(): void {
+  getSyncBroadcastChannel();
   if (!activityBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     activityBound = true;
     lastUserActivityAt = Date.now();
@@ -1347,14 +1428,72 @@ function ensurePollerStarted(): void {
 }
 
 function stopPollerIfIdle(): void {
-  if (activeSubscriptions.size === 0 && pollTimer !== null) {
-    clearInterval(pollTimer);
-    pollTimer = null;
+  if (activeSubscriptions.size === 0) {
+    if (pollTimer !== null) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    for (const timer of pendingMutationTimers.values()) {
+      clearTimeout(timer);
+    }
+    pendingMutationTimers.clear();
+    if (syncBroadcastChannel) {
+      try {
+        syncBroadcastChannel.close();
+      } catch {
+        // Ignore close errors
+      }
+      syncBroadcastChannel = null;
+      syncBroadcastInitialized = false;
+    }
   }
 }
 
 let localMutationEpoch = 0;
 const pendingMutationTimers = new Map<number, ReturnType<typeof setTimeout>>();
+let syncBroadcastChannel: BroadcastChannel | null = null;
+let syncBroadcastInitialized = false;
+
+function getSyncBroadcastChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === 'undefined') return null;
+  if (!syncBroadcastInitialized) {
+    syncBroadcastInitialized = true;
+    try {
+      syncBroadcastChannel = new BroadcastChannel('inzan-d1-sync');
+      if (typeof (syncBroadcastChannel as unknown as { unref?: () => void })?.unref === 'function') {
+        (syncBroadcastChannel as unknown as { unref: () => void }).unref();
+      }
+      syncBroadcastChannel.addEventListener('message', (event: MessageEvent) => {
+        const payload = event.data as { type?: string; cols?: unknown } | null;
+        if (!payload || payload.type !== 'mutation' || !Array.isArray(payload.cols)) return;
+        const colSet = new Set(payload.cols.map(String));
+        for (const entry of activeSubscriptions.values()) {
+          if (entry.unsubscribed || !colSet.has(entry.colPath)) continue;
+          const existingTimer = pendingMutationTimers.get(entry.id);
+          if (existingTimer) clearTimeout(existingTimer);
+          const timer = setTimeout(() => {
+            pendingMutationTimers.delete(entry.id);
+            if (!entry.unsubscribed) {
+              void emitEntry(entry, true);
+            }
+          }, 150);
+          pendingMutationTimers.set(entry.id, timer);
+        }
+      });
+    } catch {
+      syncBroadcastChannel = null;
+    }
+  }
+  return syncBroadcastChannel;
+}
+
+function isDeltaEligibleSerializedQuery(serialized?: Record<string, unknown>): boolean {
+  if (!serialized) return false;
+  if (serialized.limit !== undefined || serialized.limitToLast !== undefined) return false;
+  if (serialized.startBound || serialized.endBound) return false;
+  if (Array.isArray(serialized.orderBy) && serialized.orderBy.length > 0) return false;
+  return true;
+}
 
 function computeDocsSignature(
   docs: Array<{ id: string; data: Record<string, unknown> }>,
@@ -1383,31 +1522,55 @@ function computeDocChangeSig(item: { id: string; data: Record<string, unknown> }
 function buildIncrementalQuerySnapshot(
   q: Query<DocumentData>,
   entry: SubscriptionEntry,
-  rawDocs: Array<{ id: string; data: Record<string, unknown> }>,
+  rawDocs: StoredQueryDocItem[],
   metadata: SnapshotMetadata
-): { snapshot: QuerySnapshot<DocumentData> | null; changedDocs: Array<{ id: string; data: Record<string, unknown> }> } {
+): { snapshot: QuerySnapshot<DocumentData> | null; changedDocs: StoredQueryDocItem[] } {
   const prevMap = entry.prevDocSigMap;
-  const nextMap = new Map<string, { sig: string; index: number; snap: QueryDocumentSnapshot<DocumentData> }>();
+  const nextMap = new Map<
+    string,
+    { sig: string; updatedAt?: number; index: number; snap: QueryDocumentSnapshot<DocumentData> }
+  >();
   const snaps: QueryDocumentSnapshot<DocumentData>[] = [];
   const changes: DocumentChange<DocumentData>[] = [];
-  const changedDocs: Array<{ id: string; data: Record<string, unknown> }> = [];
+  const changedDocs: StoredQueryDocItem[] = [];
 
   for (let i = 0; i < rawDocs.length; i++) {
     const item = rawDocs[i]!;
-    const sig = computeDocChangeSig(item);
     const prev = prevMap?.get(item.id);
+    const serverUpdatedAt =
+      !metadata.fromCache && typeof item.updatedAt === 'number' && item.updatedAt > 0
+        ? item.updatedAt
+        : undefined;
 
-    if (prev && prev.sig === sig) {
-      // Reuse existing hydrated snapshot instance when document payload is unchanged (saves ~7k allocations on large collections)
+    if (prev && serverUpdatedAt !== undefined && prev.updatedAt === serverUpdatedAt) {
+      // Fast O(1) reference reuse when server updated_at is unchanged (skips JSON.stringify across 7k+ rows)
       snaps.push(prev.snap);
-      nextMap.set(item.id, { sig, index: i, snap: prev.snap });
+      nextMap.set(item.id, {
+        sig: prev.sig,
+        updatedAt: serverUpdatedAt,
+        index: i,
+        snap: prev.snap,
+      });
+      continue;
+    }
+
+    const sig = computeDocChangeSig(item);
+    if (prev && prev.sig === sig) {
+      // Reuse existing hydrated snapshot instance when document payload is unchanged
+      snaps.push(prev.snap);
+      nextMap.set(item.id, {
+        sig,
+        updatedAt: serverUpdatedAt,
+        index: i,
+        snap: prev.snap,
+      });
       continue;
     }
 
     const docRef = new DocumentReference<DocumentData>(q.firestore, `${q.path}/${item.id}`);
     const snap = new QueryDocumentSnapshot<DocumentData>(docRef, hydrateData(item.data), metadata);
     snaps.push(snap);
-    nextMap.set(item.id, { sig, index: i, snap });
+    nextMap.set(item.id, { sig, updatedAt: serverUpdatedAt, index: i, snap });
     changedDocs.push(item);
 
     if (!prevMap || !prev) {
@@ -1500,22 +1663,69 @@ async function emitEntry(entry: SubscriptionEntry, forceCacheEmit = false): Prom
     } else {
       const q = entry.refOrQuery as Query<DocumentData>;
       const hadPrevMap = Boolean(entry.prevDocSigMap);
-      const res = await fetchQueryRaw(entry.serializedQuery!);
+      const canSendDelta =
+        Boolean(entry.lastMaxUpdatedAt && entry.lastMaxUpdatedAt > 0 && entry.rawDocMap) &&
+        isDeltaEligibleSerializedQuery(entry.serializedQuery);
+      const queryPayload = canSendDelta
+        ? { ...entry.serializedQuery!, sinceUpdatedAt: entry.lastMaxUpdatedAt }
+        : entry.serializedQuery!;
+      const res = await fetchQueryRaw(queryPayload);
       if (entry.unsubscribed) return;
       entry.lastVersion = res.version ?? entry.lastVersion;
-      const hash = computeDocsSignature(res.docs, res.version ?? entry.lastVersion);
-      let docsToCache = res.docs;
+
+      let effectiveDocs: StoredQueryDocItem[];
+      let docsToCache: StoredQueryDocItem[];
+
+      if (res.mode === 'delta' && Array.isArray(res.activeIds) && entry.rawDocMap) {
+        const activeSet = new Set(res.activeIds);
+        for (const d of res.docs) {
+          entry.rawDocMap.set(d.id, d);
+        }
+        let hadRemovals = false;
+        for (const existingId of Array.from(entry.rawDocMap.keys())) {
+          if (!activeSet.has(existingId)) {
+            entry.rawDocMap.delete(existingId);
+            hadRemovals = true;
+            void removeCachedDoc(entry.colPath, existingId);
+          }
+        }
+        if (typeof res.maxUpdatedAt === 'number' && res.maxUpdatedAt > (entry.lastMaxUpdatedAt ?? 0)) {
+          entry.lastMaxUpdatedAt = res.maxUpdatedAt;
+        }
+        effectiveDocs = Array.from(entry.rawDocMap.values());
+        docsToCache = res.docs;
+        if (res.docs.length === 0 && !hadRemovals && hadPrevMap) {
+          return;
+        }
+      } else {
+        effectiveDocs = res.docs;
+        docsToCache = res.docs;
+        const nextRawMap = new Map<string, StoredQueryDocItem>();
+        let maxUpdated = typeof res.maxUpdatedAt === 'number' ? res.maxUpdatedAt : 0;
+        for (const d of res.docs) {
+          nextRawMap.set(d.id, d);
+          if (typeof d.updatedAt === 'number' && d.updatedAt > maxUpdated) {
+            maxUpdated = d.updatedAt;
+          }
+        }
+        entry.rawDocMap = nextRawMap;
+        if (maxUpdated > 0) {
+          entry.lastMaxUpdatedAt = maxUpdated;
+        }
+      }
+
+      const hash = computeDocsSignature(effectiveDocs, res.version ?? entry.lastVersion);
       if (hash !== entry.lastHash) {
         entry.lastHash = hash;
-        const { snapshot, changedDocs } = buildIncrementalQuerySnapshot(q, entry, res.docs, {
+        const { snapshot, changedDocs } = buildIncrementalQuerySnapshot(q, entry, effectiveDocs, {
           fromCache: false,
           hasPendingWrites: false,
         });
-        if (hadPrevMap) {
+        if (res.mode !== 'delta' && hadPrevMap) {
           docsToCache = changedDocs;
         }
         if (snapshot) entry.onNext(snapshot);
-      } else if (hadPrevMap) {
+      } else if (hadPrevMap && res.mode !== 'delta') {
         docsToCache = [];
       }
       if (docsToCache.length > 0) {
@@ -1575,6 +1785,15 @@ const LARGE_DEBOUNCED_COLS = new Set(['clients', 'payments', 'attendance']);
 
 function notifyLocalCollectionMutation(colPaths: string[]): void {
   localMutationEpoch += 1;
+  try {
+    getSyncBroadcastChannel()?.postMessage({
+      type: 'mutation',
+      cols: colPaths,
+      ts: Date.now(),
+    });
+  } catch {
+    // Ignore cross-tab post errors (e.g. closed channel)
+  }
   const colSet = new Set(colPaths);
   for (const entry of activeSubscriptions.values()) {
     if (!entry.unsubscribed && colSet.has(entry.colPath)) {
