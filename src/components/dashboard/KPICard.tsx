@@ -25,7 +25,7 @@ export function KPICard({ title, value, icon: Icon, trend, description, color = 
       transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
       className="h-full"
     >
-      <Card className="group relative h-full overflow-hidden border-none shadow-[0_30px_60px_rgba(0,0,0,0.1)] bg-white/80 dark:bg-zinc-900/80 backdrop-blur-xl rounded-[40px] transition-all duration-700">
+      <Card className="group relative h-full overflow-hidden border border-border/80 dark:border-white/10 shadow-[0_20px_50px_rgba(0,0,0,0.06)] dark:shadow-[0_30px_60px_rgba(0,0,0,0.1)] bg-white/95 dark:bg-zinc-900/80 backdrop-blur-xl rounded-[40px] transition-all duration-700">
         {/* Advanced Background Details */}
         <div className="absolute inset-0 opacity-[0.03] pointer-events-none bg-[url('https://www.transparenttextures.com/patterns/carbon-fibre.png')]" />
         <div className="absolute -right-12 -top-12 w-48 h-48 rounded-full blur-[80px] opacity-10 group-hover:opacity-30 transition-opacity duration-1000 bg-primary" />
@@ -37,7 +37,7 @@ export function KPICard({ title, value, icon: Icon, trend, description, color = 
                 <div className="h-6 w-6 rounded-lg bg-primary/10 flex items-center justify-center">
                     <Terminal className="h-3 w-3 text-primary" />
                 </div>
-                <p className="text-[10px] font-black text-zinc-400 uppercase tracking-[0.4em] italic leading-none">{title}</p>
+                <p className="text-[10px] font-black text-muted-foreground dark:text-zinc-400 uppercase tracking-[0.4em] italic leading-none">{title}</p>
               </div>
               
               <div className="space-y-1">
@@ -66,8 +66,8 @@ export function KPICard({ title, value, icon: Icon, trend, description, color = 
                     )}
                     {description && (
                         <div className="flex items-center gap-2">
-                            <Activity className="h-3 w-3 text-zinc-300 animate-pulse" />
-                            <p className="text-[9px] text-zinc-400 font-black uppercase tracking-widest italic opacity-60">
+                            <Activity className="h-3 w-3 text-muted-foreground/70 dark:text-zinc-300 animate-pulse" />
+                            <p className="text-[9px] text-muted-foreground dark:text-zinc-400 font-black uppercase tracking-widest italic opacity-80 dark:opacity-60">
                                 {description}
                             </p>
                         </div>

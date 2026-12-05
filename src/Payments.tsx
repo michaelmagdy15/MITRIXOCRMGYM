@@ -31,6 +31,8 @@ import { validateMembershipEligibility } from './utils/membershipRules';
 import { resolvePaymentBranch, normalizeBranchName, isVirtualBranch } from './utils/branchUtils';
 import { matchesPhoneSearch } from './utils/phoneUtils';
 import { matchesFuzzyNameSearch, scoreNameMatch } from './utils/fuzzyNameSearch';
+import { rankClientsForPicker, RankedClientMatch } from './utils/memberSearch';
+import { lookupExactClientById } from './utils/clientRemoteLookup';
 import { toCanonicalBranchId } from './utils/memberCategories';
 import { isTenantInzan, isValidNationalIdOrPassport, isValidEgyptianMobile } from './utils/inzanOrg';
 import { getTenantId } from './firebase';
@@ -53,6 +55,7 @@ function Payments() {
   const { t, language, isRtl } = useLanguage();
   const {
     clients,
+    allClients,
     users,
     updateClient,
     addClient,
@@ -181,7 +184,30 @@ function Payments() {
   const [clientId, setClientId] = useState('');
   const [clientSearch, setClientSearch] = useState('');
   const [clientDropdownOpen, setClientDropdownOpen] = useState(false);
+  const [activeClientIndex, setActiveClientIndex] = useState(0);
+  const [remoteMatchedClients, setRemoteMatchedClients] = useState<Client[]>([]);
+  const [searchingRemoteClients, setSearchingRemoteClients] = useState(false);
   const clientDropdownRef = useRef<HTMLDivElement>(null);
+
+  const searchableClients = React.useMemo(() => {
+    const byId = new Map<string, Client>();
+    for (const list of [clients, allClients || [], remoteMatchedClients]) {
+      for (const c of list) {
+        if (c?.id && !byId.has(c.id)) {
+          byId.set(c.id, c);
+        }
+      }
+    }
+    return Array.from(byId.values());
+  }, [clients, allClients, remoteMatchedClients]);
+
+  const findClientById = React.useCallback(
+    (id?: string | null) => {
+      if (!id) return undefined;
+      return searchableClients.find((c) => c.id === id);
+    },
+    [searchableClients]
+  );
 
   // New member inline creation
   const [isCreatingNew, setIsCreatingNew] = useState(false);
@@ -198,13 +224,13 @@ function Payments() {
 
   useEffect(() => {
     if (!pendingNewPhone) return;
-    const found = clients.find(c => c.phone === pendingNewPhone || matchesPhoneSearch(c.phone, pendingNewPhone));
+    const found = findClientById(clientId) || searchableClients.find(c => c.phone === pendingNewPhone || matchesPhoneSearch(c.phone, pendingNewPhone));
     if (found) {
       setClientId(found.id);
       setClientSearch(`${found.name}${found.phone ? ` (${found.phone})` : ''}`);
       setPendingNewPhone(null);
     }
-  }, [clients, pendingNewPhone]);
+  }, [searchableClients, clientId, findClientById, pendingNewPhone]);
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState<Payment['method']>('Cash');
   const [instapayRef, setInstapayRef] = useState('');
@@ -366,7 +392,7 @@ function Payments() {
 
   useEffect(() => {
     if (clientId) {
-      const client = clients.find(c => c.id === clientId);
+      const client = findClientById(clientId);
       const resolvedRep = resolveClientSalesRep(client, users, currentUser);
       if (resolvedRep.repId !== 'unassigned') {
         const canonicalResolved = toCanonical(resolvedRep.repName).toLowerCase();
@@ -523,7 +549,7 @@ function Payments() {
       const finalPackageType = packageType === 'Custom' ? customPackage : packageType;
     const isGuest = clientId === 'WALK-IN-GUEST' || isWalkInGuest;
     const resolvedGuestName = (guestClientName || clientSearch).trim();
-    const selectedClient = !isGuest ? clients.find(c => c.id === clientId) : null;
+    const selectedClient = !isGuest ? findClientById(clientId) || null : null;
 
     // Inzan Verification Gate: National ID Enforcement (Controlled by policy flag)
     if (isInzan && features?.requireNationalIdNumber === true) {
@@ -667,7 +693,7 @@ function Payments() {
     const salesRepId = salesRepUser ? salesRepUser.id : undefined;
 
     try {
-      const selectedClient = !isGuest ? clients.find(c => c.id === clientId) : null;
+      const selectedClient = !isGuest ? findClientById(clientId) || null : null;
       const pkg = packages.find(p => p.name === packageType);
 
       if (isInzan && !isGuest && selectedClient && pkg) {
@@ -1665,34 +1691,75 @@ function Payments() {
     return totals;
   }, [canViewBranchTotals, filteredPayments, clients]);
 
-  // Memoized client search & CascadingPackageSelector callbacks for instant, lag-free Record Payment page
-  const deferredClientSearch = React.useDeferredValue(clientSearch);
-  const matchedDropdownClients = React.useMemo(() => {
-    if (!isNewPaymentOpen || !clientDropdownOpen || isCreatingNew) return [];
-    const term = deferredClientSearch.toLowerCase().trim();
-    const cleanId = term.replace(/^#/, '');
-    const scored: { client: Client; score: number }[] = [];
-    for (const c of clients) {
-      if (!term) {
-        scored.push({ client: c, score: 100 });
-        if (scored.length >= 40) break;
-      } else {
-        const nameRes = scoreNameMatch(c.name, term);
-        if (nameRes.matched) {
-          scored.push({ client: c, score: nameRes.score });
-        } else if (
-          matchesPhoneSearch(c.phone, term) ||
-          matchesPhoneSearch((c as any).parentPhone, term) ||
-          (c.memberId && c.memberId.toString().includes(cleanId))
-        ) {
-          scored.push({ client: c, score: 100 });
-        }
-      }
+  // Debounced exact-ID / barcode lookup against D1 archive so typing "#821" finds expired/unloaded members automatically
+  useEffect(() => {
+    if (!isNewPaymentOpen || !clientDropdownOpen || isCreatingNew) return;
+    const clean = clientSearch.trim().replace(/^#/, '');
+    if (clean.length < 1) {
+      setRemoteMatchedClients([]);
+      return;
     }
-    return term
-      ? scored.sort((a, b) => b.score - a.score).slice(0, 40).map(s => s.client)
-      : scored.map(s => s.client);
-  }, [isNewPaymentOpen, clientDropdownOpen, isCreatingNew, deferredClientSearch, clients]);
+    const localPool = [...clients, ...(allClients || [])];
+    const hasLocalExact = localPool.some((c) => {
+      if ((c as any).isDeleted || (c as any).mergedInto) return false;
+      const lowerClean = clean.toLowerCase();
+      return (
+        String(c.memberId || '').toLowerCase() === lowerClean ||
+        String(c.leadId || '').toLowerCase() === lowerClean ||
+        String(c.barcode || '').toLowerCase() === lowerClean
+      );
+    });
+    if (hasLocalExact) return;
+
+    let cancelled = false;
+    setSearchingRemoteClients(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const hits = await lookupExactClientById(clean);
+        if (!cancelled && hits.length > 0) {
+          setRemoteMatchedClients((prev) => {
+            const byId = new Map(prev.map((p) => [p.id, p]));
+            for (const h of hits) byId.set(h.id, h);
+            return Array.from(byId.values());
+          });
+        }
+      } catch {
+        // Silent fallback to local list
+      } finally {
+        if (!cancelled) setSearchingRemoteClients(false);
+      }
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isNewPaymentOpen, clientDropdownOpen, isCreatingNew, clientSearch, clients, allClients]);
+
+  // Memoized smart client search & CascadingPackageSelector callbacks for instant, lag-free Record Payment page
+  const deferredClientSearch = React.useDeferredValue(clientSearch);
+  const matchedDropdownClients: RankedClientMatch<Client>[] = React.useMemo(() => {
+    if (!isNewPaymentOpen || !clientDropdownOpen || isCreatingNew) return [];
+    return rankClientsForPicker(searchableClients, deferredClientSearch, 40);
+  }, [isNewPaymentOpen, clientDropdownOpen, isCreatingNew, deferredClientSearch, searchableClients]);
+
+  useEffect(() => {
+    setActiveClientIndex(0);
+  }, [deferredClientSearch, matchedDropdownClients.length]);
+
+  const handleSelectPickerClient = useCallback(
+    (client: Client) => {
+      setClientId(client.id);
+      setIsWalkInGuest(false);
+      setGuestClientName('');
+      setClientSearch(`${client.name}${client.memberId ? ` (#${client.memberId})` : ''}${client.phone ? ` · ${client.phone}` : ''}`);
+      if (client.branch) setPaymentBranch(client.branch);
+      const resolvedRep = resolveClientSalesRep(client, users, currentUser);
+      if (resolvedRep.repName) setSalesName(resolvedRep.repName);
+      setInlineNationalId(client.nationalId || (client as any).nationalIdOrPassport || (client as any).passport || '');
+      setClientDropdownOpen(false);
+    },
+    [users, currentUser]
+  );
 
   const handleCascadeCategoryChange = useCallback(
     (cat: 'Kids Only' | 'Kids Pro' | 'Junior Only' | 'Junior Advanced' | 'Adults') => {
@@ -1734,7 +1801,7 @@ function Payments() {
     if (!isInzan) return [];
     const issues: string[] = [];
     const guestMode = clientId === 'WALK-IN-GUEST' || isWalkInGuest;
-    const gateClient = !guestMode && clientId ? clients.find(cl => cl.id === clientId) : null;
+    const gateClient = !guestMode && clientId ? findClientById(clientId) || null : null;
     if (!guestMode && !gateClient) { issues.push('Select or create a member'); return issues; }
     const name = guestMode ? (guestClientName || clientSearch).trim() : (gateClient?.name || '').trim();
     if (name.length < 2) issues.push('Full name');
@@ -1797,7 +1864,7 @@ function Payments() {
         </div>
 
         {/* Full-Screen POS Form Card */}
-        <div className="rounded-3xl border border-border/60 bg-card/60 p-5 md:p-8 shadow-xl">
+        <div className="rounded-3xl border border-border dark:border-white/10 bg-card dark:bg-card/60 p-5 md:p-8 shadow-xl">
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-6 md:gap-x-8 gap-y-5 md:gap-y-6">
             <div className="md:col-span-2 lg:col-span-3 bg-primary/5 border border-primary/20 rounded-2xl p-4 text-xs text-muted-foreground flex items-start gap-3">
               <Receipt className="h-5 w-5 text-primary shrink-0 mt-0.5" />
@@ -1813,33 +1880,72 @@ function Payments() {
                 <div className="relative">
                   <Search className="absolute left-5 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground pointer-events-none" />
                   <Input
-                    className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 border-white/10 pl-14 pr-5 text-lg focus-visible:ring-primary"
-                    placeholder={t('header.search_placeholder')}
+                    className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs pl-14 pr-11 text-lg focus-visible:ring-primary"
+                    placeholder="Type Member ID (e.g. 821), Name, or Phone..."
                     value={clientSearch}
-                    onChange={e => { setClientSearch(e.target.value); setClientDropdownOpen(true); if (!e.target.value) setClientId(''); }}
+                    onChange={e => {
+                      setClientSearch(e.target.value);
+                      setClientDropdownOpen(true);
+                      if (!e.target.value) setClientId('');
+                    }}
                     onFocus={() => setClientDropdownOpen(true)}
+                    onKeyDown={(e) => {
+                      if (!clientDropdownOpen || isCreatingNew || matchedDropdownClients.length === 0) {
+                        if (e.key === 'Escape') setClientDropdownOpen(false);
+                        return;
+                      }
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setActiveClientIndex((i) => Math.min(i + 1, matchedDropdownClients.length - 1));
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setActiveClientIndex((i) => Math.max(i - 1, 0));
+                      } else if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const chosen = matchedDropdownClients[activeClientIndex] || matchedDropdownClients[0];
+                        if (chosen) handleSelectPickerClient(chosen.client);
+                      } else if (e.key === 'Escape') {
+                        setClientDropdownOpen(false);
+                      }
+                    }}
                   />
+                  {clientSearch && (
+                    <button
+                      type="button"
+                      aria-label="Clear selected client"
+                      onClick={() => {
+                        setClientSearch('');
+                        setClientId('');
+                        setIsWalkInGuest(false);
+                        setGuestClientName('');
+                        setClientDropdownOpen(true);
+                      }}
+                      className="absolute right-3.5 top-1/2 -translate-y-1/2 p-1.5 rounded-full text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
                 </div>
                 {clientDropdownOpen && (
-                  <div className="absolute z-50 mt-1 w-full rounded-2xl border border-white/10 bg-popover shadow-2xl overflow-hidden">
+                  <div className="absolute z-50 mt-1 w-full rounded-2xl border border-border dark:border-white/10 bg-popover shadow-2xl overflow-hidden">
                     {isCreatingNew ? (
                       <div className="p-5 space-y-3">
                         <p className="text-sm font-bold flex items-center gap-2"><UserPlus className="h-4 w-4 text-primary" />{t('members.add_member')}</p>
                         <Input
                           placeholder={`${t('leads.table.name')} *`}
-                          className="h-10 rounded-xl text-sm bg-background/60"
+                          className="h-10 rounded-xl text-sm bg-background dark:bg-background/60"
                           value={newClientName}
                           onChange={e => setNewClientName(e.target.value)}
                           autoFocus
                         />
                         <Input
                           placeholder={`${t('leads.table.phone')} *`}
-                          className="h-10 rounded-xl text-sm bg-background/60"
+                          className="h-10 rounded-xl text-sm bg-background dark:bg-background/60"
                           value={newClientPhone}
                           onChange={e => setNewClientPhone(e.target.value)}
                         />
                         <select
-                          className="flex h-10 w-full rounded-xl border border-input bg-background/60 px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                          className="flex h-10 w-full rounded-xl border border-input bg-background dark:bg-background/60 px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
                           value={newClientBranch}
                           onChange={e => setNewClientBranch(e.target.value)}
                         >
@@ -1847,7 +1953,7 @@ function Payments() {
                           {branches.map(b => <option key={b} value={b}>{b}</option>)}
                         </select>
                         <select
-                          className="flex h-10 w-full rounded-xl border border-input bg-background/60 px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                          className="flex h-10 w-full rounded-xl border border-input bg-background dark:bg-background/60 px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
                           value={newClientGender}
                           onChange={e => setNewClientGender(e.target.value as any)}
                         >
@@ -1857,7 +1963,7 @@ function Payments() {
                           <option value="Prefer not to say">Prefer not to say</option>
                         </select>
                         <select
-                          className="flex h-10 w-full rounded-xl border border-input bg-background/60 px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                          className="flex h-10 w-full rounded-xl border border-input bg-background dark:bg-background/60 px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
                           value={newClientCategory}
                           onChange={e => setNewClientCategory(e.target.value as any)}
                         >
@@ -1870,7 +1976,7 @@ function Payments() {
                         {isInzan && (
                           <Input
                             placeholder="National ID (14 digits) or Passport *"
-                            className="h-10 rounded-xl text-sm bg-background/60"
+                            className="h-10 rounded-xl text-sm bg-background dark:bg-background/60"
                             value={newClientNationalId}
                             onChange={e => setNewClientNationalId(e.target.value)}
                           />
@@ -1890,7 +1996,7 @@ function Payments() {
                       <>
                         <button
                           type="button"
-                          className="w-full text-left px-5 py-3 hover:bg-primary/10 transition-colors flex items-center gap-3 border-b border-white/10"
+                          className="w-full text-left px-5 py-3 hover:bg-primary/10 transition-colors flex items-center gap-3 border-b border-border dark:border-white/10"
                           onMouseDown={() => { setIsCreatingNew(true); }}
                         >
                           <UserPlus className="h-4 w-4 text-primary shrink-0" />
@@ -1899,7 +2005,7 @@ function Payments() {
                         {clientSearch.trim().length > 0 && (
                           <button
                             type="button"
-                            className="w-full text-left px-5 py-3 hover:bg-emerald-500/10 transition-colors flex items-center gap-3 border-b border-white/10"
+                            className="w-full text-left px-5 py-3 hover:bg-emerald-500/10 transition-colors flex items-center gap-3 border-b border-border dark:border-white/10"
                             onMouseDown={() => {
                               setClientId('WALK-IN-GUEST');
                               setGuestClientName(clientSearch.trim());
@@ -1910,36 +2016,64 @@ function Payments() {
                             }}
                           >
                             <User className="h-4 w-4 text-emerald-500 shrink-0" />
-                            <span className="text-sm font-semibold text-emerald-500">
+                            <span className="text-sm font-semibold text-emerald-600 dark:text-emerald-500">
                               {(t('payments.record_as_guest') || 'Record as Walk-in / Drop Session Guest')}: "{clientSearch.trim()}"
                             </span>
                           </button>
                         )}
-                        <div className="max-h-[280px] overflow-y-auto custom-scrollbar">
+                        {searchingRemoteClients && (
+                          <div className="px-5 py-1.5 text-[11px] text-muted-foreground border-b border-border dark:border-white/10 bg-muted/40">
+                            Checking member archive for exact ID match…
+                          </div>
+                        )}
+                        <div className="max-h-[280px] overflow-y-auto custom-scrollbar divide-y divide-border/50 dark:divide-white/5">
                           {matchedDropdownClients.length === 0 ? (
                             <div className="px-5 py-4 text-sm text-muted-foreground text-center">{t('members.no_members')}</div>
                           ) : (
-                            matchedDropdownClients.map(client => (
-                              <button
-                                key={client.id}
-                                type="button"
-                                className="w-full text-left px-5 py-3 hover:bg-muted/60 transition-colors flex items-center gap-3"
-                                onMouseDown={() => {
-                                  setClientId(client.id);
-                                  setClientSearch(`${client.name}${client.phone ? ` (${client.phone})` : ''}`);
-                                  if (client.branch) setPaymentBranch(client.branch);
-                                  const resolvedRep = resolveClientSalesRep(client, users, currentUser);
-                                  if (resolvedRep.repName) setSalesName(resolvedRep.repName);
-                                  setInlineNationalId(client.nationalId || (client as any).nationalIdOrPassport || (client as any).passport || '');
-                                  setClientDropdownOpen(false);
-                                }}
-                              >
-                                <div>
-                                  <div className="font-medium text-sm">{client.name}</div>
-                                  <div className="text-xs text-muted-foreground">{[client.phone, client.memberId ? `#${client.memberId}` : null, client.branch].filter(Boolean).join(' · ')}</div>
-                                </div>
-                              </button>
-                            ))
+                            matchedDropdownClients.map(({ client, exact, matchReason }, idx) => {
+                              const isHighlighted = idx === activeClientIndex;
+                              const isExactIdMatch = exact && matchReason.toLowerCase().includes('id');
+                              return (
+                                <button
+                                  key={client.id}
+                                  type="button"
+                                  className={`w-full text-left px-5 py-3 transition-colors flex items-center justify-between gap-3 ${
+                                    isHighlighted
+                                      ? 'bg-primary/10 dark:bg-primary/15'
+                                      : 'hover:bg-muted/60'
+                                  }`}
+                                  onMouseDown={() => handleSelectPickerClient(client)}
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <span className="font-semibold text-sm text-foreground truncate">{client.name}</span>
+                                      {client.memberId && (
+                                        <span className={`text-[11px] font-mono px-1.5 py-0.5 rounded border ${
+                                          isExactIdMatch
+                                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40 font-bold'
+                                            : 'bg-muted text-foreground/80 border-border'
+                                        }`}>
+                                          #{client.memberId}
+                                        </span>
+                                      )}
+                                      {isExactIdMatch && (
+                                        <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-emerald-600 text-white">
+                                          Exact ID
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-xs text-muted-foreground mt-0.5">
+                                      {[client.phone, client.branch, client.status && client.status !== 'Active' ? client.status : null].filter(Boolean).join(' · ')}
+                                    </div>
+                                  </div>
+                                  {client.status === 'Expired' && (
+                                    <Badge variant="outline" className="text-[10px] shrink-0 border-amber-500/40 text-amber-600 dark:text-amber-400">
+                                      Expired
+                                    </Badge>
+                                  )}
+                                </button>
+                              );
+                            })
                           )}
                         </div>
                       </>
@@ -1947,7 +2081,7 @@ function Payments() {
                   </div>
                 )}
                 {isInzan && clientId && clientId !== 'WALK-IN-GUEST' && (() => {
-                  const curClient = clients.find(c => c.id === clientId);
+                  const curClient = findClientById(clientId);
                   const hasValidId = isValidNationalIdOrPassport(curClient?.nationalId || inlineNationalId);
                   if (hasValidId) return null;
                   return (
@@ -1998,7 +2132,7 @@ function Payments() {
               <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">{t('payments.payment_date')}</Label>
               <Input
                 type="date"
-                className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg"
+                className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 focus-visible:ring-primary border-input dark:border-white/10 shadow-xs transition-all px-5 text-lg"
                 value={paymentDate}
                 max={format(new Date(), 'yyyy-MM-dd')}
                 onChange={(e) => setPaymentDate(e.target.value)}
@@ -2009,7 +2143,7 @@ function Payments() {
               <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">{t('payments.start_date')}</Label>
               <Input
                 type="date"
-                className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg"
+                className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 focus-visible:ring-primary border-input dark:border-white/10 shadow-xs transition-all px-5 text-lg"
                 value={startDate}
                 onChange={(e) => {
                   setStartDate(e.target.value);
@@ -2026,7 +2160,7 @@ function Payments() {
               <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">{t('payments.end_date')}</Label>
               <Input
                 type="date"
-                className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg"
+                className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 focus-visible:ring-primary border-input dark:border-white/10 shadow-xs transition-all px-5 text-lg"
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
               />
@@ -2038,7 +2172,7 @@ function Payments() {
                 <Input 
                   type="number" 
                   placeholder="0.00" 
-                  className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all pl-12 pr-5 text-lg font-bold text-green-600"
+                  className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 focus-visible:ring-primary border-input dark:border-white/10 shadow-xs transition-all pl-12 pr-5 text-lg font-bold text-green-600"
                   value={amount} 
                   onChange={(e) => { setAmount(e.target.value); setAllowPartialPayment(false); }} 
                 />
@@ -2072,10 +2206,10 @@ function Payments() {
                     }
                   }
                 }}>
-                  <SelectTrigger className="h-12 md:h-14 w-[145px] md:w-[175px] rounded-xl md:rounded-2xl bg-background/50 border-white/10 px-4 text-sm font-medium">
+                  <SelectTrigger className="h-12 md:h-14 w-[145px] md:w-[175px] rounded-xl md:rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-4 text-sm font-medium">
                     <SelectValue placeholder="No Discount" />
                   </SelectTrigger>
-                  <SelectContent className="rounded-2xl border-none shadow-2xl">
+                  <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
                     <SelectItem value="none" className="rounded-xl py-3 px-4 italic">No Discount</SelectItem>
                     <SelectItem value="target_price" className="rounded-xl py-3 px-4">Final Price (LE)</SelectItem>
                     <SelectItem value="amount" className="rounded-xl py-3 px-4">Fixed (LE)</SelectItem>
@@ -2090,7 +2224,7 @@ function Payments() {
                       max={pricingBreakdown.chargeBeforeDiscount}
                       step={0.01}
                       placeholder="Final Price e.g. 4550"
-                      className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg font-bold text-emerald-500 font-mono"
+                      className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 focus-visible:ring-primary border-input dark:border-white/10 shadow-xs transition-all px-5 text-lg font-bold text-emerald-600 dark:text-emerald-500 font-mono"
                       value={targetFinalPrice}
                       disabled={!canApplyDiscount}
                       onChange={(e) => {
@@ -2119,7 +2253,7 @@ function Payments() {
                     <Input
                       type="number"
                       placeholder="e.g. 15"
-                      className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg font-bold text-amber-500"
+                      className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 focus-visible:ring-primary border-input dark:border-white/10 shadow-xs transition-all px-5 text-lg font-bold text-amber-600 dark:text-amber-500"
                       value={discountValue}
                       disabled={!canApplyDiscount}
                       onChange={(e) => { setDiscountValue(e.target.value); setAllowPartialPayment(false); }}
@@ -2132,7 +2266,7 @@ function Payments() {
                       <Input
                         type="number"
                         placeholder="Discount e.g. 500"
-                        className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg font-bold text-amber-500"
+                        className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 focus-visible:ring-primary border-input dark:border-white/10 shadow-xs transition-all px-5 text-lg font-bold text-amber-600 dark:text-amber-500"
                         value={discountValue}
                         disabled={!canApplyDiscount}
                         onChange={(e) => {
@@ -2146,7 +2280,7 @@ function Payments() {
                       <Input
                         type="number"
                         placeholder="Or Final Price e.g. 4550"
-                        className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg font-bold text-emerald-500 font-mono"
+                        className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 focus-visible:ring-primary border-input dark:border-white/10 shadow-xs transition-all px-5 text-lg font-bold text-emerald-600 dark:text-emerald-500 font-mono"
                         value={
                           targetFinalPrice ||
                           (discountValue !== '' && Number.isFinite(Number(discountValue))
@@ -2178,7 +2312,7 @@ function Payments() {
               </div>
               {discountedAmount && (
                 <div className="text-xs space-y-1 ml-1">
-                  <p className="font-semibold text-emerald-500">Net Due: {Number(discountedAmount).toLocaleString()} LE</p>
+                  <p className="font-semibold text-emerald-600 dark:text-emerald-500">Net Due: {Number(discountedAmount).toLocaleString()} LE</p>
                   {pricingBreakdown.discountAmount > 0 && (
                     <p className="text-rose-500 font-semibold">
                       Auto-Discount: -{pricingBreakdown.discountAmount.toLocaleString()} LE
@@ -2192,7 +2326,7 @@ function Payments() {
                 <Input
                   type="number"
                   placeholder={pricingBreakdown.netAmount.toFixed(2)}
-                  className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg font-bold font-mono"
+                  className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 focus-visible:ring-primary border-input dark:border-white/10 shadow-xs transition-all px-5 text-lg font-bold font-mono"
                   value={amountPaid}
                   onChange={(e) => { setAmountPaid(e.target.value); setAllowPartialPayment(false); }}
                 />
@@ -2281,10 +2415,10 @@ function Payments() {
                   <div className="space-y-2">
                     <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Discount Category</Label>
                     <Select value={discountReason} onValueChange={(v: any) => setDiscountReason(v)}>
-                      <SelectTrigger className="h-10 rounded-xl bg-background/50 border-white/10 text-xs font-medium">
+                      <SelectTrigger className="h-10 rounded-xl bg-background dark:bg-background/50 border-input dark:border-white/10 text-xs font-medium">
                         <SelectValue placeholder="Discount Category" />
                       </SelectTrigger>
-                      <SelectContent className="rounded-xl border-none shadow-2xl">
+                      <SelectContent className="rounded-xl border border-border dark:border-white/10 shadow-2xl">
                         <SelectItem value="Standard">Standard / Manager Discretion</SelectItem>
                         {showCorporateDiscounts && (
                           <SelectItem value="Corporate">Corporate Partner (Proof Required)</SelectItem>
@@ -2445,10 +2579,10 @@ function Payments() {
                 )}
               </div>
               <Select value={method} onValueChange={(v) => v && setMethod(v as Payment['method'])}>
-                <SelectTrigger className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 border-white/10 px-5 text-lg">
+                <SelectTrigger className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-5 text-lg">
                   <SelectValue placeholder={t('payments.payment_method')} />
                 </SelectTrigger>
-                <SelectContent className="rounded-2xl border-none shadow-2xl">
+                <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
                   <SelectItem value="Cash" className="rounded-xl py-3 px-4">{t('dashboard.cash')}</SelectItem>
                   <SelectItem value="Credit Card" className="rounded-xl py-3 px-4">{t('dashboard.visa')}</SelectItem>
                   <SelectItem value="Instapay" className="rounded-xl py-3 px-4">{t('dashboard.instapay')}</SelectItem>
@@ -2463,7 +2597,7 @@ function Payments() {
               </Select>
 
               {clientId && !isWalkInGuest && (() => {
-                const selClient = clients.find(c => c.id === clientId);
+                const selClient = findClientById(clientId);
                 const wBal = Number((selClient as any)?.walletBalance || 0);
                 if (wBal <= 0 && method !== 'Wallet Balance' && (!useSplitTender || secondaryMethod !== 'Wallet Balance')) return null;
                 return (
@@ -2547,7 +2681,7 @@ function Payments() {
                     {t('payments.instapay_ref')} / Paste SMS
                   </Label>
                   {(() => {
-                    const selClient = clients.find((c) => c.id === clientId);
+                    const selClient = findClientById(clientId);
                     const waLink = buildWhatsAppPaymentLinkUrl({
                       clientName: selClient?.name || guestClientName || 'Member',
                       clientPhone: selClient?.phone || newClientPhone,
@@ -2574,7 +2708,7 @@ function Payments() {
                 </div>
                 <Input 
                   placeholder="Paste InstaPay SMS or 12-digit IPN Ref..." 
-                  className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-base font-mono"
+                  className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 focus-visible:ring-primary border-input dark:border-white/10 shadow-xs transition-all px-5 text-base font-mono"
                   value={instapayRef} 
                   onChange={(e) => {
                     const rawVal = e.target.value;
@@ -2614,7 +2748,7 @@ function Payments() {
                     method as 'ValU' | 'Sympl' | 'Souhoola',
                     bnplMonths
                   );
-                  const selClient = clients.find((c) => c.id === clientId);
+                  const selClient = findClientById(clientId);
                   const waBnplUrl = buildWhatsAppPaymentLinkUrl({
                     clientName: selClient?.name || guestClientName || 'Member',
                     clientPhone: selClient?.phone || newClientPhone,
@@ -2658,7 +2792,7 @@ function Payments() {
                 <Receipt className="absolute left-5 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground" />
                 <Input 
                   placeholder="Optional receipt / invoice number" 
-                  className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all pl-14 pr-5 text-lg"
+                  className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 focus-visible:ring-primary border-input dark:border-white/10 shadow-xs transition-all pl-14 pr-5 text-lg"
                   value={receiptNumber} 
                   onChange={(e) => setReceiptNumber(e.target.value)} 
                 />
@@ -2671,10 +2805,10 @@ function Payments() {
                 value={paymentBranch || (branches.length > 0 ? branches[0] : '')} 
                 onValueChange={(v) => v && setPaymentBranch(v)}
               >
-                <SelectTrigger className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 border-white/10 px-5 text-lg">
+                <SelectTrigger className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-5 text-lg">
                   <SelectValue placeholder={t('leads.branch') || 'Select Branch'} />
                 </SelectTrigger>
-                <SelectContent className="rounded-2xl border-none shadow-2xl">
+                <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
                   {branches.map(b => (
                     <SelectItem key={b} value={b} className="rounded-xl py-3 px-4">{b}</SelectItem>
                   ))}
@@ -2684,7 +2818,7 @@ function Payments() {
 
             <div className="col-span-full space-y-3">
               {(() => {
-                const currentSelectedClient = clientId ? clients.find(c => c.id === clientId) : null;
+                const currentSelectedClient = clientId ? findClientById(clientId) || null : null;
                 return (
                   <>
                     <CascadingPackageSelector
@@ -2721,7 +2855,7 @@ function Payments() {
                 <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">{t('payments.custom_package_name')}</Label>
                 <Input 
                   placeholder="e.g., 5 S GT Adults" 
-                  className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg"
+                  className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 focus-visible:ring-primary border-input dark:border-white/10 shadow-xs transition-all px-5 text-lg"
                   value={customPackage} 
                   onChange={(e) => setCustomPackage(e.target.value)} 
                 />
@@ -2731,10 +2865,10 @@ function Payments() {
             <div className="space-y-3">
               <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">Category</Label>
               <Select value={paymentCategory} onValueChange={(v) => v && setPaymentCategory(v as PaymentCategory)}>
-                <SelectTrigger className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 border-white/10 px-5 text-lg">
+                <SelectTrigger className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-5 text-lg">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent className="rounded-2xl border-none shadow-2xl">
+                <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
                   {PAYMENT_CATEGORIES.map(cat => (
                     <SelectItem key={cat} value={cat} className="rounded-xl py-3 px-4">{cat}</SelectItem>
                   ))}
@@ -2746,10 +2880,10 @@ function Payments() {
               <div className="space-y-3">
                 <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">{t('payments.coach')}</Label>
                 <Select value={coachName} onValueChange={(v) => { if(!v) return; setCoachName(v); if (v !== '__custom__') setCustomCoachName(''); }}>
-                  <SelectTrigger className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 border-white/10 px-5 text-lg">
+                  <SelectTrigger className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-5 text-lg">
                     <SelectValue placeholder={t('payments.coach')} />
                   </SelectTrigger>
-                  <SelectContent className="rounded-2xl border-none shadow-2xl">
+                  <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
                     {coaches.filter(c => c.active).map(coach => (
                       <SelectItem key={coach.id} value={coach.name} className="rounded-xl py-3 px-4">{coach.name}</SelectItem>
                     ))}
@@ -2759,7 +2893,7 @@ function Payments() {
                 {coachName === '__custom__' && (
                   <Input
                     placeholder="Enter coach name"
-                    className="h-12 rounded-xl bg-background/50 mt-2 px-4 shadow-inner"
+                    className="h-12 rounded-xl bg-background dark:bg-background/50 border-input dark:border-white/10 mt-2 px-4 shadow-xs"
                     value={customCoachName}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) => setCustomCoachName(e.target.value)}
                   />
@@ -2768,7 +2902,7 @@ function Payments() {
             )}
 
             {(() => {
-              const selectedClientForForm = (!isWalkInGuest && clientId) ? clients.find(c => c.id === clientId) : null;
+              const selectedClientForForm = (!isWalkInGuest && clientId) ? findClientById(clientId) || null : null;
               const isRepLockedForForm = isInzan && Boolean(selectedClientForForm?.assignedTo || selectedClientForForm?.salesRep);
               const isRepFieldDisabled = isRepLockedForForm && !isSalesManager;
 
@@ -2800,10 +2934,10 @@ function Payments() {
                       }
                     }}
                   >
-                    <SelectTrigger className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 border-white/10 px-5 text-lg disabled:opacity-60 disabled:cursor-not-allowed">
+                    <SelectTrigger className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-5 text-lg disabled:opacity-60 disabled:cursor-not-allowed">
                       <SelectValue placeholder="For commission" />
                     </SelectTrigger>
-                    <SelectContent className="rounded-2xl border-none shadow-2xl">
+                    <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
                       {uniqueSalesNames.map((name: string) => (
                         <SelectItem key={name} value={name} className="rounded-xl py-3 px-4">{name}</SelectItem>
                       ))}
@@ -2821,12 +2955,12 @@ function Payments() {
             <div className="space-y-3">
               <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">{t('payments.recorded_by')}</Label>
               <Select value={recordedById} onValueChange={v => v && setRecordedById(v)}>
-                <SelectTrigger className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 border-white/10 px-5 text-lg">
+                <SelectTrigger className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-5 text-lg">
                   <SelectValue placeholder="Staff member">
                      {adminUsers.find(u => u.id === recordedById)?.name || undefined}
                   </SelectValue>
                 </SelectTrigger>
-                <SelectContent className="rounded-2xl border-none shadow-2xl">
+                <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
                   {adminUsers.map(u => (
                     <SelectItem key={u.id} value={u.id} className="rounded-xl py-3 px-4">{u.name || u.email}</SelectItem>
                   ))}
@@ -2838,7 +2972,7 @@ function Payments() {
               <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">{t('payments.internal_notes')}</Label>
               <Input
                 placeholder="Add descriptive notes for this transaction..."
-                className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg"
+                className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 focus-visible:ring-primary border-input dark:border-white/10 shadow-xs transition-all px-5 text-lg"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
               />
@@ -2865,7 +2999,7 @@ function Payments() {
             <Button 
               variant="outline" 
               disabled={isSubmittingPayment}
-              className="h-12 md:h-14 px-6 md:px-10 rounded-xl md:rounded-2xl text-sm md:text-base font-bold border-white/10 hover:bg-muted/50 transition-all"
+              className="h-12 md:h-14 px-6 md:px-10 rounded-xl md:rounded-2xl text-sm md:text-base font-bold border-border dark:border-white/10 hover:bg-muted/50 transition-all"
               onClick={() => setIsNewPaymentOpen(false)}
             >
               {t('common.cancel')}

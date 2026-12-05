@@ -13,7 +13,8 @@ import {
   INZAN_MEMBER_CODE_GROUPS,
   InzanMemberCodePrefix,
 } from './constants';
-import { matchMemberAccountInfo } from './utils/memberSearch';
+import { matchMemberAccountInfo, rankClientsForPicker } from './utils/memberSearch';
+import { rankPackagesForSearch } from './utils/packageSearch';
 import { useOperationId } from './hooks/useOperationId';
 import { ActionProgressBar } from './components/ui/ActionProgressBar';
 import CascadingPackageSelector from './components/CascadingPackageSelector';
@@ -517,6 +518,7 @@ function Clients() {
   const [newMemberGender, setNewMemberGender] = useState<'Male' | 'Female' | 'Other' | 'Prefer not to say'>('Male');
   const [newMemberCategory, setNewMemberCategory] = useState<'Kids Only' | 'Kids Pro' | 'Junior Only' | 'Junior Advanced' | 'Adults'>('Adults');
   const [newMemberReferredBy, setNewMemberReferredBy] = useState('');
+  const [referredByDropdownOpen, setReferredByDropdownOpen] = useState(false);
   // Walk-in enrollment states
   const [enrollInPackage, setEnrollInPackage] = useState(false);
   const [enrollPackageName, setEnrollPackageName] = useState('');
@@ -879,13 +881,16 @@ function Clients() {
       });
 
       if (newMemberReferredBy.trim()) {
-        const refQuery = newMemberReferredBy.trim().toLowerCase();
-        const referringMember = clients.find(c => 
-          c.id === newMemberReferredBy.trim() || 
-          c.memberId === newMemberReferredBy.trim() || 
-          (c.name && c.name.toLowerCase() === refQuery) ||
-          (c.phone && c.phone === newMemberReferredBy.trim())
-        );
+        const refRaw = newMemberReferredBy.trim();
+        const refQuery = refRaw.toLowerCase().replace(/^#/, '');
+        const referralPool = [...(allClients || []), ...clients];
+        const referringMember = referralPool.find(c => 
+          c.id === refRaw || 
+          (c.memberId && String(c.memberId).toLowerCase() === refQuery) ||
+          (c.name && c.name.toLowerCase() === refRaw.toLowerCase()) ||
+          (c.phone && c.phone === refRaw) ||
+          (c.name && c.memberId && `${c.name} (#${c.memberId})`.toLowerCase() === refRaw.toLowerCase())
+        ) || rankClientsForPicker(referralPool, refRaw, 1)[0]?.client;
         if (referringMember) {
           creditPoints(
             referringMember.id,
@@ -3407,7 +3412,7 @@ function Clients() {
                   <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">{t('leads.table.name')}</Label>
                   <Input 
                     placeholder={t('members.search_placeholder')} 
-                    className="h-14 rounded-2xl bg-background/50 focus-visible:ring-primary border-white/10 transition-all px-5 text-lg"
+                    className="h-14 rounded-2xl bg-background dark:bg-background/50 focus-visible:ring-primary border-input dark:border-white/10 shadow-xs transition-all px-5 text-lg"
                     value={newMemberName} 
                     onChange={(e) => setNewMemberName(e.target.value)} 
                   />
@@ -3451,10 +3456,10 @@ function Clients() {
                 <div className="space-y-3">
                   <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">{t('leads.branch')}</Label>
                   <Select value={newMemberBranch} onValueChange={(v) => setNewMemberBranch(v || '')}>
-                    <SelectTrigger className="h-14 rounded-2xl bg-background/50 border-white/10 px-5 text-lg">
+                    <SelectTrigger className="h-14 rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-5 text-lg">
                       <SelectValue placeholder={t('leads.branch')} />
                     </SelectTrigger>
-                    <SelectContent className="rounded-2xl border-none shadow-2xl">
+                    <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
                       {branches.map(b => (
                         <SelectItem key={b} value={b} className="rounded-xl py-3 px-4">{b}</SelectItem>
                       ))}
@@ -3464,14 +3469,14 @@ function Clients() {
                 <div className="space-y-3">
                   <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">{t('leads.assigned_to')}</Label>
                   <Select value={newMemberAssignedTo || 'unassigned'} onValueChange={(v) => setNewMemberAssignedTo(v === 'unassigned' ? '' : (v || ''))}>
-                    <SelectTrigger className="h-14 rounded-2xl bg-background/50 border-white/10 px-5 text-lg">
+                    <SelectTrigger className="h-14 rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-5 text-lg">
                       <SelectValue placeholder={t('leads.assigned_to')}>
                         {newMemberAssignedTo
                           ? (users.find(u => u.id === newMemberAssignedTo)?.name || users.find(u => u.id === newMemberAssignedTo)?.email || newMemberAssignedTo)
                           : t('leads.tabs.unassigned')}
                       </SelectValue>
                     </SelectTrigger>
-                    <SelectContent className="rounded-2xl border-none shadow-2xl">
+                    <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
                       <SelectItem value="unassigned" className="rounded-xl py-3 px-4">{t('leads.tabs.unassigned')}</SelectItem>
                       {users.filter(u => isAssignableSalesUser(u) && (u.status !== 'nonworking' || u.id === newMemberAssignedTo)).map(rep => (
                         <SelectItem key={rep.id} value={rep.id} className="rounded-xl py-3 px-4">{rep.name || rep.email}</SelectItem>
@@ -3482,10 +3487,10 @@ function Clients() {
                 <div className="space-y-3">
                   <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">Gender</Label>
                   <Select value={newMemberGender} onValueChange={(v: any) => setNewMemberGender(v)}>
-                    <SelectTrigger className="h-14 rounded-2xl bg-background/50 border-white/10 px-5 text-lg">
+                    <SelectTrigger className="h-14 rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-5 text-lg">
                       <SelectValue placeholder="Select Gender" />
                     </SelectTrigger>
-                    <SelectContent className="rounded-2xl border-none shadow-2xl">
+                    <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
                       <SelectItem value="Male" className="rounded-xl py-3 px-4">Male</SelectItem>
                       <SelectItem value="Female" className="rounded-xl py-3 px-4">Female</SelectItem>
                       <SelectItem value="Other" className="rounded-xl py-3 px-4">Other</SelectItem>
@@ -3496,10 +3501,10 @@ function Clients() {
                 <div className="space-y-3">
                   <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">Member Category</Label>
                   <Select value={newMemberCategory} onValueChange={(v: any) => setNewMemberCategory(v)}>
-                    <SelectTrigger className="h-14 rounded-2xl bg-background/50 border-white/10 px-5 text-lg">
+                    <SelectTrigger className="h-14 rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-5 text-lg">
                       <SelectValue placeholder="Select Category" />
                     </SelectTrigger>
-                    <SelectContent className="rounded-2xl border-none shadow-2xl">
+                    <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
                       <SelectItem value="Kids Only" className="rounded-xl py-3 px-4">Kids Only</SelectItem>
                       <SelectItem value="Kids Pro" className="rounded-xl py-3 px-4">Kids Pro</SelectItem>
                       <SelectItem value="Junior Only" className="rounded-xl py-3 px-4">Junior Only</SelectItem>
@@ -3510,12 +3515,66 @@ function Clients() {
                 </div>
                 <div className="space-y-3">
                   <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">Referred By (Optional)</Label>
-                  <Input
-                    placeholder="Referring member name, ID, or phone"
-                    value={newMemberReferredBy}
-                    onChange={(e) => setNewMemberReferredBy(e.target.value)}
-                    className="h-14 rounded-2xl bg-background/50 border-white/10 px-5 text-base"
-                  />
+                  {(() => {
+                    const referredMatches = referredByDropdownOpen && newMemberReferredBy.trim()
+                      ? rankClientsForPicker(allClients || clients, newMemberReferredBy, 8)
+                      : [];
+                    return (
+                      <div className="relative">
+                        <Input
+                          placeholder="Referring member #ID, name, or phone"
+                          value={newMemberReferredBy}
+                          onChange={(e) => {
+                            setNewMemberReferredBy(e.target.value);
+                            setReferredByDropdownOpen(true);
+                          }}
+                          onFocus={() => setReferredByDropdownOpen(true)}
+                          onBlur={() => setTimeout(() => setReferredByDropdownOpen(false), 150)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              const m = referredMatches[0]?.client;
+                              if (m) {
+                                e.preventDefault();
+                                setNewMemberReferredBy(`${m.name}${m.memberId ? ` (#${m.memberId})` : ''}`);
+                                setReferredByDropdownOpen(false);
+                              }
+                            } else if (e.key === 'Escape') {
+                              setReferredByDropdownOpen(false);
+                            }
+                          }}
+                          className="h-14 rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-5 text-base"
+                        />
+                        {referredMatches.length > 0 && (
+                          <div className="absolute z-50 mt-1 w-full rounded-xl border border-border bg-popover shadow-xl max-h-52 overflow-y-auto divide-y divide-border/50">
+                            {referredMatches.map(({ client: m, exact, matchReason }) => {
+                              const isExactId = exact && matchReason.toLowerCase().includes('id');
+                              return (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  onMouseDown={() => {
+                                    setNewMemberReferredBy(`${m.name}${m.memberId ? ` (#${m.memberId})` : ''}`);
+                                    setReferredByDropdownOpen(false);
+                                  }}
+                                  className="w-full px-3.5 py-2.5 text-left hover:bg-muted/60 transition-colors flex items-center justify-between gap-2 text-xs"
+                                >
+                                  <span className="font-semibold text-foreground truncate">{m.name}</span>
+                                  <span className="flex items-center gap-1.5 shrink-0">
+                                    {m.memberId && (
+                                      <span className={`font-mono px-1.5 py-0.5 rounded border text-[10px] ${isExactId ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40 font-bold' : 'bg-muted text-muted-foreground border-border'}`}>
+                                        #{m.memberId}
+                                      </span>
+                                    )}
+                                    {m.phone && <span className="text-[10px] text-muted-foreground">{m.phone}</span>}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -4147,32 +4206,67 @@ function Clients() {
             </p>
             <div className="space-y-2">
               <Label className="text-xs font-semibold text-muted-foreground">Select New Package</Label>
-              <div className="relative">
-                <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
-                <Input
-                  placeholder="Search packages by name, category, or price..."
-                  value={bulkPkgSearch}
-                  onChange={(e) => setBulkPkgSearch(e.target.value)}
-                  className="h-9 pl-8 text-xs rounded-xl bg-muted/20"
-                />
-              </div>
-              <Select
-                value={bulkSelectedPackageName}
-                onValueChange={(val) => setBulkSelectedPackageName(val || '')}
-              >
-                <SelectTrigger className="w-full text-xs bg-background font-semibold h-11 rounded-xl">
-                  <SelectValue placeholder="Choose a package" />
-                </SelectTrigger>
-                <SelectContent>
-                  {dedupedVisiblePackages
-                    .filter((p) => !bulkPkgSearch.trim() || `${p.name} ${p.category || ''} ${p.type || ''} ${p.price || ''}`.toLowerCase().includes(bulkPkgSearch.trim().toLowerCase()))
-                    .map((p) => (
-                      <SelectItem key={p.id} value={p.name} className="text-xs">
-                        {isInzanTenant ? p.name : `${p.name} (${p.price.toLocaleString()} LE)`}
-                      </SelectItem>
-                    ))}
-                </SelectContent>
-              </Select>
+              {(() => {
+                const rankedBulkPackages = bulkPkgSearch.trim()
+                  ? rankPackagesForSearch(dedupedVisiblePackages, bulkPkgSearch, 30).map((m) => m.pkg)
+                  : dedupedVisiblePackages;
+                return (
+                  <>
+                    <div className="relative">
+                      <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+                      <Input
+                        placeholder="Smart search (e.g. 3m, pt 12, sgf, price)..."
+                        value={bulkPkgSearch}
+                        onChange={(e) => setBulkPkgSearch(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && bulkPkgSearch.trim()) {
+                            const topPkg = rankedBulkPackages[0];
+                            if (topPkg) {
+                              e.preventDefault();
+                              setBulkSelectedPackageName(topPkg.name);
+                              setBulkPkgSearch('');
+                            }
+                          }
+                        }}
+                        className="h-9 pl-8 text-xs rounded-xl bg-background border-input"
+                      />
+                    </div>
+                    {bulkPkgSearch.trim() && rankedBulkPackages.length > 0 && (
+                      <div className="rounded-xl border border-border bg-popover divide-y divide-border/50 max-h-40 overflow-y-auto shadow-md">
+                        {rankedBulkPackages.slice(0, 6).map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => {
+                              setBulkSelectedPackageName(p.name);
+                              setBulkPkgSearch('');
+                            }}
+                            className="w-full px-3 py-2 text-left text-xs hover:bg-muted/60 flex items-center justify-between gap-2"
+                          >
+                            <span className="font-semibold truncate">{p.name}</span>
+                            {!isInzanTenant && <span className="font-mono text-emerald-600 dark:text-emerald-400 shrink-0">{p.price.toLocaleString()} LE</span>}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <Select
+                      value={bulkSelectedPackageName}
+                      onValueChange={(val) => setBulkSelectedPackageName(val || '')}
+                    >
+                      <SelectTrigger className="w-full text-xs bg-background font-semibold h-11 rounded-xl">
+                        <SelectValue placeholder="Choose a package" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {rankedBulkPackages.map((p) => (
+                          <SelectItem key={p.id} value={p.name} className="text-xs">
+                            {isInzanTenant ? p.name : `${p.name} (${p.price.toLocaleString()} LE)`}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </>
+                );
+              })()}
             </div>
           </div>
           <div className="flex flex-col-reverse sm:flex-row gap-3 mt-2">
@@ -5703,22 +5797,12 @@ function Clients() {
                           {/* Same-Day / Admin Editable Fields (Locked when !canSameDayEdit) */}
                           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                             <div>
-                              <Label className="text-[10px] uppercase text-muted-foreground font-bold">Package Type (Searchable)</Label>
-                              {canSameDayEdit && (
-                                <div className="relative mt-1 mb-1">
-                                  <Search className="h-3 w-3 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
-                                  <Input
-                                    value={pkgSelectSearch}
-                                    onChange={(e) => setPkgSelectSearch(e.target.value)}
-                                    placeholder="Search 214+ packages..."
-                                    className="h-7 pl-7 text-[11px] bg-background"
-                                  />
-                                </div>
-                              )}
-                              <Select
-                                value={pkg.packageName}
-                                disabled={!canSameDayEdit}
-                                onValueChange={(val) => {
+                              <Label className="text-[10px] uppercase text-muted-foreground font-bold">Package Type (Smart Search)</Label>
+                              {(() => {
+                                const rankedInlinePkgs = pkgSelectSearch.trim()
+                                  ? rankPackagesForSearch(dedupedVisiblePackages, pkgSelectSearch, 30).map((m) => m.pkg)
+                                  : dedupedVisiblePackages;
+                                const applySameDayPkg = (val: string) => {
                                   if (!val || !canSameDayEdit) return;
                                   const sysPkg = packages.find((p) => p.name === val);
                                   const updated = [...resolvedClientPackages];
@@ -5741,21 +5825,66 @@ function Clients() {
                                   updateClientPackages(updated);
                                   void addAuditLog('UPDATE', 'PACKAGE_RECORD', activeClient.id, `Package changed from "${prevName}" to "${val}" by ${staffName}`, staffName);
                                   toast.success(`Package updated to "${val}"`);
-                                }}
-                              >
-                                <SelectTrigger className="h-8 text-xs bg-muted/30 mt-1">
-                                  <SelectValue placeholder="Select package" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {dedupedVisiblePackages
-                                    .filter((p) => !pkgSelectSearch.trim() || `${p.name} ${p.category || ''} ${p.type || ''} ${p.price || ''}`.toLowerCase().includes(pkgSelectSearch.trim().toLowerCase()))
-                                    .map((p) => (
-                                      <SelectItem key={p.id} value={p.name} className="text-xs">
-                                        {isInzanTenant ? p.name : `${p.name} (${p.price.toLocaleString()} LE)`}
-                                      </SelectItem>
-                                    ))}
-                                </SelectContent>
-                              </Select>
+                                };
+                                return (
+                                  <>
+                                    {canSameDayEdit && (
+                                      <div className="relative mt-1 mb-1">
+                                        <Search className="h-3 w-3 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
+                                        <Input
+                                          value={pkgSelectSearch}
+                                          onChange={(e) => setPkgSelectSearch(e.target.value)}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter' && pkgSelectSearch.trim()) {
+                                              const topPkg = rankedInlinePkgs[0];
+                                              if (topPkg) {
+                                                e.preventDefault();
+                                                applySameDayPkg(topPkg.name);
+                                                setPkgSelectSearch('');
+                                              }
+                                            }
+                                          }}
+                                          placeholder="Search (3m, pt, sgf, price)..."
+                                          className="h-7 pl-7 text-[11px] bg-background"
+                                        />
+                                        {pkgSelectSearch.trim() && rankedInlinePkgs.length > 0 && (
+                                          <div className="absolute z-40 mt-1 w-full rounded-lg border border-border bg-popover shadow-lg max-h-36 overflow-y-auto divide-y divide-border/50">
+                                            {rankedInlinePkgs.slice(0, 6).map((p) => (
+                                              <button
+                                                key={p.id}
+                                                type="button"
+                                                onClick={() => {
+                                                  applySameDayPkg(p.name);
+                                                  setPkgSelectSearch('');
+                                                }}
+                                                className="w-full px-2.5 py-1.5 text-left text-[11px] hover:bg-muted/60 flex items-center justify-between gap-1"
+                                              >
+                                                <span className="font-semibold truncate">{p.name}</span>
+                                              </button>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    )}
+                                    <Select
+                                      value={pkg.packageName}
+                                      disabled={!canSameDayEdit}
+                                      onValueChange={applySameDayPkg}
+                                    >
+                                      <SelectTrigger className="h-8 text-xs bg-muted/30 mt-1">
+                                        <SelectValue placeholder="Select package" />
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        {rankedInlinePkgs.map((p) => (
+                                          <SelectItem key={p.id} value={p.name} className="text-xs">
+                                            {isInzanTenant ? p.name : `${p.name} (${p.price.toLocaleString()} LE)`}
+                                          </SelectItem>
+                                        ))}
+                                      </SelectContent>
+                                    </Select>
+                                  </>
+                                );
+                              })()}
                             </div>
                             <div>
                               <Label className="text-[10px] uppercase text-muted-foreground font-bold">Start Date</Label>
@@ -7411,12 +7540,61 @@ function Clients() {
                           </button>
                         ))}
                       </div>
-                      <Input
-                        placeholder="🔍 Search packages by name, category, Primary/Secondary, or price..."
-                        value={upgradePkgSearch}
-                        onChange={(e) => setUpgradePkgSearch(e.target.value)}
-                        className="h-9 rounded-xl text-xs"
-                      />
+                      {(() => {
+                        const basePool = dedupedVisiblePackages.filter(p => {
+                          if (!isInzanTenant) return true;
+                          const effH = getEffectivePackageHierarchy(p);
+                          const effCat = getEffectivePackageCategory(p);
+                          if (upgradeHierarchyFilter !== 'ALL' && effH !== upgradeHierarchyFilter) return false;
+                          if (upgradeCategoryFilter !== 'ALL' && effCat.toLowerCase() !== upgradeCategoryFilter.toLowerCase()) return false;
+                          return true;
+                        });
+                        const rankedUpgradePkgs = upgradePkgSearch.trim()
+                          ? rankPackagesForSearch(basePool, upgradePkgSearch, 30).map(m => m.pkg)
+                          : basePool;
+                        return (
+                          <div className="relative">
+                            <Input
+                              placeholder="🔍 Smart search (e.g. 6m, 12m, pt 12, morning, price)..."
+                              value={upgradePkgSearch}
+                              onChange={(e) => setUpgradePkgSearch(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && upgradePkgSearch.trim()) {
+                                  const topPkg = rankedUpgradePkgs[0];
+                                  if (topPkg) {
+                                    e.preventDefault();
+                                    setUpgradePkgName(topPkg.name);
+                                    setUpgradePkgSearch('');
+                                  }
+                                }
+                              }}
+                              className="h-9 rounded-xl text-xs"
+                            />
+                            {upgradePkgSearch.trim() && rankedUpgradePkgs.length > 0 && (
+                              <div className="mt-1 rounded-xl border border-border bg-popover divide-y divide-border/50 max-h-36 overflow-y-auto shadow-md">
+                                {rankedUpgradePkgs.slice(0, 6).map(p => {
+                                  const effH = getEffectivePackageHierarchy(p);
+                                  const effCat = getEffectivePackageCategory(p);
+                                  return (
+                                    <button
+                                      key={p.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setUpgradePkgName(p.name);
+                                        setUpgradePkgSearch('');
+                                      }}
+                                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-muted/60 flex items-center justify-between gap-2"
+                                    >
+                                      <span className="font-semibold truncate">[{effH}] {p.name}</span>
+                                      <span className="text-[10px] text-muted-foreground shrink-0">{effCat}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
                   <Select value={upgradePkgName} onValueChange={v => v && setUpgradePkgName(v)}>
@@ -7424,17 +7602,19 @@ function Clients() {
                       <SelectValue placeholder="Select package" />
                     </SelectTrigger>
                     <SelectContent className="max-h-72">
-                      {dedupedVisiblePackages
-                        .filter(p => {
+                      {(() => {
+                        const basePool = dedupedVisiblePackages.filter(p => {
                           if (!isInzanTenant) return true;
                           const effH = getEffectivePackageHierarchy(p);
                           const effCat = getEffectivePackageCategory(p);
                           if (upgradeHierarchyFilter !== 'ALL' && effH !== upgradeHierarchyFilter) return false;
                           if (upgradeCategoryFilter !== 'ALL' && effCat.toLowerCase() !== upgradeCategoryFilter.toLowerCase()) return false;
-                          if (upgradePkgSearch.trim() && !`${p.name} ${effCat} ${effH} ${p.price}`.toLowerCase().includes(upgradePkgSearch.toLowerCase())) return false;
                           return true;
-                        })
-                        .map(p => {
+                        });
+                        const list = upgradePkgSearch.trim()
+                          ? rankPackagesForSearch(basePool, upgradePkgSearch, 40).map(m => m.pkg)
+                          : basePool;
+                        return list.map(p => {
                           const effH = getEffectivePackageHierarchy(p);
                           const effCat = getEffectivePackageCategory(p);
                           return (
@@ -7442,7 +7622,8 @@ function Clients() {
                               {isInzanTenant ? `[${effH}] [${effCat}] ${p.name}` : `[${effH}] [${effCat}] ${p.name} (${p.price.toLocaleString()} LE)`}
                             </SelectItem>
                           );
-                        })}
+                        });
+                      })()}
                     </SelectContent>
                   </Select>
                 </div>
@@ -8049,12 +8230,63 @@ function Clients() {
                           </button>
                         ))}
                       </div>
-                      <Input
-                        placeholder="🔍 Search packages by name, category, Primary/Secondary, or price..."
-                        value={addPkgSearch}
-                        onChange={(e) => setAddPkgSearch(e.target.value)}
-                        className="h-9 rounded-xl text-xs"
-                      />
+                      {(() => {
+                        const basePool = dedupedVisiblePackages.filter(p => {
+                          if (!isInzanTenant) return true;
+                          const effH = getEffectivePackageHierarchy(p);
+                          const effCat = getEffectivePackageCategory(p);
+                          if (addPkgHierarchyFilter !== 'ALL' && effH !== addPkgHierarchyFilter) return false;
+                          if (addPkgCategoryFilter !== 'ALL' && effCat.toLowerCase() !== addPkgCategoryFilter.toLowerCase()) return false;
+                          return true;
+                        });
+                        const rankedAddPkgs = addPkgSearch.trim()
+                          ? rankPackagesForSearch(basePool, addPkgSearch, 30).map(m => m.pkg)
+                          : basePool;
+                        return (
+                          <div className="relative">
+                            <Input
+                              placeholder="🔍 Smart search (e.g. 3m, pt 12, sgf, morning, price)..."
+                              value={addPkgSearch}
+                              onChange={(e) => setAddPkgSearch(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && addPkgSearch.trim()) {
+                                  const top = rankedAddPkgs[0];
+                                  if (top) {
+                                    e.preventDefault();
+                                    setAddPackageName(top.name);
+                                    setAddPackageAmount(top.price.toString());
+                                    setAddPkgSearch('');
+                                  }
+                                }
+                              }}
+                              className="h-9 rounded-xl text-xs"
+                            />
+                            {addPkgSearch.trim() && rankedAddPkgs.length > 0 && (
+                              <div className="mt-1 rounded-xl border border-border bg-popover divide-y divide-border/50 max-h-36 overflow-y-auto shadow-md">
+                                {rankedAddPkgs.slice(0, 6).map(p => {
+                                  const effH = getEffectivePackageHierarchy(p);
+                                  const effCat = getEffectivePackageCategory(p);
+                                  return (
+                                    <button
+                                      key={p.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setAddPackageName(p.name);
+                                        setAddPackageAmount(p.price.toString());
+                                        setAddPkgSearch('');
+                                      }}
+                                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-muted/60 flex items-center justify-between gap-2"
+                                    >
+                                      <span className="font-semibold truncate">[{effH}] {p.name}</span>
+                                      <span className="text-[10px] text-muted-foreground shrink-0">{effCat}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
                   <Select 
@@ -8072,17 +8304,19 @@ function Clients() {
                       <SelectValue placeholder="Select package" />
                     </SelectTrigger>
                     <SelectContent className="max-h-72">
-                      {dedupedVisiblePackages
-                        .filter(p => {
+                      {(() => {
+                        const basePool = dedupedVisiblePackages.filter(p => {
                           if (!isInzanTenant) return true;
                           const effH = getEffectivePackageHierarchy(p);
                           const effCat = getEffectivePackageCategory(p);
                           if (addPkgHierarchyFilter !== 'ALL' && effH !== addPkgHierarchyFilter) return false;
                           if (addPkgCategoryFilter !== 'ALL' && effCat.toLowerCase() !== addPkgCategoryFilter.toLowerCase()) return false;
-                          if (addPkgSearch.trim() && !`${p.name} ${effCat} ${effH} ${p.price}`.toLowerCase().includes(addPkgSearch.toLowerCase())) return false;
                           return true;
-                        })
-                        .map(p => {
+                        });
+                        const list = addPkgSearch.trim()
+                          ? rankPackagesForSearch(basePool, addPkgSearch, 40).map(m => m.pkg)
+                          : basePool;
+                        return list.map(p => {
                           const effH = getEffectivePackageHierarchy(p);
                           const effCat = getEffectivePackageCategory(p);
                           return (
@@ -8090,7 +8324,8 @@ function Clients() {
                               {isInzanTenant ? `[${effH}] [${effCat}] ${p.name}` : `[${effH}] [${effCat}] ${p.name} (${p.price.toLocaleString()} LE)`}
                             </SelectItem>
                           );
-                        })}
+                        });
+                      })()}
                     </SelectContent>
                   </Select>
                 </div>

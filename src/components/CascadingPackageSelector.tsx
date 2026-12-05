@@ -3,6 +3,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Package } from '../types';
 import { MEMBER_CATEGORIES, MemberCategory, normalizeMemberCategory, isPackageMatchingFilter } from '../utils/memberCategories';
 import { getEffectivePackageHierarchy, getEffectivePackageCategory } from '../utils/membershipRules';
+import { rankPackagesForSearch } from '../utils/packageSearch';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
@@ -61,11 +62,18 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
 
   // Instant quick search query across all packages
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [highlightedSearchIndex, setHighlightedSearchIndex] = useState<number>(0);
   const [isDropdownOpen, setIsDropdownOpen] = useState<boolean>(false);
+  const [dropdownFilterQuery, setDropdownFilterQuery] = useState<string>('');
   const dropdownContainerRef = useRef<HTMLDivElement>(null);
+  const dropdownSearchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!isDropdownOpen) return;
+    if (!isDropdownOpen) {
+      setDropdownFilterQuery('');
+      return;
+    }
+    setTimeout(() => dropdownSearchInputRef.current?.focus(), 0);
     const handleOutsideClick = (e: MouseEvent) => {
       if (dropdownContainerRef.current && !dropdownContainerRef.current.contains(e.target as Node)) {
         setIsDropdownOpen(false);
@@ -362,59 +370,24 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
     return packages.find(p => p.name === selectedPackageName) || null;
   }, [packages, selectedPackageName]);
 
-  // Quick Search Filter: searches across all active packages
+  // Smart Search Filter: multi-token alias & typo-tolerant ranking across all active packages
   const searchedPackages = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     if (!q) return [];
-    return packages
-      .filter((pkg) => {
-        if (!isPackageActive(pkg)) return false;
-        const name = (pkg.name || '').toLowerCase();
-        const cat = (pkg.category || '').toLowerCase();
-        const targetTeam = (pkg.targetTeam || '').toLowerCase();
-        const branchName = (pkg.branch || '').toLowerCase();
-        const memberCat = String((pkg as any).memberCategory || '').toLowerCase();
-        const priceStr = String(pkg.price ?? '');
-        const sessionsStr = String(pkg.sessions ?? '');
-        const hierarchy = (pkg.hierarchy || '').toLowerCase();
-
-        return (
-          name.includes(q) ||
-          cat.includes(q) ||
-          targetTeam.includes(q) ||
-          branchName.includes(q) ||
-          memberCat.includes(q) ||
-          priceStr.includes(q) ||
-          (q === 'morning' && (pkg.isTimeRestricted || (pkg.allowedStartTime && pkg.allowedEndTime))) ||
-          (q === 'pt' && isPtPackage(pkg)) ||
-          (q === 'sgf' && isSgfPackage(pkg)) ||
-          (q === 'classes' && isClassesPackage(pkg)) ||
-          (q === 'nutrition' && isNutritionPackage(pkg)) ||
-          (q === 'dropin' && isDropInPackage(pkg)) ||
-          (q === 'membership' && isMembershipPackage(pkg)) ||
-          (q === 'unlimited' && (pkg.sessions === -1 || pkg.sessions === 0)) ||
-          (sessionsStr === q) ||
-          (hierarchy === q)
-        );
-      })
-      .sort((a, b) => {
-        const q = searchQuery.trim().toLowerCase();
-        const aName = (a.name || '').toLowerCase();
-        const bName = (b.name || '').toLowerCase();
-        if (aName === q && bName !== q) return -1;
-        if (bName === q && aName !== q) return 1;
-        if (aName.startsWith(q) && !bName.startsWith(q)) return -1;
-        if (bName.startsWith(q) && !aName.startsWith(q)) return 1;
-        const aCat = (a.category || '').toLowerCase();
-        const bCat = (b.category || '').toLowerCase();
-        if (aCat.startsWith(q) && !bCat.startsWith(q)) return -1;
-        if (bCat.startsWith(q) && !aCat.startsWith(q)) return 1;
-        return a.price - b.price;
-      });
-  }, [packages, searchQuery]);
+    return rankPackagesForSearch(activePackagesList, q, 60).map((m) => m.pkg);
+  }, [activePackagesList, searchQuery]);
 
   const isSearching = searchQuery.trim().length > 0;
-  const effectiveFilteredPackages = isSearching ? searchedPackages : filteredPackages;
+  const effectiveFilteredPackages = useMemo(() => {
+    const baseList = isSearching ? searchedPackages : filteredPackages;
+    const subQ = dropdownFilterQuery.trim();
+    if (!subQ) return baseList;
+    return rankPackagesForSearch(baseList, subQ, 100).map((m) => m.pkg);
+  }, [isSearching, searchedPackages, filteredPackages, dropdownFilterQuery]);
+
+  useEffect(() => {
+    setHighlightedSearchIndex(0);
+  }, [searchQuery, searchedPackages.length]);
 
   // Direct package selection (from search results or dropdown)
   const handleDirectSelect = (pkg: Package) => {
@@ -440,9 +413,9 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
   }, [branches]);
 
   return (
-    <div className={`space-y-4 rounded-2xl border border-border/40 bg-card/60 p-4 shadow-sm backdrop-blur-sm ${className}`}>
+    <div className={`space-y-4 rounded-2xl border border-border dark:border-white/10 bg-card dark:bg-card/60 p-4 shadow-sm backdrop-blur-sm ${className}`}>
       {/* Header Banner */}
-      <div className="flex items-center justify-between border-b border-border/30 pb-3">
+      <div className="flex items-center justify-between border-b border-border/60 dark:border-border/30 pb-3">
         <div className="flex items-center gap-2">
           <Layers className="h-5 w-5 text-primary" />
           <span className="text-sm font-bold uppercase tracking-wider text-foreground">
@@ -454,14 +427,14 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
         </Badge>
       </div>
 
-      {/* Instant Package Search Bar */}
-      <div className="space-y-2 rounded-xl bg-background/60 p-3 border border-border/50 shadow-sm">
+      {/* Instant Smart Package Search Bar */}
+      <div className="space-y-2 rounded-xl bg-muted/30 dark:bg-background/60 p-3 border border-border dark:border-white/10 shadow-xs">
         <div className="flex items-center justify-between">
           <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
             <Search className="h-3.5 w-3.5 text-primary" />
-            Quick Package Search
+            Smart Package Search
           </Label>
-          {isSearching && (
+          {isSearching ? (
             <button
               type="button"
               onClick={() => setSearchQuery('')}
@@ -470,6 +443,10 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
               <X className="h-3 w-3" />
               Clear search
             </button>
+          ) : (
+            <span className="text-[10px] text-muted-foreground hidden sm:inline">
+              Try "3m", "pt 12", "morning 6m", "sgf", or price · Enter to select
+            </span>
           )}
         </div>
 
@@ -478,8 +455,27 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
           <Input
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by package name, price (e.g. 2500), category, or sessions..."
-            className="pl-9 pr-9 h-10 rounded-xl bg-background border-border/70 focus-visible:border-primary text-xs font-medium placeholder:text-muted-foreground/70 shadow-sm"
+            onKeyDown={(e) => {
+              if (!isSearching || searchedPackages.length === 0) {
+                if (e.key === 'Escape') setSearchQuery('');
+                return;
+              }
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setHighlightedSearchIndex((i) => Math.min(i + 1, searchedPackages.length - 1));
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setHighlightedSearchIndex((i) => Math.max(i - 1, 0));
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                const chosen = searchedPackages[highlightedSearchIndex] || searchedPackages[0];
+                if (chosen) handleDirectSelect(chosen);
+              } else if (e.key === 'Escape') {
+                setSearchQuery('');
+              }
+            }}
+            placeholder="Smart search: name, shorthand (3m, 6m, 12m, pt 12, sgf, drop), morning, sessions, price..."
+            className="pl-9 pr-9 h-10 rounded-xl bg-background border-input dark:border-border/70 focus-visible:border-primary text-xs font-medium placeholder:text-muted-foreground/70 shadow-xs"
           />
           {searchQuery && (
             <button
@@ -497,14 +493,25 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
         {!isSearching && (
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
             <span className="text-[10px] text-muted-foreground font-semibold uppercase tracking-wider">Quick:</span>
-            {['Morning', 'PT', 'Membership', 'Classes', 'SGF', 'Nutrition'].map((chip) => (
+            {[
+              { label: '1 Month', q: '1m' },
+              { label: '3 Months', q: '3m' },
+              { label: '6 Months', q: '6m' },
+              { label: '12 Months', q: '12m' },
+              { label: 'Morning', q: 'Morning' },
+              { label: 'PT', q: 'PT' },
+              { label: 'SGF', q: 'SGF' },
+              { label: 'Classes', q: 'Classes' },
+              { label: 'Nutrition', q: 'Nutrition' },
+              { label: 'Drop-in', q: 'drop' },
+            ].map((chip) => (
               <button
-                key={chip}
+                key={chip.label}
                 type="button"
-                onClick={() => setSearchQuery(chip)}
-                className="text-[10px] px-2 py-0.5 rounded-md bg-muted/60 hover:bg-muted border border-border/40 text-muted-foreground hover:text-foreground transition-all cursor-pointer font-medium"
+                onClick={() => setSearchQuery(chip.q)}
+                className="text-[10px] px-2 py-0.5 rounded-md bg-background dark:bg-muted/60 hover:bg-muted border border-border dark:border-border/40 text-muted-foreground hover:text-foreground transition-all cursor-pointer font-medium shadow-2xs"
               >
-                {chip}
+                {chip.label}
               </button>
             ))}
           </div>
@@ -519,14 +526,15 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
                 Found {searchedPackages.length} package{searchedPackages.length === 1 ? '' : 's'} matching "{searchQuery}"
               </span>
               <span className="text-muted-foreground text-[10px]">
-                Click any to select directly
+                Click or press Enter to select
               </span>
             </div>
 
             {searchedPackages.length > 0 ? (
               <div className="max-h-[260px] overflow-y-auto space-y-1.5 pr-1">
-                {searchedPackages.map((pkg) => {
+                {searchedPackages.map((pkg, idx) => {
                   const isSelected = selectedPackageName === pkg.name;
+                  const isHighlighted = idx === highlightedSearchIndex;
                   const metaBadges = getPackageMetadataBadges(pkg);
                   return (
                     <div
@@ -535,7 +543,9 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
                       className={`group p-2.5 rounded-xl border text-xs transition-all cursor-pointer flex items-center justify-between gap-3 ${
                         isSelected
                           ? 'bg-emerald-500/15 border-emerald-500 shadow-sm'
-                          : 'bg-background hover:bg-accent/50 border-border/60 hover:border-primary/50'
+                          : isHighlighted
+                            ? 'bg-primary/10 border-primary/50 shadow-xs'
+                            : 'bg-background hover:bg-accent/50 border-border dark:border-border/60 hover:border-primary/50'
                       }`}
                     >
                       <div className="flex flex-col gap-1 min-w-0 flex-1">
@@ -864,7 +874,40 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
           </button>
 
           {isDropdownOpen && (
-            <div className="mt-1.5 rounded-2xl border border-border bg-popover text-popover-foreground shadow-xl max-h-72 overflow-y-auto p-1.5 space-y-1 z-50">
+            <div className="mt-1.5 rounded-2xl border border-border bg-popover text-popover-foreground shadow-xl max-h-80 overflow-y-auto p-1.5 space-y-1 z-50">
+              <div className="sticky top-0 z-10 bg-popover pb-1.5 border-b border-border/60 mb-1">
+                <div className="relative">
+                  <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
+                  <Input
+                    ref={dropdownSearchInputRef}
+                    value={dropdownFilterQuery}
+                    onChange={(e) => setDropdownFilterQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        const top = effectiveFilteredPackages[0];
+                        if (top) {
+                          e.preventDefault();
+                          handleDirectSelect(top);
+                          setIsDropdownOpen(false);
+                        }
+                      } else if (e.key === 'Escape') {
+                        setIsDropdownOpen(false);
+                      }
+                    }}
+                    placeholder="Type to filter list (e.g. 3m, 6m, pt, morning)..."
+                    className="h-8 pl-8 pr-7 text-xs bg-background border-input rounded-lg"
+                  />
+                  {dropdownFilterQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setDropdownFilterQuery('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
               {effectiveFilteredPackages.length > 0 ? (
                 effectiveFilteredPackages.map((pkg) => {
                   const isSelected = selectedPackageName === pkg.name;

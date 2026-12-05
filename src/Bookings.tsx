@@ -376,31 +376,40 @@ export default function Bookings() {
         }).catch(() => {});
       }
 
-      // 4. Record attendance via audit check-in endpoint
-      try {
-        const token = await auth.currentUser?.getIdToken();
-        await fetch('/api/v1/attendance/check-in', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-          },
-          body: JSON.stringify({
-            memberId: client?.id || targetClientId,
-            clientId: client?.id || targetClientId,
-            sessionId: booking.classId || '',
-            sessionTitle: booking.className || 'Group Class',
-            branchId: booking.branch || '',
-            branchName: booking.branch || '',
-            sessionDate: classDateStr,
-            sessionTime: booking.classStartTime ? booking.classStartTime.substring(11, 16) : '10:00',
-            status: 'ATTENDED',
-            checkedInBy: (currentUser as any)?.name || (currentUser as any)?.email || 'Staff',
-            deductCredit: false
-          })
-        });
-      } catch {
-        // ignore network error
+      // 4. Record attendance via audit check-in endpoint (skip Render proxy in D1 mode; background + 3s timeout otherwise)
+      if (import.meta.env.VITE_DB_BACKEND !== 'd1') {
+        void (async () => {
+          const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timeoutId = controller ? setTimeout(() => controller.abort(), 3000) : null;
+          try {
+            const token = await auth.currentUser?.getIdToken();
+            await fetch('/api/v1/attendance/check-in', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+              },
+              body: JSON.stringify({
+                memberId: client?.id || targetClientId,
+                clientId: client?.id || targetClientId,
+                sessionId: booking.classId || '',
+                sessionTitle: booking.className || 'Group Class',
+                branchId: booking.branch || '',
+                branchName: booking.branch || '',
+                sessionDate: classDateStr,
+                sessionTime: booking.classStartTime ? booking.classStartTime.substring(11, 16) : '10:00',
+                status: 'ATTENDED',
+                checkedInBy: (currentUser as any)?.name || (currentUser as any)?.email || 'Staff',
+                deductCredit: false
+              }),
+              ...(controller ? { signal: controller.signal } : {})
+            });
+          } catch {
+            // ignore network error
+          } finally {
+            if (timeoutId) clearTimeout(timeoutId);
+          }
+        })();
       }
 
       toast.success(`Checked in ${booking.memberName || 'member'} successfully!`);

@@ -66,7 +66,10 @@ export async function addAuditLog(
       auditData.branch = options.branch;
     }
 
-    await addDoc(collection(db, 'auditLogs'), cleanData(auditData));
+    // Dispatch non-blocking so audit logging never adds network latency to foreground CRM saves
+    void addDoc(collection(db, 'auditLogs'), cleanData(auditData)).catch((error) => {
+      console.error('Audit Log Error:', error);
+    });
   } catch (error) {
     console.error('Audit Log Error:', error);
   }

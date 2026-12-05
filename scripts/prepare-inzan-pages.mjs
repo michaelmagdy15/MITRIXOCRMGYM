@@ -68,8 +68,8 @@ let html = fs.readFileSync(indexPath, 'utf8');
 
 const scriptTag = `<script type="text/javascript">window.__FIREBASE_CONFIG__ = ${JSON.stringify(inzanConfig)};</script>`;
 html = html.replace('<!-- FIREBASE_CONFIG_PLACEHOLDER -->', scriptTag);
-html = html.replace(/strike_clean_v\d+_live/g, 'inzan_spark_v40_live');
-html = html.replace(/sw_reloaded=\d+/g, 'sw_reloaded=40');
+html = html.replace(/strike_clean_v\d+_live/g, 'inzan_spark_v41_live');
+html = html.replace(/sw_reloaded=\d+/g, 'sw_reloaded=41');
 html = html.replace(/<title>.*?<\/title>/i, '<title>INZAN Athletics</title>');
 html = html.replace(/\/favicon\.png/g, '/inzan-favicon.png');
 html = html.replace(/\/pwa-icon\.png/g, '/inzan-pwa-icon.png');

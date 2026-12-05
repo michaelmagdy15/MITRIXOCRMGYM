@@ -215,27 +215,40 @@ export async function dispatchNotificationEvent(
           }).catch((e) => {
             console.warn('[NotificationService] Expo push direct network warning:', e);
           });
-        } else if (typeof window !== 'undefined' && 'fetch' in window) {
-          // Push via Expo proxy endpoint (browser client fallback)
-          const idToken = await auth.currentUser?.getIdToken().catch(() => null);
-          await fetch('/api/proxy-push', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-            },
-            body: JSON.stringify({
-              userId: params.recipientId,
-              title,
-              body,
-              data: {
-                eventType: params.eventType,
-                ...params.data
-              }
-            })
-          }).catch((e) => {
-            console.warn('[NotificationService] Push delivery network warning:', e);
-          });
+        } else if (
+          import.meta.env.VITE_DB_BACKEND !== 'd1' &&
+          typeof window !== 'undefined' &&
+          'fetch' in window
+        ) {
+          // Push via Expo proxy endpoint (non-blocking with 3s cap so Render cold starts never stall writes)
+          void (async () => {
+            const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const timeoutId = controller ? setTimeout(() => controller.abort(), 3000) : null;
+            try {
+              const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+              await fetch('/api/proxy-push', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+                },
+                body: JSON.stringify({
+                  userId: params.recipientId,
+                  title,
+                  body,
+                  data: {
+                    eventType: params.eventType,
+                    ...params.data
+                  }
+                }),
+                ...(controller ? { signal: controller.signal } : {}),
+              });
+            } catch (e) {
+              console.warn('[NotificationService] Push delivery network warning:', e);
+            } finally {
+              if (timeoutId) clearTimeout(timeoutId);
+            }
+          })();
         }
       } catch (pushErr: any) {
         console.warn('[NotificationService] Push delivery failed:', pushErr);

@@ -38,7 +38,7 @@ const CustomTooltip = ({ active, payload, label }: any) => {
 
 export function RevenueChart({ data }: RevenueChartProps) {
   return (
-    <Card className="group relative border-none shadow-[0_30px_60px_rgba(0,0,0,0.1)] bg-white/80 dark:bg-zinc-900/80 backdrop-blur-xl rounded-[44px] overflow-hidden transition-all duration-700">
+    <Card className="group relative border border-border/80 dark:border-white/10 shadow-[0_20px_50px_rgba(0,0,0,0.06)] dark:shadow-[0_30px_60px_rgba(0,0,0,0.1)] bg-white/95 dark:bg-zinc-900/80 backdrop-blur-xl rounded-[44px] overflow-hidden transition-all duration-700">
       <div className="absolute inset-0 opacity-[0.03] pointer-events-none bg-[url('https://www.transparenttextures.com/patterns/carbon-fibre.png')]" />
       
       <CardHeader className="flex flex-row items-center justify-between p-12 pb-0">
@@ -52,10 +52,10 @@ export function RevenueChart({ data }: RevenueChartProps) {
           <CardTitle className="text-4xl font-black tracking-tighter uppercase italic leading-none">
             Commercial <span className="text-primary">Trajectory</span>
           </CardTitle>
-          <p className="text-[10px] font-black uppercase tracking-[0.3em] text-zinc-400 italic">High-Fidelity Performance Audit</p>
+          <p className="text-[10px] font-black uppercase tracking-[0.3em] text-muted-foreground dark:text-zinc-400 italic">High-Fidelity Performance Audit</p>
         </div>
         
-        <div className="flex items-center gap-2 px-6 py-3 bg-zinc-50 dark:bg-zinc-800/50 rounded-full border border-zinc-100 dark:border-zinc-800">
+        <div className="flex items-center gap-2 px-6 py-3 bg-muted/60 dark:bg-zinc-800/50 rounded-full border border-border dark:border-zinc-800">
             <div className="h-2 w-2 rounded-full bg-primary animate-pulse shadow-[0_0_10px_rgba(var(--primary),0.5)]" />
             <span className="text-[9px] font-black uppercase tracking-widest italic">Live Feed</span>
         </div>

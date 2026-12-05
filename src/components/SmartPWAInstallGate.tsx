@@ -203,10 +203,10 @@ export function SmartPWAInstallGate() {
   // Minimized sticky bottom bar so user can still re-open the installer anytime
   if (minimized && !forceInstallParam) {
     return (
-      <div className="fixed bottom-3 left-3 right-3 z-[9998] sm:left-auto sm:right-4 sm:w-96 animate-in slide-in-from-bottom-4 duration-300">
-        <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/15 bg-zinc-950/95 p-3 text-white shadow-2xl backdrop-blur-xl">
+      <div className="fixed bottom-16 left-3 right-3 z-[9998] sm:left-auto sm:bottom-16 sm:right-4 sm:w-96 animate-in slide-in-from-bottom-4 duration-300">
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-border dark:border-white/15 bg-card/95 dark:bg-zinc-950/95 p-3 text-foreground dark:text-white shadow-2xl backdrop-blur-xl">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="h-11 w-11 rounded-xl bg-white p-1.5 shrink-0 flex items-center justify-center shadow-md">
+            <div className="h-11 w-11 rounded-xl bg-white p-1.5 shrink-0 flex items-center justify-center shadow-sm border border-border/60 dark:border-transparent">
               <img
                 src={appIconUrl}
                 alt={appDisplayName}
@@ -215,7 +215,7 @@ export function SmartPWAInstallGate() {
             </div>
             <div className="min-w-0">
               <p className="text-xs font-extrabold truncate">{appDisplayName}</p>
-              <p className="text-[11px] text-zinc-400 truncate">
+              <p className="text-[11px] text-muted-foreground dark:text-zinc-400 truncate">
                 Install official app to your Home Screen
               </p>
             </div>
@@ -224,7 +224,7 @@ export function SmartPWAInstallGate() {
             <Button
               size="sm"
               onClick={() => setMinimized(false)}
-              className="h-9 px-3.5 rounded-xl bg-white text-black hover:bg-zinc-200 font-extrabold text-xs shrink-0"
+              className="h-9 px-3.5 rounded-xl bg-primary text-primary-foreground hover:opacity-90 dark:bg-white dark:text-black dark:hover:bg-zinc-200 font-extrabold text-xs shrink-0"
             >
               Install App
             </Button>
@@ -236,7 +236,7 @@ export function SmartPWAInstallGate() {
                 } catch {}
                 setIsPermanentlyDismissed(true);
               }}
-              className="h-8 w-8 rounded-xl text-zinc-400 hover:text-white hover:bg-white/10 flex items-center justify-center text-xs transition-colors shrink-0"
+              className="h-8 w-8 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/10 flex items-center justify-center text-xs transition-colors shrink-0"
               title="Dismiss prompt"
               aria-label="Dismiss prompt"
             >

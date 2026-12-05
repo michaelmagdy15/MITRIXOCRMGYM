@@ -205,6 +205,17 @@ export async function removeCachedDoc(colPath: string, docId: string): Promise<v
   }
 }
 
+export function getCachedDocSync(
+  colPath: string,
+  docId: string
+): { hit: boolean; exists: boolean; data?: Record<string, unknown> } {
+  const fromMem = memDocs.get(docKey(colPath, docId));
+  if (!fromMem) return { hit: false, exists: false };
+  return fromMem.deleted
+    ? { hit: true, exists: false }
+    : { hit: true, exists: true, data: fromMem.data };
+}
+
 export async function getCachedDoc(
   colPath: string,
   docId: string

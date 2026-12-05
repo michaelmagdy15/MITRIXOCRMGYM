@@ -60,6 +60,7 @@ import { useLanguage } from './contexts/LanguageContext';
 import { db, getTenantId, auth } from './firebase';
 import { collection, query, where, getDoc, getDocs, limit, onSnapshot, doc, updateDoc, setDoc, arrayUnion, arrayRemove } from 'firebase/firestore';
 import { getPreferredMemberCode, getMemberCodeSearchVariants, getInzanMemberCodeMeta } from './constants';
+import { rankClientsForPicker } from './utils/memberSearch';
 import { searchMembersLocal } from './services/localDb';
 import { getEgyptPhoneVariants } from './utils/phoneUtils';
 import { isFirestoreQuotaOrUnavailableError } from './utils/firestoreQuota';
@@ -601,30 +602,39 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
           }).catch(() => {});
         }
 
-        // Call server checkin endpoint for audit trail
-        try {
-          const token = await auth.currentUser?.getIdToken();
-          await fetch('/api/v1/attendance/check-in', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-            },
-            body: JSON.stringify({
-              memberId: targetClientId,
-              clientId: targetClientId,
-              sessionId: item.sessionId,
-              sessionTitle: item.sessionTitle,
-              branchId: toCanonicalBranchId(item.branch || selectedBranch),
-              branchName: item.branch || selectedBranch,
-              sessionDate: item.sessionDate || rosterDate,
-              sessionTime: item.sessionTime,
-              status: 'ATTENDED',
-              checkedInBy: currentUser?.name || currentUser?.email || 'Staff',
-              deductCredit: false
-            })
-          });
-        } catch {}
+        // Call server checkin endpoint (skip Render proxy in D1 mode; background + 3s timeout otherwise)
+        if (import.meta.env.VITE_DB_BACKEND !== 'd1') {
+          void (async () => {
+            const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const timeoutId = controller ? setTimeout(() => controller.abort(), 3000) : null;
+            try {
+              const token = await auth.currentUser?.getIdToken();
+              await fetch('/api/v1/attendance/check-in', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+                },
+                body: JSON.stringify({
+                  memberId: targetClientId,
+                  clientId: targetClientId,
+                  sessionId: item.sessionId,
+                  sessionTitle: item.sessionTitle,
+                  branchId: toCanonicalBranchId(item.branch || selectedBranch),
+                  branchName: item.branch || selectedBranch,
+                  sessionDate: item.sessionDate || rosterDate,
+                  sessionTime: item.sessionTime,
+                  status: 'ATTENDED',
+                  checkedInBy: currentUser?.name || currentUser?.email || 'Staff',
+                  deductCredit: false
+                }),
+                ...(controller ? { signal: controller.signal } : {})
+              });
+            } catch {} finally {
+              if (timeoutId) clearTimeout(timeoutId);
+            }
+          })();
+        }
 
         toast.success(`Checked in ${item.name} for ${item.slot}`);
       } else if (item.type === 'PT' && item.sessionId) {
@@ -4342,44 +4352,64 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
 
             <div className="space-y-1.5">
               <Label className="text-xs font-bold uppercase text-muted-foreground">Select Member</Label>
-              <div className="relative">
-                <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-                <Input
-                  placeholder="Type name, phone, or member ID..."
-                  value={quickAddSearch}
-                  onChange={e => setQuickAddSearch(e.target.value)}
-                  className="h-9 pl-8 text-xs bg-background"
-                />
-              </div>
+              {(() => {
+                const quickAddRanked = rankClientsForPicker(clients, deferredQuickAddSearch, 30);
+                return (
+                  <>
+                    <div className="relative">
+                      <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                      <Input
+                        placeholder="Type #ID (e.g. 821), name, or phone..."
+                        value={quickAddSearch}
+                        onChange={e => setQuickAddSearch(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') {
+                            const top = quickAddRanked[0]?.client;
+                            if (top) {
+                              e.preventDefault();
+                              setQuickAddMemberId(top.id);
+                            }
+                          }
+                        }}
+                        className="h-9 pl-8 text-xs bg-background"
+                      />
+                    </div>
 
-              <div className="max-h-48 overflow-y-auto rounded-lg border bg-background divide-y mt-1">
-                {clients
-                  .filter(c => {
-                    if (!deferredQuickAddSearch.trim()) return true;
-                    const q = deferredQuickAddSearch.toLowerCase();
-                    return String(c.name || '').toLowerCase().includes(q) || String(c.phone || '').includes(q) || String(c.memberId || '').toLowerCase().includes(q);
-                  })
-                  .slice(0, 30)
-                  .map(c => {
-                    const isSelected = quickAddMemberId === c.id;
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => setQuickAddMemberId(c.id)}
-                        className={`w-full p-2 text-left flex items-center justify-between text-xs hover:bg-muted/50 transition-colors ${
-                          isSelected ? 'bg-primary/10 font-bold' : ''
-                        }`}
-                      >
-                        <div>
-                          <p className="font-bold text-foreground">{c.name} {c.memberId ? `(#${c.memberId})` : ''}</p>
-                          <p className="text-[10px] text-muted-foreground">{c.phone || 'No phone'}</p>
-                        </div>
-                        {isSelected && <Check className="h-4 w-4 text-primary shrink-0" />}
-                      </button>
-                    );
-                  })}
-              </div>
+                    <div className="max-h-48 overflow-y-auto rounded-lg border bg-background divide-y mt-1">
+                      {quickAddRanked.map(({ client: c, exact, matchReason }) => {
+                        const isSelected = quickAddMemberId === c.id;
+                        const isExactId = exact && matchReason.toLowerCase().includes('id');
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => setQuickAddMemberId(c.id)}
+                            className={`w-full p-2 text-left flex items-center justify-between text-xs hover:bg-muted/50 transition-colors ${
+                              isSelected ? 'bg-primary/10 font-bold' : ''
+                            }`}
+                          >
+                            <div>
+                              <p className="font-bold text-foreground flex items-center gap-1.5 flex-wrap">
+                                <span>{c.name}</span>
+                                {c.memberId && (
+                                  <span className={`font-mono text-[10px] px-1 rounded border ${isExactId ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40' : 'bg-muted text-muted-foreground border-border'}`}>
+                                    #{c.memberId}
+                                  </span>
+                                )}
+                                {isExactId && (
+                                  <span className="text-[9px] font-bold uppercase px-1 rounded bg-emerald-600 text-white">Exact ID</span>
+                                )}
+                              </p>
+                              <p className="text-[10px] text-muted-foreground">{c.phone || 'No phone'}</p>
+                            </div>
+                            {isSelected && <Check className="h-4 w-4 text-primary shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
 

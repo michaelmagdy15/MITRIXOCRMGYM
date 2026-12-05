@@ -56,6 +56,7 @@ import {
 import { PTPackageRecord, Branch } from './types';
 import { isTenantInzan } from './utils/inzanOrg';
 import { BulkScheduleCloner } from './components/BulkScheduleCloner';
+import { rankClientsForPicker } from './utils/memberSearch';
 
 interface GymClass {
   id: string;
@@ -117,6 +118,7 @@ export default function CalendarView() {
   const [isBookModalOpen, setIsBookModalOpen] = useState(false);
   const [isCloneModalOpen, setIsCloneModalOpen] = useState(false);
   const [bookClientId, setBookClientId] = useState('');
+  const [bookClientSearch, setBookClientSearch] = useState('');
   const [bookTrainerId, setBookTrainerId] = useState('');
   const [bookBranch, setBookBranch] = useState<Branch | ''>('');
   const [bookDate, setBookDate] = useState('');
@@ -508,7 +510,7 @@ export default function CalendarView() {
         </div>
         <div className="flex flex-wrap gap-2">
           {/* View Toggles */}
-          <div className="flex items-center bg-muted/30 border border-white/5 rounded-xl p-1">
+          <div className="flex items-center bg-muted/30 border border-border dark:border-white/5 rounded-xl p-1">
             <Button 
               variant="ghost" 
               size="sm"
@@ -561,7 +563,7 @@ export default function CalendarView() {
             <Button 
               variant="outline"
               onClick={() => handleOpenBooking(new Date(), 'pt')}
-              className="rounded-xl font-bold text-sm h-10 px-4 flex items-center gap-1.5 border-white/10 hover:bg-muted/40"
+              className="rounded-xl font-bold text-sm h-10 px-4 flex items-center gap-1.5 border-border dark:border-white/10 hover:bg-muted/40"
             >
               <Plus className="h-4 w-4" />
               {language === 'ar' ? 'حجز جلسة خاصة' : 'Book PT Session'}
@@ -571,13 +573,13 @@ export default function CalendarView() {
       </div>
 
       {/* Filters Toolbar */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-card/65 backdrop-blur-xl border border-white/5 rounded-2xl p-4 shadow-xl">
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-card dark:bg-card/65 backdrop-blur-xl border border-border dark:border-white/5 rounded-2xl p-4 shadow-xl">
         <div className="flex items-center gap-3 w-full md:w-auto">
           <Button 
             variant="outline" 
             size="sm" 
             onClick={handleToday}
-            className="rounded-lg h-9 border-white/5 hover:bg-muted/40 font-bold text-xs"
+            className="rounded-lg h-9 border-border dark:border-white/5 hover:bg-muted/40 font-bold text-xs"
           >
             {language === 'ar' ? 'اليوم' : 'Today'}
           </Button>
@@ -598,7 +600,7 @@ export default function CalendarView() {
           <SlidersHorizontal className="h-4 w-4 text-muted-foreground hidden sm:block" />
           <div className="w-full sm:w-[200px]">
             <Select value={selectedBranch} onValueChange={(v) => v && setSelectedBranch(v as any)}>
-              <SelectTrigger className="rounded-xl bg-muted/20 border-white/5 h-9 text-xs">
+              <SelectTrigger className="rounded-xl bg-muted/20 border-border dark:border-white/5 h-9 text-xs">
                 <SelectValue placeholder={language === 'ar' ? 'تصفية حسب الفرع' : 'Filter by Branch'} />
               </SelectTrigger>
               <SelectContent>
@@ -613,10 +615,10 @@ export default function CalendarView() {
       </div>
 
       {/* Calendar Grid View */}
-      <Card className="border border-white/5 shadow-2xl overflow-hidden rounded-3xl bg-card/65 backdrop-blur-xl">
+      <Card className="border border-border dark:border-white/5 shadow-2xl overflow-hidden rounded-3xl bg-card dark:bg-card/65 backdrop-blur-xl">
         <CardContent className="p-0">
           {/* Calendar Headers */}
-          <div className="grid grid-cols-7 border-b border-white/5 bg-muted/20 text-center py-3 text-xs font-bold tracking-wider text-muted-foreground uppercase">
+          <div className="grid grid-cols-7 border-b border-border dark:border-white/5 bg-muted/20 text-center py-3 text-xs font-bold tracking-wider text-muted-foreground uppercase">
             {Array.from({ length: 7 }).map((_, idx) => (
               <div key={idx}>{getDayName(idx)}</div>
             ))}
@@ -624,7 +626,7 @@ export default function CalendarView() {
 
           {/* Grid Cells */}
           {viewMode === 'month' ? (
-            <div className="grid grid-cols-7 divide-x divide-y divide-white/5 min-h-[500px]">
+            <div className="grid grid-cols-7 divide-x divide-y divide-border dark:divide-white/5 min-h-[500px]">
               {monthDays.map((day, idx) => {
                 const isCurrentMonth = isSameMonth(day, currentDate);
                 const isTodayDate = isSameDay(day, new Date());
@@ -704,7 +706,7 @@ export default function CalendarView() {
             </div>
           ) : (
             // Week View Detail Grid
-            <div className="grid grid-cols-7 divide-x divide-white/5 min-h-[400px]">
+            <div className="grid grid-cols-7 divide-x divide-border dark:divide-white/5 min-h-[400px]">
               {weekDays.map((day, idx) => {
                 const isTodayDate = isSameDay(day, new Date());
                 const daySessions = filteredRecords.filter(record => isSameDay(parseISO(record.date), day));
@@ -733,7 +735,7 @@ export default function CalendarView() {
                     }`}
                     onClick={() => handleOpenBooking(day)}
                   >
-                    <div className="text-center pb-2 border-b border-white/5">
+                    <div className="text-center pb-2 border-b border-border dark:border-white/5">
                       <p className="text-[10px] font-medium text-muted-foreground uppercase">{format(day, 'eee')}</p>
                       <p className={`text-base font-black inline-block px-2 py-0.5 rounded-full ${
                         isTodayDate ? 'bg-primary text-primary-foreground' : 'text-foreground'
@@ -797,7 +799,7 @@ export default function CalendarView() {
 
       {/* Booking Modal Dialog */}
       <Dialog open={isBookModalOpen} onOpenChange={setIsBookModalOpen}>
-        <DialogContent className="w-[95vw] sm:max-w-xl md:max-w-2xl max-h-[90vh] overflow-y-auto bg-background/95 backdrop-blur-xl border border-white/10 rounded-3xl shadow-2xl p-6 md:p-8">
+        <DialogContent className="w-[95vw] sm:max-w-xl md:max-w-2xl max-h-[90vh] overflow-y-auto bg-background/95 backdrop-blur-xl border border-border dark:border-white/10 rounded-3xl shadow-2xl p-6 md:p-8">
           <DialogHeader className="pb-2 text-left">
             <DialogTitle className="text-xl font-bold flex items-center gap-2">
               <CalendarIcon className="h-5 w-5 text-primary" />
@@ -812,7 +814,7 @@ export default function CalendarView() {
 
           <div className="space-y-4 py-4 text-sm">
             {/* Booking Type Toggle */}
-            <div className="flex items-center bg-muted/30 border border-white/5 rounded-xl p-1 mb-2">
+            <div className="flex items-center bg-muted/30 border border-border dark:border-white/5 rounded-xl p-1 mb-2">
               <Button
                 type="button"
                 variant="ghost"
@@ -838,7 +840,7 @@ export default function CalendarView() {
                 <Label className="text-xs font-bold text-muted-foreground uppercase">{language === 'ar' ? 'التاريخ' : 'Date'}</Label>
                 <input 
                   type="date"
-                  className="flex h-10 w-full rounded-xl border border-white/5 bg-muted/20 px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                  className="flex h-10 w-full rounded-xl border border-border dark:border-white/5 bg-muted/20 px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
                   value={bookDate}
                   onChange={(e) => setBookDate(e.target.value)}
                 />
@@ -847,7 +849,7 @@ export default function CalendarView() {
                 <Label className="text-xs font-bold text-muted-foreground uppercase">{language === 'ar' ? 'وقت البدء' : 'Start Time'}</Label>
                 <input 
                   type="time"
-                  className="flex h-10 w-full rounded-xl border border-white/5 bg-muted/20 px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                  className="flex h-10 w-full rounded-xl border border-border dark:border-white/5 bg-muted/20 px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
                   value={bookTime}
                   onChange={(e) => setBookTime(e.target.value)}
                 />
@@ -856,26 +858,83 @@ export default function CalendarView() {
 
             {bookingType === 'pt' ? (
               <>
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <Label className="text-xs font-bold text-muted-foreground uppercase">{language === 'ar' ? 'العضو / العميل' : 'Client / Member'}</Label>
-                  <Select value={bookClientId} onValueChange={(v) => v && setBookClientId(v)}>
-                    <SelectTrigger className="w-full bg-muted/20 border-white/5 rounded-xl h-10">
-                      <SelectValue placeholder={language === 'ar' ? 'اختر العضو' : 'Select client'} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {clients.map(c => (
-                        <SelectItem key={c.id} value={c.id}>
-                          {c.name} {c.sessionsRemaining !== undefined ? `(${c.sessionsRemaining} left)` : ''}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  {(() => {
+                    const rankedBookClients = rankClientsForPicker(clients, bookClientSearch, 30);
+                    return (
+                      <>
+                        <div className="relative">
+                          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
+                          <Input
+                            placeholder={language === 'ar' ? 'ابحث برقم العضو (#821) أو الاسم أو الهاتف...' : 'Smart search #ID (e.g. 821), name, or phone...'}
+                            value={bookClientSearch}
+                            onChange={(e) => setBookClientSearch(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && bookClientSearch.trim() && rankedBookClients.length > 0) {
+                                e.preventDefault();
+                                const top = rankedBookClients[0]?.client;
+                                if (!top) return;
+                                setBookClientId(top.id);
+                                setBookClientSearch(`${top.name}${top.memberId ? ` (#${top.memberId})` : ''}`);
+                              }
+                            }}
+                            className="pl-8 h-9 rounded-xl bg-background dark:bg-muted/20 border-input dark:border-white/5 text-xs"
+                          />
+                        </div>
+                        {bookClientSearch.trim() && rankedBookClients.length > 0 && (
+                          <div className="rounded-xl border border-border bg-popover divide-y divide-border/50 max-h-36 overflow-y-auto shadow-md">
+                            {rankedBookClients.slice(0, 8).map(({ client: c, exact, matchReason }) => {
+                              const isExactId = exact && matchReason.toLowerCase().includes('id');
+                              return (
+                                <button
+                                  key={c.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setBookClientId(c.id);
+                                    setBookClientSearch(`${c.name}${c.memberId ? ` (#${c.memberId})` : ''}`);
+                                  }}
+                                  className={`w-full px-3 py-1.5 text-left text-xs hover:bg-muted/60 flex items-center justify-between gap-2 ${
+                                    bookClientId === c.id ? 'bg-primary/10 font-semibold' : ''
+                                  }`}
+                                >
+                                  <span className="truncate">{c.name}</span>
+                                  <span className="flex items-center gap-1 shrink-0">
+                                    {c.memberId && (
+                                      <span className={`font-mono text-[10px] px-1 rounded border ${isExactId ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40 font-bold' : 'bg-muted text-muted-foreground border-border'}`}>
+                                        #{c.memberId}
+                                      </span>
+                                    )}
+                                    {isExactId && (
+                                      <span className="text-[9px] font-bold uppercase px-1 rounded bg-emerald-600 text-white">Exact ID</span>
+                                    )}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <Select value={bookClientId} onValueChange={(v) => v && setBookClientId(v)}>
+                          <SelectTrigger className="w-full bg-background dark:bg-muted/20 border-input dark:border-white/5 rounded-xl h-10">
+                            <SelectValue placeholder={language === 'ar' ? 'اختر العضو' : 'Select client'} />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {rankedBookClients.map(({ client: c }) => (
+                              <SelectItem key={c.id} value={c.id}>
+                                {c.name} {c.memberId ? `(#${c.memberId})` : ''} {c.sessionsRemaining !== undefined ? `(${c.sessionsRemaining} left)` : ''}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </>
+                    );
+                  })()}
                 </div>
 
                 <div className="space-y-1">
                   <Label className="text-xs font-bold text-muted-foreground uppercase">{language === 'ar' ? 'المدرب المسؤول' : 'Trainer / Coach'}</Label>
                   <Select value={bookTrainerId} onValueChange={(v) => v && setBookTrainerId(v)}>
-                    <SelectTrigger className="w-full bg-muted/20 border-white/5 rounded-xl h-10">
+                    <SelectTrigger className="w-full bg-muted/20 border-border dark:border-white/5 rounded-xl h-10">
                       <SelectValue placeholder={language === 'ar' ? 'اختر المدرب' : 'Select trainer'} />
                     </SelectTrigger>
                     <SelectContent>
@@ -893,7 +952,7 @@ export default function CalendarView() {
                 <div className="space-y-1">
                   <Label className="text-xs font-bold text-muted-foreground uppercase">{language === 'ar' ? 'الفرع' : 'Branch'}</Label>
                   <Select value={bookBranch} onValueChange={(v) => v && setBookBranch(v as Branch)}>
-                    <SelectTrigger className="w-full bg-muted/20 border-white/5 rounded-xl h-10">
+                    <SelectTrigger className="w-full bg-muted/20 border-border dark:border-white/5 rounded-xl h-10">
                       <SelectValue placeholder={language === 'ar' ? 'اختر الفرع' : 'Select branch'} />
                     </SelectTrigger>
                     <SelectContent>
@@ -907,7 +966,7 @@ export default function CalendarView() {
                 <div className="space-y-1">
                   <Label className="text-xs font-bold text-muted-foreground uppercase">{language === 'ar' ? 'ملاحظات' : 'Notes'}</Label>
                   <Textarea 
-                    className="min-h-[80px] rounded-xl bg-muted/20 border-white/5 focus:border-primary resize-none p-3 text-sm"
+                    className="min-h-[80px] rounded-xl bg-muted/20 border-border dark:border-white/5 focus:border-primary resize-none p-3 text-sm"
                     placeholder={language === 'ar' ? 'تفاصيل إضافية للحجز...' : 'PT package focus, physical targets, notes...'}
                     value={bookNotes}
                     onChange={(e) => setBookNotes(e.target.value)}
@@ -920,7 +979,7 @@ export default function CalendarView() {
                   <Label className="text-xs font-bold text-muted-foreground uppercase">{language === 'ar' ? 'اسم الحصة' : 'Class Name'}</Label>
                   <Input 
                     placeholder={language === 'ar' ? 'مثال: أساسيات الملاكمة' : 'e.g. Boxing Fundamentals'}
-                    className="rounded-xl bg-muted/20 border-white/5 h-10 focus:border-primary"
+                    className="rounded-xl bg-muted/20 border-border dark:border-white/5 h-10 focus:border-primary"
                     value={className}
                     onChange={(e) => setClassName(e.target.value)}
                   />
@@ -929,7 +988,7 @@ export default function CalendarView() {
                 <div className="space-y-1">
                   <Label className="text-xs font-bold text-muted-foreground uppercase">{language === 'ar' ? 'المدرب / المحاضر' : 'Coach / Instructor'}</Label>
                   <Select value={classCoachName} onValueChange={(v) => v && setClassCoachName(v)}>
-                    <SelectTrigger className="w-full bg-muted/20 border-white/5 rounded-xl h-10">
+                    <SelectTrigger className="w-full bg-muted/20 border-border dark:border-white/5 rounded-xl h-10">
                       <SelectValue placeholder={language === 'ar' ? 'اختر المدرب' : 'Select coach'} />
                     </SelectTrigger>
                     <SelectContent>
@@ -944,7 +1003,7 @@ export default function CalendarView() {
                   <div className="space-y-1">
                     <Label className="text-xs font-bold text-muted-foreground uppercase">{language === 'ar' ? 'النوع' : 'Type'}</Label>
                     <Select value={classType} onValueChange={(v) => v && setClassType(v as any)}>
-                      <SelectTrigger className="w-full bg-muted/20 border-white/5 rounded-xl h-10">
+                      <SelectTrigger className="w-full bg-muted/20 border-border dark:border-white/5 rounded-xl h-10">
                         <SelectValue placeholder="Select type" />
                       </SelectTrigger>
                       <SelectContent>
@@ -957,7 +1016,7 @@ export default function CalendarView() {
                     <Label className="text-xs font-bold text-muted-foreground uppercase">{language === 'ar' ? 'وقت الانتهاء' : 'End Time'}</Label>
                     <input 
                       type="time"
-                      className="flex h-10 w-full rounded-xl border border-white/5 bg-muted/20 px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                      className="flex h-10 w-full rounded-xl border border-border dark:border-white/5 bg-muted/20 px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
                       value={classEndTime}
                       onChange={(e) => setClassEndTime(e.target.value)}
                     />
@@ -969,7 +1028,7 @@ export default function CalendarView() {
                     <Label className="text-xs font-bold text-muted-foreground uppercase">{language === 'ar' ? 'السعة القصوى' : 'Capacity'}</Label>
                     <Input 
                       type="number" 
-                      className="rounded-xl bg-muted/20 border-white/5 h-10 focus:border-primary"
+                      className="rounded-xl bg-muted/20 border-border dark:border-white/5 h-10 focus:border-primary"
                       value={classCapacity}
                       onChange={(e) => setClassCapacity(Number(e.target.value) || 15)}
                     />
@@ -977,7 +1036,7 @@ export default function CalendarView() {
                   <div className="space-y-1">
                     <Label className="text-xs font-bold text-muted-foreground uppercase">{language === 'ar' ? 'الفرع' : 'Branch'}</Label>
                     <Select value={bookBranch} onValueChange={(v) => v && setBookBranch(v as Branch)}>
-                      <SelectTrigger className="w-full bg-muted/20 border-white/5 rounded-xl h-10">
+                      <SelectTrigger className="w-full bg-muted/20 border-border dark:border-white/5 rounded-xl h-10">
                         <SelectValue placeholder={language === 'ar' ? 'اختر الفرع' : 'Select branch'} />
                       </SelectTrigger>
                       <SelectContent>
@@ -992,7 +1051,7 @@ export default function CalendarView() {
                 <div className="space-y-1">
                   <Label className="text-xs font-bold text-muted-foreground uppercase">{language === 'ar' ? 'فئة / مستوى المشتركين' : 'Target Tier / Category'}</Label>
                   <Select value={classTier} onValueChange={(v) => v && setClassTier(v)}>
-                    <SelectTrigger className="w-full bg-muted/20 border-white/5 rounded-xl h-10">
+                    <SelectTrigger className="w-full bg-muted/20 border-border dark:border-white/5 rounded-xl h-10">
                       <SelectValue placeholder="Select allowed tier" />
                     </SelectTrigger>
                     <SelectContent>
@@ -1026,7 +1085,7 @@ export default function CalendarView() {
                         type="number"
                         min="1"
                         max="12"
-                        className="rounded-xl bg-muted/20 border-white/5 h-10 focus:border-primary"
+                        className="rounded-xl bg-muted/20 border-border dark:border-white/5 h-10 focus:border-primary"
                         value={repeatWeeks}
                         onChange={(e) => setRepeatWeeks(Math.max(1, Number(e.target.value) || 1))}
                       />
@@ -1037,7 +1096,7 @@ export default function CalendarView() {
                 <div className="space-y-1">
                   <Label className="text-xs font-bold text-muted-foreground uppercase">{language === 'ar' ? 'الوصف' : 'Description'}</Label>
                   <Textarea 
-                    className="min-h-[80px] rounded-xl bg-muted/20 border-white/5 focus:border-primary resize-none p-3 text-sm"
+                    className="min-h-[80px] rounded-xl bg-muted/20 border-border dark:border-white/5 focus:border-primary resize-none p-3 text-sm"
                     placeholder={language === 'ar' ? 'تفاصيل إضافية للحصة الجماعية...' : 'Class details, sparring focus, level info...'}
                     value={classDescription}
                     onChange={(e) => setClassDescription(e.target.value)}
@@ -1076,7 +1135,7 @@ export default function CalendarView() {
           }, clients);
           const trainer = users.find(u => u.id === selectedRecord.trainerId);
           return (
-            <DialogContent className="w-[95vw] sm:max-w-xl md:max-w-2xl max-h-[90vh] overflow-y-auto bg-background/95 backdrop-blur-xl border border-white/10 rounded-3xl shadow-2xl p-6 md:p-8">
+            <DialogContent className="w-[95vw] sm:max-w-xl md:max-w-2xl max-h-[90vh] overflow-y-auto bg-background/95 backdrop-blur-xl border border-border dark:border-white/10 rounded-3xl shadow-2xl p-6 md:p-8">
               <DialogHeader className="pb-3 border-b text-left">
                 <DialogTitle className="text-lg font-bold flex items-center justify-between">
                   <span>{language === 'ar' ? 'تفاصيل الحصة التدريبية' : 'Session Details'}</span>
@@ -1148,7 +1207,7 @@ export default function CalendarView() {
                 )}
 
                 {selectedRecord.notes && (
-                  <div className="bg-muted/10 p-3 rounded-xl border border-white/5 space-y-1">
+                  <div className="bg-muted/10 p-3 rounded-xl border border-border dark:border-white/5 space-y-1">
                     <p className="text-[10px] font-bold text-muted-foreground uppercase">{language === 'ar' ? 'ملاحظات' : 'Notes'}</p>
                     <p className="text-xs text-muted-foreground italic leading-relaxed">{selectedRecord.notes}</p>
                   </div>
@@ -1182,7 +1241,7 @@ export default function CalendarView() {
                         size="sm"
                         variant="outline"
                         onClick={() => handleStatusChange(selectedRecord.id, 'Cancelled')}
-                        className="rounded-xl border-zinc-800 text-zinc-400 hover:bg-zinc-900 font-bold text-xs"
+                        className="rounded-xl border-border text-muted-foreground hover:bg-muted dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-900 font-bold text-xs"
                       >
                         <AlertCircle className="h-3.5 w-3.5 me-1" />
                         {language === 'ar' ? 'ألغي' : 'Cancel'}
@@ -1221,17 +1280,8 @@ export default function CalendarView() {
           const noShowIds = liveClass.noShowAttendees || [];
           const isFull = attendeeIds.length >= liveClass.capacity;
 
-          const matchingMembers = isInzan && rosterSearchQuery.trim().length >= 2
-            ? clients
-                .filter(c => {
-                  const q = rosterSearchQuery.toLowerCase();
-                  return (
-                    String(c.name || '').toLowerCase().includes(q) ||
-                    String(c.memberId || '').toLowerCase().includes(q) ||
-                    String(c.phone || '').toLowerCase().includes(q)
-                  );
-                })
-                .slice(0, 8)
+          const matchingMembersRanked = isInzan && rosterSearchQuery.trim().length >= 1
+            ? rankClientsForPicker(clients, rosterSearchQuery, 12)
             : [];
 
           const handleAddMemberToClass = async (memberId: string) => {
@@ -1332,7 +1382,7 @@ export default function CalendarView() {
           };
 
           return (
-            <DialogContent className="w-[95vw] sm:max-w-2xl md:max-w-3xl max-h-[90vh] overflow-y-auto bg-background/95 backdrop-blur-xl border border-white/10 rounded-3xl shadow-2xl p-6 md:p-8">
+            <DialogContent className="w-[95vw] sm:max-w-2xl md:max-w-3xl max-h-[90vh] overflow-y-auto bg-background/95 backdrop-blur-xl border border-border dark:border-white/10 rounded-3xl shadow-2xl p-6 md:p-8">
               <DialogHeader className="pb-3 border-b text-left">
                 <DialogTitle className="text-lg font-bold flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -1462,7 +1512,7 @@ export default function CalendarView() {
                     </div>
 
                     {liveClass.description && (
-                      <div className="bg-muted/10 p-3 rounded-xl border border-white/5 space-y-1">
+                      <div className="bg-muted/10 p-3 rounded-xl border border-border dark:border-white/5 space-y-1">
                         <p className="text-[10px] font-bold text-muted-foreground uppercase">{language === 'ar' ? 'الوصف' : 'Description'}</p>
                         <p className="text-xs text-muted-foreground italic leading-relaxed">{liveClass.description}</p>
                       </div>
@@ -1485,23 +1535,39 @@ export default function CalendarView() {
                     <div className="relative">
                       <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
                       <Input
-                        placeholder="Search member by name, ID (#), or phone to add to class..."
+                        placeholder="Search member by #ID (e.g. 821), name, or phone to add..."
                         value={rosterSearchQuery}
                         onChange={(e) => setRosterSearchQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && matchingMembersRanked.length > 0) {
+                            e.preventDefault();
+                            const top = matchingMembersRanked[0]?.client;
+                            if (!top) return;
+                            if (!attendeeIds.includes(top.id) && !waitlistIds.includes(top.id)) {
+                              handleAddMemberToClass(top.id);
+                            }
+                          }
+                        }}
                         className="pl-8 h-9 rounded-xl bg-background text-xs"
                       />
                     </div>
-                    {matchingMembers.length > 0 && (
-                      <div className="border rounded-xl bg-background divide-y max-h-44 overflow-y-auto shadow-md">
-                        {matchingMembers.map(m => {
+                    {matchingMembersRanked.length > 0 && (
+                      <div className="border border-border rounded-xl bg-background divide-y divide-border/50 max-h-44 overflow-y-auto shadow-md">
+                        {matchingMembersRanked.map(({ client: m, exact, matchReason }) => {
                           const alreadyInRoster = attendeeIds.includes(m.id);
                           const alreadyInWaitlist = waitlistIds.includes(m.id);
+                          const isExactId = exact && matchReason.toLowerCase().includes('id');
                           return (
                             <div key={m.id} className="p-2 flex items-center justify-between text-xs hover:bg-muted/40">
-                              <div>
+                              <div className="flex items-center flex-wrap gap-1.5 min-w-0">
                                 <span className="font-bold text-foreground">{m.name}</span>
-                                <span className="text-muted-foreground ml-1.5 font-mono text-[10px]">#{m.memberId || 'N/A'}</span>
-                                <span className="text-muted-foreground ml-2 text-[10px]">{m.phone}</span>
+                                <span className={`font-mono text-[10px] px-1 rounded border ${isExactId ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40 font-bold' : 'text-muted-foreground border-border/60'}`}>
+                                  #{m.memberId || 'N/A'}
+                                </span>
+                                {isExactId && (
+                                  <span className="text-[9px] font-bold uppercase px-1 rounded bg-emerald-600 text-white">Exact ID</span>
+                                )}
+                                <span className="text-muted-foreground text-[10px]">{m.phone}</span>
                               </div>
                               <Button
                                 size="sm"
@@ -1526,7 +1592,7 @@ export default function CalendarView() {
                     <span>{language === 'ar' ? 'المشاركون' : 'Class Roster (Attendees)'}</span>
                     <span>{attendeeIds.length} / {liveClass.capacity}</span>
                   </p>
-                  <div className="max-h-[220px] overflow-y-auto border border-white/5 rounded-xl bg-muted/10 divide-y divide-white/5">
+                  <div className="max-h-[220px] overflow-y-auto border border-border dark:border-white/5 rounded-xl bg-muted/10 divide-y divide-border dark:divide-white/5">
                     {attendeeIds.length === 0 ? (
                       <p className="text-xs text-muted-foreground italic p-3 text-center">
                         {language === 'ar' ? 'لا يوجد مشاركون بعد' : 'No attendees signed up yet'}

@@ -5,6 +5,7 @@ import {
   enqueueOutboxOp,
   flushOutbox,
   getCachedDoc,
+  getCachedDocSync,
   getOutboxCount,
   isRetryableOfflineError,
   queryCachedDocs,
@@ -1038,12 +1039,12 @@ export async function setDoc<T = DocumentData>(
   ensureOnlineOutboxListener();
   try {
     await apiRequest('/v1/doc', { method: 'POST', body });
-    const prev = isMerge ? await getCachedDoc(reference.colPath, reference.id) : null;
+    const prev = isMerge ? getCachedDocSync(reference.colPath, reference.id) : null;
     const nextCacheData =
       isMerge && prev?.exists && prev.data
         ? { ...prev.data, ...serializedData }
         : serializedData;
-    await cacheDoc(reference.colPath, reference.id, nextCacheData);
+    void cacheDoc(reference.colPath, reference.id, nextCacheData);
     void flushOfflineOutbox();
     notifyLocalCollectionMutation([reference.colPath]);
   } catch (err) {
@@ -1053,7 +1054,7 @@ export async function setDoc<T = DocumentData>(
       isMerge && prev?.exists && prev.data
         ? { ...prev.data, ...serializedData }
         : serializedData;
-    await cacheDoc(reference.colPath, reference.id, nextCacheData);
+    void cacheDoc(reference.colPath, reference.id, nextCacheData);
     await enqueueOutboxOp({
       kind: 'doc',
       path: '/v1/doc',
@@ -1093,11 +1094,11 @@ export async function updateDoc<T = DocumentData>(
   ensureOnlineOutboxListener();
   try {
     await apiRequest('/v1/doc', { method: 'PATCH', body });
-    const prev = await getCachedDoc(reference.colPath, reference.id);
+    const prev = getCachedDocSync(reference.colPath, reference.id);
     if (prev.exists && prev.data) {
-      await cacheDoc(reference.colPath, reference.id, { ...prev.data, ...payload });
+      void cacheDoc(reference.colPath, reference.id, { ...prev.data, ...payload });
     } else {
-      await cacheDoc(reference.colPath, reference.id, payload);
+      void cacheDoc(reference.colPath, reference.id, payload);
     }
     void flushOfflineOutbox();
     notifyLocalCollectionMutation([reference.colPath]);
@@ -1105,7 +1106,7 @@ export async function updateDoc<T = DocumentData>(
     if (!isRetryableOfflineError(err)) throw err;
     const prev = await getCachedDoc(reference.colPath, reference.id);
     const merged = prev.exists && prev.data ? { ...prev.data, ...payload } : payload;
-    await cacheDoc(reference.colPath, reference.id, merged);
+    void cacheDoc(reference.colPath, reference.id, merged);
     await enqueueOutboxOp({
       kind: 'doc',
       path: '/v1/doc',
@@ -1133,7 +1134,7 @@ export async function addDoc<T = DocumentData>(
         mode: 'set',
       }),
     });
-    await cacheDoc(reference.path, res.id, serializedData);
+    void cacheDoc(reference.path, res.id, serializedData);
     void flushOfflineOutbox();
     notifyLocalCollectionMutation([reference.path]);
     return new DocumentReference<T>(reference.firestore, `${reference.path}/${res.id}`);
@@ -1146,7 +1147,7 @@ export async function addDoc<T = DocumentData>(
       data: serializedData,
       mode: 'set',
     });
-    await cacheDoc(reference.path, offlineId, serializedData);
+    void cacheDoc(reference.path, offlineId, serializedData);
     await enqueueOutboxOp({
       kind: 'doc',
       path: '/v1/doc',
@@ -1165,12 +1166,12 @@ export async function deleteDoc(reference: DocumentReference<unknown>): Promise<
   ensureOnlineOutboxListener();
   try {
     await apiRequest(deletePath, { method: 'DELETE' });
-    await removeCachedDoc(reference.colPath, reference.id);
+    void removeCachedDoc(reference.colPath, reference.id);
     void flushOfflineOutbox();
     notifyLocalCollectionMutation([reference.colPath]);
   } catch (err) {
     if (!isRetryableOfflineError(err)) throw err;
-    await removeCachedDoc(reference.colPath, reference.id);
+    void removeCachedDoc(reference.colPath, reference.id);
     await enqueueOutboxOp({
       kind: 'doc',
       path: deletePath,
@@ -1244,17 +1245,17 @@ export class WriteBatch {
 
     const cols = Array.from(new Set(this.ops.map((o) => o.col)));
     const body = JSON.stringify({ ops: this.ops });
-    const applyOptimisticCache = async () => {
+    const applyOptimisticCache = () => {
       for (const op of this.ops) {
         if (op.type === 'delete') {
-          await removeCachedDoc(op.col, op.id);
+          void removeCachedDoc(op.col, op.id);
         } else if (op.data) {
-          const prev = op.type === 'set' ? null : await getCachedDoc(op.col, op.id);
+          const prev = op.type === 'set' ? null : getCachedDocSync(op.col, op.id);
           const next =
             op.type !== 'set' && prev?.exists && prev.data
               ? { ...prev.data, ...op.data }
               : op.data;
-          await cacheDoc(op.col, op.id, next);
+          void cacheDoc(op.col, op.id, next);
         }
       }
     };
@@ -1262,12 +1263,12 @@ export class WriteBatch {
     ensureOnlineOutboxListener();
     try {
       await apiRequest('/v1/batch', { method: 'POST', body });
-      await applyOptimisticCache();
+      applyOptimisticCache();
       void flushOfflineOutbox();
       notifyLocalCollectionMutation(cols);
     } catch (err) {
       if (!isRetryableOfflineError(err)) throw err;
-      await applyOptimisticCache();
+      applyOptimisticCache();
       await enqueueOutboxOp({
         kind: 'batch',
         path: '/v1/batch',

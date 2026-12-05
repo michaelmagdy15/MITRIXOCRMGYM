@@ -1734,7 +1734,7 @@ function Leads() {
                         </TabsList>
 
                         <TabsContent value="information" className="mt-0">
-                          <div className="bg-muted/30 p-8 rounded-[32px] border-2 border-white/10 shadow-inner">
+                          <div className="bg-muted/30 p-8 rounded-[32px] border-2 border-border dark:border-white/10 shadow-inner">
                             <h3 className="text-sm font-black uppercase tracking-[0.2em] text-muted-foreground mb-8 flex items-center gap-3">
                               <User className="h-4 w-4 text-primary" />
                               Lead Details
@@ -1745,7 +1745,7 @@ function Leads() {
                                 <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Name</Label>
                                 <Input
                                   type="text"
-                                  className="w-full bg-background/50 border-white/5 rounded-xl h-12"
+                                  className="w-full bg-background dark:bg-background/50 border-input dark:border-white/5 rounded-xl h-12"
                                   defaultValue={lead.name}
                                   onChange={(e) => debouncedUpdate(lead.id, { name: e.target.value })}
                                   placeholder="Lead name"
@@ -1755,7 +1755,7 @@ function Leads() {
                                 <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Phone</Label>
                                 <Input
                                   type="text"
-                                  className="w-full bg-background/50 border-white/5 rounded-xl h-12"
+                                  className="w-full bg-background dark:bg-background/50 border-input dark:border-white/5 rounded-xl h-12"
                                   defaultValue={lead.phone}
                                   onChange={(e) => debouncedUpdate(lead.id, { phone: e.target.value })}
                                   placeholder="Phone number"
@@ -1771,7 +1771,7 @@ function Leads() {
                                     defaultValue={lead.source} 
                                     onValueChange={(v) => updateClient(lead.id, { source: v as LeadSource })}
                                   >
-                                    <SelectTrigger className="w-full bg-background/50 border-white/5 rounded-xl h-12">
+                                    <SelectTrigger className="w-full bg-background dark:bg-background/50 border-input dark:border-white/5 rounded-xl h-12">
                                       <SelectValue placeholder="Select source" />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -1789,7 +1789,7 @@ function Leads() {
                                     defaultValue={lead.branch || ''} 
                                     onValueChange={(v) => updateClient(lead.id, { branch: v as Branch })}
                                   >
-                                    <SelectTrigger className="w-full bg-background/50 border-white/5 rounded-xl h-12">
+                                    <SelectTrigger className="w-full bg-background dark:bg-background/50 border-input dark:border-white/5 rounded-xl h-12">
                                       <SelectValue placeholder="Select branch" />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -1808,7 +1808,7 @@ function Leads() {
                                     defaultValue={lead.stage} 
                                     onValueChange={(v) => handleStageChange(lead, v as LeadStage)}
                                   >
-                                    <SelectTrigger className="w-full bg-background/50 border-white/5 rounded-xl h-12">
+                                    <SelectTrigger className="w-full bg-background dark:bg-background/50 border-input dark:border-white/5 rounded-xl h-12">
                                       <SelectValue placeholder="Select stage" />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -1829,7 +1829,7 @@ function Leads() {
                                     defaultValue={lead.interest} 
                                     onValueChange={(v) => handleInterestChange(lead, v as LeadInterest)}
                                   >
-                                    <SelectTrigger className="w-full bg-background/50 border-white/5 rounded-xl h-12">
+                                    <SelectTrigger className="w-full bg-background dark:bg-background/50 border-input dark:border-white/5 rounded-xl h-12">
                                       <SelectValue placeholder="Select interest" />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -1849,7 +1849,7 @@ function Leads() {
                                   defaultValue={lead.category}
                                   onValueChange={(v) => updateClient(lead.id, { category: v as LeadCategory })}
                                 >
-                                  <SelectTrigger className="w-full bg-background/50 border-white/5 rounded-xl h-12">
+                                  <SelectTrigger className="w-full bg-background dark:bg-background/50 border-input dark:border-white/5 rounded-xl h-12">
                                     <SelectValue placeholder="Select category" />
                                   </SelectTrigger>
                                   <SelectContent>
@@ -1868,7 +1868,7 @@ function Leads() {
                                 <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Trial / Expected Visit Date</Label>
                                 <Input 
                                   type="date" 
-                                  className="w-full bg-background/50 border-white/5 rounded-xl h-12"
+                                  className="w-full bg-background dark:bg-background/50 border-input dark:border-white/5 rounded-xl h-12"
                                   defaultValue={safeFormatDate(lead.trialDate || lead.expectedVisitDate, 'yyyy-MM-dd')}
                                   onChange={(e) => updateClient(lead.id, { trialDate: safeIsoDate(e.target.value), expectedVisitDate: safeIsoDate(e.target.value) })}
                                 />
@@ -1880,7 +1880,7 @@ function Leads() {
                                 <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Next Reminder Date</Label>
                                 <Input 
                                   type="date" 
-                                  className="w-full bg-background/50 border-white/5 rounded-xl h-12"
+                                  className="w-full bg-background dark:bg-background/50 border-input dark:border-white/5 rounded-xl h-12"
                                   defaultValue={safeFormatDate(lead.nextReminderDate, 'yyyy-MM-dd')}
                                   onChange={(e) => updateClient(lead.id, { nextReminderDate: safeIsoDate(e.target.value) })}
                                 />
@@ -1901,7 +1901,7 @@ function Leads() {
                         <TabsContent value="interactions" className="mt-0">
                           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10">
                             <div className="lg:col-span-7 space-y-6">
-                              <div className="h-[400px] overflow-y-auto space-y-4 pr-4 custom-scrollbar bg-muted/10 p-6 rounded-[24px] border border-white/5">
+                              <div className="h-[400px] overflow-y-auto space-y-4 pr-4 custom-scrollbar bg-muted/10 p-6 rounded-[24px] border border-input dark:border-white/5">
                                 {isDetailsLoading && activeLeadDetails?.leadId === lead.id ? (
                                   <div className="h-full flex flex-col items-center justify-center py-10">
                                     <RefreshCw className="h-8 w-8 animate-spin text-muted-foreground opacity-20" />
@@ -1909,7 +1909,7 @@ function Leads() {
                                   </div>
                                 ) : activeLeadDetails?.leadId === lead.id && activeLeadDetails.interactions.length > 0 ? (
                                   [...activeLeadDetails.interactions].sort((a, b) => (toValidDate(b.date)?.getTime() || 0) - (toValidDate(a.date)?.getTime() || 0)).map(interaction => (
-                                    <div key={interaction.id} className="bg-background/40 p-5 rounded-2xl border border-white/5 shadow-sm space-y-3">
+                                    <div key={interaction.id} className="bg-card dark:bg-background/40 p-5 rounded-2xl border border-input dark:border-white/5 shadow-sm space-y-3">
                                       <div className="flex justify-between items-start">
                                         <div className="flex items-center gap-2">
                                           <Badge className={
@@ -1929,7 +1929,7 @@ function Leads() {
                                         </span>
                                       </div>
                                       <p className="text-sm leading-relaxed text-foreground/90 italic">"{interaction.notes}"</p>
-                                      <div className="flex justify-between items-center text-[10px] font-bold text-muted-foreground/50 border-t border-white/5 pt-2">
+                                      <div className="flex justify-between items-center text-[10px] font-bold text-muted-foreground/50 border-t border-input dark:border-white/5 pt-2">
                                         <span className="flex items-center gap-1"><User className="h-3 w-3" /> {interaction.author}</span>
                                         {interaction.nextFollowUp && (
                                           <span className="flex items-center gap-1 text-amber-500/80">
@@ -1949,12 +1949,12 @@ function Leads() {
                                 )}
                               </div>
                               
-                              <div className="bg-background/80 backdrop-blur-sm p-8 rounded-[32px] border border-white/10 shadow-2xl space-y-6">
+                              <div className="bg-background/80 backdrop-blur-sm p-8 rounded-[32px] border border-border dark:border-white/10 shadow-2xl space-y-6">
                                 <div className="grid grid-cols-2 gap-4">
                                   <div className="space-y-2">
                                     <Label className="text-xs font-black uppercase tracking-widest text-muted-foreground ml-1">Type</Label>
                                     <Select value={interactionType} onValueChange={(v) => setInteractionType(v as InteractionType)}>
-                                      <SelectTrigger className="bg-muted/20 border-white/5 rounded-xl h-10">
+                                      <SelectTrigger className="bg-muted/20 border-input dark:border-white/5 rounded-xl h-10">
                                         <SelectValue />
                                       </SelectTrigger>
                                       <SelectContent>
@@ -1968,7 +1968,7 @@ function Leads() {
                                   <div className="space-y-2">
                                     <Label className="text-xs font-black uppercase tracking-widest text-muted-foreground ml-1">Outcome</Label>
                                     <Select value={interactionOutcome} onValueChange={(v) => setInteractionOutcome(v as InteractionOutcome)}>
-                                      <SelectTrigger className="bg-muted/20 border-white/5 rounded-xl h-10">
+                                      <SelectTrigger className="bg-muted/20 border-input dark:border-white/5 rounded-xl h-10">
                                         <SelectValue />
                                       </SelectTrigger>
                                       <SelectContent>
@@ -1987,7 +1987,7 @@ function Leads() {
                                   </Label>
                                   <Input
                                     type="date"
-                                    className={`bg-muted/20 border-white/5 rounded-xl h-10 ${interactionDateError ? 'border-destructive ring-1 ring-destructive' : ''}`}
+                                    className={`bg-muted/20 border-input dark:border-white/5 rounded-xl h-10 ${interactionDateError ? 'border-destructive ring-1 ring-destructive' : ''}`}
                                     value={interactionDate}
                                     onChange={(e) => {
                                       setInteractionDate(e.target.value);
@@ -2003,7 +2003,7 @@ function Leads() {
                                   <Label className="text-xs font-black uppercase tracking-widest text-muted-foreground ml-1">Follow-up Reminder (Optional)</Label>
                                   <Input
                                     type="date"
-                                    className="bg-muted/20 border-white/5 rounded-xl h-10"
+                                    className="bg-muted/20 border-input dark:border-white/5 rounded-xl h-10"
                                     value={nextFollowUpDate}
                                     onChange={(e) => setNextFollowUpDate(e.target.value)}
                                   />
@@ -2012,7 +2012,7 @@ function Leads() {
                                   <Label className="text-xs font-black uppercase tracking-widest text-muted-foreground ml-1">Interaction Notes</Label>
                                   <Textarea 
                                     placeholder="Summary of the conversation..." 
-                                    className="min-h-[100px] rounded-2xl bg-muted/20 border-white/5 focus:border-primary/30 transition-all resize-none p-4"
+                                    className="min-h-[100px] rounded-2xl bg-muted/20 border-input dark:border-white/5 focus:border-primary/30 transition-all resize-none p-4"
                                     value={interactionNotes}
                                     onChange={(e) => setInteractionNotes(e.target.value)}
                                   />
@@ -2036,11 +2036,11 @@ function Leads() {
                                 </div>
                                 <div className="w-full h-px bg-primary/10" />
                                 <div className="grid grid-cols-2 gap-4 w-full">
-                                  <div className="p-4 bg-background/50 rounded-2xl border border-white/5">
+                                  <div className="p-4 bg-background dark:bg-background/50 rounded-2xl border border-input dark:border-white/5">
                                     <div className="text-2xl font-black text-primary">{lead.interactions?.length || 0}</div>
                                     <div className="text-[10px] uppercase tracking-widest font-bold text-muted-foreground">Interactions</div>
                                   </div>
-                                  <div className="p-4 bg-background/50 rounded-2xl border border-white/5">
+                                  <div className="p-4 bg-background dark:bg-background/50 rounded-2xl border border-input dark:border-white/5">
                                     <div className="text-2xl font-black text-primary">
                                       {(() => {
                                         const d = toValidDate(lead.lastContactDate);
@@ -2058,7 +2058,7 @@ function Leads() {
                         <TabsContent value="comments" className="mt-0">
                           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10">
                             <div className="lg:col-span-7 space-y-6">
-                              <div className="h-[400px] overflow-y-auto space-y-4 pr-4 custom-scrollbar bg-muted/10 p-6 rounded-[24px] border border-white/5">
+                              <div className="h-[400px] overflow-y-auto space-y-4 pr-4 custom-scrollbar bg-muted/10 p-6 rounded-[24px] border border-input dark:border-white/5">
                                 {isDetailsLoading && activeLeadDetails?.leadId === lead.id ? (
                                   <div className="h-full flex flex-col items-center justify-center py-10">
                                     <RefreshCw className="h-8 w-8 animate-spin text-muted-foreground opacity-20" />
@@ -2066,7 +2066,7 @@ function Leads() {
                                   </div>
                                 ) : activeLeadDetails?.leadId === lead.id && activeLeadDetails.comments.length > 0 ? (
                                   [...activeLeadDetails.comments].sort((a, b) => (toValidDate(b.date)?.getTime() || 0) - (toValidDate(a.date)?.getTime() || 0)).map(comment => (
-                                    <div key={comment.id} className="bg-background/40 p-4 rounded-2xl text-sm border border-white/5 shadow-sm">
+                                    <div key={comment.id} className="bg-card dark:bg-background/40 p-4 rounded-2xl text-sm border border-input dark:border-white/5 shadow-sm">
                                       <p className="leading-relaxed text-foreground/90">{comment.text}</p>
                                       <div className="flex justify-between mt-3 text-[10px] uppercase tracking-wider font-extrabold text-muted-foreground/60">
                                         <span className="flex items-center gap-1.5"><User className="h-3 w-3" /> {comment.author}</span>
@@ -2081,11 +2081,11 @@ function Leads() {
                                 )}
                               </div>
                               
-                              <div className="bg-background/80 backdrop-blur-sm p-6 rounded-[32px] border border-white/10 shadow-2xl space-y-4">
+                              <div className="bg-background/80 backdrop-blur-sm p-6 rounded-[32px] border border-border dark:border-white/10 shadow-2xl space-y-4">
                                 <Label className="text-xs font-black uppercase tracking-widest text-muted-foreground ml-1">General Note</Label>
                                 <Textarea 
                                   placeholder="Type any additional internal notes here..." 
-                                  className="min-h-[120px] rounded-2xl bg-muted/20 border-white/5 focus:border-primary/30 transition-all resize-none p-4"
+                                  className="min-h-[120px] rounded-2xl bg-muted/20 border-input dark:border-white/5 focus:border-primary/30 transition-all resize-none p-4"
                                   value={newComment}
                                   onChange={(e) => setNewComment(e.target.value)}
                                 />
@@ -2108,7 +2108,7 @@ function Leads() {
                         </TabsContent>
                         
                         <TabsContent value="qrcode" className="mt-0 space-y-8">
-                           <div className="flex flex-col items-center justify-center p-12 bg-muted/30 rounded-[32px] border border-white/5">
+                           <div className="flex flex-col items-center justify-center p-12 bg-muted/30 rounded-[32px] border border-input dark:border-white/5">
                              <div className="text-center mb-8">
                                <h3 className="text-2xl font-black mb-2">Member QR Code</h3>
                                <p className="text-muted-foreground">Scan for quick check-ins and member access.</p>
@@ -3005,7 +3005,7 @@ function Leads() {
                   </div>
                 ) : (
                   <Select value={convertPackageId} onValueChange={(v: string | null) => v && handlePackageSelect(v)}>
-                    <SelectTrigger className="h-12 rounded-xl bg-background/50 border-input">
+                    <SelectTrigger className="h-12 rounded-xl bg-background dark:bg-background/50 border-input">
                       <SelectValue placeholder="Choose a membership or training package" />
                     </SelectTrigger>
                     <SelectContent className="max-h-72">

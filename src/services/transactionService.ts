@@ -540,7 +540,14 @@ export async function notifyCoachClientAssigned(params: {
     console.warn('[notifyCoachClientAssigned] Failed to write coach notification document:', err);
   }
 
-  if (recipientUid && typeof window !== 'undefined' && 'fetch' in window) {
+  if (
+    recipientUid &&
+    import.meta.env.VITE_DB_BACKEND !== 'd1' &&
+    typeof window !== 'undefined' &&
+    'fetch' in window
+  ) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 3000) : null;
     try {
       const idToken = await auth.currentUser?.getIdToken().catch(() => null);
       await fetch('/api/proxy-push', {
@@ -560,8 +567,11 @@ export async function notifyCoachClientAssigned(params: {
             packageName: pkgLabel,
           },
         }),
+        ...(controller ? { signal: controller.signal } : {}),
       }).catch(() => {});
-    } catch {}
+    } catch {} finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
   }
 }
 
@@ -588,24 +598,6 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
         p.recordedBy === params.recordedBy
       ) {
         console.warn(`[processPaymentTransaction] Recent duplicate payment detected within 3s window; skipping. Existing payment: ${p.id}`);
-        return;
-      }
-    }
-  }
-
-  // Idempotency: skip duplicate transactions when the caller provides an operationId
-  if (params.operationId) {
-    const existingQuery = query(
-      collection(db, 'payments'),
-      where('operationId', '==', params.operationId),
-      where('clientId', '==', params.clientId || 'WALK-IN-GUEST')
-    );
-    const existingSnap = await getDocs(existingQuery);
-    if (!existingSnap.empty) {
-      const [existingDoc] = existingSnap.docs;
-      if (existingDoc) {
-        const existing = existingDoc.data() as Payment;
-        console.warn(`[processPaymentTransaction] Duplicate operationId ${params.operationId} detected; skipping. Existing payment: ${existing.id}`);
         return;
       }
     }
@@ -715,9 +707,14 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
     }
   }
 
-  // 1b. Pre-probe next sequential Member ID before entering runTransaction so conversions skip occupied IDs cleanly
+  // 1b. Pre-probe next sequential Member ID ONLY when converting a Lead or when clientStatus is unknown,
+  // avoiding redundant getDoc/counter round trips for existing active/expired members.
   let probedNextMemberId: number | null = null;
-  if (params.paymentStatus !== 'pending' && params.paymentStatus !== 'failed') {
+  if (
+    (!params.clientStatus || params.clientStatus === 'Lead') &&
+    params.paymentStatus !== 'pending' &&
+    params.paymentStatus !== 'failed'
+  ) {
     try {
       const preClientSnap = await getDoc(clientRef);
       if (preClientSnap.exists()) {
@@ -772,25 +769,6 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
   let capturedPendingOrFailed = false;
 
   await runTransaction(db, async (transaction) => {
-    // 0. Concurrency lock check: ensure this operation has not already been processed
-    if (lockRef) {
-      const lockSnap = await transaction.get(lockRef);
-      if (lockSnap.exists()) {
-        console.warn(`[processPaymentTransaction] Operation lock ${params.operationId} already held; skipping duplicate submission.`);
-        return;
-      }
-    }
-
-    // Fetch client details inside transaction to guarantee data integrity
-    const clientSnap = await transaction.get(clientRef);
-    if (!clientSnap.exists()) {
-      throw new Error("Client document not found.");
-    }
-    const clientData = clientSnap.data();
-    const clientPackages = clientData.packages || [];
-    const legacyStartDate = clientData.startDate || params.startDate;
-
-    // Fetch wallet details and member ID counter inside transaction before any writes to satisfy Firestore rules
     const isPrimaryWallet = params.method === 'Wallet Balance';
     const isSecondaryWallet = params.secondaryMethod === 'Wallet Balance';
     const walletDeductionEGP =
@@ -799,10 +777,33 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
     const nonWalletCashCollected = Math.max(0, actualAmountPaid - walletDeductionEGP);
     const pointsEarned = isInzanTenant ? 0 : Math.floor(nonWalletCashCollected / 100);
     const walletRef = doc(db, 'pointsWallets', params.clientId);
-    let walletSnap: any = null;
-    if (pointsEarned > 0 || walletDeductionEGP > 0) {
-      walletSnap = await transaction.get(walletRef);
+    const memberCounterRef = doc(db, 'counters', 'clients');
+    const shouldPreFetchCounter =
+      (!params.clientStatus || params.clientStatus === 'Lead') &&
+      params.paymentStatus !== 'pending' &&
+      params.paymentStatus !== 'failed';
+
+    // Parallelize independent transaction reads so checkout completes in a single round trip
+    const [lockSnap, clientSnap, walletSnap, preFetchedCounterSnap] = await Promise.all([
+      lockRef ? transaction.get(lockRef) : Promise.resolve(null),
+      transaction.get(clientRef),
+      pointsEarned > 0 || walletDeductionEGP > 0 ? transaction.get(walletRef) : Promise.resolve(null),
+      shouldPreFetchCounter ? transaction.get(memberCounterRef).catch(() => null) : Promise.resolve(null),
+    ]);
+
+    // 0. Concurrency lock check: ensure this operation has not already been processed
+    if (lockSnap?.exists()) {
+      console.warn(`[processPaymentTransaction] Operation lock ${params.operationId} already held; skipping duplicate submission.`);
+      return;
     }
+
+    if (!clientSnap.exists()) {
+      throw new Error("Client document not found.");
+    }
+    const clientData = clientSnap.data();
+    const clientPackages = clientData.packages || [];
+    const legacyStartDate = clientData.startDate || params.startDate;
+
     if (walletDeductionEGP > 0 && params.paymentStatus !== 'pending' && params.paymentStatus !== 'failed') {
       const currentWalletCash = walletSnap?.exists?.() ? Number(walletSnap.data()?.cashBalance || 0) : Number(clientData.walletBalance || 0);
       if (currentWalletCash < walletDeductionEGP) {
@@ -824,9 +825,8 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       (clientData.status === 'Lead' ||
         !existingMemberId ||
         (existingLeadId !== '' && existingMemberId === existingLeadId));
-    const memberCounterRef = doc(db, 'counters', 'clients');
-    let memberCounterSnap: any = null;
-    if (needsNewMemberId && params.paymentStatus !== 'pending' && params.paymentStatus !== 'failed') {
+    let memberCounterSnap: any = preFetchedCounterSnap;
+    if (!memberCounterSnap && needsNewMemberId && params.paymentStatus !== 'pending' && params.paymentStatus !== 'failed') {
       try {
         memberCounterSnap = await transaction.get(memberCounterRef);
       } catch {}
@@ -1387,7 +1387,7 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
   });
 
   if (isInzanTenant && createdPaymentId && !capturedPendingOrFailed && !params.isComplimentary && actualAmountPaid > 0) {
-    await awardSpendLoyaltyForPayment({
+    void awardSpendLoyaltyForPayment({
       memberId: params.clientId,
       memberName: params.clientName,
       amountPaidEGP: actualAmountPaid,
@@ -1428,7 +1428,7 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
   }
 
   if (resolvedCoachInfo && params.paymentStatus !== 'pending' && params.paymentStatus !== 'failed') {
-    await notifyCoachClientAssigned({
+    void notifyCoachClientAssigned({
       coachId: resolvedCoachInfo.effectiveCoachId,
       coachUserId: resolvedCoachInfo.coachUserId,
       coachDocId: resolvedCoachInfo.coachDocId,
@@ -1441,10 +1441,10 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       sessionsTotal: params.systemPackage?.sessions,
       branch: effectiveBranch || undefined,
       assignedBy: params.recordedByName || params.salesName || 'Staff',
-    });
+    }).catch((err) => console.warn('[notifyCoachClientAssigned] Background notification failed:', err));
   }
 
-  // Log audit entry for payment creation/upgrade/renewal
+  // Log audit entry for payment creation/upgrade/renewal (non-blocking)
   const logAction = params.isRenewal ? 'UPDATE' : params.isUpgradePayment ? 'UPDATE' : 'CREATE';
   const logDetails = params.isRenewal
     ? `Renewed package "${params.packageType}" for ${params.clientName} (+${actualAmountPaid.toLocaleString()} LE)`
@@ -1452,5 +1452,5 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
     ? `Upgraded "${params.previousPackageName}" → "${params.packageType}" for ${params.clientName} (+${actualAmountPaid.toLocaleString()} LE)`
     : `Recorded payment of ${actualAmountPaid.toLocaleString()} LE for ${params.clientName} (${params.packageType})${params.paymentStatus ? ` [Status: ${params.paymentStatus}]` : ''}`;
 
-  await addAuditLog(logAction as 'CREATE' | 'UPDATE' | 'DELETE', 'PAYMENT', params.clientId, logDetails, params.recordedByName);
+  void addAuditLog(logAction as 'CREATE' | 'UPDATE' | 'DELETE', 'PAYMENT', params.clientId, logDetails, params.recordedByName);
 };

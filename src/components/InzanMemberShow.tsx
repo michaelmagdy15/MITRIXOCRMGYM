@@ -1454,17 +1454,17 @@ export function InzanMemberShow({
         </button>
       </div>
 
-      {/* Inzan Carbon Header Section */}
-      <div className="bg-zinc-950 px-3 sm:px-6 py-2 flex items-center justify-between flex-shrink-0 text-white border-b border-zinc-800 shadow-sm flex-wrap gap-2 text-xs">
-        <div className="flex items-center gap-2 font-mono uppercase tracking-wider text-zinc-300">
-          <UserIcon className="h-4 w-4 text-zinc-400 shrink-0" />
+      {/* Inzan Header Section */}
+      <div className="bg-muted/70 dark:bg-zinc-950 px-3 sm:px-6 py-2 flex items-center justify-between flex-shrink-0 text-foreground dark:text-white border-b border-border dark:border-zinc-800 shadow-xs flex-wrap gap-2 text-xs">
+        <div className="flex items-center gap-2 font-mono uppercase tracking-wider text-foreground/80 dark:text-zinc-300">
+          <UserIcon className="h-4 w-4 text-muted-foreground dark:text-zinc-400 shrink-0" />
           <span className="truncate">Member Profile Management</span>
         </div>
         <div className="flex items-center gap-3 sm:gap-4 shrink-0">
-          <span className="font-mono font-bold text-zinc-300">
+          <span className="font-mono font-bold text-foreground dark:text-zinc-300">
             ID: {preferredMemberCode ? `#${preferredMemberCode}` : (client.leadId || client.redgitsId || client.id)}
           </span>
-          <span className="text-[11px] font-mono text-zinc-400 hidden xs:inline">TENANT: INZAN ATHLETICS</span>
+          <span className="text-[11px] font-mono text-muted-foreground dark:text-zinc-400 hidden xs:inline">TENANT: INZAN ATHLETICS</span>
         </div>
       </div>
 
@@ -2009,13 +2009,13 @@ export function InzanMemberShow({
                   const paidPtPct = paidPtTotal > 0 ? Math.min(100, Math.max(0, Math.round((paidPtRem / paidPtTotal) * 100))) : 0;
 
                   return (
-                    <div className="border border-emerald-500/30 rounded-xl p-3.5 bg-zinc-950/90 text-white space-y-3 text-left shadow-md">
-                      <div className="flex items-center justify-between border-b border-zinc-800 pb-2">
-                        <span className="text-[10px] font-extrabold uppercase tracking-widest text-emerald-400 flex items-center gap-1.5">
-                          <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+                    <div className="border border-emerald-500/30 rounded-xl p-3.5 bg-card dark:bg-zinc-950/90 text-foreground dark:text-white space-y-3 text-left shadow-md">
+                      <div className="flex items-center justify-between border-b border-border dark:border-zinc-800 pb-2">
+                        <span className="text-[10px] font-extrabold uppercase tracking-widest text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                          <Sparkles className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                           Member App Benefits
                         </span>
-                        <Badge className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[9px] h-4 px-1.5 font-bold">
+                        <Badge className="bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[9px] h-4 px-1.5 font-bold">
                           Phone View
                         </Badge>
                       </div>
@@ -2023,14 +2023,14 @@ export function InzanMemberShow({
                       {/* 1. Membership Days Progress Bar */}
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[11px]">
-                          <span className="font-bold text-zinc-200 truncate max-w-[140px]">
+                          <span className="font-bold text-foreground dark:text-zinc-200 truncate max-w-[140px]">
                             {primaryPkg?.packageName || client.packageType || 'Membership'}
                           </span>
-                          <span className="font-mono font-black text-emerald-400">
+                          <span className="font-mono font-black text-emerald-600 dark:text-emerald-400">
                             {daysLeft}d left
                           </span>
                         </div>
-                        <div className="h-2 w-full rounded-full bg-zinc-800 overflow-hidden">
+                        <div className="h-2 w-full rounded-full bg-muted dark:bg-zinc-800 overflow-hidden">
                           <div
                             className={`h-full rounded-full transition-all duration-500 ${
                               daysLeft <= 7
@@ -2040,7 +2040,7 @@ export function InzanMemberShow({
                             style={{ width: `${daysPct}%` }}
                           />
                         </div>
-                        <div className="flex justify-between text-[9px] text-zinc-400 font-mono">
+                        <div className="flex justify-between text-[9px] text-muted-foreground dark:text-zinc-400 font-mono">
                           <span>{safeFormatDate(primaryStart, 'dd MMM yy', '—')}</span>
                           <span>Exp: {safeFormatDate(primaryExpiry, 'dd MMM yy', '—')}</span>
                         </div>
@@ -2049,12 +2049,12 @@ export function InzanMemberShow({
                       {/* 2. Guest Invitations Progress Bar */}
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[11px]">
-                          <span className="text-zinc-300 font-medium">Guest Invitations</span>
-                          <span className="font-mono font-bold text-indigo-400">
+                          <span className="text-muted-foreground dark:text-zinc-300 font-medium">Guest Invitations</span>
+                          <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">
                             {invRem} / {invTotal} left
                           </span>
                         </div>
-                        <div className="h-1.5 w-full rounded-full bg-zinc-800 overflow-hidden">
+                        <div className="h-1.5 w-full rounded-full bg-muted dark:bg-zinc-800 overflow-hidden">
                           <div
                             className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-sky-400 transition-all duration-500"
                             style={{ width: `${invPct}%` }}
@@ -2065,12 +2065,12 @@ export function InzanMemberShow({
                       {/* 3. Freeze Balance Progress Bar */}
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[11px]">
-                          <span className="text-zinc-300 font-medium">Freeze Allowance</span>
-                          <span className="font-mono font-bold text-cyan-400">
+                          <span className="text-muted-foreground dark:text-zinc-300 font-medium">Freeze Allowance</span>
+                          <span className="font-mono font-bold text-cyan-600 dark:text-cyan-400">
                             {freezeRem} / {freezeTotal}d left
                           </span>
                         </div>
-                        <div className="h-1.5 w-full rounded-full bg-zinc-800 overflow-hidden">
+                        <div className="h-1.5 w-full rounded-full bg-muted dark:bg-zinc-800 overflow-hidden">
                           <div
                             className="h-full rounded-full bg-gradient-to-r from-cyan-500 to-blue-400 transition-all duration-500"
                             style={{ width: `${freezePct}%` }}
@@ -2081,12 +2081,12 @@ export function InzanMemberShow({
                       {/* 4. Free PT Quota Progress Bar */}
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[11px]">
-                          <span className="text-zinc-300 font-medium">Free PT Quota</span>
-                          <span className="font-mono font-bold text-amber-400">
+                          <span className="text-muted-foreground dark:text-zinc-300 font-medium">Free PT Quota</span>
+                          <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
                             {freePtRem} / {freePtTotal} ses
                           </span>
                         </div>
-                        <div className="h-1.5 w-full rounded-full bg-zinc-800 overflow-hidden">
+                        <div className="h-1.5 w-full rounded-full bg-muted dark:bg-zinc-800 overflow-hidden">
                           <div
                             className="h-full rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 transition-all duration-500"
                             style={{ width: `${freePtPct}%` }}
@@ -2096,16 +2096,16 @@ export function InzanMemberShow({
 
                       {/* 5. Paid PT / Secondary Package Progress Bar (if active) */}
                       {(paidPtTotal > 0 || paidPtRem > 0 || activeSecondaryPkg) && (
-                        <div className="space-y-1 pt-1 border-t border-zinc-800/80">
+                        <div className="space-y-1 pt-1 border-t border-border dark:border-zinc-800/80">
                           <div className="flex items-center justify-between text-[11px]">
-                            <span className="text-purple-300 font-semibold truncate max-w-[135px]">
+                            <span className="text-purple-700 dark:text-purple-300 font-semibold truncate max-w-[135px]">
                               {activeSecondaryPkg?.packageName || 'PT Sessions'}
                             </span>
-                            <span className="font-mono font-bold text-purple-400">
+                            <span className="font-mono font-bold text-purple-600 dark:text-purple-400">
                               {paidPtRem} / {paidPtTotal || paidPtRem} ses
                             </span>
                           </div>
-                          <div className="h-1.5 w-full rounded-full bg-zinc-800 overflow-hidden">
+                          <div className="h-1.5 w-full rounded-full bg-muted dark:bg-zinc-800 overflow-hidden">
                             <div
                               className="h-full rounded-full bg-gradient-to-r from-purple-500 to-pink-500 transition-all duration-500"
                               style={{ width: `${paidPtPct}%` }}
@@ -2117,7 +2117,7 @@ export function InzanMemberShow({
                       <button
                         type="button"
                         onClick={() => setActiveTab('package_data')}
-                        className="w-full pt-1 text-[10px] font-bold text-emerald-400 hover:text-emerald-300 hover:underline text-center block cursor-pointer"
+                        className="w-full pt-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:text-emerald-500 dark:hover:text-emerald-300 hover:underline text-center block cursor-pointer"
                       >
                         Manage Quotas &amp; Packages →
                       </button>

@@ -1078,15 +1078,19 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
         // Sync to local IndexedDB to keep it fresh
         saveMembers(tenantId, [finalData]).catch(() => {});
 
-        // Auto-create portal account after Firestore write to prevent orphaned accounts
+        // Auto-create portal account in background so member creation returns immediately
         if (finalData.memberId) {
-          const uid = await createPortalAccount(finalData.memberId, finalData.name, finalData.phone);
-          if (uid) {
-             await updateDoc(docRef, { portalUserId: uid });
-          }
+          void createPortalAccount(finalData.memberId, finalData.name, finalData.phone)
+            .then((uid) => {
+              if (uid) {
+                return updateDoc(docRef, { portalUserId: uid });
+              }
+              return undefined;
+            })
+            .catch((err) => console.warn('[useClients] Background portal provisioning failed:', err));
         }
 
-        await addAuditLog(
+        void addAuditLog(
           'CREATE',
           client.status === 'Lead' ? 'LEAD' : 'CLIENT',
           docRef.id,
@@ -1514,16 +1518,20 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
 
         await batch.commit();
 
-      // Auto-create portal account after Firestore write
+      // Auto-create portal account in background so profile updates return immediately
       if (hasNoPortal && memberId) {
-        const uid = await createPortalAccount(
+        void createPortalAccount(
           memberId,
           updateData.name || existing?.name || '',
           updateData.phone || existing?.phone || ''
-        );
-        if (uid) {
-           await updateDoc(doc(db, 'clients', id), { portalUserId: uid });
-        }
+        )
+          .then((uid) => {
+            if (uid) {
+              return updateDoc(doc(db, 'clients', id), { portalUserId: uid });
+            }
+            return undefined;
+          })
+          .catch((err) => console.warn('[useClients] Background portal provisioning failed:', err));
       }
 
       const clientName = baseClientsRef.current.find(c => c.id === id)?.name || id;

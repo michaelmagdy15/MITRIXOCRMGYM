@@ -3,6 +3,7 @@ import { db } from '../firebase';
 import { useAppContext } from '../context';
 import { collection, onSnapshot, doc, updateDoc } from 'firebase/firestore';
 import { Client } from '../types';
+import { rankClientsForPicker } from '../utils/memberSearch';
 import {
   InzanHardwareLocker,
   InzanLockerGroup,
@@ -494,29 +495,11 @@ export default function InzanLockerConsole() {
   const femaleFilteredLockers = useMemo(() => filteredLockers.filter(isLockerFemale), [filteredLockers]);
 
   const filteredDrawerClients = useMemo(() => {
-    const q = drawerMemberSearch.trim().toLowerCase();
-    if (!q) return clients.slice(0, 30);
-    return clients
-      .filter(
-        (c) =>
-          String(c.name || '').toLowerCase().includes(q) ||
-          String(c.memberId || '').toLowerCase().includes(q) ||
-          String(c.phone || '').includes(q)
-      )
-      .slice(0, 30);
+    return rankClientsForPicker(clients, drawerMemberSearch, 30).map((m) => m.client);
   }, [clients, drawerMemberSearch]);
 
   const filteredQrClients = useMemo(() => {
-    const q = qrClientSearch.trim().toLowerCase();
-    if (!q) return clients.slice(0, 25);
-    return clients
-      .filter(
-        (c) =>
-          String(c.name || '').toLowerCase().includes(q) ||
-          String(c.memberId || '').toLowerCase().includes(q) ||
-          String(c.phone || '').includes(q)
-      )
-      .slice(0, 25);
+    return rankClientsForPicker(clients, qrClientSearch, 25).map((m) => m.client);
   }, [clients, qrClientSearch]);
 
   // --- Handlers ---
@@ -1006,8 +989,8 @@ export default function InzanLockerConsole() {
             : isOccupied
             ? 'border-amber-500/50 bg-amber-950/25'
             : isFemale
-            ? 'border-pink-500/25 bg-zinc-950/70 hover:border-pink-500/50'
-            : 'border-sky-500/25 bg-zinc-950/70 hover:border-sky-500/50'
+            ? 'border-pink-500/25 bg-card dark:bg-zinc-950/70 hover:border-pink-500/50'
+            : 'border-sky-500/25 bg-card dark:bg-zinc-950/70 hover:border-sky-500/50'
         }`}
       >
         {/* Top Row: Locker Code (M1 / F1) + M/F Gender Badge + Online Dot */}
@@ -1056,7 +1039,7 @@ export default function InzanLockerConsole() {
 
         {/* Middle Row: Assigned Member Name & Countdown */}
         {isOccupied || occupantDisplayName ? (
-          <div className="rounded-lg bg-zinc-900/90 border border-amber-500/30 px-2.5 py-1.5 space-y-0.5">
+          <div className="rounded-lg bg-muted/80 dark:bg-zinc-900/90 border border-amber-500/30 px-2.5 py-1.5 space-y-0.5">
             <p className="text-[9px] uppercase font-bold tracking-wider text-amber-400/90">Assigned Member</p>
             <p className="text-xs font-extrabold text-foreground truncate" title={occupantDisplayName || 'Occupied'}>
               👤 {occupantDisplayName || 'Assigned Member'}{' '}
@@ -1073,9 +1056,9 @@ export default function InzanLockerConsole() {
             )}
           </div>
         ) : (
-          <div className="rounded-lg bg-zinc-900/40 border border-zinc-800/80 px-2.5 py-1.5">
+          <div className="rounded-lg bg-muted/35 dark:bg-zinc-900/40 border border-border/80 dark:border-zinc-800/80 px-2.5 py-1.5">
             <p className="text-[9px] uppercase font-bold tracking-wider text-muted-foreground">Assigned Member</p>
-            <p className="text-[11px] text-zinc-500 italic">Unassigned — Free</p>
+            <p className="text-[11px] text-muted-foreground dark:text-zinc-500 italic">Unassigned — Free</p>
           </div>
         )}
 
@@ -1083,7 +1066,7 @@ export default function InzanLockerConsole() {
         <div
           className={`grid ${
             isOccupied ? 'grid-cols-3' : isFrontdeskMode ? 'grid-cols-1' : 'grid-cols-2'
-          } gap-1.5 pt-1 border-t border-white/5`}
+          } gap-1.5 pt-1 border-t border-border dark:border-white/5`}
         >
           {(isOccupied || !isFrontdeskMode) && (
             <Button
@@ -1133,7 +1116,7 @@ export default function InzanLockerConsole() {
             className={`h-7 px-2 text-[10px] font-bold ${
               isFrontdeskMode && !isOccupied
                 ? 'bg-primary text-primary-foreground hover:bg-primary/90'
-                : 'border-zinc-700 hover:bg-zinc-800'
+                : 'border-input dark:border-zinc-700 hover:bg-muted dark:hover:bg-zinc-800'
             }`}
           >
             {isOccupied ? (
@@ -1201,7 +1184,7 @@ export default function InzanLockerConsole() {
           </CardContent>
         </Card>
 
-        <Card className="border bg-zinc-950/50">
+        <Card className="border bg-card dark:bg-zinc-950/50">
           <CardContent className="p-3.5">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Available</span>
@@ -1218,7 +1201,7 @@ export default function InzanLockerConsole() {
           </CardContent>
         </Card>
 
-        <Card className="border bg-zinc-950/50">
+        <Card className="border bg-card dark:bg-zinc-950/50">
           <CardContent className="p-3.5">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
@@ -1231,7 +1214,7 @@ export default function InzanLockerConsole() {
           </CardContent>
         </Card>
 
-        <Card className="border bg-zinc-950/50">
+        <Card className="border bg-card dark:bg-zinc-950/50">
           <CardContent className="p-3.5">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">MQTT Online</span>
@@ -1248,7 +1231,7 @@ export default function InzanLockerConsole() {
           </CardContent>
         </Card>
 
-        <Card className="border bg-zinc-950/50">
+        <Card className="border bg-card dark:bg-zinc-950/50">
           <CardContent className="p-3.5 flex flex-col justify-between h-full">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Live Sync</span>
@@ -1272,7 +1255,7 @@ export default function InzanLockerConsole() {
       </div>
 
       {/* Sub-navigation bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border dark:border-zinc-800 pb-2">
         <div className="flex flex-wrap gap-1.5">
           {[
             { id: 'lockers', label: `Lockers (${stats.total})`, icon: <Lock className="h-3.5 w-3.5" /> },
@@ -1300,7 +1283,7 @@ export default function InzanLockerConsole() {
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
                 subTab === t.id
                   ? 'bg-primary text-primary-foreground shadow-xs'
-                  : 'bg-zinc-900/60 text-muted-foreground hover:text-foreground border border-zinc-800'
+                  : 'bg-muted/50 dark:bg-zinc-900/60 text-muted-foreground hover:text-foreground border border-border dark:border-zinc-800'
               }`}
             >
               {t.icon} {t.label}
@@ -1342,7 +1325,7 @@ export default function InzanLockerConsole() {
       {subTab === 'lockers' && (
         <div className="space-y-5">
           {/* Room Gender Selector (M = Male vs F = Female) & Filter Bar */}
-          <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between bg-zinc-950/60 p-3 rounded-xl border border-zinc-800">
+          <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between bg-card dark:bg-zinc-950/60 p-3 rounded-xl border border-border dark:border-zinc-800">
             {/* M vs F Room Switcher */}
             <div className="flex flex-wrap gap-1.5">
               <button
@@ -1351,7 +1334,7 @@ export default function InzanLockerConsole() {
                 className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition-all border ${
                   genderRoomTab === 'split'
                     ? 'bg-primary text-primary-foreground border-primary'
-                    : 'bg-zinc-900 text-muted-foreground border-zinc-800 hover:text-foreground'
+                    : 'bg-muted/60 dark:bg-zinc-900 text-muted-foreground border-border dark:border-zinc-800 hover:text-foreground'
                 }`}
               >
                 All Rooms (M & F Split View)
@@ -1388,7 +1371,7 @@ export default function InzanLockerConsole() {
                   placeholder="Search locker (M1, F14) or member name..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-9 h-9 text-xs bg-zinc-900"
+                  className="pl-9 h-9 text-xs bg-muted/60 dark:bg-zinc-900"
                 />
               </div>
               {(['all', 'available', 'occupied', 'maintenance'] as const).map((st) => (
@@ -1405,7 +1388,7 @@ export default function InzanLockerConsole() {
               <select
                 value={onlineFilter}
                 onChange={(e) => setOnlineFilter(e.target.value as any)}
-                className="h-8 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 text-xs font-semibold text-foreground"
+                className="h-8 rounded-md border border-input dark:border-zinc-700 bg-muted/60 dark:bg-zinc-900 px-2.5 text-xs font-semibold text-foreground"
               >
                 <option value="all">All Status</option>
                 <option value="online">Online Only</option>
@@ -1507,8 +1490,8 @@ export default function InzanLockerConsole() {
           {/* Slide-Over Locker Detail & Member Assignment Drawer */}
           {selectedLocker && (
             <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex justify-end">
-              <div className="w-full max-w-md bg-zinc-950 border-l border-zinc-800 h-full overflow-y-auto p-5 space-y-5 animate-in slide-in-from-right duration-200">
-                <div className="flex items-start justify-between border-b border-zinc-800 pb-3">
+              <div className="w-full max-w-md bg-card dark:bg-zinc-950 border-l border-border dark:border-zinc-800 h-full overflow-y-auto p-5 space-y-5 animate-in slide-in-from-right duration-200">
+                <div className="flex items-start justify-between border-b border-border dark:border-zinc-800 pb-3">
                   <div>
                     <div className="flex items-center gap-2">
                       <h2 className="text-2xl font-black font-mono text-foreground">{selectedLocker.name}</h2>
@@ -1527,7 +1510,7 @@ export default function InzanLockerConsole() {
                         className={
                           isHardwareLockerOnline(selectedLocker)
                             ? 'border-emerald-500/40 text-emerald-400'
-                            : 'border-zinc-700 text-zinc-400'
+                            : 'border-input dark:border-zinc-700 text-muted-foreground dark:text-zinc-400'
                         }
                       >
                         {isHardwareLockerOnline(selectedLocker) ? 'Online' : 'Offline'}
@@ -1637,7 +1620,7 @@ export default function InzanLockerConsole() {
                       </div>
 
                       {(drawerPin || selectedLocker.crmPin) && (
-                        <div className="p-3 rounded-xl bg-zinc-900 border border-amber-500/40 text-center">
+                        <div className="p-3 rounded-xl bg-muted/60 dark:bg-zinc-900 border border-amber-500/40 text-center">
                           <span className="text-[10px] uppercase font-bold text-amber-400 block">
                             Active 6-Digit Unlock PIN
                           </span>
@@ -1682,7 +1665,7 @@ export default function InzanLockerConsole() {
                 )}
 
                 {/* Assign or Reassign Locker to CRM Member */}
-                <Card className="border-zinc-800 bg-zinc-900/50">
+                <Card className="border-border dark:border-zinc-800 bg-muted/40 dark:bg-zinc-900/50">
                   <CardHeader className="pb-2">
                     <CardTitle className="text-xs font-bold uppercase tracking-wider">
                       {isLockerOccupied(selectedLocker)
@@ -1692,12 +1675,22 @@ export default function InzanLockerConsole() {
                   </CardHeader>
                   <CardContent className="space-y-3">
                     <div className="space-y-1.5">
-                      <Label className="text-xs">1. Search Member Name, Phone, or #ID</Label>
+                      <Label className="text-xs">1. Search Member #ID, Name, or Phone</Label>
                       <Input
-                        placeholder="Type member name, phone, or #ID..."
+                        placeholder="Type #ID (e.g. 821), name, or phone..."
                         value={drawerMemberSearch}
                         onChange={(e) => setDrawerMemberSearch(e.target.value)}
-                        className="h-8 text-xs bg-zinc-950"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            const top = filteredDrawerClients[0];
+                            if (top) {
+                              e.preventDefault();
+                              setSelectedClientId(top.id);
+                              setDrawerMemberSearch(`${top.name}${top.memberId ? ` (#${top.memberId})` : ''}`);
+                            }
+                          }
+                        }}
+                        className="h-8 text-xs bg-background dark:bg-zinc-950"
                       />
                       <Label className="text-xs pt-1 block">2. Select CRM Member</Label>
                       <select
@@ -1707,7 +1700,7 @@ export default function InzanLockerConsole() {
                           const c = clients.find((cl) => cl.id === e.target.value);
                           if (c) setDrawerMemberSearch(c.name);
                         }}
-                        className="w-full h-9 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-xs text-foreground"
+                        className="w-full h-9 rounded-md border border-input dark:border-zinc-700 bg-background dark:bg-zinc-950 px-2 text-xs text-foreground"
                       >
                         <option value="">-- Choose from {filteredDrawerClients.length} matching members --</option>
                         {filteredDrawerClients.map((c) => (
@@ -1726,7 +1719,7 @@ export default function InzanLockerConsole() {
                         max={720}
                         value={assignExpiryHours}
                         onChange={(e) => setAssignExpiryHours(Number(e.target.value) || 3)}
-                        className="h-8 text-xs bg-zinc-950"
+                        className="h-8 text-xs bg-card dark:bg-zinc-950"
                       />
                     </div>
 
@@ -1752,7 +1745,7 @@ export default function InzanLockerConsole() {
                       {userLogs.slice(0, 12).map((log, i) => (
                         <div
                           key={i}
-                          className="text-[11px] bg-zinc-900/70 border border-zinc-800 rounded-lg px-2.5 py-1.5 flex justify-between"
+                          className="text-[11px] bg-muted/60 dark:bg-zinc-900/70 border border-border dark:border-zinc-800 rounded-lg px-2.5 py-1.5 flex justify-between"
                         >
                           <span className="font-semibold text-foreground">{log.action || log.event || 'Access'}</span>
                           <span className="text-muted-foreground font-mono text-[10px]">
@@ -1776,7 +1769,7 @@ export default function InzanLockerConsole() {
       ===================================================================== */}
       {subTab === 'quick-register' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          <Card className="border bg-zinc-950/60">
+          <Card className="border bg-card dark:bg-zinc-950/60">
             <CardHeader>
               <CardTitle className="text-base font-black flex items-center gap-2">
                 <Zap className="h-4 w-4 text-primary" /> Front Desk Quick Register (RFID & Cardless PIN)
@@ -1820,7 +1813,7 @@ export default function InzanLockerConsole() {
                         className={`p-3 rounded-xl border text-left transition-all ${
                           isSelected
                             ? 'border-primary bg-primary/15 ring-2 ring-primary/40'
-                            : 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-700'
+                            : 'border-border dark:border-zinc-800 bg-muted/50 dark:bg-zinc-900/60 hover:border-input dark:border-zinc-700'
                         }`}
                       >
                         <div className="flex items-center justify-between">
@@ -1838,15 +1831,25 @@ export default function InzanLockerConsole() {
               <div className="space-y-1.5">
                 <Label className="text-xs font-bold uppercase tracking-wider">2. Select CRM Member</Label>
                 <Input
-                  placeholder="Filter CRM member by name, phone, or #ID..."
+                  placeholder="Type #ID (e.g. 821), name, or phone..."
                   value={qrClientSearch}
                   onChange={(e) => setQrClientSearch(e.target.value)}
-                  className="h-8 text-xs bg-zinc-900"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      const top = filteredQrClients[0];
+                      if (top) {
+                        e.preventDefault();
+                        setQrClientId(top.id);
+                        setQrClientSearch(`${top.name}${top.memberId ? ` (#${top.memberId})` : ''}`);
+                      }
+                    }
+                  }}
+                  className="h-8 text-xs bg-background dark:bg-zinc-900"
                 />
                 <select
                   value={qrClientId}
                   onChange={(e) => setQrClientId(e.target.value)}
-                  className="w-full h-9 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 text-xs text-foreground"
+                  className="w-full h-9 rounded-md border border-input dark:border-zinc-700 bg-background dark:bg-zinc-900 px-2.5 text-xs text-foreground"
                 >
                   <option value="">-- Walk-in Guest / Auto-Create Locker User --</option>
                   {filteredQrClients.map((c) => (
@@ -1858,7 +1861,7 @@ export default function InzanLockerConsole() {
               </div>
 
               {/* Step 3A: USB RFID Wristband Scan */}
-              <form onSubmit={handleQuickRfidSubmit} className="space-y-2 pt-2 border-t border-zinc-800">
+              <form onSubmit={handleQuickRfidSubmit} className="space-y-2 pt-2 border-t border-border dark:border-zinc-800">
                 <Label className="text-xs font-bold uppercase tracking-wider">
                   Option A: Scan USB RFID Wristband / Card
                 </Label>
@@ -1868,7 +1871,7 @@ export default function InzanLockerConsole() {
                     placeholder="Focus here & tap wristband on USB reader..."
                     value={rfidInput}
                     onChange={(e) => setRfidInput(e.target.value)}
-                    className="font-mono text-xs bg-zinc-900"
+                    className="font-mono text-xs bg-muted/60 dark:bg-zinc-900"
                   />
                   <Button type="submit" disabled={actionBusy === 'qr-rfid'} className="font-bold text-xs shrink-0">
                     <Radio className="h-3.5 w-3.5 mr-1.5" /> Assign via RFID
@@ -1882,7 +1885,7 @@ export default function InzanLockerConsole() {
               </form>
 
               {/* Step 3B: Cardless PIN Allocation */}
-              <div className="space-y-2 pt-3 border-t border-zinc-800">
+              <div className="space-y-2 pt-3 border-t border-border dark:border-zinc-800">
                 <Label className="text-xs font-bold uppercase tracking-wider">
                   Option B: Cardless Assignment (6-Digit PIN + Phone Unlock)
                 </Label>
@@ -1900,7 +1903,7 @@ export default function InzanLockerConsole() {
           </Card>
 
           {/* Allocation Result / Ticket Card */}
-          <Card className="border bg-zinc-950/60">
+          <Card className="border bg-card dark:bg-zinc-950/60">
             <CardHeader>
               <CardTitle className="text-base font-black flex items-center gap-2">
                 <QrCode className="h-4 w-4 text-amber-400" /> Latest Locker Pass & Room QR
@@ -1919,7 +1922,7 @@ export default function InzanLockerConsole() {
                   <p className="text-xs font-bold text-muted-foreground">👤 {lastAllocation.memberName}</p>
 
                   {lastAllocation.pin && (
-                    <div className="p-3 rounded-xl bg-zinc-950 border border-amber-500/40">
+                    <div className="p-3 rounded-xl bg-card dark:bg-zinc-950 border border-amber-500/40">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 block">
                         6-Digit Unlock PIN
                       </span>
@@ -1939,13 +1942,13 @@ export default function InzanLockerConsole() {
                   )}
                 </div>
               ) : (
-                <div className="rounded-2xl border border-dashed border-zinc-800 p-8 text-center text-xs text-muted-foreground">
+                <div className="rounded-2xl border border-dashed border-border dark:border-zinc-800 p-8 text-center text-xs text-muted-foreground">
                   Scan an RFID wristband or click &ldquo;Assign Next Free Locker&rdquo; to display the assigned locker
                   number and 6-digit PIN here.
                 </div>
               )}
 
-              <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 flex items-center justify-between gap-4">
+              <div className="rounded-xl border border-border dark:border-zinc-800 bg-muted/40 dark:bg-zinc-900/50 p-4 flex items-center justify-between gap-4">
                 <div className="space-y-1">
                   <p className="text-xs font-bold text-foreground">Self-Service Phone Unlock QR</p>
                   <p className="text-[11px] text-muted-foreground">
@@ -1972,7 +1975,7 @@ export default function InzanLockerConsole() {
             {(overview?.controllers || []).map((ctrl) => {
               const ctrlLockers = activeLockers.filter((l) => l.controller_id === ctrl.id);
               return (
-                <Card key={ctrl.id} className="border bg-zinc-950/60">
+                <Card key={ctrl.id} className="border bg-card dark:bg-zinc-950/60">
                   <CardHeader className="pb-2">
                     <div className="flex items-start justify-between">
                       <div>
@@ -2047,7 +2050,7 @@ export default function InzanLockerConsole() {
                         return (
                           <div
                             key={ch}
-                            className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-1.5 text-center space-y-1"
+                            className="rounded-lg border border-border dark:border-zinc-800 bg-muted/60 dark:bg-zinc-900/70 p-1.5 text-center space-y-1"
                           >
                             <div className="text-[10px] font-mono font-bold text-foreground truncate">
                               {mappedLocker ? mappedLocker.name : `CH${ch}`}
@@ -2071,7 +2074,7 @@ export default function InzanLockerConsole() {
 
           {editingController && (
             <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-              <Card className="w-full max-w-md border-zinc-800 bg-zinc-950">
+              <Card className="w-full max-w-md border-border dark:border-zinc-800 bg-card dark:bg-zinc-950">
                 <CardHeader>
                   <CardTitle className="text-sm font-bold">Edit Controller #{editingController.id}</CardTitle>
                 </CardHeader>
@@ -2094,7 +2097,7 @@ export default function InzanLockerConsole() {
                       <select
                         value={ctrlGroupId}
                         onChange={(e) => setCtrlGroupId(e.target.value)}
-                        className="w-full h-8 rounded-md border border-zinc-700 bg-zinc-900 px-2 text-xs"
+                        className="w-full h-8 rounded-md border border-input dark:border-zinc-700 bg-muted/60 dark:bg-zinc-900 px-2 text-xs"
                       >
                         <option value="auto">Auto-detect from locker names (M / F)</option>
                         {(overview?.groups || []).map((g) => (
@@ -2120,7 +2123,7 @@ export default function InzanLockerConsole() {
 
           {renamingController && (
             <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-              <Card className="w-full max-w-md border-zinc-800 bg-zinc-950">
+              <Card className="w-full max-w-md border-border dark:border-zinc-800 bg-card dark:bg-zinc-950">
                 <CardHeader>
                   <CardTitle className="text-sm font-bold">
                     Bulk Rename Channels — {renamingController.name}
@@ -2208,7 +2211,7 @@ export default function InzanLockerConsole() {
               const boundGroup = overview?.groups.find((g) => g.id === r.group_id);
               const boundCtrl = overview?.controllers.find((c) => c.id === r.controller_id);
               return (
-                <Card key={r.id} className="border bg-zinc-950/60">
+                <Card key={r.id} className="border bg-card dark:bg-zinc-950/60">
                   <CardContent className="p-4 space-y-2.5">
                     <div className="flex items-start justify-between">
                       <div>
@@ -2227,7 +2230,7 @@ export default function InzanLockerConsole() {
                         Controller: <strong className="text-foreground">{boundCtrl?.name || 'None'}</strong>
                       </p>
                     </div>
-                    <div className="flex gap-2 pt-2 border-t border-zinc-800">
+                    <div className="flex gap-2 pt-2 border-t border-border dark:border-zinc-800">
                       <Button
                         size="sm"
                         variant="outline"
@@ -2266,7 +2269,7 @@ export default function InzanLockerConsole() {
 
           {editingReader && (
             <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-              <Card className="w-full max-w-md border-zinc-800 bg-zinc-950">
+              <Card className="w-full max-w-md border-border dark:border-zinc-800 bg-card dark:bg-zinc-950">
                 <CardHeader>
                   <CardTitle className="text-sm font-bold">
                     {readerForm.id ? 'Edit RFID Reader' : 'Register RFID Reader'}
@@ -2299,7 +2302,7 @@ export default function InzanLockerConsole() {
                         <select
                           value={readerForm.group_id}
                           onChange={(e) => setReaderForm({ ...readerForm, group_id: e.target.value })}
-                          className="w-full h-8 rounded-md border border-zinc-700 bg-zinc-900 px-2 text-xs"
+                          className="w-full h-8 rounded-md border border-input dark:border-zinc-700 bg-muted/60 dark:bg-zinc-900 px-2 text-xs"
                         >
                           <option value="">-- Any Group --</option>
                           {(overview?.groups || []).map((g) => (
@@ -2314,7 +2317,7 @@ export default function InzanLockerConsole() {
                         <select
                           value={readerForm.controller_id}
                           onChange={(e) => setReaderForm({ ...readerForm, controller_id: e.target.value })}
-                          className="w-full h-8 rounded-md border border-zinc-700 bg-zinc-900 px-2 text-xs"
+                          className="w-full h-8 rounded-md border border-input dark:border-zinc-700 bg-muted/60 dark:bg-zinc-900 px-2 text-xs"
                         >
                           <option value="">-- None (USB/HTTP) --</option>
                           {(overview?.controllers || []).map((c) => (
@@ -2380,7 +2383,7 @@ export default function InzanLockerConsole() {
               ).length;
 
               return (
-                <Card key={g.id} className="border bg-zinc-950/60">
+                <Card key={g.id} className="border bg-card dark:bg-zinc-950/60">
                   <CardHeader className="pb-2">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
@@ -2444,7 +2447,7 @@ export default function InzanLockerConsole() {
 
           {editingGroup && (
             <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-              <Card className="w-full max-w-md border-zinc-800 bg-zinc-950">
+              <Card className="w-full max-w-md border-border dark:border-zinc-800 bg-card dark:bg-zinc-950">
                 <CardHeader>
                   <CardTitle className="text-sm font-bold">
                     {groupForm.id ? 'Edit Locker Group' : 'Create Locker Group'}
@@ -2491,7 +2494,7 @@ export default function InzanLockerConsole() {
       {subTab === 'settings' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {/* Live System Status, Wi-Fi RSSI, Power Cycles & Outage Logs */}
-          <Card className="lg:col-span-2 border bg-zinc-950/60">
+          <Card className="lg:col-span-2 border bg-card dark:bg-zinc-950/60">
             <CardHeader className="pb-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -2519,7 +2522,7 @@ export default function InzanLockerConsole() {
                       {frontdeskLogs.fleetSummary.readersOnline}/{frontdeskLogs.fleetSummary.readersTotal} readers
                     </Badge>
                   )}
-                  <div className="flex items-center rounded-lg border border-zinc-800 bg-zinc-900/70 p-0.5">
+                  <div className="flex items-center rounded-lg border border-border dark:border-zinc-800 bg-muted/60 dark:bg-zinc-900/70 p-0.5">
                     {(['1h', '6h', '24h', '7d', '30d', '90d'] as const).map((p) => (
                       <button
                         key={p}
@@ -2582,7 +2585,7 @@ export default function InzanLockerConsole() {
                       {frontdeskLogs.now.services.map((svc) => (
                         <div
                           key={svc.id}
-                          className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 space-y-1"
+                          className="rounded-xl border border-border dark:border-zinc-800 bg-muted/50 dark:bg-zinc-900/60 p-3 space-y-1"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-bold text-[11px] text-foreground">{svc.label}</span>
@@ -2599,7 +2602,7 @@ export default function InzanLockerConsole() {
                               {svc.liveBadge}
                             </Badge>
                           </div>
-                          <p className="text-[11px] font-semibold text-zinc-200">{svc.liveText}</p>
+                          <p className="text-[11px] font-semibold text-foreground dark:text-zinc-200">{svc.liveText}</p>
                           {svc.historyText && (
                             <p className="text-[10px] text-muted-foreground">{svc.historyText}</p>
                           )}
@@ -2610,7 +2613,7 @@ export default function InzanLockerConsole() {
 
                   {/* Window Summary Bar */}
                   {frontdeskLogs.windowSummary && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/40 px-3 py-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border dark:border-zinc-800 bg-muted/35 dark:bg-zinc-900/40 px-3 py-2">
                       <span className="font-bold text-[11px] text-foreground">
                         {frontdeskLogs.windowSummary.headline}
                       </span>
@@ -2641,7 +2644,7 @@ export default function InzanLockerConsole() {
                             className={`rounded-xl border p-3 transition-colors ${
                               story.ongoing
                                 ? 'border-amber-500/40 bg-amber-950/15'
-                                : 'border-zinc-800 bg-zinc-900/40'
+                                : 'border-border dark:border-zinc-800 bg-muted/35 dark:bg-zinc-900/40'
                             }`}
                           >
                             <div className="flex items-start justify-between gap-2">
@@ -2649,7 +2652,7 @@ export default function InzanLockerConsole() {
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="font-extrabold text-xs text-foreground">{story.title}</span>
                                   {story.causeLabel && (
-                                    <Badge variant="outline" className="text-[9px] border-zinc-700 text-zinc-300">
+                                    <Badge variant="outline" className="text-[9px] border-input dark:border-zinc-700 text-foreground/80 dark:text-zinc-300">
                                       {story.causeLabel}
                                     </Badge>
                                   )}
@@ -2702,7 +2705,7 @@ export default function InzanLockerConsole() {
                             </div>
 
                             {isExpanded && (
-                              <div className="mt-2 pt-2 border-t border-white/5 space-y-1 text-[11px] text-zinc-300">
+                              <div className="mt-2 pt-2 border-t border-border dark:border-white/5 space-y-1 text-[11px] text-foreground/80 dark:text-zinc-300">
                                 {story.whatHappened && <p>{story.whatHappened}</p>}
                                 {story.whatWorked && (
                                   <p>
@@ -2732,7 +2735,7 @@ export default function InzanLockerConsole() {
             </CardContent>
           </Card>
 
-          <Card className="border bg-zinc-950/60">
+          <Card className="border bg-card dark:bg-zinc-950/60">
             <CardHeader>
               <CardTitle className="text-sm font-black flex items-center gap-2">
                 <Activity className="h-4 w-4 text-emerald-400" /> ESP32 Heartbeat Telemetry
@@ -2751,8 +2754,8 @@ export default function InzanLockerConsole() {
                   <p className="text-xl font-black text-amber-400">{overview?.heartbeat?.offline ?? 0}</p>
                   <p className="text-[10px] uppercase font-bold text-muted-foreground">Offline</p>
                 </div>
-                <div className="p-3 rounded-xl bg-zinc-900 border border-zinc-800">
-                  <p className="text-xl font-black text-zinc-400">{overview?.heartbeat?.noHeartbeat ?? 0}</p>
+                <div className="p-3 rounded-xl bg-muted/60 dark:bg-zinc-900 border border-border dark:border-zinc-800">
+                  <p className="text-xl font-black text-muted-foreground dark:text-zinc-400">{overview?.heartbeat?.noHeartbeat ?? 0}</p>
                   <p className="text-[10px] uppercase font-bold text-muted-foreground">No Heartbeat</p>
                 </div>
               </div>
@@ -2796,7 +2799,7 @@ export default function InzanLockerConsole() {
                       overview?.bridge?.installCommand ||
                       'curl -fsSL https://admin.inzanathletics.com/api/inzan/lockers/macos-bridge.sh | bash'
                     }
-                    className="h-8 text-[11px] font-mono bg-zinc-950 border-zinc-800"
+                    className="h-8 text-[11px] font-mono bg-card dark:bg-zinc-950 border-border dark:border-zinc-800"
                   />
                   <Button
                     type="button"
@@ -2817,7 +2820,7 @@ export default function InzanLockerConsole() {
             </CardContent>
           </Card>
 
-          <Card className="border bg-zinc-950/60">
+          <Card className="border bg-card dark:bg-zinc-950/60">
             <CardHeader>
               <div className="flex items-center justify-between gap-2">
                 <CardTitle className="text-sm font-black flex items-center gap-2">
@@ -2901,7 +2904,7 @@ export default function InzanLockerConsole() {
       {/* Printable Room Unlock QR Modal */}
       {showRoomQrModal && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <Card className="w-full max-w-sm border-zinc-800 bg-zinc-950 text-center">
+          <Card className="w-full max-w-sm border-border dark:border-zinc-800 bg-card dark:bg-zinc-950 text-center">
             <CardHeader>
               <CardTitle className="text-base font-black">Inzan Smart Locker Room QR</CardTitle>
               <CardDescription className="text-xs">

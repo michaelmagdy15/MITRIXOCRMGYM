@@ -237,27 +237,38 @@ export const createFirebaseUser = async (email: string, password: string): Promi
     throw new Error("No authorization token found. You must be signed in.");
   }
 
-  try {
-    const response = await fetch('/api/tenant/create-auth-user', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
-      },
-      body: JSON.stringify({ email, password })
-    });
+  // On Cloudflare D1 deployments, /api/tenant/create-auth-user proxies to Render and can hang 30-60s on cold starts.
+  // Skip the proxy in D1 mode and use the direct (~350ms) secondary Firebase Auth app immediately.
+  const isD1Backend = import.meta.env.VITE_DB_BACKEND === 'd1';
 
-    if (response.ok) {
-      const data = await response.json();
-      if (data?.uid) return data.uid;
-    } else if (response.status !== 403 && response.status !== 404) {
-      const errData = await response.json().catch(() => ({}));
-      throw new Error(errData.error || `Server returned ${response.status}`);
-    }
-  } catch (apiErr: any) {
-    // Fall through to temporary secondary Firebase Auth app when server returns 403 or is unreachable
-    if (apiErr?.message && !/403|404|Failed to fetch|NetworkError/i.test(apiErr.message)) {
-      // still try client-side fallback below
+  if (!isD1Backend) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 3500) : null;
+    try {
+      const response = await fetch('/api/tenant/create-auth-user', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ email, password }),
+        ...(controller ? { signal: controller.signal } : {})
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        if (data?.uid) return data.uid;
+      } else if (response.status !== 403 && response.status !== 404) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.error || `Server returned ${response.status}`);
+      }
+    } catch (apiErr: any) {
+      // Fall through to temporary secondary Firebase Auth app when server returns 403 or times out
+      if (apiErr?.message && !/403|404|Failed to fetch|NetworkError|abort/i.test(apiErr.message)) {
+        // still try client-side fallback below
+      }
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
   }
 

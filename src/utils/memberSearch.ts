@@ -323,3 +323,194 @@ export function matchMemberAccountInfo(client: any, rawQuery: string): MemberMat
 
   return best;
 }
+
+export interface RankedClientMatch<T = any> {
+  client: T;
+  score: number;
+  exact: boolean;
+  matchReason: string;
+  matchedValue: string;
+}
+
+/**
+ * Ranks clients for any interactive picker / autocomplete input so that:
+ * 1. Exact ID / barcode / leadId ("821" / "#821") ALWAYS ranks at the very top (1000+)
+ * 2. Prefix code ("Q") & exact phone numbers rank above partial IDs (640-860)
+ * 3. ID startsWith ("#8210") & Name startsWith / word matches (540-640) rank above
+ *    fuzzy name (400), ID substring ("#2821" -> 300), and phone substring ("012821..." -> 200).
+ */
+export function rankClientsForPicker<T extends Record<string, any>>(
+  clients: T[],
+  rawQuery: string,
+  limit = 40
+): RankedClientMatch<T>[] {
+  const seenIds = new Set<string>();
+  const trimmed = convertArabicNumerals(rawQuery || '').trim();
+
+  if (!trimmed) {
+    const out: RankedClientMatch<T>[] = [];
+    for (const c of clients) {
+      if (isExcludedClientRecord(c)) continue;
+      const cid = String(c.id || '');
+      if (cid && seenIds.has(cid)) continue;
+      if (cid) seenIds.add(cid);
+      out.push({ client: c, score: 0, exact: false, matchReason: '', matchedValue: '' });
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  const lower = trimmed.toLowerCase();
+  const cleanId = lower.replace(/^#/, '').trim();
+  const compactId = cleanId.replace(/\s|-/g, '');
+  const hasLetters = /[a-z\u0600-\u06FF]/i.test(trimmed);
+  const digitsOnly = trimmed.replace(/\D/g, '');
+
+  const scored: RankedClientMatch<T>[] = [];
+
+  for (const client of clients) {
+    if (isExcludedClientRecord(client)) continue;
+    const cid = String(client.id || '');
+    if (cid && seenIds.has(cid)) continue;
+    if (cid) seenIds.add(cid);
+
+    let bestScore = 0;
+    let bestExact = false;
+    let bestReason = '';
+    let bestValue = '';
+
+    const consider = (score: number, exact: boolean, reason: string, val: string) => {
+      if (score > bestScore) {
+        bestScore = score;
+        bestExact = exact;
+        bestReason = reason;
+        bestValue = val;
+      }
+    };
+
+    // 1. ID entries (Member ID, Account #, Lead ID, Legacy ID, Barcodes)
+    if (cleanId) {
+      const idEntries = getMemberIdEntries(client);
+      if (/^[qcpo]$/.test(compactId)) {
+        const regex = new RegExp(`^${compactId}\\s*-?\\s*\\d+$`, 'i');
+        for (const entry of idEntries) {
+          if (regex.test(entry.value)) {
+            consider(860, false, entry.label, entry.value);
+            break;
+          }
+        }
+      } else {
+        for (const entry of idEntries) {
+          const isPrimaryMemberId = entry.label === 'Member ID';
+          if (entry.lower === cleanId || entry.compact === compactId) {
+            consider(isPrimaryMemberId ? 1020 : 1000, true, entry.label, entry.value);
+          } else if (entry.lower.startsWith(cleanId) || entry.compact.startsWith(compactId)) {
+            consider(isPrimaryMemberId ? 650 : 630, false, entry.label, entry.value);
+          } else if (entry.lower.includes(cleanId) || entry.compact.includes(compactId)) {
+            consider(isPrimaryMemberId ? 310 : 290, false, entry.label, entry.value);
+          }
+        }
+      }
+    }
+
+    // 2. Name matching
+    if (client.name) {
+      const nameStr = String(client.name).trim();
+      const nameLower = nameStr.toLowerCase();
+      if (nameLower === lower) {
+        consider(740, true, 'Name', nameStr);
+      } else {
+        const nameRes = scoreNameMatch(nameStr, lower);
+        if (nameRes.matched) {
+          if (nameLower.startsWith(lower)) {
+            consider(580, false, 'Name', nameStr);
+          } else if (nameRes.tier === 'prefix_or_substring' || nameRes.score >= 70) {
+            consider(540, false, 'Name', nameStr);
+          } else {
+            consider(380 + Math.min(80, Math.round(nameRes.score)), false, 'Name', nameStr);
+          }
+        }
+      }
+    }
+
+    // 3. Phones (skip if query contains letters to avoid "+20" collisions like "P20")
+    if (!hasLetters) {
+      const phoneFields = [
+        client.phone,
+        client.normalized_phone,
+        client.normalizedPhone,
+        client.mobile,
+        client.parentPhone,
+        client.emergencyPhone,
+      ].filter(Boolean);
+
+      for (const rawPhone of phoneFields) {
+        const phoneVal = String(rawPhone).trim();
+        if (!phoneVal) continue;
+        const phoneDigits = convertArabicNumerals(phoneVal).replace(/\D/g, '');
+        const last10Phone = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : phoneDigits;
+        const last10Query = digitsOnly.length >= 10 ? digitsOnly.slice(-10) : digitsOnly;
+
+        const isExactPhone =
+          digitsOnly.length >= 8 &&
+          (phoneDigits === digitsOnly ||
+            last10Phone === last10Query ||
+            phoneDigits.endsWith(digitsOnly));
+
+        if (isExactPhone) {
+          consider(760, true, 'Phone', phoneVal);
+          break;
+        }
+        if (
+          matchesPhoneSearch(phoneVal, trimmed) ||
+          (digitsOnly.length >= 2 && phoneDigits.includes(digitsOnly)) ||
+          phoneVal.toLowerCase().includes(lower)
+        ) {
+          consider(200, false, 'Phone', phoneVal);
+          break;
+        }
+      }
+    }
+
+    // 4. Secondary fallback fields (Email, National ID, Branch, Package)
+    if (bestScore === 0) {
+      const email = String(client.email || '').trim();
+      if (email && email.toLowerCase().includes(lower)) {
+        consider(140, email.toLowerCase() === lower, 'Email', email);
+      } else {
+        const natId = String(client.nationalId || client.ssn || '').trim();
+        if (natId && natId.toLowerCase().includes(cleanId)) {
+          consider(130, natId.toLowerCase() === cleanId, 'National ID', natId);
+        } else if (client.branch && String(client.branch).toLowerCase().includes(lower)) {
+          consider(110, false, 'Branch', String(client.branch).trim());
+        } else if (client.packageType && String(client.packageType).toLowerCase().includes(lower)) {
+          consider(105, false, 'Package', String(client.packageType).trim());
+        }
+      }
+    }
+
+    if (bestScore > 0) {
+      scored.push({
+        client,
+        score: bestScore,
+        exact: bestExact,
+        matchReason: bestReason,
+        matchedValue: bestValue,
+      });
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (a.exact !== b.exact) return a.exact ? -1 : 1;
+    const aActive = String(a.client.status || '').toLowerCase() === 'active' ? 1 : 0;
+    const bActive = String(b.client.status || '').toLowerCase() === 'active' ? 1 : 0;
+    if (bActive !== aActive) return bActive - aActive;
+    if (a.matchedValue.length !== b.matchedValue.length) {
+      return a.matchedValue.length - b.matchedValue.length;
+    }
+    return String(a.client.name || '').localeCompare(String(b.client.name || ''));
+  });
+
+  return limit > 0 ? scored.slice(0, limit) : scored;
+}
