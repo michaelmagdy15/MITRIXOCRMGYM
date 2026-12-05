@@ -296,8 +296,8 @@ export function MemberGuestInvitationsTab({ client }: { client: Client }) {
     const trimmedName = guestName.trim();
     const trimmedPhone = guestPhone.trim();
     const trimmedNatId = guestNationalId.trim();
-    if (!trimmedName || !trimmedPhone || !trimmedNatId) {
-      toast.error('Please enter the guest full name, phone number, and National ID.');
+    if (!trimmedName || !trimmedPhone) {
+      toast.error('Please enter the guest full name and phone number.');
       return;
     }
 
@@ -531,15 +531,14 @@ export function MemberGuestInvitationsTab({ client }: { client: Client }) {
 
           <div className="space-y-1.5">
             <Label htmlFor="invite-guest-natid" className="text-[11px] font-bold text-muted-foreground">
-              National ID *
+              National ID (Optional)
             </Label>
             <Input
               id="invite-guest-natid"
               type="text"
-              placeholder="14-digit National ID"
+              placeholder="Optional — National ID or Passport"
               value={guestNationalId}
               onChange={(e) => setGuestNationalId(e.target.value)}
-              required
               className="h-9 text-xs bg-background font-mono"
             />
           </div>

@@ -437,7 +437,7 @@ export const PricingDiscountControls: React.FC<PricingDiscountControlsProps> = (
                     }}
                     className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold shadow-xs transition-colors cursor-pointer"
                   >
-                    Apply {formatCurrencyAmount(pricing.remainingBalance, currency)} as Discount
+                    Set Final Price to {formatCurrencyAmount(pricing.amountPaid, currency)} (Discount {formatCurrencyAmount(pricing.remainingBalance, currency)} — 0 Debt)
                   </button>
                 )}
                 <label className="flex items-center gap-1.5 text-[11px] font-semibold text-foreground cursor-pointer select-none">
@@ -447,7 +447,7 @@ export const PricingDiscountControls: React.FC<PricingDiscountControlsProps> = (
                     onChange={(e) => setField('allowPartialPayment', e.target.checked)}
                     className="h-3.5 w-3.5 rounded border-amber-500 accent-amber-600"
                   />
-                  <span>Record {formatCurrencyAmount(pricing.remainingBalance, currency)} as Unpaid Debt (Partial Payment)</span>
+                  <span>Keep Net Due as {formatCurrencyAmount(pricing.netAmount, currency)} &amp; record {formatCurrencyAmount(pricing.remainingBalance, currency)} as Unpaid Debt (Partial Payment)</span>
                 </label>
               </div>
               {!value.allowPartialPayment && (

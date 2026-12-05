@@ -397,17 +397,21 @@ export function validateMemberNationalIdAndScan(
   const requireScan = options?.requireScan === true;
   const requireNationalId = options?.requireNationalId === true;
 
-  // 1. National ID Number validation
-  if (effectiveNatId.trim()) {
-    // If an ID was entered, validate its 14-digit Egyptian checksum
-    const natCheck = validateEgyptianNationalId(effectiveNatId);
-    if (!natCheck.valid) {
-      return {
-        valid: false,
-        nationalId: effectiveNatId,
-        scanUrl,
-        error: natCheck.error || 'A valid 14-digit National ID number is required.',
-      };
+  // 1. National ID / Passport validation (optional unless caller explicitly passes requireNationalId)
+  const trimmedId = effectiveNatId.trim();
+  if (trimmedId) {
+    const clean = trimmedId.replace(/[\s-]/g, '');
+    const isPassport = clean.length >= 6 && clean.length <= 12 && /^[a-zA-Z0-9]+$/.test(clean) && !/^\d{14}$/.test(clean);
+    if (!isPassport) {
+      const natCheck = validateEgyptianNationalId(trimmedId);
+      if (!natCheck.valid) {
+        return {
+          valid: false,
+          nationalId: effectiveNatId,
+          scanUrl,
+          error: natCheck.error || 'A valid 14-digit National ID or Passport is required.',
+        };
+      }
     }
   } else if (requireNationalId) {
     return {

@@ -3223,9 +3223,6 @@ async function startServer() {
       if (!trimmedPhone || trimmedPhone.replace(/\D/g, "").length < 8) {
         return res.status(400).json({ error: "Please enter a valid guest phone number." });
       }
-      if (!cleanNatId || cleanNatId.length < 5) {
-        return res.status(400).json({ error: "Please enter the guest's National ID." });
-      }
 
       // 1. Load Host Member
       let hostDoc = await db.collection("clients").doc(String(clientId)).get();
@@ -3274,16 +3271,18 @@ async function startServer() {
         }
       }
 
-      const invNatSnap = await db
-        .collection("guestInvites")
-        .where("guestNationalId", "==", cleanNatId)
-        .limit(1)
-        .get();
-      if (!invNatSnap.empty) {
-        const prev = invNatSnap.docs[0]!.data();
-        return res.status(409).json({
-          error: `National ID ${cleanNatId} ("${prev.guestName || "Visitor"}") has already been invited before by ${prev.hostName || "a member"} (Code: ${prev.inviteCode || "N/A"}). A guest cannot be invited twice!`,
-        });
+      if (cleanNatId.length >= 5) {
+        const invNatSnap = await db
+          .collection("guestInvites")
+          .where("guestNationalId", "==", cleanNatId)
+          .limit(1)
+          .get();
+        if (!invNatSnap.empty) {
+          const prev = invNatSnap.docs[0]!.data();
+          return res.status(409).json({
+            error: `National ID ${cleanNatId} ("${prev.guestName || "Visitor"}") has already been invited before by ${prev.hostName || "a member"} (Code: ${prev.inviteCode || "N/A"}). A guest cannot be invited twice!`,
+          });
+        }
       }
 
       const matchedClients = new Map<string, Record<string, any>>();
@@ -3295,8 +3294,10 @@ async function startServer() {
         byPhone.forEach((d) => matchedClients.set(d.id, d.data()));
         byNorm.forEach((d) => matchedClients.set(d.id, d.data()));
       }
-      const byNat = await db.collection("clients").where("nationalId", "==", cleanNatId).get();
-      byNat.forEach((d) => matchedClients.set(d.id, d.data()));
+      if (cleanNatId.length >= 5) {
+        const byNat = await db.collection("clients").where("nationalId", "==", cleanNatId).get();
+        byNat.forEach((d) => matchedClients.set(d.id, d.data()));
+      }
 
       let existingUninvitedLeadDoc: { id: string; data: Record<string, any> } | null = null;
       for (const [docId, data] of matchedClients.entries()) {

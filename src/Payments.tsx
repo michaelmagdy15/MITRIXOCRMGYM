@@ -14,7 +14,7 @@ import { format, parseISO, addDays } from 'date-fns';
 import { safeFormatDate, safeAddDays, toValidDate, safeIsoDate, getGymDateString } from './utils/dateUtils';
 import { Payment, Client, RefundDetails } from './types';
 import { resolveUserDisplay } from './utils/resolveUserDisplay';
-import { calculatePricing, computeFixedDiscountFromTargetPrice, formatCurrencyAmount, getEffectivePaymentCollected, buildSyncedPaymentAmountUpdates, buildSyncedEditPaymentUpdates } from './utils/pricing';
+import { calculatePricing, calculateProratedUpgradeCredit, computeFixedDiscountFromTargetPrice, formatCurrencyAmount, getEffectivePaymentCollected, buildSyncedPaymentAmountUpdates, buildSyncedEditPaymentUpdates } from './utils/pricing';
 import { QUICK_DISCOUNT_REASONS, DEFAULT_PRICING_STATE, validatePartialOrDiscountChoice } from './components/PricingDiscountControls';
 import { formatCairoDateTime } from './utils/inzanNote2Helpers';
 import { getEgyptDate } from './utils';
@@ -492,12 +492,6 @@ function Payments() {
 
   const handleCreateNewClient = async () => {
     if (!newClientName.trim() || !newClientPhone.trim()) return;
-    if (isInzan && !isValidNationalIdOrPassport(newClientNationalId)) {
-      setAlertTitle('National ID Required');
-      setAlertDescription('Inzan policy requires a valid Egyptian National ID (14 digits) or Passport before creating an account.');
-      setAlertOpen(true);
-      return;
-    }
     await addClient({
       id: Math.random().toString(36).substr(2, 9),
       name: newClientName.trim(),
@@ -551,17 +545,7 @@ function Payments() {
     const resolvedGuestName = (guestClientName || clientSearch).trim();
     const selectedClient = !isGuest ? findClientById(clientId) || null : null;
 
-    // Inzan Verification Gate: National ID Enforcement (Controlled by policy flag)
-    if (isInzan && features?.requireNationalIdNumber === true) {
-      const effectiveId = (!isGuest ? (selectedClient?.nationalId || inlineNationalId) : inlineNationalId) || '';
-      if (!isValidNationalIdOrPassport(effectiveId)) {
-        setAlertTitle('National ID Required');
-        setAlertDescription('Gym policy requires a verified Egyptian National ID (14 digits) or Passport before completing payment. Please enter and verify the National ID.');
-        setAlertOpen(true);
-        return;
-      }
-    }
-
+    // National ID is optional; do not block payments when missing.
     if (isInzan && !isGuest && !isValidEgyptianMobile(selectedClient?.phone)) {
       setAlertTitle('Valid Mobile Number Required');
       setAlertDescription('Inzan policy requires a valid Egyptian mobile number (+201XXXXXXXXX) on the member profile before payment.');
@@ -945,8 +929,22 @@ function Payments() {
 
       const prevActive = (client.packages || []).find(p => p.status === 'Active');
       const prevSysPkg = prevActive ? packages.find(p => p.name === prevActive.packageName) : null;
-      const priceDiff = prevSysPkg ? pkg.price - prevSysPkg.price : pkg.price;
-      const amountToPay = Math.max(0, priceDiff);
+      const prevPrice = Number(
+        (prevActive as any)?.amountPaid ??
+          (prevActive as any)?.pricePaid ??
+          prevSysPkg?.price ??
+          (prevActive as any)?.amount ??
+          prevActive?.price ??
+          0
+      );
+      const proration = calculateProratedUpgradeCredit(
+        prevPrice,
+        prevActive?.startDate,
+        prevActive?.endDate,
+        upgradeStartDate
+      );
+      const upgradeCredit = proration.isProrated ? proration.proratedCredit : prevPrice;
+      const amountToPay = Math.max(0, pkg.price - upgradeCredit);
 
       const clientBranchNorm = normalizeBranchName(client.branch);
       await processPaymentTransaction({
@@ -973,6 +971,7 @@ function Payments() {
         systemPackage: pkg,
         previousPackageName: prevActive?.packageName || payment.packageType,
         isUpgradePayment: true,
+        upgradeCredit,
         operationId: upgradeOperationId
       });
 
@@ -1806,8 +1805,6 @@ function Payments() {
     const name = guestMode ? (guestClientName || clientSearch).trim() : (gateClient?.name || '').trim();
     if (name.length < 2) issues.push('Full name');
     if (!guestMode && !isValidEgyptianMobile(gateClient?.phone)) issues.push('Valid Egyptian mobile number (+201XXXXXXXXX)');
-    const idValue = (!guestMode ? (gateClient?.nationalId || inlineNationalId) : inlineNationalId) || '';
-    if (!isValidNationalIdOrPassport(idValue)) issues.push('National ID (14 digits) or Passport');
     if (discountReason === 'Corporate' && !corporateProofUrl) issues.push('Corporate proof document is required to apply corporate pricing');
     return issues;
   })();
@@ -1870,7 +1867,7 @@ function Payments() {
               <Receipt className="h-5 w-5 text-primary shrink-0 mt-0.5" />
               <div className="space-y-1">
                 <div className="font-semibold text-foreground text-sm">Payment &amp; Entitlement Transaction Integrity</div>
-                <div>Selecting a package and recording payment executes an atomic transaction that registers the financial receipt, updates the member package status, and creates the exact service entitlement for booking. Partial payments preserve remaining balances, while Inzan members require Egyptian mobile and National ID verification before completion.</div>
+                <div>Selecting a package and recording payment executes an atomic transaction that registers the financial receipt, updates the member package status, and creates the exact service entitlement for booking. Partial payments preserve remaining balances, while Inzan members require a valid Egyptian mobile number before completion (National ID is optional).</div>
               </div>
             </div>
 
@@ -1975,7 +1972,7 @@ function Payments() {
                         </select>
                         {isInzan && (
                           <Input
-                            placeholder="National ID (14 digits) or Passport *"
+                            placeholder="National ID or Passport (Optional)"
                             className="h-10 rounded-xl text-sm bg-background dark:bg-background/60"
                             value={newClientNationalId}
                             onChange={e => setNewClientNationalId(e.target.value)}
@@ -2082,20 +2079,16 @@ function Payments() {
                 )}
                 {isInzan && clientId && clientId !== 'WALK-IN-GUEST' && (() => {
                   const curClient = findClientById(clientId);
-                  const hasValidId = isValidNationalIdOrPassport(curClient?.nationalId || inlineNationalId);
-                  if (hasValidId) return null;
+                  if (curClient?.nationalId?.trim()) return null;
                   return (
-                    <div className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-500 text-xs space-y-2 mt-2">
-                      <div className="flex items-center gap-2 font-bold">
-                        <ShieldAlert className="h-4 w-4 shrink-0" />
-                        <span>Pre-Payment Verification Gate: National ID Required</span>
+                    <div className="p-3 rounded-xl border border-border bg-muted/30 text-xs space-y-2 mt-2">
+                      <div className="flex items-center justify-between gap-2 font-semibold text-foreground">
+                        <span>Optional: Add National ID / Passport</span>
+                        <span className="text-[10px] text-muted-foreground font-normal">Not required to complete payment</span>
                       </div>
-                      <p className="text-[11px] text-muted-foreground">
-                        Inzan policy requires entering the National ID (14 digits) or Passport before payment can proceed.
-                      </p>
                       <div className="flex gap-2">
                         <Input
-                          placeholder="Egyptian National ID (14 digits) or Passport..."
+                          placeholder="Egyptian National ID (14 digits) or Passport (Optional)..."
                           value={inlineNationalId}
                           onChange={e => setInlineNationalId(e.target.value)}
                           className="h-9 text-xs bg-background text-foreground"
@@ -2103,14 +2096,15 @@ function Payments() {
                         <Button
                           size="sm"
                           type="button"
-                          disabled={!isValidNationalIdOrPassport(inlineNationalId) || isSavingNationalId}
+                          variant="outline"
+                          disabled={!inlineNationalId.trim() || isSavingNationalId}
                           onClick={async () => {
-                            if (clientId && isValidNationalIdOrPassport(inlineNationalId)) {
+                            if (clientId && inlineNationalId.trim()) {
                               setIsSavingNationalId(true);
                               try {
                                 await updateClient(clientId, { nationalId: inlineNationalId.trim() });
-                                setAlertTitle('Verified');
-                                setAlertDescription('National ID verified and saved to member profile.');
+                                setAlertTitle('Saved');
+                                setAlertDescription('National ID saved to member profile.');
                                 setAlertOpen(true);
                               } finally {
                                 setIsSavingNationalId(false);
@@ -2119,7 +2113,7 @@ function Payments() {
                           }}
                           className="h-9 text-xs font-bold shrink-0"
                         >
-                          {isSavingNationalId ? 'Saving...' : 'Save & Verify'}
+                          {isSavingNationalId ? 'Saving...' : 'Save ID'}
                         </Button>
                       </div>
                     </div>
@@ -3546,55 +3540,96 @@ function Payments() {
                           })()}
                         </TableCell>
 
-                        {/* Column 3: Amount + Status + Discount/Debt */}
+                        {/* Column 3: Amount + Status + Upgrade Credit/Discount/Debt */}
                         <TableCell className="py-3 text-xs sm:text-sm whitespace-nowrap align-top">
-                          <div className="flex flex-col gap-0.5">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-extrabold text-green-600 dark:text-green-400 text-xs sm:text-sm">
-                                {payment.amount.toLocaleString()} {t('payments.currency_le')}
-                              </span>
-                              {renderStatusBadge(payment.status)}
-                            </div>
-                            {payment.originalAmount && payment.originalAmount > payment.amount ? (
-                              <span className="text-[10px] text-muted-foreground line-through font-mono">
-                                {payment.originalAmount.toLocaleString()} {t('payments.currency_le')}
-                              </span>
-                            ) : null}
-                            {(() => {
-                              const val = Number(payment.discountValue) || 0;
-                              const orig = Number(payment.originalAmount) || 0;
-                              const current = Number(payment.amount) || 0;
-                              if (val > 0) {
-                                const label = payment.discountType === 'percentage' ? `${val}% OFF` : `${val.toLocaleString()} LE OFF`;
-                                const reasonText = payment.discountReasonText || (payment.discountReason && payment.discountReason !== 'Standard' ? payment.discountReason : '');
-                                const reason = reasonText ? ` (${reasonText})` : '';
-                                return (
-                                  <Badge variant="outline" className="text-[9px] bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20 font-semibold px-1 py-0 mt-0.5 w-fit inline-flex items-center gap-1">
-                                    <Tag className="w-2.5 h-2.5" />
-                                    {label}{reason}
+                          {(() => {
+                            const collectedAmt = getEffectivePaymentCollected(payment);
+                            const isPartialRow =
+                              payment.amount_paid !== undefined &&
+                              payment.amount_paid !== null &&
+                              payment.amount_paid < payment.amount - 0.01 &&
+                              ((Number(payment.remainingBalance) || 0) > 0 || payment.amount - payment.amount_paid > 0.01);
+                            const remainingDebtAmt = isPartialRow
+                              ? Number(payment.remainingBalance) > 0
+                                ? Number(payment.remainingBalance)
+                                : Math.max(0, Math.round((payment.amount - collectedAmt) * 100) / 100)
+                              : 0;
+                            const headlineAmount = isPartialRow ? collectedAmt : payment.amount;
+                            const val = Number(payment.discountValue) || 0;
+                            const orig = Number(payment.originalAmount) || 0;
+                            const current = Number(payment.amount) || 0;
+                            const upgradeCreditAmt = payment.isUpgradePayment
+                              ? Number((payment as any).upgradeCredit) ||
+                                (val === 0 && orig > current ? Math.round((orig - current) * 100) / 100 : 0)
+                              : 0;
+
+                            return (
+                              <div className="flex flex-col gap-0.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-extrabold text-green-600 dark:text-green-400 text-xs sm:text-sm">
+                                    {headlineAmount.toLocaleString()} {t('payments.currency_le')}
+                                  </span>
+                                  {isPartialRow && (!payment.status || payment.status === 'paid') ? (
+                                    <Badge variant="outline" className="text-[10px] bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30 font-bold">
+                                      Partial
+                                    </Badge>
+                                  ) : (
+                                    renderStatusBadge(payment.status)
+                                  )}
+                                  {payment.isUpgradePayment && (
+                                    <Badge variant="outline" className="text-[9px] bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/25 font-bold px-1.5 py-0">
+                                      Upgrade
+                                    </Badge>
+                                  )}
+                                </div>
+                                {payment.originalAmount && payment.originalAmount > payment.amount ? (
+                                  <span className="text-[10px] text-muted-foreground line-through font-mono">
+                                    {payment.originalAmount.toLocaleString()} {t('payments.currency_le')}
+                                  </span>
+                                ) : null}
+                                {upgradeCreditAmt > 0 && (
+                                  <Badge variant="outline" className="text-[9px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/25 font-semibold px-1 py-0 mt-0.5 w-fit inline-flex items-center gap-1">
+                                    <TrendingUp className="w-2.5 h-2.5" />
+                                    Upgrade Credit: -{upgradeCreditAmt.toLocaleString()} LE
                                   </Badge>
-                                );
-                              } else if (orig > current && orig > 0) {
-                                return (
-                                  <Badge variant="outline" className="text-[9px] bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20 font-semibold px-1 py-0 mt-0.5 w-fit inline-flex items-center gap-1">
-                                    <Tag className="w-2.5 h-2.5" />
-                                    {(orig - current).toLocaleString()} LE OFF
-                                  </Badge>
-                                );
-                              }
-                              return null;
-                            })()}
-                            {payment.amount_paid !== undefined && payment.amount_paid < payment.amount ? (
-                              <span className="text-[10px] text-amber-600 font-medium">
-                                Paid: {payment.amount_paid.toLocaleString()} LE
-                              </span>
-                            ) : null}
-                            {payment.remainingBalance && payment.remainingBalance > 0 ? (
-                              <span className="text-[10px] text-rose-500 font-medium">
-                                Debt: {payment.remainingBalance.toLocaleString()} LE
-                              </span>
-                            ) : null}
-                          </div>
+                                )}
+                                {(() => {
+                                  if (val > 0) {
+                                    const label = payment.discountType === 'percentage' ? `${val}% OFF` : `${val.toLocaleString()} LE OFF`;
+                                    const reasonText = payment.discountReasonText || (payment.discountReason && payment.discountReason !== 'Standard' ? payment.discountReason : '');
+                                    const reason = reasonText ? ` (${reasonText})` : '';
+                                    return (
+                                      <Badge variant="outline" className="text-[9px] bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20 font-semibold px-1 py-0 mt-0.5 w-fit inline-flex items-center gap-1">
+                                        <Tag className="w-2.5 h-2.5" />
+                                        {label}{reason}
+                                      </Badge>
+                                    );
+                                  }
+                                  if (!payment.isUpgradePayment && orig > current && orig > 0) {
+                                    return (
+                                      <Badge variant="outline" className="text-[9px] bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20 font-semibold px-1 py-0 mt-0.5 w-fit inline-flex items-center gap-1">
+                                        <Tag className="w-2.5 h-2.5" />
+                                        {(orig - current).toLocaleString()} LE OFF
+                                      </Badge>
+                                    );
+                                  }
+                                  return null;
+                                })()}
+                                {isPartialRow && (
+                                  <>
+                                    <span className="text-[10px] text-muted-foreground font-medium">
+                                      Due: {payment.amount.toLocaleString()} LE
+                                    </span>
+                                    {remainingDebtAmt > 0 && (
+                                      <span className="text-[10px] text-rose-500 font-medium">
+                                        Debt: {remainingDebtAmt.toLocaleString()} LE
+                                      </span>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </TableCell>
 
                         {/* Column 4: Method + IPN + Branch */}
@@ -3737,14 +3772,15 @@ function Payments() {
                                   <DropdownMenuItem
                                     onClick={() => {
                                       setEditingPaymentId(payment.id);
-                                      setEditAmount(payment.amount.toString());
+                                      const collectedForEdit = getEffectivePaymentCollected(payment);
+                                      setEditAmount(String(collectedForEdit));
                                       const matchedCatalogPkg = packages.find(pk => pk.name === payment.packageType);
                                       const inferredGross = Math.max(
                                         Number(payment.originalAmount || matchedCatalogPkg?.price || payment.amount || 0),
                                         Number(payment.amount || 0)
                                       );
                                       setEditOriginalGross(inferredGross > 0 ? String(inferredGross) : '');
-                                      setEditAutoDiscountEnabled(!(payment.isPartialPayment && Number(payment.remainingBalance || 0) > 0));
+                                      setEditAutoDiscountEnabled(true);
                                       setEditDiscountReason((payment as any).discountReasonText || '');
                                       setEditNotes(payment.notes || '');
                                       setEditBranch(resolvePaymentBranch(payment, client) !== 'Unknown' ? resolvePaymentBranch(payment, client) : '');

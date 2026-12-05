@@ -235,9 +235,6 @@ export async function createGuestInvitationWithProfile(
   if (!trimmedPhone || trimmedPhone.replace(/\D/g, '').length < 8) {
     throw new Error('Please enter a valid guest phone number.');
   }
-  if (!cleanNatId || cleanNatId.length < 5) {
-    throw new Error('Please enter the guest’s National ID (or Passport number).');
-  }
 
   const hostClient = input.hostClient;
   const tenantId = getTenantId();

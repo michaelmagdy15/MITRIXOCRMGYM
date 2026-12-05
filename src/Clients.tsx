@@ -805,8 +805,8 @@ function Clients() {
 
     if (isInzanTenant) {
       const idCheck = validateMemberNationalIdAndScan(null, newMemberNationalId, newMemberIdScanUrl, {
-        requireScan: features?.requireNationalIdUpload === true,
-        requireNationalId: features?.requireNationalIdNumber === true,
+        requireScan: false,
+        requireNationalId: false,
       });
       if (!idCheck.valid) {
         alert(idCheck.error);
@@ -1038,7 +1038,14 @@ function Clients() {
     
     const prevActive = (client.packages || []).find(p => p.status === 'Active');
     const prevSysPkg = prevActive ? packages.find(p => p.name === prevActive.packageName) : null;
-    const prevPrice = prevSysPkg ? prevSysPkg.price : (prevActive?.price || 0);
+    const prevPrice = Number(
+      (prevActive as any)?.amountPaid ??
+        (prevActive as any)?.pricePaid ??
+        prevSysPkg?.price ??
+        (prevActive as any)?.amount ??
+        prevActive?.price ??
+        0
+    );
     const proration = calculateProratedUpgradeCredit(
       prevPrice,
       prevActive?.startDate,
@@ -1067,8 +1074,8 @@ function Clients() {
 
     if (isInzanTenant) {
       const idCheck = validateMemberNationalIdAndScan(client, upgradeNationalId, upgradeIdScanUrl, {
-        requireScan: features?.requireNationalIdUpload === true,
-        requireNationalId: features?.requireNationalIdNumber === true,
+        requireScan: false,
+        requireNationalId: false,
       });
       if (!idCheck.valid) {
         alert(idCheck.error);
@@ -1150,6 +1157,7 @@ function Clients() {
         systemPackage: effectivePkg,
         previousPackageName: prevActive?.packageName || client.packageType,
         isUpgradePayment: true,
+        upgradeCredit,
         discountType: upgradePricing.discountType === 'none' ? undefined : upgradePricing.discountType,
         discountValue: upgradePricing.discountType === 'none' ? undefined : Number(upgradePricing.discountValue),
         discountedAmount: upgradePricingResult.netAmount,
@@ -1235,8 +1243,8 @@ function Clients() {
 
     if (isInzanTenant) {
       const idCheck = validateMemberNationalIdAndScan(client, renewNationalId, renewIdScanUrl, {
-        requireScan: features?.requireNationalIdUpload === true,
-        requireNationalId: features?.requireNationalIdNumber === true,
+        requireScan: false,
+        requireNationalId: false,
       });
       if (!idCheck.valid) {
         alert(idCheck.error);
@@ -1404,8 +1412,8 @@ function Clients() {
 
     if (isInzanTenant) {
       const idCheck = validateMemberNationalIdAndScan(client, addPackageNationalId, addPackageIdScanUrl, {
-        requireScan: features?.requireNationalIdUpload === true,
-        requireNationalId: features?.requireNationalIdNumber === true,
+        requireScan: false,
+        requireNationalId: false,
       });
       if (!idCheck.valid) {
         alert(idCheck.error);
@@ -3587,8 +3595,8 @@ function Clients() {
                     scanUrl={newMemberIdScanUrl}
                     onScanUrlChange={setNewMemberIdScanUrl}
                     idPrefix="new-member-natid"
-                    required={features?.requireNationalIdUpload === true}
-                    requireIdNumber={features?.requireNationalIdNumber === true}
+                    required={false}
+                    requireIdNumber={false}
                   />
                   <CorporateDealSelector
                     companies={corporateCompanies}
@@ -7651,8 +7659,8 @@ function Clients() {
                       scanUrl={upgradeIdScanUrl}
                       onScanUrlChange={setUpgradeIdScanUrl}
                       idPrefix="upgrade-natid"
-                      required={features?.requireNationalIdUpload === true}
-                      requireIdNumber={features?.requireNationalIdNumber === true}
+                      required={false}
+                      requireIdNumber={false}
                     />
                     <CorporateDealSelector
                       companies={corporateCompanies}
@@ -7807,7 +7815,14 @@ function Clients() {
                           const upgradeClient = upgradeDialogClientId ? findMemberById(upgradeDialogClientId) : null;
                           const currentActivePkg = upgradeClient?.packages?.find(p => p.status === 'Active');
                           const currentSysPkg = currentActivePkg ? packages.find(p => p.name === currentActivePkg.packageName) : null;
-                          const prevPrice = currentSysPkg ? currentSysPkg.price : (currentActivePkg?.price || 0);
+                          const prevPrice = Number(
+                            (currentActivePkg as any)?.amountPaid ??
+                              (currentActivePkg as any)?.pricePaid ??
+                              currentSysPkg?.price ??
+                              (currentActivePkg as any)?.amount ??
+                              currentActivePkg?.price ??
+                              0
+                          );
                           const proration = calculateProratedUpgradeCredit(
                             prevPrice,
                             currentActivePkg?.startDate,
@@ -7967,8 +7982,8 @@ function Clients() {
                       scanUrl={renewIdScanUrl}
                       onScanUrlChange={setRenewIdScanUrl}
                       idPrefix="renew-natid"
-                      required={features?.requireNationalIdUpload === true}
-                      requireIdNumber={features?.requireNationalIdNumber === true}
+                      required={false}
+                      requireIdNumber={false}
                     />
                     <CorporateDealSelector
                       companies={corporateCompanies}
@@ -8349,8 +8364,8 @@ function Clients() {
                       scanUrl={addPackageIdScanUrl}
                       onScanUrlChange={setAddPackageIdScanUrl}
                       idPrefix="addpkg-natid"
-                      required={features?.requireNationalIdUpload === true}
-                      requireIdNumber={features?.requireNationalIdNumber === true}
+                      required={false}
+                      requireIdNumber={false}
                     />
                     <CorporateDealSelector
                       companies={corporateCompanies}

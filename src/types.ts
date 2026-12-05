@@ -498,6 +498,7 @@ export interface Payment {
   discountValue?: number; // Discount percentage (0-100) or fixed amount
   discountedAmount?: number; // Final amount after discount
   isUpgradePayment?: boolean; // True if this payment resulted from member upgrade (not manual entry)
+  upgradeCredit?: number; // Value/prorated credit carried over from the previous package during upgrade
   previousPackageName?: string; // Package name before upgrade
   wasTransferredDueToUpgrade?: boolean; // True if payment was transferred from an old package due to upgrade
   transferredFromPackageName?: string; // Name of the package it was originally paid for

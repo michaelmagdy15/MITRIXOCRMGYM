@@ -85,10 +85,7 @@ export default function MemberInvites({ client }: { client: Client | null }) {
 
   const handleCreateInvite = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!client || !guestName.trim() || !guestPhone.trim() || !guestNationalId.trim() || isSubmitting) {
-      if (!guestNationalId.trim()) {
-        toast.error('Please enter the guest’s National ID.');
-      }
+    if (!client || !guestName.trim() || !guestPhone.trim() || isSubmitting) {
       return;
     }
 
@@ -225,14 +222,13 @@ export default function MemberInvites({ client }: { client: Client | null }) {
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="guestNationalId" className="text-xs font-bold text-muted-foreground">Guest National ID *</Label>
+              <Label htmlFor="guestNationalId" className="text-xs font-bold text-muted-foreground">Guest National ID (Optional)</Label>
               <Input
                 id="guestNationalId"
                 type="text"
-                placeholder="Enter 14-digit National ID or Passport"
+                placeholder="Optional — 14-digit National ID or Passport"
                 value={guestNationalId}
                 onChange={e => setGuestNationalId(e.target.value)}
-                required
                 disabled={remainingInvites <= 0}
                 className="bg-background font-mono"
               />

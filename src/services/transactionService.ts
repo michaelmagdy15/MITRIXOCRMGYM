@@ -385,6 +385,7 @@ export interface PaymentTransactionParams {
 
   isMemberOnHold?: boolean;
   isUpgradePayment?: boolean; // True when payment is from Members tab upgrade (not manual Payments entry)
+  upgradeCredit?: number; // Credit carried over from the previous package during upgrade
   isRenewal?: boolean; // True when payment is renewing an existing package
   isGuest?: boolean; // True when payment is for a drop-in / walk-in guest without a member profile
   systemPackage?: Package; // The matched package configuration, if any
@@ -944,6 +945,7 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       corporateCompanyId: params.corporateCompanyId || undefined,
       corporateCompanyName: params.corporateCompanyName || undefined,
       isUpgradePayment: params.isUpgradePayment || false,
+      upgradeCredit: params.upgradeCredit && params.upgradeCredit > 0 ? params.upgradeCredit : undefined,
       previousPackageName: params.previousPackageName,
       isOnHold: params.isMemberOnHold || false,
       holdReason: params.isMemberOnHold ? (params.notes || 'Placed on hold at payment checkout') : undefined,
