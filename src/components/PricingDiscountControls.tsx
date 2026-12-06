@@ -246,11 +246,20 @@ export const PricingDiscountControls: React.FC<PricingDiscountControlsProps> = (
 
   return (
     <div className="space-y-3 rounded-2xl border border-border/50 bg-muted/20 p-4">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Price Breakdown</span>
-        <span className="text-sm font-semibold font-mono text-emerald-600 dark:text-emerald-400">
-          {formatCurrencyAmount(grossAmount, currency)}
-        </span>
+        {pricing.upgradeCredit > 0 ? (
+          <div className="flex items-center gap-2 text-xs sm:text-sm font-mono">
+            <span className="line-through text-muted-foreground">{formatCurrencyAmount(grossAmount, currency)}</span>
+            <span className="font-bold text-emerald-600 dark:text-emerald-400">
+              After Credit: {formatCurrencyAmount(pricing.chargeBeforeDiscount, currency)}
+            </span>
+          </div>
+        ) : (
+          <span className="text-sm font-semibold font-mono text-emerald-600 dark:text-emerald-400">
+            {formatCurrencyAmount(grossAmount, currency)}
+          </span>
+        )}
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

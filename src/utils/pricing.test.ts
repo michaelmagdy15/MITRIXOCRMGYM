@@ -5,6 +5,8 @@ import {
   buildSyncedEditPaymentUpdates,
   roundCurrency,
   normalizeDiscountType,
+  resolveUpgradePreviousPaymentSummary,
+  resolveSelectedUpgradeCredit,
 } from './pricing';
 
 function test(name: string, fn: () => void) {
@@ -246,6 +248,86 @@ function runPricingTests() {
     assert.strictEqual(partial.amount, 3000);
     assert.strictEqual(partial.remainingBalance, 1000);
     assert.strictEqual(partial.amount_paid, 2000);
+  });
+
+  test('resolveUpgradePreviousPaymentSummary sums multi-payment RedGITS history & subtracts full paid credit cleanly', () => {
+    const ranaSummary = resolveUpgradePreviousPaymentSummary({
+      clientPackages: [
+        {
+          id: 'redgits-1336',
+          packageName: 'Early Bird [3 Months]',
+          hierarchy: 'Primary',
+          status: 'Active',
+          startDate: '2026-08-14',
+          endDate: '2026-12-06',
+          paidAmount: 1650,
+          pricePaid: 9650,
+        },
+        {
+          id: 'redgits-14487',
+          packageName: 'Early Bird [3 Months] ( 14487 )',
+          hierarchy: 'Primary',
+          status: 'Active',
+          startDate: '2026-08-14',
+          endDate: '2026-12-06',
+          paidAmount: 8000,
+        },
+      ],
+      clientPackageType: 'Early Bird [3 Months]',
+      clientPayments: [
+        { id: 'old-cycle-pay', amount: 5000, date: '2025-05-01', packageType: 'Early Bird [3 Months]', status: 'paid' },
+        { id: 'redgits-sub-32319-1', amount: 1650, amount_paid: 1650, date: '2026-08-14', method: 'Cash', packageType: 'Early Bird [3 Months]', status: 'paid' },
+        { id: 'redgits-fin-32319-14487', amount: 8000, amount_paid: 8000, date: '2026-08-14', method: 'Cash', packageType: 'Early Bird [3 Months] ( 14487 )', status: 'paid' },
+      ],
+      systemPackages: [
+        { name: 'Early Bird [3 Months]', price: 9650, category: 'Membership', hierarchy: 'Primary' },
+        { name: 'Early Bird [Basic]', price: 37500, category: 'Membership', hierarchy: 'Primary' },
+      ],
+      upgradeDateStr: '2026-12-06',
+    });
+
+    assert.strictEqual(ranaSummary.currentPackageName, 'Early Bird [3 Months]');
+    assert.strictEqual(ranaSummary.actualAmountPaid, 9650);
+    assert.strictEqual(ranaSummary.paidSource, 'payments');
+    assert.strictEqual(ranaSummary.matchedPayments.length, 2);
+    assert.strictEqual(ranaSummary.proration.daysRemaining, 0);
+    assert.strictEqual(ranaSummary.proration.proratedCredit, 0);
+
+    const fullCredit = resolveSelectedUpgradeCredit(ranaSummary, 'full_paid', '');
+    assert.strictEqual(fullCredit, 9650);
+    const upgradeCalc = calculatePricing({ grossAmount: 37500, upgradeCredit: fullCredit, discountType: 'none' });
+    assert.strictEqual(upgradeCalc.valid, true);
+    assert.strictEqual(upgradeCalc.netAmount, 27850);
+    assert.strictEqual(upgradeCalc.discountAmount, 0);
+
+    assert.strictEqual(resolveSelectedUpgradeCredit(ranaSummary, 'prorated', ''), 0);
+    assert.strictEqual(resolveSelectedUpgradeCredit(ranaSummary, 'custom', '5000'), 5000);
+    assert.strictEqual(resolveSelectedUpgradeCredit(ranaSummary, 'custom', ''), 0);
+  });
+
+  test('resolveUpgradePreviousPaymentSummary prefers active Primary over Secondary & falls back safely', () => {
+    const pkgRecordOnly = resolveUpgradePreviousPaymentSummary({
+      clientPackages: [
+        { id: 'sgf-1', packageName: 'SGF - 12 Sessions', category: 'SGF', hierarchy: 'Secondary', status: 'Active', paidAmount: 3750, startDate: '2026-11-01', endDate: '2026-12-01' },
+        { id: 'mem-1', packageName: 'Basic Membership', category: 'Membership', hierarchy: 'Primary', status: 'Active', paidAmount: 25000, startDate: '2026-10-01', endDate: '2027-10-01' },
+      ],
+      clientPayments: [],
+      systemPackages: [
+        { name: 'Basic Membership', price: 37500, category: 'Membership', hierarchy: 'Primary' },
+      ],
+      upgradeDateStr: '2026-12-06',
+    });
+    assert.strictEqual(pkgRecordOnly.currentPackageName, 'Basic Membership');
+    assert.strictEqual(pkgRecordOnly.actualAmountPaid, 25000);
+    assert.strictEqual(pkgRecordOnly.paidSource, 'package_record');
+
+    const catalogFallback = resolveUpgradePreviousPaymentSummary({
+      clientPackages: [{ id: 'mem-2', packageName: 'Basic Membership', status: 'Active' }],
+      clientPayments: [],
+      systemPackages: [{ name: 'Basic Membership', price: 37500, category: 'Membership', hierarchy: 'Primary' }],
+    });
+    assert.strictEqual(catalogFallback.actualAmountPaid, 37500);
+    assert.strictEqual(catalogFallback.paidSource, 'catalog_fallback');
   });
 
   console.log('\nAll pricing tests passed ✅');

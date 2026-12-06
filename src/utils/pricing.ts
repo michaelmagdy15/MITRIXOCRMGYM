@@ -450,3 +450,221 @@ export function calculateProratedUpgradeCredit(
     isProrated: true,
   };
 }
+
+export type UpgradeCreditMode = 'full_paid' | 'prorated' | 'custom';
+
+export interface UpgradeMatchedPayment {
+  id: string;
+  date: string;
+  method: string;
+  amount: number;
+  packageType: string;
+  notes?: string;
+}
+
+export interface UpgradePreviousPaymentSummary {
+  currentPkg: Record<string, any> | null;
+  currentPackageName: string;
+  startDate?: string;
+  endDate?: string;
+  catalogPrice: number;
+  actualAmountPaid: number;
+  paidSource: 'payments' | 'package_record' | 'catalog_fallback' | 'none';
+  matchedPayments: UpgradeMatchedPayment[];
+  proration: ProrationDetails;
+}
+
+function normalizeUpgradeBasePackageName(name?: string | null): string {
+  return String(name || '')
+    .replace(/\s*\(\s*\d+\s*\)\s*$/, '')
+    .trim()
+    .toLowerCase();
+}
+
+function isPrimaryCandidatePackage(pkg?: Record<string, any> | null): boolean {
+  if (!pkg) return false;
+  const h = String(pkg.hierarchy || pkg.hierarchyType || '').toLowerCase();
+  if (h === 'primary') return true;
+  if (h === 'secondary') return false;
+  const cat = String(pkg.category || '').toLowerCase().trim();
+  if (cat === 'membership' || cat === 'gym memberships' || cat === 'memberships') return true;
+  const pName = normalizeUpgradeBasePackageName(pkg.packageName || pkg.name);
+  return (
+    (pName.includes('membership') || pName.includes('early bird')) &&
+    !pName.includes('pt') &&
+    !pName.includes('private')
+  );
+}
+
+/**
+ * Resolves how much a member actually paid for their current package so upgrades
+ * show the real payment history & amount paid and can subtract full credit cleanly.
+ */
+export function resolveUpgradePreviousPaymentSummary(options: {
+  clientPackages?: Array<Record<string, any>>;
+  clientPackageType?: string;
+  clientPayments?: Array<Record<string, any>>;
+  systemPackages?: Array<{
+    name: string;
+    price: number;
+    category?: string;
+    hierarchy?: string;
+    hierarchyType?: string;
+  }>;
+  upgradeDateStr?: string | Date;
+}): UpgradePreviousPaymentSummary {
+  const {
+    clientPackages = [],
+    clientPackageType = '',
+    clientPayments = [],
+    systemPackages = [],
+    upgradeDateStr,
+  } = options;
+
+  const pkgs = Array.isArray(clientPackages) ? clientPackages.filter(Boolean) : [];
+  const activePkgs = pkgs.filter((p) => p.status === 'Active');
+  const activePrimary = activePkgs.find((p) => isPrimaryCandidatePackage(p));
+  const mostRecentAny = [...pkgs].sort((a, b) =>
+    String(b.endDate || '0000-00-00').localeCompare(String(a.endDate || '0000-00-00'))
+  )[0];
+  const currentPkg = activePrimary || activePkgs[0] || mostRecentAny || null;
+
+  const rawPkgName = String(currentPkg?.packageName || clientPackageType || '').trim();
+  const basePkgName = normalizeUpgradeBasePackageName(rawPkgName);
+  const currentSysPkg =
+    systemPackages.find((sp) => normalizeUpgradeBasePackageName(sp.name) === basePkgName) || null;
+  const currentPackageName = currentSysPkg?.name || rawPkgName.replace(/\s*\(\s*\d+\s*\)\s*$/, '').trim();
+  const catalogPrice = roundCurrency(Number(currentSysPkg?.price || 0) || 0);
+
+  const startDate = currentPkg?.startDate ? String(currentPkg.startDate).slice(0, 10) : undefined;
+  const endDate = currentPkg?.endDate ? String(currentPkg.endDate).slice(0, 10) : undefined;
+
+  let minPaymentDateStr = '';
+  if (startDate && /^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+    const startMs = Date.parse(`${startDate}T00:00:00Z`);
+    if (Number.isFinite(startMs)) {
+      minPaymentDateStr = new Date(startMs - 14 * 86400000).toISOString().slice(0, 10);
+    }
+  }
+
+  const matchedPayments: UpgradeMatchedPayment[] = [];
+  const seenPaymentIds = new Set<string>();
+  for (const pay of clientPayments) {
+    if (!pay || pay.deleted_at) continue;
+    const st = pay.status ? String(pay.status).toLowerCase() : 'paid';
+    if (st !== 'paid') continue;
+
+    const pPkg = normalizeUpgradeBasePackageName(pay.packageType);
+    const pTransferredFrom = normalizeUpgradeBasePackageName(pay.transferredFromPackageName);
+    const matchesName =
+      Boolean(basePkgName) &&
+      (pPkg === basePkgName ||
+        pTransferredFrom === basePkgName ||
+        (basePkgName.length >= 4 && (pPkg.includes(basePkgName) || basePkgName.includes(pPkg))));
+    if (!matchesName) continue;
+
+    const payYmd = String(pay.date || pay.created_at || '').slice(0, 10);
+    if (minPaymentDateStr && /^\d{4}-\d{2}-\d{2}$/.test(payYmd) && payYmd < minPaymentDateStr) {
+      continue;
+    }
+
+    const collected = getEffectivePaymentCollected(pay);
+    if (collected <= 0) continue;
+
+    const payId = String(pay.id || `${payYmd}-${collected}-${matchedPayments.length}`);
+    if (seenPaymentIds.has(payId)) continue;
+    seenPaymentIds.add(payId);
+
+    matchedPayments.push({
+      id: payId,
+      date: payYmd || startDate || '',
+      method: String(pay.method || 'Cash'),
+      amount: roundCurrency(collected),
+      packageType: String(pay.packageType || currentPackageName),
+      notes: pay.notes ? String(pay.notes) : undefined,
+    });
+  }
+
+  matchedPayments.sort((a, b) => a.date.localeCompare(b.date));
+  const paymentsTotal = roundCurrency(matchedPayments.reduce((sum, p) => sum + p.amount, 0));
+
+  // Fallback sum across split RedGITS/CRM entries of the same cycle
+  const sameCyclePkgs = pkgs.filter((p) => {
+    const pBase = normalizeUpgradeBasePackageName(p.packageName);
+    if (!basePkgName || pBase !== basePkgName) return false;
+    if (startDate && p.startDate) {
+      return String(p.startDate).slice(0, 10) === startDate;
+    }
+    return true;
+  });
+
+  const sumPaidAmount = roundCurrency(
+    sameCyclePkgs.reduce((sum, p) => sum + (Number((p as any).paidAmount || 0) || 0), 0)
+  );
+  const maxPricePaid = roundCurrency(
+    sameCyclePkgs.reduce((mx, p) => {
+      const candidate = Math.max(
+        Number((p as any).amountPaid || 0) || 0,
+        Number((p as any).pricePaid || 0) || 0,
+        Number((p as any).amount || 0) || 0,
+        Number(p.price || 0) || 0
+      );
+      return Math.max(mx, candidate);
+    }, 0)
+  );
+  const pkgRecordedPaid = roundCurrency(Math.max(sumPaidAmount, maxPricePaid));
+
+  let actualAmountPaid = 0;
+  let paidSource: UpgradePreviousPaymentSummary['paidSource'] = 'none';
+  if (paymentsTotal > 0) {
+    actualAmountPaid = paymentsTotal;
+    paidSource = 'payments';
+  } else if (pkgRecordedPaid > 0) {
+    actualAmountPaid = pkgRecordedPaid;
+    paidSource = 'package_record';
+  } else if (catalogPrice > 0) {
+    actualAmountPaid = catalogPrice;
+    paidSource = 'catalog_fallback';
+  }
+
+  const proration = calculateProratedUpgradeCredit(
+    actualAmountPaid,
+    startDate,
+    endDate,
+    upgradeDateStr
+  );
+
+  return {
+    currentPkg,
+    currentPackageName,
+    startDate,
+    endDate,
+    catalogPrice,
+    actualAmountPaid,
+    paidSource,
+    matchedPayments,
+    proration,
+  };
+}
+
+/**
+ * Resolves the active upgrade credit to subtract from the new package based on staff mode choice.
+ */
+export function resolveSelectedUpgradeCredit(
+  summary: UpgradePreviousPaymentSummary,
+  mode: UpgradeCreditMode,
+  customCreditStr: string = ''
+): number {
+  if (mode === 'custom') {
+    const trimmed = String(customCreditStr || '').trim();
+    if (!trimmed) return 0;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) && parsed >= 0 ? roundCurrency(parsed) : 0;
+  }
+  if (mode === 'prorated') {
+    return summary.proration.isProrated
+      ? roundCurrency(summary.proration.proratedCredit)
+      : summary.actualAmountPaid;
+  }
+  return summary.actualAmountPaid;
+}
