@@ -35,11 +35,11 @@ const basePkg = (overrides: Partial<Package>): Package => ({
 
 describe('Inzan requirements — Packages module', () => {
   const primary = basePkg({ id: 'p1', name: 'Annual Gold', hierarchy: 'Primary' });
-  const secondary = basePkg({ id: 's1', name: 'Recovery Add-on', hierarchy: 'Secondary' });
+  const secondaryPt = basePkg({ id: 's1', name: 'PT 1-on-1 Add-on', category: 'Personal Training', type: 'Private', hierarchy: 'Secondary' });
 
   it('explicit hierarchy overrides name/category heuristics', () => {
     assert.strictEqual(isPrimaryMembershipPackage(primary), true);
-    assert.strictEqual(isPrimaryMembershipPackage(secondary), false);
+    assert.strictEqual(isPrimaryMembershipPackage(secondaryPt), false);
     // A "membership"-named package explicitly marked Secondary stays Secondary
     assert.strictEqual(
       isPrimaryMembershipPackage(basePkg({ name: 'Membership Booster', hierarchy: 'Secondary' })),
@@ -47,17 +47,27 @@ describe('Inzan requirements — Packages module', () => {
     );
   });
 
-  it('blocks Secondary purchase without an active Primary, allows it with one', () => {
+  it('blocks adult PT purchase without an active Primary, allows PT with one, and exempts non-PT packages', () => {
     const noPrimary: Client = { id: 'c1', name: 'A', phone: '1', status: 'Active', packages: [] };
-    const blocked = validateMembershipEligibility(noPrimary, secondary, NOW, INZAN);
+    const blocked = validateMembershipEligibility(noPrimary, secondaryPt, NOW, INZAN);
     assert.strictEqual(blocked.allowed, false);
     assert.ok(blocked.reason);
+
+    // Non-PT external / Academy / SGF / Nutrition packages never require a Primary Membership
+    const recovery = basePkg({ id: 'rec1', name: 'Recovery Add-on', hierarchy: 'Secondary' });
+    const mma = basePkg({ id: 'mma1', name: 'MMA Academy', category: 'Classes', hierarchy: 'Secondary' });
+    const sgf = basePkg({ id: 'sgf1', name: 'SGF - 12 Sessions Group Class', category: 'SGF', hierarchy: 'Secondary' });
+    const nutrition = basePkg({ id: 'nut1', name: 'Nutrition Plan', category: 'Nutrition', hierarchy: 'Secondary' });
+    assert.strictEqual(validateMembershipEligibility(noPrimary, recovery, NOW, INZAN).allowed, true);
+    assert.strictEqual(validateMembershipEligibility(noPrimary, mma, NOW, INZAN).allowed, true);
+    assert.strictEqual(validateMembershipEligibility(noPrimary, sgf, NOW, INZAN).allowed, true);
+    assert.strictEqual(validateMembershipEligibility(noPrimary, nutrition, NOW, INZAN).allowed, true);
 
     const withPrimary: Client = {
       ...noPrimary,
       packages: [{ id: 'cp1', packageName: 'Annual Gold Membership', status: 'Active', endDate: '2027-10-16' }],
     };
-    assert.strictEqual(validateMembershipEligibility(withPrimary, secondary, NOW, INZAN).allowed, true);
+    assert.strictEqual(validateMembershipEligibility(withPrimary, secondaryPt, NOW, INZAN).allowed, true);
   });
 
   it('Primary purchase never requires an existing membership', () => {

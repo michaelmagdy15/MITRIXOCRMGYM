@@ -15,13 +15,55 @@ interface SyncCounts {
   unmaskedPhonesFetched: number;
 }
 
+interface SyncDiffBreakdown {
+  added: {
+    clients: number;
+    leads: number;
+    payments: number;
+    checkIns: number;
+    packages: number;
+    invitations: number;
+    coaches: number;
+    salesReps: number;
+  };
+  updated: {
+    clients: number;
+    checkIns: number;
+  };
+  skippedUnchanged?: {
+    clients: number;
+    payments: number;
+    checkIns: number;
+    packages: number;
+    invitations: number;
+    coaches: number;
+    salesReps: number;
+  };
+  totalWritten: number;
+}
+
 interface SyncStatusRecord {
   lastSyncAt?: string;
   lastSyncBy?: string;
   mode?: 'fast' | 'full';
   durationMs?: number;
   counts?: SyncCounts;
+  diff?: SyncDiffBreakdown;
   status?: string;
+}
+
+function resolveRedgitsSyncBaseUrl(): string {
+  const isD1Backend = (import.meta as any).env?.VITE_DB_BACKEND === 'd1';
+  const host = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+  const isInzanHost = host.includes('inzanathletics.com') || host.includes('inzan-crm.pages.dev');
+  if (isD1Backend || isInzanHost) {
+    const base = String((import.meta as any).env?.VITE_INZAN_DB_URL || 'https://db.inzanathletics.com').replace(
+      /\/+$/,
+      ''
+    );
+    return `${base}/v1/redgits-sync`;
+  }
+  return '/api/inzan/redgits-sync';
 }
 
 interface RedgitsLiveSyncDialogProps {
@@ -75,6 +117,7 @@ export const RedgitsLiveSyncDialog: React.FC<RedgitsLiveSyncDialogProps> = ({
   const [statusRecord, setStatusRecord] = useState<SyncStatusRecord | null>(null);
   const [lastResult, setLastResult] = useState<{
     counts: SyncCounts;
+    diff?: SyncDiffBreakdown;
     durationMs: number;
     syncedAt: string;
   } | null>(null);
@@ -86,7 +129,8 @@ export const RedgitsLiveSyncDialog: React.FC<RedgitsLiveSyncDialogProps> = ({
   const fetchStatus = async () => {
     try {
       const token = await auth.currentUser?.getIdToken(true);
-      const res = await fetch('/api/inzan/redgits-sync/status', {
+      const syncBase = resolveRedgitsSyncBaseUrl();
+      const res = await fetch(`${syncBase}/status`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (res.ok) {
@@ -131,12 +175,12 @@ export const RedgitsLiveSyncDialog: React.FC<RedgitsLiveSyncDialogProps> = ({
         bodyPayload.password = password.trim();
       }
 
-      // Abort just under the Cloud Run request timeout (300s) so the user always gets a clear message.
+      const syncBase = resolveRedgitsSyncBaseUrl();
       const controller = new AbortController();
       const abortTimer = setTimeout(() => controller.abort(), 290_000);
       let res: Response;
       try {
-        res = await fetch('/api/inzan/redgits-sync', {
+        res = await fetch(syncBase, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -149,7 +193,7 @@ export const RedgitsLiveSyncDialog: React.FC<RedgitsLiveSyncDialogProps> = ({
         if (netErr?.name === 'AbortError') {
           throw new Error('RedGITS sync is taking longer than expected. It may still finish in the background — reopen this dialog in a minute to check the last sync time.');
         }
-        throw new Error('Could not reach the CRM server. Check your internet connection and try again.');
+        throw new Error('Could not reach the Inzan sync service. Check your internet connection and try again.');
       } finally {
         clearTimeout(abortTimer);
       }
@@ -162,12 +206,12 @@ export const RedgitsLiveSyncDialog: React.FC<RedgitsLiveSyncDialogProps> = ({
         data = {};
       }
       if (res.status === 202 && data?.status === 'running') {
-        // Async gateway execution: poll status until completed or failed
+        // Async gateway execution fallback: poll status until completed or failed
         const deadline = Date.now() + 290_000;
         let finalStatus: any = null;
         while (Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 3000));
-          const stRes = await fetch('/api/inzan/redgits-sync/status', {
+          const stRes = await fetch(`${syncBase}/status`, {
             headers: { Authorization: `Bearer ${token}` },
           });
           if (!stRes.ok) continue;
@@ -206,8 +250,11 @@ export const RedgitsLiveSyncDialog: React.FC<RedgitsLiveSyncDialogProps> = ({
         throw new Error(`Sync failed with HTTP ${res.status}`);
       }
 
-      // Always drop cached expired members so refreshed phones / Member IDs show immediately.
-      await clearInzanExpiredClientsIdbCache();
+      const diff: SyncDiffBreakdown | undefined = data.diff;
+      if ((diff?.totalWritten ?? 1) > 0 || selectedMode === 'full') {
+        // Drop cached expired members when new records were imported or full sync ran.
+        await clearInzanExpiredClientsIdbCache();
+      }
 
       const syncedAt: string = data.syncedAt || data.completedAt || new Date().toISOString();
       const counts: SyncCounts = {
@@ -225,6 +272,7 @@ export const RedgitsLiveSyncDialog: React.FC<RedgitsLiveSyncDialogProps> = ({
 
       setLastResult({
         counts,
+        diff,
         durationMs: Number(data.durationMs) || 0,
         syncedAt,
       });
@@ -235,8 +283,13 @@ export const RedgitsLiveSyncDialog: React.FC<RedgitsLiveSyncDialogProps> = ({
         mode: selectedMode,
         durationMs: data.durationMs,
         counts,
+        diff,
         status: 'completed',
       });
+
+      if (typeof window !== 'undefined' && (diff?.totalWritten ?? 0) > 0) {
+        window.dispatchEvent(new CustomEvent('inzan:d1-sync-complete', { detail: { counts, diff } }));
+      }
 
       if (onSyncComplete) {
         onSyncComplete(counts);
@@ -254,8 +307,8 @@ export const RedgitsLiveSyncDialog: React.FC<RedgitsLiveSyncDialogProps> = ({
         <button
           type="button"
           onClick={() => setIsOpen(true)}
-          title="Sync live members, leads, packages & payments directly from inzan.redgits.com"
-          className="inline-flex items-center gap-1.5 px-2 py-1.5 sm:px-3 rounded-lg text-xs font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition-all shadow-sm shrink-0"
+          title="Diff-sync missing members, leads, packages, payments & check-ins from inzan.redgits.com"
+          className="inline-flex items-center gap-1.5 px-2 py-1.5 sm:px-3 rounded-lg text-xs font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 transition-all shadow-sm shrink-0"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
           <span className="hidden sm:inline">Sync RedGITS</span>
@@ -281,7 +334,7 @@ export const RedgitsLiveSyncDialog: React.FC<RedgitsLiveSyncDialogProps> = ({
       <button
         type="button"
         onClick={() => setIsOpen(true)}
-        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition-all"
+        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 transition-all"
       >
         <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
         <span>Sync RedGITS Live</span>
@@ -311,13 +364,13 @@ export const RedgitsLiveSyncDialog: React.FC<RedgitsLiveSyncDialogProps> = ({
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-white flex items-center gap-2">
-                    RedGITS v17.12 Live Sync
+                    RedGITS Smart Diff Sync
                     <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                      inzan-spark
+                      Add Missing Only
                     </span>
                   </h3>
                   <p className="text-xs text-zinc-400">
-                    Pulls real-time data from <code className="text-zinc-300">inzan.redgits.com</code> directly into Inzan Athletics CRM
+                    Finds missing records on <code className="text-zinc-300">inzan.redgits.com</code> &amp; imports only new differences (never overwrites CRM edits)
                   </p>
                 </div>
               </div>
@@ -476,64 +529,132 @@ export const RedgitsLiveSyncDialog: React.FC<RedgitsLiveSyncDialogProps> = ({
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 text-emerald-300 font-bold text-xs">
                       <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                      <span>Live RedGITS Sync Complete!</span>
+                      <span>
+                        {lastResult.diff && lastResult.diff.totalWritten === 0
+                          ? 'Already 100% up to date — 0 missing records found'
+                          : 'RedGITS Diff Sync Complete!'}
+                      </span>
                     </div>
                     <span className="text-[11px] text-emerald-300/80 font-mono">
                       {(lastResult.durationMs / 1000).toFixed(1)}s
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-                    <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
-                      <Users className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <div>
-                        <div className="font-bold text-white">{lastResult.counts.activeMembers.toLocaleString()}</div>
-                        <div className="text-[10px] text-zinc-400">Active Members</div>
-                      </div>
-                    </div>
-
-                    <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
-                      <Package className="w-4 h-4 text-amber-400 shrink-0" />
-                      <div>
-                        <div className="font-bold text-white">{lastResult.counts.packages.toLocaleString()}</div>
-                        <div className="text-[10px] text-zinc-400">Packages</div>
-                      </div>
-                    </div>
-
-                    <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
-                      <CreditCard className="w-4 h-4 text-blue-400 shrink-0" />
-                      <div>
-                        <div className="font-bold text-white">{lastResult.counts.payments.toLocaleString()}</div>
-                        <div className="text-[10px] text-zinc-400">Invoices / Subs</div>
-                      </div>
-                    </div>
-
-                    <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
-                      <UserPlus className="w-4 h-4 text-purple-400 shrink-0" />
-                      <div>
-                        <div className="font-bold text-white">{lastResult.counts.leads.toLocaleString()}</div>
-                        <div className="text-[10px] text-zinc-400">Recent Leads</div>
-                      </div>
-                    </div>
-
-                    <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
-                      <Shield className="w-4 h-4 text-cyan-400 shrink-0" />
-                      <div>
-                        <div className="font-bold text-white">{lastResult.counts.staff.toLocaleString()}</div>
-                        <div className="text-[10px] text-zinc-400">Staff &amp; Coaches</div>
-                      </div>
-                    </div>
-
-                    <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <div>
-                        <div className="font-bold text-white">
-                          {(lastResult.counts.checkIns ?? 0).toLocaleString()}
+                  {lastResult.diff ? (
+                    <>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                        <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
+                          <Users className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <div>
+                            <div className="font-bold text-white">+{lastResult.diff.added.clients.toLocaleString()}</div>
+                            <div className="text-[10px] text-zinc-400">New Members</div>
+                          </div>
                         </div>
-                        <div className="text-[10px] text-zinc-400">Live Check-ins</div>
+
+                        <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
+                          <UserPlus className="w-4 h-4 text-purple-400 shrink-0" />
+                          <div>
+                            <div className="font-bold text-white">+{lastResult.diff.added.leads.toLocaleString()}</div>
+                            <div className="text-[10px] text-zinc-400">New Leads</div>
+                          </div>
+                        </div>
+
+                        <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
+                          <CreditCard className="w-4 h-4 text-blue-400 shrink-0" />
+                          <div>
+                            <div className="font-bold text-white">+{lastResult.diff.added.payments.toLocaleString()}</div>
+                            <div className="text-[10px] text-zinc-400">New Payments</div>
+                          </div>
+                        </div>
+
+                        <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <div>
+                            <div className="font-bold text-white">+{lastResult.diff.added.checkIns.toLocaleString()}</div>
+                            <div className="text-[10px] text-zinc-400">New Check-ins</div>
+                          </div>
+                        </div>
+
+                        <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
+                          <Package className="w-4 h-4 text-amber-400 shrink-0" />
+                          <div>
+                            <div className="font-bold text-white">
+                              +{(lastResult.diff.added.packages + lastResult.diff.added.invitations).toLocaleString()}
+                            </div>
+                            <div className="text-[10px] text-zinc-400">New Pkgs &amp; Invites</div>
+                          </div>
+                        </div>
+
+                        <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
+                          <Shield className="w-4 h-4 text-cyan-400 shrink-0" />
+                          <div>
+                            <div className="font-bold text-white">
+                              +{(lastResult.diff.updated.clients + lastResult.diff.updated.checkIns).toLocaleString()}
+                            </div>
+                            <div className="text-[10px] text-zinc-400">Profiles &amp; Outs Patched</div>
+                          </div>
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-zinc-400">
+                        Scanned {lastResult.counts.activeMembers.toLocaleString()} active ·{' '}
+                        {lastResult.counts.expiredMembers.toLocaleString()} expired ·{' '}
+                        {lastResult.counts.payments.toLocaleString()} payments ·{' '}
+                        {lastResult.diff.totalWritten.toLocaleString()} diff writes applied (unchanged CRM data skipped).
+                      </p>
+                    </>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                      <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
+                        <Users className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <div>
+                          <div className="font-bold text-white">{lastResult.counts.activeMembers.toLocaleString()}</div>
+                          <div className="text-[10px] text-zinc-400">Active Members</div>
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
+                        <Package className="w-4 h-4 text-amber-400 shrink-0" />
+                        <div>
+                          <div className="font-bold text-white">{lastResult.counts.packages.toLocaleString()}</div>
+                          <div className="text-[10px] text-zinc-400">Packages</div>
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
+                        <CreditCard className="w-4 h-4 text-blue-400 shrink-0" />
+                        <div>
+                          <div className="font-bold text-white">{lastResult.counts.payments.toLocaleString()}</div>
+                          <div className="text-[10px] text-zinc-400">Invoices / Subs</div>
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
+                        <UserPlus className="w-4 h-4 text-purple-400 shrink-0" />
+                        <div>
+                          <div className="font-bold text-white">{lastResult.counts.leads.toLocaleString()}</div>
+                          <div className="text-[10px] text-zinc-400">Recent Leads</div>
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
+                        <Shield className="w-4 h-4 text-cyan-400 shrink-0" />
+                        <div>
+                          <div className="font-bold text-white">{lastResult.counts.staff.toLocaleString()}</div>
+                          <div className="text-[10px] text-zinc-400">Staff &amp; Coaches</div>
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <div>
+                          <div className="font-bold text-white">
+                            {(lastResult.counts.checkIns ?? 0).toLocaleString()}
+                          </div>
+                          <div className="text-[10px] text-zinc-400">Live Check-ins</div>
+                        </div>
                       </div>
                     </div>
-                  </div>
+                  )}
                 </div>
               )}
             </div>
@@ -541,7 +662,7 @@ export const RedgitsLiveSyncDialog: React.FC<RedgitsLiveSyncDialogProps> = ({
             {/* Footer */}
             <div className="flex items-center justify-between px-6 py-4 border-t border-zinc-800 bg-zinc-950/60">
               <span className="text-[11px] text-zinc-400">
-                Safe upsert (`merge: true`) · Zero data loss
+                Diff-only sync · Adds missing data without overwriting CRM edits
               </span>
               <div className="flex items-center gap-2.5">
                 <button

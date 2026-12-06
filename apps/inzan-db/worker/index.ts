@@ -29,6 +29,7 @@ import {
   mirrorOpsToSecondary,
   withTimeout,
 } from '../shared/failoverEngine';
+import { runWorkerRedgitsDiffSync } from './redgitsSync';
 
 export interface Env {
   DB: D1Database;
@@ -860,6 +861,92 @@ export default {
           reconciled: secondaryDocs.length,
           sinceMs,
         });
+      }
+
+      // 2e. RedGITS Live Diff-Only Sync Status (D1 primary + Neon failover)
+      if (pathname === '/v1/redgits-sync/status' && request.method === 'GET') {
+        if (!user) {
+          return jsonResponse(request, { error: 'Authentication required' }, 401);
+        }
+        if (!profile?.isStaff) {
+          return jsonResponse(request, { error: 'Forbidden: Staff permission required' }, 403);
+        }
+        const statusRes = await executeReadWithFailover({
+          breaker: circuitBreaker,
+          label: 'GET /v1/redgits-sync/status',
+          primaryFn: async () => (await readD1Doc(env.DB, 'settings', 'redgits_sync_status'))?.data ?? null,
+          secondaryFn: secondary ? async () => (await secondary.getDoc('settings', 'redgits_sync_status'))?.data ?? null : null,
+        });
+        return jsonResponse(request, {
+          ok: true,
+          status: statusRes.value ?? null,
+        });
+      }
+
+      // 2f. RedGITS Live Diff-Only Sync (adds missing data from inzan.redgits.com without overwriting CRM edits)
+      if (pathname === '/v1/redgits-sync' && request.method === 'POST') {
+        if (!user) {
+          return jsonResponse(request, { error: 'Authentication required' }, 401);
+        }
+        const canRunRedgitsSync = Boolean(
+          profile?.isAdmin ||
+            ['manager', 'branch_manager', 'sales_manager', 'crm_admin', 'super_admin', 'admin', 'owner'].includes(
+              profile?.role || ''
+            )
+        );
+        if (!canRunRedgitsSync) {
+          return jsonResponse(
+            request,
+            { error: 'Forbidden: Only Inzan Athletics Managers or Admins can trigger RedGITS sync.' },
+            403
+          );
+        }
+
+        const currentStatus = await readD1Doc(env.DB, 'settings', 'redgits_sync_status').catch(() => null);
+        const curStatusData = currentStatus?.data as Record<string, unknown> | undefined;
+        if (
+          curStatusData?.status === 'running' &&
+          curStatusData?.startedAt &&
+          Date.now() - Date.parse(String(curStatusData.startedAt)) < 90_000
+        ) {
+          return jsonResponse(
+            request,
+            { error: 'A RedGITS diff sync is already running. Please wait a moment for it to finish.' },
+            409
+          );
+        }
+
+        const body = (await request.json().catch(() => ({}))) as {
+          mode?: string;
+          username?: string;
+          password?: string;
+        };
+        const mode: 'fast' | 'full' = body?.mode === 'full' ? 'full' : 'fast';
+
+        try {
+          const result = await runWorkerRedgitsDiffSync({
+            db: env.DB,
+            secondary,
+            mode,
+            caller: {
+              email: user.email || 'staff@inzanathletics.com',
+              name: user.name || user.email || 'Inzan Admin',
+            },
+            username: body?.username ? String(body.username) : undefined,
+            password: body?.password ? String(body.password) : undefined,
+          });
+
+          if (secondary && result.secondaryOps.length > 0) {
+            scheduleBackground(mirrorOpsToSecondary(secondary, result.secondaryOps, Date.now()));
+          }
+
+          const { secondaryOps: _discard, ...publicResult } = result;
+          return jsonResponse(request, publicResult, 200);
+        } catch (syncErr) {
+          const message = syncErr instanceof Error ? syncErr.message : 'Failed to sync with RedGITS';
+          const status = message.includes('0 active members') || message.includes('authenticate') ? 502 : 500;
+          return jsonResponse(request, { error: message }, status);
+        }
       }
 
       // 3. Single document read/write/delete

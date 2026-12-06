@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import {
   isPrimaryMembershipPackage,
+  isPersonalTrainingPackage,
   isAcademyOrExemptPackage,
   isClientUnder16OrJunior,
   hasActivePrimaryMembership,
@@ -116,13 +117,23 @@ describe('Inzan Athletics Membership Hierarchy & Eligibility Rules', () => {
     assert.strictEqual(isPrimaryMembershipPackage({ name: 'Bonus Membership Addon', category: 'Membership', hierarchy: 'Secondary' }), false);
   });
 
-  it('2. Academy and exempt package detection (SGF, MMA, Gymnastics)', () => {
+  it('2. PT vs exempt package detection (only PT requires primary; Academy, SGF, MMA, Nutrition, Physio, Drop-in are exempt)', () => {
     assert.strictEqual(isAcademyOrExemptPackage(sgfPackage), true);
     assert.strictEqual(isAcademyOrExemptPackage(mmaPackage), true);
     assert.strictEqual(isAcademyOrExemptPackage({ category: 'Gymnastics', name: 'Gymnastics Kids' }), true);
     assert.strictEqual(isAcademyOrExemptPackage({ category: 'Drop-in / Day Pass', name: 'Day Pass' }), true);
+    assert.strictEqual(isAcademyOrExemptPackage(nutritionPackage), true);
+    assert.strictEqual(isAcademyOrExemptPackage({ category: 'Physiotherapy', name: '3 Sessions Physio' }), true);
+    assert.strictEqual(isAcademyOrExemptPackage({ category: 'Complimentary', name: 'Complimentary Trial' }), true);
+    assert.strictEqual(isAcademyOrExemptPackage({ category: 'Personal Training', name: '20 Sessions Private Training - BASSEM YOUSSEF [NON- MEMBER]' }), true);
     assert.strictEqual(isAcademyOrExemptPackage(ptPackage), false);
-    assert.strictEqual(isAcademyOrExemptPackage(nutritionPackage), false);
+    assert.strictEqual(isAcademyOrExemptPackage(primaryPackage), false);
+
+    assert.strictEqual(isPersonalTrainingPackage(ptPackage), true);
+    assert.strictEqual(isPersonalTrainingPackage(sgfPackage), false);
+    assert.strictEqual(isPersonalTrainingPackage(mmaPackage), false);
+    assert.strictEqual(isPersonalTrainingPackage(nutritionPackage), false);
+    assert.strictEqual(isPersonalTrainingPackage(primaryPackage), false);
   });
 
   it('3. Under-16 kid detection via date of birth and category', () => {
@@ -148,13 +159,27 @@ describe('Inzan Athletics Membership Hierarchy & Eligibility Rules', () => {
     assert.strictEqual(res.allowed, true);
   });
 
-  it('7. Adult without primary membership cannot purchase Nutrition', () => {
-    const res = validateMembershipEligibility(adultWithoutMembership, nutritionPackage);
-    assert.strictEqual(res.allowed, false);
-    assert.match(res.reason || '', /primary gym membership is required/i);
+  it('7. Adult without primary membership CAN purchase Nutrition, Physio, and external non-PT packages', () => {
+    const resNut = validateMembershipEligibility(adultWithoutMembership, nutritionPackage);
+    assert.strictEqual(resNut.allowed, true);
+    assert.strictEqual(resNut.isExempt, true);
+
+    const resPhysio = validateMembershipEligibility(adultWithoutMembership, {
+      id: 'pkg-physio',
+      name: '3 Sessions Physio',
+      category: 'Physiotherapy',
+      price: 1500,
+      sessions: 3,
+      expiryDays: 30,
+      branch: 'ALL',
+      type: 'Other',
+      hierarchy: 'Secondary',
+    });
+    assert.strictEqual(resPhysio.allowed, true);
+    assert.strictEqual(resPhysio.isExempt, true);
   });
 
-  it('8. Adult with active primary membership can purchase Nutrition', () => {
+  it('8. Adult with active primary membership can purchase Nutrition or PT', () => {
     const res = validateMembershipEligibility(adultWithMembership, nutritionPackage);
     assert.strictEqual(res.allowed, true);
   });
@@ -179,23 +204,56 @@ describe('Inzan Athletics Membership Hierarchy & Eligibility Rules', () => {
     assert.strictEqual(resStrike.isExempt, true);
   });
 
-  it('12. Explicit hierarchy === Secondary strictly requires active primary membership (except kids PT)', () => {
-    const secondaryClassPkg: Package = {
-      ...mmaPackage,
-      hierarchy: 'Secondary'
-    };
-    const deniedRes = validateMembershipEligibility(adultWithoutMembership, secondaryClassPkg);
-    assert.strictEqual(deniedRes.allowed, false);
+  it('12. Only adult Personal Training requires primary membership; Academy/SGF/MMA/Nutrition/Physio/External stay exempt even with hierarchy === Secondary', () => {
+    const exemptSecondaryPackages: Array<Partial<Package>> = [
+      { id: '1F2l7k56eak56uBKvIWF', name: 'MMA Academy', category: 'Classes', hierarchy: 'Secondary' },
+      { id: 'inzan-mma-12', name: 'MMA Academy (12 Sessions)', category: 'MMA', hierarchy: 'Secondary' },
+      { id: 'redgits-pkg-126', name: 'MMA - 8 Sessions - partner - Ezzat', category: 'SGF', hierarchy: 'Secondary' },
+      { id: 'redgits-pkg-183', name: '8 Sessions Gymnastics', category: 'Gymnastics', hierarchy: 'Secondary' },
+      { id: 'redgits-pkg-sgf', name: 'SGF - 12 Sessions Group Class', category: 'SGF', hierarchy: 'Secondary' },
+      { id: 'inzan-comp', name: 'Complimentary Trial', category: 'Complimentary', hierarchy: 'Secondary' },
+      { id: 'nut-plan', name: '8 Sessions Nutrition', category: 'Nutrition', hierarchy: 'Secondary' },
+      { id: 'physio-3', name: '3 Sessions Physio', category: 'Physiotherapy', hierarchy: 'Secondary' },
+      { id: 's1', name: 'Recovery Add-on', hierarchy: 'Secondary' },
+      { id: 'non-mem-pt', name: '20 Sessions Private Training - BASSEM YOUSSEF [NON- MEMBER]', category: 'Personal Training', hierarchy: 'Secondary' },
+      { id: 'ballet-pt', name: '8 Sessions - PT 1 on 1 [Ballet]', category: 'Classes', hierarchy: 'Secondary' },
+    ];
 
-    const allowedRes = validateMembershipEligibility(adultWithMembership, secondaryClassPkg);
-    assert.strictEqual(allowedRes.allowed, true);
+    for (const pkg of exemptSecondaryPackages) {
+      const res = validateMembershipEligibility(adultWithoutMembership, pkg as Package);
+      assert.strictEqual(res.allowed, true, `Expected ${pkg.name} (${pkg.category}) to be exempt without primary membership`);
+      assert.strictEqual(res.isExempt, true);
+    }
 
-    const secondaryPtPkg: Package = {
+    // Adult Personal Training packages (including Nutrition+PT combo and misclassified gym PT under SGF) STILL require active primary membership for adults
+    const ptPackagesRequiringPrimary: Array<Partial<Package>> = [
+      { ...ptPackage, hierarchy: 'Secondary' },
+      { id: 'redgits-pkg-26', name: '12 Sessions - PT 1 on 1', category: 'SGF', hierarchy: 'Secondary' },
+      { id: 'nut-pt-8', name: '8 Sessions Nutrition + PT Sessions', category: 'Nutrition', hierarchy: 'Secondary' },
+    ];
+
+    for (const pkg of ptPackagesRequiringPrimary) {
+      const deniedRes = validateMembershipEligibility(adultWithoutMembership, pkg as Package);
+      assert.strictEqual(deniedRes.allowed, false, `Expected ${pkg.name} to require active primary membership for adult without one`);
+
+      const allowedRes = validateMembershipEligibility(adultWithMembership, pkg as Package);
+      assert.strictEqual(allowedRes.allowed, true, `Expected ${pkg.name} to be allowed for adult with active primary membership`);
+    }
+
+    // Kids <= 16 and explicit Youth PT packages remain exempt for PT
+    const secondaryPtPkg: Package = { ...ptPackage, hierarchy: 'Secondary' };
+    assert.strictEqual(validateMembershipEligibility(kidUnder16, secondaryPtPkg).allowed, true);
+
+    const adultMissingDob: Client = { id: 'client-no-dob', name: 'Young Member', phone: '01000000009', status: 'Expired' };
+    const youthPtPkg: Package = {
       ...ptPackage,
-      hierarchy: 'Secondary'
+      id: 'youth-pt-20',
+      name: '20 Sessions - PT 1 on 1 YOUTH',
+      hierarchy: 'Secondary',
     };
-    const kidPtRes = validateMembershipEligibility(kidUnder16, secondaryPtPkg);
-    assert.strictEqual(kidPtRes.allowed, true);
+    const youthRes = validateMembershipEligibility(adultMissingDob, youthPtPkg);
+    assert.strictEqual(youthRes.allowed, true);
+    assert.strictEqual(youthRes.isExempt, true);
   });
 
   it('13. validatePackageTimeWindow enforces time-restricted packages', () => {

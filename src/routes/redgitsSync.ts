@@ -667,8 +667,8 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
         { key: 'dt:expiredmember', url: `${REDGITS_ORIGIN}/admin/member_data/expiredmember`, body: dtBody(10000), referer: `${REDGITS_ORIGIN}/admin/members` },
         { key: 'html:/admin/packagelist', url: `${REDGITS_ORIGIN}/admin/packagelist`, referer: `${REDGITS_ORIGIN}/admin/members` },
         { key: 'html:/admin/reports/nationalMembers', url: `${REDGITS_ORIGIN}/admin/reports/nationalMembers`, referer: `${REDGITS_ORIGIN}/admin` },
-        { key: 'dt:guest', url: `${REDGITS_ORIGIN}/admin/member_data/guest`, body: dtBody(450), referer: `${REDGITS_ORIGIN}/admin/members` },
-        { key: 'dt:viewinvitation', url: `${REDGITS_ORIGIN}/admin/member_data/viewinvitation`, body: dtBody(400), referer: `${REDGITS_ORIGIN}/admin/members` },
+        { key: 'dt:guest', url: `${REDGITS_ORIGIN}/admin/member_data/guest`, body: dtBody(mode === 'full' ? 1500 : 450), referer: `${REDGITS_ORIGIN}/admin/members` },
+        { key: 'dt:viewinvitation', url: `${REDGITS_ORIGIN}/admin/member_data/viewinvitation`, body: dtBody(mode === 'full' ? 1500 : 400), referer: `${REDGITS_ORIGIN}/admin/members` },
         { key: 'html:/admin/staff/show', url: `${REDGITS_ORIGIN}/admin/staff/show`, referer: `${REDGITS_ORIGIN}/admin` },
         { key: 'html:guest_report', url: `${REDGITS_ORIGIN}/admin/reports/guest_member?salesID=&from=${encodeURIComponent(guestReportFromDate)}&to=${encodeURIComponent('2026-12-31')}&trainer=&comefrom=&source=`, referer: `${REDGITS_ORIGIN}/admin/reports/guestmembers` },
         { key: 'html:activities', url: `${REDGITS_ORIGIN}/admin/check/getactivitesday?fromdate=${encodeURIComponent(`${checkInFromDate} 00:00:00`)}&todate=${encodeURIComponent(`${checkInToDate} 23:59:59`)}&gender=&all=&note=`, referer: `${REDGITS_ORIGIN}/admin/check/memberactivities` },
@@ -1008,8 +1008,8 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
     // same cookie jar can race on rotation and get bounced to /admin/login. Fetch strictly sequentially.
     const pkgListRows = await fetchHtmlTable('/admin/packagelist');
     const natRows = await fetchHtmlTable('/admin/reports/nationalMembers');
-    const guestRows = await fetchDataTableJson('guest', 450);
-    const invRows = await fetchDataTableJson('viewinvitation', 400);
+    const guestRows = await fetchDataTableJson('guest', mode === 'full' ? 1500 : 450);
+    const invRows = await fetchDataTableJson('viewinvitation', mode === 'full' ? 1500 : 400);
     const staffRows = await fetchHtmlTable('/admin/staff/show');
     const guestReportFromDate = mode === 'full' ? '2025-01-01' : new Date(Date.now() - 120 * 86400000).toISOString().slice(0, 10);
     const guestReportByRedgitsId = await fetchGuestReportMap(guestReportFromDate, '2026-12-31');
@@ -1380,16 +1380,41 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
       const isTimeRestricted =
         Boolean(startHm && endHm) && !(startHm === '00:00' && (endHm === '23:00' || endHm === '23:59'));
 
+      const trimmedName = sessionName.trim();
+      const nameLower = trimmedName.toLowerCase();
+      const isNonMemberOrClassExempt =
+        resolvedCatLower === 'complimentary' ||
+        resolvedCatLower === 'drop-in / day pass' ||
+        resolvedCatLower === 'drop-in' ||
+        resolvedCatLower === 'day pass' ||
+        resolvedCatLower === 'membership' ||
+        resolvedCatLower === 'gym memberships' ||
+        resolvedCatLower === 'memberships' ||
+        /\b(drop[\s-]?in|day\s+pass|complimentary|guest|non[\s-]*member|outsiders?|youth|kids?|junior)\b/i.test(
+          nameLower
+        ) ||
+        /\b(sgf|academy|mma|gymnastics?|kickboxing|boxing|jiu[\s-]?jitsu|bjj|muay\s+thai|calisthenics|ballet|pilates|yoga|flexibility|dance|dancing|jumprope|jump\s+rope|jumprobe|peachy|afro\s+dancing)\b/i.test(
+          nameLower
+        );
+      const requiresPrimary =
+        isSecondary &&
+        !isNonMemberOrClassExempt &&
+        (resolvedCatLower === 'personal training' ||
+          resolvedCatLower === 'personal training (pt)' ||
+          resolvedCatLower === 'pt' ||
+          resolvedCatLower.includes('personal training') ||
+          /\b(pt|personal\s+training|private\s+training)\b/i.test(nameLower));
+
       const pkgData: Record<string, any> = {
         id,
-        name: sessionName.trim(),
+        name: trimmedName,
         price,
         sessions,
         expiryDays,
         category: resolvedCategory,
         hierarchy: isSecondary ? 'Secondary' : 'Primary',
         hierarchyType: isSecondary ? 'Secondary' : 'Primary',
-        requiresPrimaryPackage: isSecondary,
+        requiresPrimaryPackage: requiresPrimary,
         targetAttribution: targetRoleRaw?.trim() || 'Sales',
         status: pkgStatus === 'Hold' ? 'Inactive' : 'Active',
         invitationsTotal: invitations,
