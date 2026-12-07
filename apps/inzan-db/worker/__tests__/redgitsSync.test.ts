@@ -308,4 +308,37 @@ describe('Worker diff-only RedGITS sync engine (computeRedgitsDiff)', () => {
     expect(attPatch?.type).toBe('merge');
     expect(attPatch?.data?.checkOutTime).toBe('16:15:00');
   });
+
+  it('6. Excludes Sales, Reception/Operation, Management, Accountants, Marketing, Nutrition, placeholders, and numeric rows from coaches', () => {
+    const existing = emptyExisting();
+    const scraped = emptyScraped();
+    scraped.staffRows = [
+      ['10', 'Beezo', '01001112233', '', '', 'Fitness Manager', 'Fitness Manager', '', '15000', '', '', '', '', '', 'Suspend', '', '', '2024-01-01', '', 'beezo'],
+      ['153', 'Kareem Agina', '01277675743', '', '', 'Fitness', 'Trainer', '', '8000', '', '', '', '', '', 'Suspend', '', '', '2026-12-06', '', 'kareem'],
+      ['160', 'Suspended Coach', '01009998877', '', '', 'Fitness', 'Trainer', '', '0', '', '', '', '', '', 'Suspended', '', '', '2025-01-01', '', 'susp'],
+      ['38', 'Abdelrahman Simary', '01002223344', '', '', 'Sales', 'SalesMan', '', '0', '', '', '', '', '', 'Suspend', '', '', '2024-01-01', '', 'simary'],
+      ['119', 'Nour Farid', '01094049666', '', '', 'Operation', 'Receptionist', '', '0', '', '', '', '', '', 'Suspend', '', '', '2024-01-01', '', 'nour'],
+      ['26', 'Amr Hamdy', '01115657031', '', '', 'Accountants', 'Accountant Manager', '', '0', '', '', '', '', '', 'Suspend', '', '', '2024-01-01', '', 'amr'],
+      ['40', 'Mr. Fady', '01000000001', '', '', 'Management', 'CEO', '', '0', '', '', '', '', '', 'Suspend', '', '', '2024-01-01', '', 'fady'],
+      ['62', 'Habiba Wahdan', '01000000002', '', '', 'Marketing', 'Marketer', '', '0', '', '', '', '', '', 'Suspend', '', '', '2024-01-01', '', 'habiba'],
+      ['118', 'Melissia Magdy', '01000000003', '', '', 'Nutrition', 'Nutrition Doctor', '', '0', '', '', '', '', '', 'Suspend', '', '', '2024-01-01', '', 'melissia'],
+      ['37', 'INZAN ATHLETICS', '01000000004', '', '', 'Sales', 'SalesMan', '', '0', '', '', '', '', '', 'Suspend', '', '', '2024-01-01', '', 'inzan'],
+      ['999', '28', '01000000005', '', '', 'Fitness', 'Trainer', '', '0', '', '', '', '', '', 'Suspend', '', '', '2024-01-01', '', 'num'],
+    ];
+
+    const res = computeRedgitsDiff(existing, scraped, { nowIso: '2026-12-07T12:00:00.000Z' });
+    const coachOps = res.ops.filter((o) => o.col === 'coaches');
+    expect(coachOps.length).toBe(3);
+    expect(coachOps.map((o) => o.data?.name)).toEqual(['Beezo', 'Kareem Agina', 'Suspended Coach']);
+    expect(coachOps[0].data?.active).toBe(true);
+    expect(coachOps[0].data?.isFitnessManager).toBe(true);
+    expect(coachOps[1].data?.active).toBe(true);
+    expect(coachOps[1].data?.status).toBe('Active');
+    expect(coachOps[2].data?.active).toBe(false);
+    expect(coachOps[2].data?.status).toBe('Inactive');
+
+    // Sales & Nutrition still populate their own collections
+    expect(res.ops.some((o) => o.col === 'nutritionistProfiles' && o.data?.name === 'Melissia Magdy')).toBe(true);
+    expect(res.ops.some((o) => o.col === 'users' && o.data?.name === 'Abdelrahman Simary')).toBe(true);
+  });
 });

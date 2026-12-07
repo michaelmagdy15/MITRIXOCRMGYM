@@ -162,9 +162,11 @@ export function calculateShiftReconciliation(
     system.totalCollected += Math.round(actualCollected * 100) / 100;
     system.transactionCount += 1;
 
-    // 7. Discounts granted
-    if (p.originalAmount && p.originalAmount > actualCollected) {
-      system.discountsTotal += Math.round((p.originalAmount - actualCollected) * 100) / 100;
+    // 7. Discounts granted (exclude upgrade credits carried forward from a prior package)
+    const upgradeCreditAmt = p.isUpgradePayment ? Math.max(0, Number((p as any).upgradeCredit || 0)) : 0;
+    const effectiveListPrice = p.originalAmount ? Math.max(0, p.originalAmount - upgradeCreditAmt) : undefined;
+    if (effectiveListPrice !== undefined && effectiveListPrice > actualCollected && (!p.isUpgradePayment || (Number(p.discountValue || 0) > 0))) {
+      system.discountsTotal += Math.round((effectiveListPrice - actualCollected) * 100) / 100;
     } else if (p.discountedAmount !== undefined && p.amount > p.discountedAmount) {
       system.discountsTotal += Math.round((p.amount - p.discountedAmount) * 100) / 100;
     }

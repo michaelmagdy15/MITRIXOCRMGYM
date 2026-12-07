@@ -3730,7 +3730,13 @@ export function InzanMemberShow({
                         const paidAmt = Number(p.amount_paid ?? p.amount ?? 0);
                         const origAmt = Number(pAny.originalAmount ?? netDue);
                         const remBal = Math.max(0, Number(pAny.remainingBalance ?? Math.max(0, netDue - paidAmt)));
-                        const discountAmt = Math.max(0, origAmt > netDue ? origAmt - netDue : 0);
+                        const upgradeCreditAmt = pAny.isUpgradePayment
+                          ? (Number(pAny.upgradeCredit || 0) || (Number(pAny.discountValue || 0) === 0 && origAmt > netDue ? Math.max(0, origAmt - netDue) : 0))
+                          : 0;
+                        const netBeforeDiscount = Math.max(0, origAmt - upgradeCreditAmt);
+                        const discountAmt = pAny.isUpgradePayment && Number(pAny.discountValue || 0) === 0
+                          ? 0
+                          : Math.max(0, netBeforeDiscount > netDue ? netBeforeDiscount - netDue : 0);
                         const hasDiscount = discountAmt > 0 || (Number(pAny.discountValue || 0) > 0 && pAny.discountType && pAny.discountType !== 'none');
                         const displayTimestamp = p.created_at || pAny.createdAt || pAny.date;
                         return (
@@ -3748,13 +3754,20 @@ export function InzanMemberShow({
                               )}
                             </TableCell>
                             <TableCell className="py-3 px-4 text-xs">
-                              {hasDiscount ? (
+                              {upgradeCreditAmt > 0 || hasDiscount ? (
                                 <div className="space-y-0.5">
-                                  <Badge className="bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 text-[10px] font-bold">
-                                    {pAny.discountType === 'percentage' && pAny.discountValue
-                                      ? `-${pAny.discountValue}% (${discountAmt.toLocaleString()} LE)`
-                                      : `-${(discountAmt || Number(pAny.discountValue || 0)).toLocaleString()} LE`}
-                                  </Badge>
+                                  {upgradeCreditAmt > 0 && (
+                                    <Badge className="bg-blue-500/15 text-blue-600 dark:text-blue-300 border border-blue-500/30 text-[10px] font-bold block w-fit">
+                                      Upgrade Credit: -{upgradeCreditAmt.toLocaleString()} LE
+                                    </Badge>
+                                  )}
+                                  {hasDiscount && (
+                                    <Badge className="bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 text-[10px] font-bold block w-fit">
+                                      {pAny.discountType === 'percentage' && pAny.discountValue
+                                        ? `-${pAny.discountValue}% (${discountAmt.toLocaleString()} LE)`
+                                        : `-${(discountAmt || Number(pAny.discountValue || 0)).toLocaleString()} LE`}
+                                    </Badge>
+                                  )}
                                   {origAmt > netDue && (
                                     <span className="block text-[10px] text-muted-foreground line-through">
                                       {origAmt.toLocaleString()} LE

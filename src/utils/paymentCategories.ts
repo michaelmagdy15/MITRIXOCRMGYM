@@ -8,7 +8,7 @@ export const resolvePaymentCategory = (packageName: string, pkgCategory?: string
   if (combined.includes('nutrition') || combined.includes('diet')) return 'Nutrition';
   if (
     combined.includes('personal training') ||
-    combined.includes('pt') ||
+    /\bpt\b/i.test(combined) ||
     combined.includes('private') ||
     combined.includes('personal')
   ) {
@@ -21,8 +21,15 @@ export const resolvePaymentCategory = (packageName: string, pkgCategory?: string
     combined.includes('small group') ||
     combined.includes('gymnastics') ||
     combined.includes('gymnastic') ||
+    combined.includes('mma') ||
+    combined.includes('academy') ||
+    combined.includes('boxing') ||
     combined.includes('group') ||
     combined.includes('bootcamp') ||
+    combined.includes('complimentary') ||
+    combined.includes('day pass') ||
+    combined.includes('daypass') ||
+    combined.includes('visit') ||
     combined.includes('drop') ||
     /\bgt\b/i.test(combined)
   ) {
@@ -42,11 +49,15 @@ export const normalizePaymentCategory = (value: string | null | undefined): Paym
     v === 'Classes' ||
     v === 'SGF' ||
     v === 'Gymnastics' ||
+    v === 'MMA' ||
     v === 'Drop In' ||
     v === 'Drop Session' ||
     lower === 'classes' ||
     lower === 'sgf' ||
-    lower === 'gymnastics'
+    lower === 'gymnastics' ||
+    lower === 'mma' ||
+    lower === 'academy' ||
+    lower === 'complimentary'
   ) {
     return 'Classes';
   }

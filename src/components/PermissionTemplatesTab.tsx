@@ -248,7 +248,7 @@ export const PermissionTemplatesTab: React.FC<PermissionTemplatesTabProps> = ({
                   </Badge>
                 </div>
 
-                <CardDescription className="text-xs text-muted-foreground line-clamp-2 min-h-[32px]">
+                <CardDescription className="text-xs text-muted-foreground leading-relaxed min-h-[32px]">
                   {template.description || 'No description provided.'}
                 </CardDescription>
               </CardHeader>
@@ -331,8 +331,8 @@ export const PermissionTemplatesTab: React.FC<PermissionTemplatesTabProps> = ({
 
       {/* Create / Edit Template Dialog */}
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-        <DialogContent className="!w-[98vw] !max-w-[98vw] sm:!max-w-[98vw] md:!max-w-[98vw] lg:!max-w-[98vw] xl:!max-w-[98vw] 2xl:!max-w-[98vw] h-[96dvh] max-h-[96dvh] flex flex-col p-0 overflow-hidden rounded-2xl">
-          <DialogHeader className="p-6 pb-4 border-b bg-card">
+        <DialogContent className="w-[min(96vw,1380px)] !max-w-[calc(100vw-1.5rem)] h-[94dvh] max-h-[94dvh] flex flex-col gap-0 p-0 overflow-hidden rounded-2xl">
+          <DialogHeader className="p-6 pb-4 border-b bg-card shrink-0 pr-14">
             <DialogTitle className="text-xl font-bold flex items-center gap-2">
               <Sliders className="h-5 w-5 text-primary" />
               {editingTemplateId ? `Edit Template: ${templateName}` : 'Create Permission Template'}
@@ -425,7 +425,7 @@ export const PermissionTemplatesTab: React.FC<PermissionTemplatesTabProps> = ({
             </div>
           </div>
 
-          <DialogFooter className="p-4 px-6 border-t bg-card/80 flex items-center justify-between">
+          <DialogFooter className="!mx-0 !mb-0 shrink-0 p-4 px-6 border-t bg-card/80 flex items-center justify-between">
             <p className="text-xs text-muted-foreground hidden sm:block">
               Changes will take effect immediately for all staff assigned to this template.
             </p>

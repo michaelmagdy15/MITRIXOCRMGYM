@@ -227,4 +227,37 @@ console.log('Running Shift Reconciliation tests...');
   console.log('  ✓ Test 9: Clean RFC-compliant CSV report produced');
 })();
 
+// Test 10: Upgrade difference collects only difference and never counts upgrade credit as discount
+(() => {
+  const payments: Payment[] = [
+    createMockPayment({
+      amount: 27850,
+      amount_paid: 27850,
+      originalAmount: 37500,
+      isUpgradePayment: true,
+      upgradeCredit: 9650,
+      method: 'Cash',
+    }),
+    createMockPayment({
+      amount: 25000,
+      amount_paid: 25000,
+      originalAmount: 37500,
+      isUpgradePayment: true,
+      upgradeCredit: 9650,
+      discountType: 'amount',
+      discountValue: 2850,
+      method: 'Instapay',
+    }),
+  ];
+
+  const report = calculateShiftReconciliation(payments, {
+    date: '2026-10-06',
+    declared: { cash: 27850, instapay: 25000 },
+  });
+
+  assert.equal(report.system.totalCollected, 52850);
+  assert.equal(report.system.discountsTotal, 2850, 'Upgrade credit (9650 LE each) must not be counted as discount');
+  console.log('  ✓ Test 10: Upgrade difference & upgrade credit excluded from discounts');
+})();
+
 console.log('\nAll Shift Reconciliation tests passed successfully! ✅');

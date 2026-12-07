@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, Dialog
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Coach } from './types';
-import { Plus, Edit, Trash2, Calendar, Phone, DollarSign, Users, Shield, Save, Briefcase, Mail, RotateCcw, Sparkles, Copy, CheckCircle2 } from 'lucide-react';
+import { Plus, Edit, Trash2, Calendar, Phone, DollarSign, Users, Shield, Save, Briefcase, Mail, RotateCcw, Sparkles, Copy, CheckCircle2, Search, X } from 'lucide-react';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -31,6 +31,8 @@ export default function Coaches() {
   const [coachToDelete, setCoachToDelete] = useState<string | null>(null);
   const [editingCoach, setEditingCoach] = useState<Coach | null>(null);
   const [activeCoachTab, setActiveCoachTab] = useState<'coaches' | 'assessments' | 'payroll'>('coaches');
+  const [coachSearch, setCoachSearch] = useState('');
+  const [coachStatusFilter, setCoachStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
 
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -299,6 +301,27 @@ export default function Coaches() {
   const effectiveUserId = managingCoach?.userId || linkedUser?.id;
   const hasAccount = Boolean(effectiveUserId);
 
+  const visibleCoaches = React.useMemo(() => {
+    const q = coachSearch.trim().toLowerCase();
+    return coaches
+      .filter((c) => {
+        if (coachStatusFilter === 'active' && !c.active) return false;
+        if (coachStatusFilter === 'inactive' && c.active) return false;
+        if (q) {
+          const hay = `${c.name || ''} ${c.coachId || ''} ${c.phone || ''} ${c.email || ''} ${(c as any).specialty || ''} ${(c as any).department || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (a.active !== b.active) return a.active ? -1 : 1;
+        return String(a.name || '').localeCompare(String(b.name || ''));
+      });
+  }, [coaches, coachSearch, coachStatusFilter]);
+
+  const activeCoachCount = React.useMemo(() => coaches.filter(c => c.active).length, [coaches]);
+  const inactiveCoachCount = React.useMemo(() => coaches.filter(c => !c.active).length, [coaches]);
+
   return (
     <div className="space-y-4">
       {isInzan && (
@@ -381,6 +404,47 @@ export default function Coaches() {
         </Dialog>
       </div>
 
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="relative flex-1 max-w-md">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input
+            value={coachSearch}
+            onChange={(e) => setCoachSearch(e.target.value)}
+            placeholder="Search coaches by name, ID, phone, or specialty..."
+            className="pl-9 pr-9 h-10 rounded-xl"
+          />
+          {coachSearch && (
+            <button
+              type="button"
+              onClick={() => setCoachSearch('')}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5 bg-muted/50 p-1 rounded-xl border w-fit">
+          {([
+            { id: 'all', label: `All (${coaches.length})` },
+            { id: 'active', label: `Active (${activeCoachCount})` },
+            { id: 'inactive', label: `Inactive (${inactiveCoachCount})` },
+          ] as const).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setCoachStatusFilter(tab.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                coachStatusFilter === tab.id
+                  ? 'bg-primary text-primary-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       <Card>
         <CardContent className="p-0">
           <Table>
@@ -394,7 +458,7 @@ export default function Coaches() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {coaches.map(coach => {
+              {visibleCoaches.map(coach => {
                 const coachUser = users.find(u => u.id === coach.userId || ((u.role === 'coach' || u.role === 'fitness_manager') && u.name?.toLowerCase() === coach.name.toLowerCase()));
                 const rawCoachId = coach.coachId || coachUser?.coachId;
                 // Only treat as a valid coach ID if it matches COACH-XXX pattern
@@ -462,6 +526,11 @@ export default function Coaches() {
                       <div>
                         <div className="flex items-center gap-2">
                           <p>{coach.name}</p>
+                          {(coach as any).specialty && (
+                            <Badge variant="outline" className="text-[10px] font-medium bg-muted/60 text-muted-foreground">
+                              {(coach as any).specialty}
+                            </Badge>
+                          )}
                           {isInzan && (coach.isFitnessManager || coachUser?.isFitnessManager || coachUser?.role === 'fitness_manager') && (
                             <Badge variant="outline" className="bg-amber-500/10 text-amber-600 border-amber-500/30 text-[10px] gap-1 font-semibold">
                               <Shield className="w-2.5 h-2.5" /> Fitness Manager
@@ -508,10 +577,10 @@ export default function Coaches() {
                   </TableRow>
                 );
               })}
-              {coaches.length === 0 && (
+              {visibleCoaches.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={5} className="text-center text-muted-foreground py-8">
-                    No coaches found. Create one to get started.
+                    {coaches.length === 0 ? 'No coaches found. Create one to get started.' : 'No coaches match your current search or filter.'}
                   </TableCell>
                 </TableRow>
               )}

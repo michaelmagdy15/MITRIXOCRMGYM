@@ -483,7 +483,7 @@ export default function Users() {
                 </Button>
 
                 <Dialog open={isInviteOpen} onOpenChange={setIsInviteOpen}>
-                  <DialogContent className="!w-[98vw] !max-w-[98vw] sm:!max-w-[98vw] md:!max-w-[98vw] lg:!max-w-[98vw] xl:!max-w-[98vw] 2xl:!max-w-[98vw] h-[95dvh] max-h-[95dvh] p-0 flex flex-col gap-0 rounded-3xl border shadow-2xl bg-background overflow-hidden">
+                  <DialogContent className="w-[min(96vw,1380px)] !max-w-[calc(100vw-1.5rem)] h-[92dvh] max-h-[92dvh] p-0 flex flex-col gap-0 rounded-3xl border shadow-2xl bg-background overflow-hidden">
                     {/* Sticky Header */}
                     <div className="px-6 py-4 border-b bg-card/80 backdrop-blur-sm flex items-center justify-between shrink-0 pr-14">
                       <div className="flex items-center gap-3">
@@ -509,7 +509,7 @@ export default function Users() {
                       <div className="grid grid-cols-1 lg:grid-cols-12 h-full divide-y lg:divide-y-0 lg:divide-x">
                         
                         {/* Left Column: Staff Identity & Profile */}
-                        <div className="lg:col-span-5 xl:col-span-4 p-5 sm:p-6 overflow-y-auto space-y-5 bg-muted/15">
+                        <div className="lg:col-span-4 xl:col-span-4 min-w-0 px-5 sm:px-6 py-5 overflow-y-auto space-y-5 bg-muted/15">
                           {/* Role Selection */}
                           <div className="space-y-1.5 p-3.5 rounded-2xl bg-card border shadow-xs">
                             <Label className="text-xs font-semibold text-foreground flex items-center justify-between">
@@ -696,7 +696,7 @@ export default function Users() {
                         </div>
 
                         {/* Right Column: Permissions & Access Engine */}
-                        <div className="lg:col-span-7 xl:col-span-8 p-5 sm:p-6 overflow-y-auto space-y-5 bg-background">
+                        <div className="lg:col-span-8 xl:col-span-8 min-w-0 px-5 sm:px-6 py-5 overflow-y-auto space-y-5 bg-background">
                           {showAdvancedMatrix ? (
                             <>
                               {/* Banner Card */}
@@ -737,10 +737,10 @@ export default function Users() {
 
                               {/* Template Selection Dropdown */}
                               <div className="space-y-1.5 p-3.5 rounded-2xl bg-muted/30 border">
-                                <div className="flex items-center justify-between">
+                                <div className="flex flex-col gap-1">
                                   <Label className="text-xs font-semibold text-foreground">Assigned Permission Template</Label>
                                   {invitePermissionTemplateId && (
-                                    <span className="text-[11px] text-muted-foreground">
+                                    <span className="text-[11px] text-muted-foreground leading-relaxed">
                                       {permissionTemplates.find(t => t.id === invitePermissionTemplateId)?.description || ''}
                                     </span>
                                   )}
@@ -749,7 +749,7 @@ export default function Users() {
                                   value={invitePermissionTemplateId} 
                                   onValueChange={(val: any) => handleInviteTemplateChange(val || '')}
                                 >
-                                  <SelectTrigger className="h-10 rounded-xl bg-background">
+                                  <SelectTrigger className="h-10 w-full rounded-xl bg-background">
                                     <SelectValue placeholder="Select a Permission Template..." />
                                   </SelectTrigger>
                                   <SelectContent>
@@ -790,6 +790,7 @@ export default function Users() {
                                     permissions={inviteCustomPermissions}
                                     onChange={setInviteCustomPermissions}
                                     defaultExpanded={false}
+                                    singleColumnBelowXl={true}
                                   />
                                 </div>
                               ) : (
@@ -809,6 +810,7 @@ export default function Users() {
                                     onChange={() => {}}
                                     readOnly={true}
                                     defaultExpanded={false}
+                                    singleColumnBelowXl={true}
                                   />
                                 </div>
                               )}
@@ -1391,7 +1393,7 @@ export default function Users() {
             </DialogFooter>
           </DialogContent>
         ) : (
-          <DialogContent className="w-[96vw] max-w-[96vw] sm:max-w-[94vw] md:max-w-5xl lg:max-w-6xl xl:max-w-7xl 2xl:max-w-[1440px] h-[92vh] max-h-[92vh] p-0 flex flex-col gap-0 rounded-3xl border shadow-2xl bg-background overflow-hidden">
+          <DialogContent className="w-[min(96vw,1380px)] !max-w-[calc(100vw-1.5rem)] h-[92dvh] max-h-[92dvh] p-0 flex flex-col gap-0 rounded-3xl border shadow-2xl bg-background overflow-hidden">
             {/* Sticky Header */}
             <div className="px-6 py-4 border-b bg-card/80 backdrop-blur-sm flex items-center justify-between shrink-0 pr-14">
               <div className="flex items-center gap-3">
@@ -1419,7 +1421,7 @@ export default function Users() {
               <div className="grid grid-cols-1 lg:grid-cols-12 h-full divide-y lg:divide-y-0 lg:divide-x">
                 
                 {/* Left Column: Staff Identity & Profile */}
-                <div className="lg:col-span-5 xl:col-span-4 p-5 sm:p-6 overflow-y-auto space-y-5 bg-muted/15">
+                <div className="lg:col-span-4 xl:col-span-4 min-w-0 px-5 sm:px-6 py-5 overflow-y-auto space-y-5 bg-muted/15">
                   {/* Identity Preview Card */}
                   <div className="p-4 rounded-2xl border bg-card/60 shadow-xs flex items-center gap-3.5">
                     <div className="h-12 w-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center font-bold text-lg shrink-0">
@@ -1598,7 +1600,7 @@ export default function Users() {
                 </div>
 
                 {/* Right Column: Permissions & Access Engine */}
-                <div className="lg:col-span-7 xl:col-span-8 p-5 sm:p-6 overflow-y-auto space-y-5 bg-background">
+                <div className="lg:col-span-8 xl:col-span-8 min-w-0 px-5 sm:px-6 py-5 overflow-y-auto space-y-5 bg-background">
                   {showAdvancedMatrix ? (
                     <>
                       {/* Banner Card */}
@@ -1639,10 +1641,10 @@ export default function Users() {
 
                       {/* Template Selection Dropdown */}
                       <div className="space-y-1.5 p-3.5 rounded-2xl bg-muted/30 border">
-                        <div className="flex items-center justify-between">
+                        <div className="flex flex-col gap-1">
                           <Label className="text-xs font-semibold text-foreground">Assigned Permission Template</Label>
                           {editPermissionTemplateId && (
-                            <span className="text-[11px] text-muted-foreground">
+                            <span className="text-[11px] text-muted-foreground leading-relaxed">
                               {permissionTemplates.find(t => t.id === editPermissionTemplateId)?.description || ''}
                             </span>
                           )}
@@ -1659,7 +1661,7 @@ export default function Users() {
                             }
                           }}
                         >
-                          <SelectTrigger className="h-10 rounded-xl bg-background">
+                          <SelectTrigger className="h-10 w-full rounded-xl bg-background">
                             <SelectValue placeholder="Select a Permission Template..." />
                           </SelectTrigger>
                           <SelectContent>
@@ -1700,6 +1702,7 @@ export default function Users() {
                             permissions={editCustomPermissions}
                             onChange={setEditCustomPermissions}
                             defaultExpanded={false}
+                            singleColumnBelowXl={true}
                           />
                         </div>
                       ) : (
@@ -1719,6 +1722,7 @@ export default function Users() {
                             onChange={() => {}}
                             readOnly={true}
                             defaultExpanded={false}
+                            singleColumnBelowXl={true}
                           />
                         </div>
                       )}

@@ -814,32 +814,48 @@ export function computeRedgitsDiff(
       ensureSalesRepUser(cleanStaffName);
     }
     const cId = `redgits-staff-${sCode || slugifyName(cleanStaffName)}`;
-    const isActiveStaff = sStatus !== 'Suspend';
-    if (existingCoachIds.has(cId)) {
-      skippedUnchanged.coaches++;
-    } else {
-      existingCoachIds.add(cId);
-      const coachDoc = {
-        id: cId,
-        coachId: `STAFF-${String(sCode || '000').padStart(3, '0')}`,
-        name: cleanStaffName,
-        phone: normalizePhone(sMobile),
-        specialty: pos,
-        department: dept,
-        status: isActiveStaff ? 'Active' : 'Inactive',
-        salary: parseFloat(String(sSalary || '0').replace(/[^\d.]/g, '')) || 0,
-        nationalId: sNatId || '',
-        hireDate: sStart || todayStr,
-        username: sUsername || '',
-        branch: 'Inzan Athletics',
-        sourceSystem: 'RedGITS_v17.12',
-        updatedAt: nowIso,
-      };
-      ops.push({ type: 'set', col: 'coaches', id: cId, data: coachDoc });
-      touchedColSet.add('coaches');
-      added.coaches++;
+    // Column 14 in RedGITS /admin/staff/show is the "Suspend" action button on active staff rows;
+    // only explicit state words indicate suspended/inactive accounts.
+    const isActiveStaff = !/^(suspended|inactive|terminated|resigned|disabled|archived)$/i.test(
+      String(sStatus || '').trim()
+    );
+    const isNutritionStaff = /nutrition|dietitian/i.test(`${dept} ${pos}`);
+    const isNonCoachRole =
+      /^\d+$/.test(cleanStaffName) ||
+      /^(inzan\s*athletics|black[\s-]*list|transfer|admin|system|test|walk[\s-]*in)$/i.test(cleanStaffName) ||
+      /\b(sales|salesman|sales\s*rep|sales\s*manager|operation|operations|reception|receptionist|front\s*desk|accountant|accountants|finance|management|ceo|gm|general\s*manager|marketing|marketer|hr|human\s*resources|housekeeping|cleaner|security|maintenance|kitchen|nutrition|nutritionist|dietitian)\b/i.test(
+        `${dept} ${pos}`
+      );
+    if (!isNonCoachRole) {
+      if (existingCoachIds.has(cId)) {
+        skippedUnchanged.coaches++;
+      } else {
+        existingCoachIds.add(cId);
+        const isFitnessMgr = /fitness\s*manager/i.test(`${dept} ${pos}`);
+        const coachDoc = {
+          id: cId,
+          coachId: `STAFF-${String(sCode || '000').padStart(3, '0')}`,
+          name: cleanStaffName,
+          phone: normalizePhone(sMobile),
+          specialty: pos,
+          department: dept,
+          active: isActiveStaff,
+          isFitnessManager: isFitnessMgr,
+          status: isActiveStaff ? 'Active' : 'Inactive',
+          salary: parseFloat(String(sSalary || '0').replace(/[^\d.]/g, '')) || 0,
+          nationalId: sNatId || '',
+          hireDate: sStart || todayStr,
+          username: sUsername || '',
+          branch: 'Inzan Athletics',
+          sourceSystem: 'RedGITS_v17.12',
+          updatedAt: nowIso,
+        };
+        ops.push({ type: 'set', col: 'coaches', id: cId, data: coachDoc });
+        touchedColSet.add('coaches');
+        added.coaches++;
+      }
     }
-    if (/nutrition/i.test(`${dept} ${pos}`) && !existingNutIds.has(cId)) {
+    if (isNutritionStaff && !existingNutIds.has(cId)) {
       existingNutIds.add(cId);
       ops.push({
         type: 'set',

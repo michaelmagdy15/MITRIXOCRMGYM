@@ -14,8 +14,10 @@ import { format, parseISO, addDays } from 'date-fns';
 import { safeFormatDate, safeAddDays, toValidDate, safeIsoDate, getGymDateString } from './utils/dateUtils';
 import { Payment, Client, RefundDetails } from './types';
 import { resolveUserDisplay } from './utils/resolveUserDisplay';
-import { calculatePricing, calculateProratedUpgradeCredit, computeFixedDiscountFromTargetPrice, formatCurrencyAmount, getEffectivePaymentCollected, buildSyncedPaymentAmountUpdates, buildSyncedEditPaymentUpdates } from './utils/pricing';
-import { QUICK_DISCOUNT_REASONS, DEFAULT_PRICING_STATE, validatePartialOrDiscountChoice } from './components/PricingDiscountControls';
+import { calculatePricing, computeFixedDiscountFromTargetPrice, formatCurrencyAmount, getEffectivePaymentCollected, buildSyncedPaymentAmountUpdates, buildSyncedEditPaymentUpdates, resolveUpgradePreviousPaymentSummary, resolveSelectedUpgradeCredit, type UpgradeCreditMode } from './utils/pricing';
+import PricingDiscountControls, { QUICK_DISCOUNT_REASONS, DEFAULT_PRICING_STATE, validateDiscountJustification, validatePartialOrDiscountChoice, type PricingControlsState } from './components/PricingDiscountControls';
+import { rankPackagesForSearch } from './utils/packageSearch';
+import { addDoc, collection } from 'firebase/firestore';
 import { formatCairoDateTime } from './utils/inzanNote2Helpers';
 import { getEgyptDate } from './utils';
 import { holdPayment, releasePayment, getHoldStatusInfo } from './utils/holdUtils';
@@ -35,7 +37,7 @@ import { rankClientsForPicker, RankedClientMatch } from './utils/memberSearch';
 import { lookupExactClientById } from './utils/clientRemoteLookup';
 import { toCanonicalBranchId } from './utils/memberCategories';
 import { isTenantInzan, isValidNationalIdOrPassport, isValidEgyptianMobile } from './utils/inzanOrg';
-import { getTenantId } from './firebase';
+import { db, getTenantId } from './firebase';
 import { uploadTenantAsset } from './services/storageService';
 import { addAuditLog } from './services/auditService';
 import { useOperationId } from './hooks/useOperationId';
@@ -84,7 +86,16 @@ function Payments() {
   const userByIdMap = React.useMemo(() => new Map(users.map(u => [u.id, u])), [users]);
   const visiblePackages = React.useMemo(() => {
     return packages.filter(p => {
-      const active = p.isActive !== false && p.is_active !== false && !p.archivedAt;
+      const cleanName = (p.name || '').trim();
+      if (!cleanName || cleanName.toLowerCase() === 'package code') return false;
+      if (/^\d+$/.test(cleanName) && !p.category) return false;
+      const statusLower = String(p.status || '').toLowerCase().trim();
+      const active =
+        statusLower !== 'inactive' &&
+        statusLower !== 'hold' &&
+        p.isActive !== false &&
+        p.is_active !== false &&
+        !p.archivedAt;
       return active && (features?.ptPackages !== false || p.type !== 'Private');
     });
   }, [packages, features]);
@@ -262,6 +273,7 @@ function Payments() {
   const [amountPaid, setAmountPaid] = useState('');
   const [allowPartialPayment, setAllowPartialPayment] = useState(false);
   const [paymentCategory, setPaymentCategory] = useState<PaymentCategory>('Memberships');
+  const [overridePaymentCategory, setOverridePaymentCategory] = useState(false);
   const [receiptNumber, setReceiptNumber] = useState('');
   const [isMemberOnHold, setIsMemberOnHold] = useState(false);
 
@@ -294,9 +306,13 @@ function Payments() {
   const [isUpgradeDialogOpen, setIsUpgradeDialogOpen] = useState(false);
   const [upgradePaymentId, setUpgradePaymentId] = useState<string | null>(null);
   const [upgradePackageType, setUpgradePackageType] = useState('');
+  const [upgradePackageSearch, setUpgradePackageSearch] = useState('');
   const [upgradeMethod, setUpgradeMethod] = useState<Payment['method']>('Cash');
   const [upgradeInstapayRef, setUpgradeInstapayRef] = useState('');
   const [upgradeStartDate, setUpgradeStartDate] = useState(format(new Date(), 'yyyy-MM-dd'));
+  const [upgradeCreditMode, setUpgradeCreditMode] = useState<UpgradeCreditMode>('full_paid');
+  const [upgradeCustomCredit, setUpgradeCustomCredit] = useState('');
+  const [upgradePricing, setUpgradePricing] = useState<PricingControlsState>(DEFAULT_PRICING_STATE);
 
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 50;
@@ -526,7 +542,8 @@ function Payments() {
     const pkg = packages.find(p => p.name === val);
     if (pkg) {
       setAmount(pkg.price.toString());
-      setPaymentCategory(resolvePaymentCategory(pkg.name));
+      setPaymentCategory(resolvePaymentCategory(pkg.name, pkg.category));
+      setOverridePaymentCategory(false);
       if (startDate) {
         const end = safeAddDays(startDate, pkg.expiryDays);
         setEndDate(safeFormatDate(end, 'yyyy-MM-dd', ''));
@@ -829,6 +846,7 @@ function Payments() {
       setAmountPaid('');
       setAllowPartialPayment(false);
       setPaymentCategory('Memberships');
+      setOverridePaymentCategory(false);
       setReceiptNumber('');
       setIsMemberOnHold(false);
       setDiscountReason('Standard');
@@ -915,38 +933,74 @@ function Payments() {
       setAlertOpen(true);
       return;
     }
+    if (upgradeMethod === 'Instapay' && upgradeInstapayRef && !/^\d{12}$/.test(upgradeInstapayRef)) {
+      setAlertTitle('Invalid Reference');
+      setAlertDescription('Please enter a valid 12-digit Instapay reference number.');
+      setAlertOpen(true);
+      return;
+    }
+
+    const discCheck = validateDiscountJustification(upgradePricing);
+    if (!discCheck.valid) {
+      setAlertTitle('Invalid Discount');
+      setAlertDescription(discCheck.error || 'Please provide a valid discount reason.');
+      setAlertOpen(true);
+      return;
+    }
+
+    const payment = payments.find(p => p.id === upgradePaymentId);
+    const client = clients.find(c => c.id === payment?.clientId);
+    const pkg = packages.find(p => p.name === upgradePackageType);
+    if (!payment || !client || !pkg) return;
+
+    const upgradeClientPayments = payments.filter(
+      (p) => p.clientId === client.id && !p.deleted_at && (!p.status || p.status === 'paid')
+    );
+    const upgradeSummary = resolveUpgradePreviousPaymentSummary({
+      clientPackages: client.packages,
+      clientPackageType: client.packageType || payment.packageType,
+      clientPayments: upgradeClientPayments,
+      systemPackages: packages,
+      upgradeDateStr: upgradeStartDate,
+    });
+    const upgradeCredit = resolveSelectedUpgradeCredit(
+      upgradeSummary,
+      upgradeCreditMode,
+      upgradeCustomCredit
+    );
+    const grossAmount = Number(pkg.price) || 0;
+    const upgradePricingResult = calculatePricing({
+      grossAmount,
+      upgradeCredit,
+      discountType: upgradePricing.discountType,
+      discountValue: upgradePricing.discountValue ? Number(upgradePricing.discountValue) : undefined,
+      amountPaid: upgradePricing.amountPaid ? Number(upgradePricing.amountPaid) : undefined,
+      discountReasonText: upgradePricing.discountReasonText || upgradePricing.discountExplanation,
+    });
+    if (!upgradePricingResult.valid) {
+      setAlertTitle('Invalid Pricing');
+      setAlertDescription(upgradePricingResult.error || 'Invalid pricing breakdown.');
+      setAlertOpen(true);
+      return;
+    }
+    const upgradePartialCheck = validatePartialOrDiscountChoice(upgradePricing, upgradePricingResult);
+    if (!upgradePartialCheck.valid) {
+      setAlertTitle('Underpayment / Discount Required');
+      setAlertDescription(
+        upgradePartialCheck.error ||
+          'Please either click "Apply as Discount" or confirm "Partial Payment (Unpaid Debt)" before saving.'
+      );
+      setAlertOpen(true);
+      return;
+    }
 
     isSubmittingPaymentRef.current = true;
     setSubmittingPaymentLabel('Processing package upgrade…');
     setIsSubmittingPayment(true);
     try {
-      const payment = payments.find(p => p.id === upgradePaymentId);
-      const client = clients.find(c => c.id === payment?.clientId);
-      if (!payment || !client) return;
-
-      const pkg = packages.find(p => p.name === upgradePackageType);
-      if (!pkg) return;
-
-      const prevActive = (client.packages || []).find(p => p.status === 'Active');
-      const prevSysPkg = prevActive ? packages.find(p => p.name === prevActive.packageName) : null;
-      const prevPrice = Number(
-        (prevActive as any)?.amountPaid ??
-          (prevActive as any)?.pricePaid ??
-          prevSysPkg?.price ??
-          (prevActive as any)?.amount ??
-          prevActive?.price ??
-          0
-      );
-      const proration = calculateProratedUpgradeCredit(
-        prevPrice,
-        prevActive?.startDate,
-        prevActive?.endDate,
-        upgradeStartDate
-      );
-      const upgradeCredit = proration.isProrated ? proration.proratedCredit : prevPrice;
-      const amountToPay = Math.max(0, pkg.price - upgradeCredit);
-
       const clientBranchNorm = normalizeBranchName(client.branch);
+      const prevPkgName = upgradeSummary.currentPackageName || upgradeSummary.currentPkg?.packageName || payment.packageType;
+
       await processPaymentTransaction({
         clientId: client.id,
         clientName: client.name,
@@ -955,13 +1009,13 @@ function Payments() {
         branchId: toCanonicalBranchId(clientBranchNorm) || undefined,
         clientStatus: client.status,
         clientPackages: client.packages,
-        amount: amountToPay,
-        originalAmount: pkg.price,
-        amount_paid: amountToPay,
+        amount: upgradePricingResult.netAmount,
+        originalAmount: grossAmount,
+        amount_paid: upgradePricingResult.amountPaid,
         method: upgradeMethod,
         instapayRef: upgradeMethod === 'Instapay' ? upgradeInstapayRef : undefined,
         packageType: pkg.name,
-        packageCategory: resolvePaymentCategory(pkg.name),
+        packageCategory: resolvePaymentCategory(pkg.name, pkg.category),
         sales_rep_id: payment.sales_rep_id,
         salesName: payment.salesName || '',
         recordedBy: currentUser?.id || '',
@@ -969,21 +1023,52 @@ function Payments() {
         paymentDate: safeIsoDate(upgradeStartDate, true),
         startDate: safeIsoDate(upgradeStartDate, true),
         systemPackage: pkg,
-        previousPackageName: prevActive?.packageName || payment.packageType,
+        previousPackageName: prevPkgName,
         isUpgradePayment: true,
         upgradeCredit,
+        discountType: upgradePricing.discountType === 'none' ? undefined : upgradePricing.discountType,
+        discountValue: upgradePricing.discountType === 'none' ? undefined : Number(upgradePricing.discountValue),
+        discountedAmount: upgradePricingResult.netAmount,
+        discountReason: upgradePricing.discountReason !== 'Standard' ? upgradePricing.discountReason : undefined,
+        discountReasonText: upgradePricing.discountType !== 'none' ? (upgradePricing.discountReasonText || upgradePricing.discountExplanation) : undefined,
+        discountExplanation: upgradePricing.discountType !== 'none' ? (upgradePricing.discountExplanation || upgradePricing.discountReasonText) : undefined,
         operationId: upgradeOperationId
       });
+
+      if (isInzan) {
+        await addDoc(collection(db, 'upgrades'), {
+          clientId: client.id,
+          clientName: client.name,
+          memberId: client.memberId || '',
+          fromPackage: prevPkgName || 'Previous Package',
+          toPackage: pkg.name,
+          oldPrice: upgradeCredit,
+          previousAmountPaid: upgradeSummary.actualAmountPaid,
+          upgradeCreditMode,
+          newPrice: grossAmount,
+          priceDifference: upgradePricingResult.netAmount,
+          amountPaid: upgradePricingResult.amountPaid,
+          method: upgradeMethod,
+          branch: clientBranchNorm || client.branch || '',
+          salesName: payment.salesName || currentUser?.name || 'Staff',
+          createdBy: currentUser?.name || 'Staff',
+          date: new Date().toISOString(),
+        });
+      }
 
       setIsUpgradeDialogOpen(false);
       setUpgradePaymentId(null);
       setUpgradePackageType('');
+      setUpgradePackageSearch('');
       setUpgradeMethod('Cash');
       setUpgradeInstapayRef('');
       setUpgradeStartDate(format(new Date(), 'yyyy-MM-dd'));
+      setUpgradeCreditMode('full_paid');
+      setUpgradeCustomCredit('');
+      setUpgradePricing(DEFAULT_PRICING_STATE);
 
       setAlertTitle('Success');
-      setAlertDescription(`${client.name} has been upgraded to ${pkg.name}. Payment of ${amountToPay} LE has been recorded.`);
+      setAlertDescription(`${client.name} has been upgraded to ${pkg.name}. Upgrade difference collected: ${upgradePricingResult.amountPaid.toLocaleString()} LE (Credit applied: ${upgradeCredit.toLocaleString()} LE).`);
       setAlertOpen(true);
     } catch (error) {
       console.error('Error upgrading package:', error);
@@ -1783,7 +1868,8 @@ function Payments() {
       }
       setPackageType(pkg.name);
       setAmount(pkg.price.toString());
-      setPaymentCategory(isPt ? 'PT' : resolvePaymentCategory(pkg.name));
+      setPaymentCategory(isPt ? 'PT' : resolvePaymentCategory(pkg.name, pkg.category));
+      setOverridePaymentCategory(false);
       setStartDate((prevStart) => {
         if (prevStart) {
           const end = safeAddDays(prevStart, pkg.expiryDays);
@@ -2856,19 +2942,57 @@ function Payments() {
               </div>
             )}
 
-            <div className="space-y-3">
-              <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">Category</Label>
-              <Select value={paymentCategory} onValueChange={(v) => v && setPaymentCategory(v as PaymentCategory)}>
-                <SelectTrigger className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-5 text-lg">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
-                  {PAYMENT_CATEGORIES.map(cat => (
-                    <SelectItem key={cat} value={cat} className="rounded-xl py-3 px-4">{cat}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+            {isInzan && packageType && packageType !== 'Custom' && !overridePaymentCategory ? (
+              <div className="space-y-2">
+                <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">Accounting Category</Label>
+                <div className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-muted/40 dark:bg-background/50 border border-border dark:border-white/10 px-4 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Badge variant="outline" className="text-xs font-bold bg-primary/10 text-primary border-primary/25 shrink-0">
+                      {paymentCategory}
+                    </Badge>
+                    <span className="text-xs text-muted-foreground truncate">Auto-linked from package</span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setOverridePaymentCategory(true)}
+                    className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground shrink-0"
+                  >
+                    Change
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">Category</Label>
+                  {isInzan && packageType && packageType !== 'Custom' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const selectedPkg = packages.find(p => p.name === packageType);
+                        if (selectedPkg) setPaymentCategory(resolvePaymentCategory(selectedPkg.name, selectedPkg.category));
+                        setOverridePaymentCategory(false);
+                      }}
+                      className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                    >
+                      Use auto-linked
+                    </button>
+                  )}
+                </div>
+                <Select value={paymentCategory} onValueChange={(v) => v && setPaymentCategory(v as PaymentCategory)}>
+                  <SelectTrigger className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-5 text-lg">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
+                    {PAYMENT_CATEGORIES.map(cat => (
+                      <SelectItem key={cat} value={cat} className="rounded-xl py-3 px-4">{cat}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
 
             {paymentCategory === 'PT' && (
               <div className="space-y-3">
@@ -3761,8 +3885,13 @@ function Payments() {
                                     setUpgradePaymentId(payment.id);
                                     setIsUpgradeDialogOpen(true);
                                     setUpgradePackageType('');
+                                    setUpgradePackageSearch('');
                                     setUpgradeMethod(payment.method || 'Cash');
+                                    setUpgradeInstapayRef('');
                                     setUpgradeStartDate(format(new Date(), 'yyyy-MM-dd'));
+                                    setUpgradeCreditMode('full_paid');
+                                    setUpgradeCustomCredit('');
+                                    setUpgradePricing(DEFAULT_PRICING_STATE);
                                   }}
                                 >
                                   <TrendingUp className="h-4 w-4 text-blue-600" />
@@ -3858,89 +3987,277 @@ function Payments() {
                               if (!open) {
                                 setIsUpgradeDialogOpen(false);
                                 setUpgradePaymentId(null);
+                                setUpgradePackageSearch('');
+                                setUpgradeCreditMode('full_paid');
+                                setUpgradeCustomCredit('');
+                                setUpgradePricing(DEFAULT_PRICING_STATE);
                               }
                             }}>
                               <DialogContent className="w-[95vw] sm:max-w-xl md:max-w-2xl max-h-[90vh] overflow-y-auto rounded-3xl p-6 md:p-8">
                                 <DialogHeader>
                                   <DialogTitle className="text-xl font-bold">{t('payments.upgrade.title')}</DialogTitle>
                                 </DialogHeader>
-                                <div className="space-y-4">
-                                  <p className="text-sm text-muted-foreground">
-                                    {t('payments.upgrade.hint').split(/(\{name\}|\{package\})/g).map((part, i) => {
-                                      if (part === '{name}') return <strong key={i}>{client?.name}</strong>;
-                                      if (part === '{package}') return <strong key={i}>{payment.packageType}</strong>;
-                                      return part;
-                                    })}
-                                  </p>
-                                  <div className="space-y-2">
-                                    <Label htmlFor="upgradePackage" className="text-sm font-semibold">{t('payments.upgrade.new_package')}</Label>
-                                    <Select value={upgradePackageType} onValueChange={(v) => v && setUpgradePackageType(v)}>
-                                      <SelectTrigger>
-                                        <SelectValue placeholder={t('payments.upgrade.select_package')} />
-                                      </SelectTrigger>
-                                      <SelectContent>
-                                        {uniqueUpgradePackages.map(pkg => (
-                                          <SelectItem key={pkg.id} value={pkg.name}>
-                                            {isInzan ? pkg.name : `${pkg.name} (${pkg.price} ${t('payments.currency_le')})`}
-                                          </SelectItem>
-                                        ))}
-                                      </SelectContent>
-                                    </Select>
-                                  </div>
-                                  <div className="grid grid-cols-2 gap-3">
-                                    <div className="space-y-2">
-                                      <Label htmlFor="upgradeDate" className="text-sm font-semibold">{t('payments.upgrade.upgrade_date')}</Label>
-                                      <Input
-                                        id="upgradeDate"
-                                        type="date"
-                                        value={upgradeStartDate}
-                                        onChange={(e) => setUpgradeStartDate(e.target.value)}
+                                {(() => {
+                                  const upgradeClientPayments = client
+                                    ? payments.filter((p) => p.clientId === client.id && !p.deleted_at && (!p.status || p.status === 'paid'))
+                                    : [payment];
+                                  const upgradeSummary = resolveUpgradePreviousPaymentSummary({
+                                    clientPackages: client?.packages,
+                                    clientPackageType: client?.packageType || payment.packageType,
+                                    clientPayments: upgradeClientPayments,
+                                    systemPackages: packages,
+                                    upgradeDateStr: upgradeStartDate,
+                                  });
+                                  const appliedUpgradeCredit = resolveSelectedUpgradeCredit(
+                                    upgradeSummary,
+                                    upgradeCreditMode,
+                                    upgradeCustomCredit
+                                  );
+                                  const filteredUpgradeList = upgradePackageSearch.trim()
+                                    ? rankPackagesForSearch(uniqueUpgradePackages, upgradePackageSearch.trim(), 40).map((m) => m.pkg)
+                                    : uniqueUpgradePackages;
+                                  const selectedUpgradePkg = packages.find((p) => p.name === upgradePackageType) || null;
+                                  const grossPrice = Number(selectedUpgradePkg?.price || 0);
+                                  const netAfterCredit = Math.max(0, grossPrice - appliedUpgradeCredit);
+                                  const upgradeCalc = selectedUpgradePkg
+                                    ? calculatePricing({
+                                        grossAmount: grossPrice,
+                                        upgradeCredit: appliedUpgradeCredit,
+                                        discountType: upgradePricing.discountType,
+                                        discountValue: upgradePricing.discountValue ? Number(upgradePricing.discountValue) : undefined,
+                                        amountPaid: upgradePricing.amountPaid ? Number(upgradePricing.amountPaid) : undefined,
+                                        discountReasonText: upgradePricing.discountReasonText || upgradePricing.discountExplanation,
+                                      })
+                                    : null;
+
+                                  return (
+                                    <div className="space-y-4">
+                                      <p className="text-sm text-muted-foreground">
+                                        {t('payments.upgrade.hint').split(/(\{name\}|\{package\})/g).map((part, i) => {
+                                          if (part === '{name}') return <strong key={i}>{client?.name || payment.client_name}</strong>;
+                                          if (part === '{package}') return <strong key={i}>{upgradeSummary.currentPackageName || payment.packageType}</strong>;
+                                          return part;
+                                        })}
+                                      </p>
+
+                                      {/* Previous Package & Paid Credit Card */}
+                                      <div className="p-3.5 rounded-2xl border bg-muted/35 space-y-2.5 text-xs">
+                                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                                          <div>
+                                            <span className="text-muted-foreground">Current Package: </span>
+                                            <strong className="text-foreground">{upgradeSummary.currentPackageName || payment.packageType}</strong>
+                                          </div>
+                                          <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 font-mono font-bold">
+                                            Previously Paid: {upgradeSummary.actualAmountPaid.toLocaleString()} LE
+                                          </Badge>
+                                        </div>
+
+                                        {upgradeSummary.matchedPayments.length > 0 && (
+                                          <div className="space-y-1 pt-1 border-t border-border/50 text-[11px] text-muted-foreground">
+                                            {upgradeSummary.matchedPayments.map((mp, idx) => (
+                                              <div key={mp.id || idx} className="flex items-center justify-between">
+                                                <span className="truncate max-w-[260px]">{mp.packageType || 'Payment'} ({String(mp.date || '').slice(0, 10)})</span>
+                                                <span className="font-mono font-semibold text-foreground">{mp.amount.toLocaleString()} LE</span>
+                                              </div>
+                                            ))}
+                                          </div>
+                                        )}
+
+                                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1">
+                                          <button
+                                            type="button"
+                                            onClick={() => setUpgradeCreditMode('full_paid')}
+                                            className={`px-2.5 py-2 rounded-lg text-[11px] font-bold border text-left transition-all cursor-pointer ${
+                                              upgradeCreditMode === 'full_paid'
+                                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                                                : 'bg-background text-muted-foreground border-border/60 hover:border-emerald-500/40'
+                                            }`}
+                                          >
+                                            <div>Full Paid</div>
+                                            <div className="font-mono text-[10px] opacity-90">-{upgradeSummary.actualAmountPaid.toLocaleString()} LE</div>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setUpgradeCreditMode('prorated')}
+                                            className={`px-2.5 py-2 rounded-lg text-[11px] font-bold border text-left transition-all cursor-pointer ${
+                                              upgradeCreditMode === 'prorated'
+                                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                                                : 'bg-background text-muted-foreground border-border/60 hover:border-emerald-500/40'
+                                            }`}
+                                          >
+                                            <div>Prorated</div>
+                                            <div className="font-mono text-[10px] opacity-90">
+                                              -{upgradeSummary.proration.proratedCredit.toLocaleString()} LE ({Math.round(upgradeSummary.proration.prorationRatio * 100)}%)
+                                            </div>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setUpgradeCreditMode('custom');
+                                              if (!upgradeCustomCredit) setUpgradeCustomCredit(String(upgradeSummary.actualAmountPaid));
+                                            }}
+                                            className={`px-2.5 py-2 rounded-lg text-[11px] font-bold border text-left transition-all cursor-pointer ${
+                                              upgradeCreditMode === 'custom'
+                                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                                                : 'bg-background text-muted-foreground border-border/60 hover:border-emerald-500/40'
+                                            }`}
+                                          >
+                                            <div>Custom Credit</div>
+                                            <div className="font-mono text-[10px] opacity-90">Enter LE</div>
+                                          </button>
+                                        </div>
+
+                                        {upgradeCreditMode === 'custom' && (
+                                          <div className="pt-1 flex items-center gap-2">
+                                            <Label htmlFor="payments-upgrade-custom-credit" className="text-[11px] font-semibold shrink-0">
+                                              Custom Credit (LE):
+                                            </Label>
+                                            <Input
+                                              id="payments-upgrade-custom-credit"
+                                              type="number"
+                                              min={0}
+                                              step={1}
+                                              placeholder="e.g. 9650"
+                                              value={upgradeCustomCredit}
+                                              onChange={(e) => setUpgradeCustomCredit(e.target.value)}
+                                              className="h-9 rounded-lg font-mono text-xs"
+                                            />
+                                          </div>
+                                        )}
+                                      </div>
+
+                                      {/* Target Package Selection with Smart Search */}
+                                      <div className="space-y-2">
+                                        <Label htmlFor="upgradePackage" className="text-sm font-semibold">{t('payments.upgrade.new_package')}</Label>
+                                        <div className="relative">
+                                          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                                          <Input
+                                            value={upgradePackageSearch}
+                                            onChange={(e) => setUpgradePackageSearch(e.target.value)}
+                                            placeholder="Search new package (e.g. 6m, 12m, basic, morning)..."
+                                            className="pl-8 pr-8 h-9 rounded-xl text-xs"
+                                          />
+                                          {upgradePackageSearch && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setUpgradePackageSearch('')}
+                                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                                            >
+                                              <X className="h-3.5 w-3.5" />
+                                            </button>
+                                          )}
+                                        </div>
+                                        <Select value={upgradePackageType} onValueChange={(v) => v && setUpgradePackageType(v)}>
+                                          <SelectTrigger className="h-10 rounded-xl">
+                                            <SelectValue placeholder={t('payments.upgrade.select_package')} />
+                                          </SelectTrigger>
+                                          <SelectContent>
+                                            {filteredUpgradeList.map(pkg => (
+                                              <SelectItem key={pkg.id} value={pkg.name}>
+                                                {pkg.name} ({Number(pkg.price || 0).toLocaleString()} {t('payments.currency_le')})
+                                              </SelectItem>
+                                            ))}
+                                          </SelectContent>
+                                        </Select>
+                                      </div>
+
+                                      {/* Upgrade Difference Summary */}
+                                      {selectedUpgradePkg && (
+                                        <div className="p-3.5 rounded-2xl border border-primary/25 bg-primary/5 space-y-1.5 text-xs">
+                                          <div className="flex justify-between">
+                                            <span className="text-muted-foreground">New Package Price ({selectedUpgradePkg.name}):</span>
+                                            <span className="font-semibold font-mono">{grossPrice.toLocaleString()} LE</span>
+                                          </div>
+                                          <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                                            <span>
+                                              Less Upgrade Credit ({upgradeCreditMode === 'full_paid' ? 'Full Paid' : upgradeCreditMode === 'prorated' ? 'Prorated' : 'Custom'}):
+                                            </span>
+                                            <span className="font-bold font-mono">-{appliedUpgradeCredit.toLocaleString()} LE</span>
+                                          </div>
+                                          <div className="flex justify-between border-t border-primary/20 pt-2 mt-1">
+                                            <span className="font-bold text-foreground">Difference Due (Counted in Revenue):</span>
+                                            <span className="font-bold text-base font-mono text-primary">
+                                              {(upgradeCalc?.amountPaid ?? netAfterCredit).toLocaleString()} LE
+                                            </span>
+                                          </div>
+                                        </div>
+                                      )}
+
+                                      <div className="grid grid-cols-2 gap-3">
+                                        <div className="space-y-2">
+                                          <Label htmlFor="upgradeDate" className="text-sm font-semibold">{t('payments.upgrade.upgrade_date')}</Label>
+                                          <Input
+                                            id="upgradeDate"
+                                            type="date"
+                                            value={upgradeStartDate}
+                                            onChange={(e) => setUpgradeStartDate(e.target.value)}
+                                          />
+                                        </div>
+                                        <div className="space-y-2">
+                                          <Label htmlFor="upgradeMethod" className="text-sm font-semibold">{t('payments.upgrade.method')}</Label>
+                                          <Select value={upgradeMethod} onValueChange={(v) => v && setUpgradeMethod(v as Payment['method'])}>
+                                            <SelectTrigger>
+                                              <SelectValue />
+                                            </SelectTrigger>
+                                            <SelectContent>
+                                              <SelectItem value="Cash">{t('dashboard.cash')}</SelectItem>
+                                              <SelectItem value="Credit Card">{t('dashboard.visa')}</SelectItem>
+                                              <SelectItem value="Bank Transfer">{t('common.bank_transfer')}</SelectItem>
+                                              <SelectItem value="Instapay">{t('dashboard.instapay')}</SelectItem>
+                                              <SelectItem value="Other">{t('common.other')}</SelectItem>
+                                            </SelectContent>
+                                          </Select>
+                                        </div>
+                                      </div>
+
+                                      {upgradeMethod === 'Instapay' && (
+                                        <div className="space-y-2">
+                                          <Label htmlFor="upgradeInstapay" className="text-sm font-semibold">{t('payments.upgrade.instapay_ref')}</Label>
+                                          <Input
+                                            id="upgradeInstapay"
+                                            placeholder="123456789012"
+                                            maxLength={12}
+                                            value={upgradeInstapayRef}
+                                            onChange={(e) => setUpgradeInstapayRef(e.target.value.replace(/\D/g, ''))}
+                                          />
+                                        </div>
+                                      )}
+
+                                      {selectedUpgradePkg && (
+                                        <PricingDiscountControls
+                                          grossAmount={grossPrice}
+                                          upgradeCredit={appliedUpgradeCredit}
+                                          value={upgradePricing}
+                                          onChange={setUpgradePricing}
+                                          canApplyDiscount={canApplyDiscount}
+                                          showAmountPaid
+                                          showReason
+                                          idPrefix="payments-upgrade"
+                                        />
+                                      )}
+
+                                      <ActionProgressBar
+                                        active={isSubmittingPayment}
+                                        label={submittingPaymentLabel}
+                                        sublabel="Please wait…"
+                                        compact
+                                        className="mt-3"
                                       />
+                                      <div className="flex gap-2 justify-end pt-4">
+                                        <Button variant="outline" disabled={isSubmittingPayment} onClick={() => setIsUpgradeDialogOpen(false)}>
+                                          {t('common.cancel')}
+                                        </Button>
+                                        <Button onClick={handleUpgradePackage} disabled={isSubmittingPayment || !selectedUpgradePkg} className="bg-blue-600 hover:bg-blue-700 text-white">
+                                          {isSubmittingPayment
+                                            ? 'Processing Upgrade…'
+                                            : selectedUpgradePkg
+                                              ? `Confirm Upgrade (Collect ${(upgradeCalc?.amountPaid ?? netAfterCredit).toLocaleString()} LE)`
+                                              : t('payments.upgrade.process_upgrade')}
+                                        </Button>
+                                      </div>
                                     </div>
-                                    <div className="space-y-2">
-                                      <Label htmlFor="upgradeMethod" className="text-sm font-semibold">{t('payments.upgrade.method')}</Label>
-                                      <Select value={upgradeMethod} onValueChange={(v) => v && setUpgradeMethod(v as Payment['method'])}>
-                                        <SelectTrigger>
-                                          <SelectValue />
-                                        </SelectTrigger>
-                                        <SelectContent>
-                                          <SelectItem value="Cash">{t('dashboard.cash')}</SelectItem>
-                                          <SelectItem value="Credit Card">{t('dashboard.visa')}</SelectItem>
-                                          <SelectItem value="Bank Transfer">{t('common.bank_transfer')}</SelectItem>
-                                          <SelectItem value="Instapay">{t('dashboard.instapay')}</SelectItem>
-                                          <SelectItem value="Other">{t('common.other')}</SelectItem>
-                                        </SelectContent>
-                                      </Select>
-                                    </div>
-                                  </div>
-                                  {upgradeMethod === 'Instapay' && (
-                                    <div className="space-y-2">
-                                      <Label htmlFor="upgradeInstapay" className="text-sm font-semibold">{t('payments.upgrade.instapay_ref')}</Label>
-                                      <Input
-                                        id="upgradeInstapay"
-                                        placeholder="123456789012"
-                                        maxLength={12}
-                                        value={upgradeInstapayRef}
-                                        onChange={(e) => setUpgradeInstapayRef(e.target.value.replace(/\D/g, ''))}
-                                      />
-                                    </div>
-                                  )}
-                                  <ActionProgressBar
-                                    active={isSubmittingPayment}
-                                    label={submittingPaymentLabel}
-                                    sublabel="Please wait…"
-                                    compact
-                                    className="mt-3"
-                                  />
-                                  <div className="flex gap-2 justify-end pt-4">
-                                    <Button variant="outline" disabled={isSubmittingPayment} onClick={() => setIsUpgradeDialogOpen(false)}>
-                                      {t('common.cancel')}
-                                    </Button>
-                                    <Button onClick={handleUpgradePackage} disabled={isSubmittingPayment} className="bg-blue-600 hover:bg-blue-700">
-                                      {isSubmittingPayment ? 'Processing Upgrade…' : t('payments.upgrade.process_upgrade')}
-                                    </Button>
-                                  </div>
-                                </div>
+                                  );
+                                })()}
                               </DialogContent>
                             </Dialog>
 

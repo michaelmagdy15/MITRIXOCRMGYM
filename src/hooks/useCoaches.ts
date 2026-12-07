@@ -6,6 +6,7 @@ import { handleFirestoreError, OperationType } from '../utils/errorHandler';
 import { cleanData } from '../utils';
 import { addAuditLog } from '../services/auditService';
 import { useAuth } from '../contexts/AuthContext';
+import { isActualCoachRecord, normalizeCoachRecord } from '../utils/coachFilters';
 
 export const useCoaches = () => {
   const { currentUser, effectiveRole } = useAuth();
@@ -20,7 +21,12 @@ export const useCoaches = () => {
       return;
     }
     const unsub = onSnapshot(collection(db, 'coaches'), (snapshot) => {
-      setCoaches(snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id } as Coach)));
+      setCoaches(
+        snapshot.docs
+          .map(doc => ({ ...doc.data(), id: doc.id } as Coach))
+          .filter(c => isActualCoachRecord(c))
+          .map(c => normalizeCoachRecord(c))
+      );
       setLoading(false);
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, 'coaches');

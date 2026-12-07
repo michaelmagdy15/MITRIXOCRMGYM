@@ -37,6 +37,7 @@ interface PermissionMatrixEditorProps {
   compact?: boolean;
   className?: string;
   defaultExpanded?: boolean;
+  singleColumnBelowXl?: boolean;
 }
 
 const CATEGORY_ICON_MAP: Record<string, React.ElementType> = {
@@ -59,7 +60,8 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
   readOnly = false,
   compact = false,
   className = '',
-  defaultExpanded = false
+  defaultExpanded = false,
+  singleColumnBelowXl = false
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -246,15 +248,15 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
         </div>
 
         {/* Search and Category Filter */}
-        <div className="flex flex-col sm:flex-row gap-2 pt-1">
-          <div className="relative flex-1">
+        <div className="flex flex-col gap-2.5 pt-1">
+          <div className="relative w-full">
             <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
             <Input
               type="text"
               placeholder="Search by permission name, key (e.g. payments.delete), or feature description..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-9 h-9 text-sm rounded-xl"
+              className="pl-9 pr-9 h-9 text-sm rounded-xl"
             />
             {searchQuery && (
               <button
@@ -279,20 +281,35 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
             >
               All ({PERMISSION_CATEGORIES.length})
             </button>
-            {PERMISSION_CATEGORIES.map(cat => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setSelectedCategory(cat.id)}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                  selectedCategory === cat.id
-                    ? 'bg-primary text-primary-foreground shadow-sm'
-                    : 'bg-muted/60 text-muted-foreground hover:bg-muted'
-                }`}
-              >
-                {cat.label}
-              </button>
-            ))}
+            {PERMISSION_CATEGORIES.map(cat => {
+              const catDefs = PERMISSION_DEFINITIONS.filter(d => d.category === cat.id);
+              const catEnabled = catDefs.filter(d => !!permissions[d.key]).length;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors flex items-center gap-1.5 ${
+                    selectedCategory === cat.id
+                      ? 'bg-primary text-primary-foreground shadow-sm'
+                      : 'bg-muted/60 text-muted-foreground hover:bg-muted'
+                  }`}
+                >
+                  <span>{cat.label}</span>
+                  {catDefs.length > 0 && (
+                    <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded-full ${
+                      selectedCategory === cat.id
+                        ? 'bg-primary-foreground/20 text-primary-foreground'
+                        : catEnabled > 0
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-background/70 text-muted-foreground'
+                    }`}>
+                      {catEnabled}/{catDefs.length}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -316,35 +333,35 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
               {/* Category Header */}
               <div 
                 onClick={() => toggleCategory(category.id)}
-                className="flex items-center justify-between p-3.5 sm:p-4 bg-muted/30 hover:bg-muted/50 cursor-pointer select-none transition-colors border-b"
+                className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 p-3.5 sm:p-4 bg-muted/30 hover:bg-muted/50 cursor-pointer select-none transition-colors border-b"
               >
-                <div className="flex items-center gap-3">
-                  <div className={`p-2 rounded-xl ${allInCategoryEnabled ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground'}`}>
+                <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+                  <div className={`p-2 rounded-xl shrink-0 ${allInCategoryEnabled ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground'}`}>
                     <CategoryIcon className="h-4 w-4" />
                   </div>
-                  <div>
-                    <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <h4 className="font-semibold text-sm sm:text-base text-foreground">
                         {category.label}
                       </h4>
                       <Badge 
                         variant={enabledInCategory > 0 ? 'default' : 'secondary'} 
-                        className={`text-xs px-2 py-0.5 rounded-full ${
+                        className={`text-xs px-2 py-0.5 rounded-full shrink-0 ${
                           enabledInCategory === defs.length ? 'bg-emerald-600 hover:bg-emerald-700' : ''
                         }`}
                       >
                         {enabledInCategory} / {defs.length}
                       </Badge>
                     </div>
-                    <p className="text-xs text-muted-foreground line-clamp-1 mt-0.5">
+                    <p className="text-xs text-muted-foreground leading-relaxed mt-0.5">
                       {category.description}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 shrink-0">
                   {!readOnly && (
-                    <div className="hidden sm:flex items-center gap-1.5 mr-2" onClick={e => e.stopPropagation()}>
+                    <div className="flex items-center gap-1.5 mr-1" onClick={e => e.stopPropagation()}>
                       <Button
                         type="button"
                         size="sm"
@@ -376,20 +393,20 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
 
               {/* Permissions Checkbox Grid */}
               {isExpanded && (
-                <div className="p-3 sm:p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3 bg-card/40">
+                <div className={`p-3 sm:p-4 grid gap-3 bg-card/40 ${singleColumnBelowXl ? 'grid-cols-1 xl:grid-cols-2' : 'grid-cols-1 md:grid-cols-2'}`}>
                   {defs.map(def => {
                     const isChecked = !!permissions[def.key];
                     return (
                       <div
                         key={def.key}
                         onClick={() => handleTogglePermission(def.key)}
-                        className={`group flex items-start gap-3 p-3 rounded-xl border transition-all cursor-pointer ${
+                        className={`group flex items-start gap-3 p-3.5 rounded-xl border transition-all cursor-pointer ${
                           isChecked
-                            ? 'bg-primary/5 border-primary/30 shadow-xs'
-                            : 'bg-card border-border/60 hover:border-border hover:bg-muted/20 opacity-80'
+                            ? 'bg-primary/8 border-primary/40 shadow-xs'
+                            : 'bg-card border-border/70 hover:border-primary/40 hover:bg-muted/25'
                         } ${readOnly ? 'cursor-default pointer-events-none' : ''}`}
                       >
-                        <div className="pt-0.5" onClick={e => e.stopPropagation()}>
+                        <div className="shrink-0 mt-0.5" onClick={e => e.stopPropagation()}>
                           <Checkbox
                             id={`perm-${def.key}`}
                             checked={isChecked}
@@ -399,21 +416,19 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
                           />
                         </div>
 
-                        <div className="flex-1 min-w-0 space-y-1 select-none">
-                          <div className="flex items-center justify-between gap-2">
-                            <label 
-                              htmlFor={`perm-${def.key}`} 
-                              className="text-xs sm:text-sm font-semibold text-foreground cursor-pointer truncate"
-                            >
-                              {def.label}
-                            </label>
-                            <code className="text-[10px] text-muted-foreground font-mono bg-muted px-1.5 py-0.5 rounded">
-                              {def.key}
-                            </code>
-                          </div>
-                          <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
+                        <div className="flex-1 min-w-0 space-y-1.5 select-none">
+                          <label
+                            htmlFor={`perm-${def.key}`}
+                            className="block text-sm font-semibold text-foreground leading-snug cursor-pointer break-words"
+                          >
+                            {def.label}
+                          </label>
+                          <p className="text-xs text-muted-foreground leading-relaxed">
                             {def.description}
                           </p>
+                          <code className="inline-block text-[10px] text-muted-foreground/85 font-mono bg-muted/80 border border-border/50 px-1.5 py-0.5 rounded max-w-full break-all">
+                            {def.key}
+                          </code>
                         </div>
                       </div>
                     );

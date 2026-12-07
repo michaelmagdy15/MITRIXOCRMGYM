@@ -55,7 +55,6 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
 
   // Segmented package category filter (Inzan-only POS segmentation)
   const showCategoryTabs = getTenantId().toLowerCase().includes('inzan');
-  const [hierarchyFilter, setHierarchyFilter] = useState<'ALL' | 'Primary' | 'Secondary'>('ALL');
   const [packageTypeFilter, setPackageTypeFilter] = useState<
     'ALL' | 'MEMBERSHIP' | 'PT' | 'CLASSES' | 'SGF' | 'GYMNASTICS' | 'NUTRITION' | 'PHYSIO' | 'DROPIN'
   >('ALL');
@@ -304,66 +303,89 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
 
   const activePackagesList = useMemo(() => packages.filter(isPackageActive), [packages]);
 
-  const hierarchyCounts = useMemo(() => {
-    let primary = 0;
-    let secondary = 0;
-    for (const p of activePackagesList) {
-      if (getEffectivePackageHierarchy(p) === 'Primary') primary++;
-      else secondary++;
+  const matchesInzanPackageBucket = (
+    pkg: Package,
+    bucket: 'ALL' | 'MEMBERSHIP' | 'PT' | 'CLASSES' | 'SGF' | 'GYMNASTICS' | 'NUTRITION' | 'PHYSIO' | 'DROPIN'
+  ): boolean => {
+    if (bucket === 'ALL') return true;
+    const effCatLower = getEffectivePackageCategory(pkg).toLowerCase().trim();
+    const isPkgPt = isPtPackage(pkg);
+    if (bucket === 'MEMBERSHIP') {
+      return effCatLower ? effCatLower === 'membership' || effCatLower === 'memberships' : isMembershipPackage(pkg);
     }
-    return { all: activePackagesList.length, primary, secondary };
+    if (bucket === 'PT') {
+      return effCatLower ? effCatLower.includes('personal training') || effCatLower === 'pt' || isPkgPt : isPkgPt;
+    }
+    if (bucket === 'CLASSES') {
+      return effCatLower ? effCatLower === 'classes' || effCatLower === 'mma' || effCatLower.includes('class') : isClassesPackage(pkg);
+    }
+    if (bucket === 'SGF') {
+      return effCatLower ? effCatLower === 'sgf' || effCatLower.includes('sgf') : isSgfPackage(pkg);
+    }
+    if (bucket === 'GYMNASTICS') {
+      return effCatLower ? effCatLower.includes('gymnastic') : isGymnasticsPackage(pkg);
+    }
+    if (bucket === 'NUTRITION') {
+      return effCatLower ? effCatLower.includes('nutrition') : isNutritionPackage(pkg);
+    }
+    if (bucket === 'PHYSIO') {
+      return effCatLower ? effCatLower.includes('physio') : isPhysioPackage(pkg);
+    }
+    if (bucket === 'DROPIN') {
+      return effCatLower ? effCatLower === 'complimentary' || effCatLower.includes('drop') : isDropInPackage(pkg);
+    }
+    return true;
+  };
+
+  const categoryCounts = useMemo(() => {
+    const counts = {
+      ALL: activePackagesList.length,
+      MEMBERSHIP: 0,
+      PT: 0,
+      CLASSES: 0,
+      SGF: 0,
+      GYMNASTICS: 0,
+      NUTRITION: 0,
+      PHYSIO: 0,
+      DROPIN: 0,
+    };
+    for (const p of activePackagesList) {
+      if (matchesInzanPackageBucket(p, 'MEMBERSHIP')) counts.MEMBERSHIP++;
+      if (matchesInzanPackageBucket(p, 'PT')) counts.PT++;
+      if (matchesInzanPackageBucket(p, 'CLASSES')) counts.CLASSES++;
+      if (matchesInzanPackageBucket(p, 'SGF')) counts.SGF++;
+      if (matchesInzanPackageBucket(p, 'GYMNASTICS')) counts.GYMNASTICS++;
+      if (matchesInzanPackageBucket(p, 'NUTRITION')) counts.NUTRITION++;
+      if (matchesInzanPackageBucket(p, 'PHYSIO')) counts.PHYSIO++;
+      if (matchesInzanPackageBucket(p, 'DROPIN')) counts.DROPIN++;
+    }
+    return counts;
   }, [activePackagesList]);
 
-  // Filter packages dynamically using canonical category classification so all 9 Inzan categories filter accurately
+  // Filter packages dynamically using canonical category classification so all Inzan categories filter accurately
   const filteredPackages = useMemo(() => {
     return activePackagesList.filter((pkg) => {
       const isPkgPt = isPtPackage(pkg);
 
       if (showCategoryTabs) {
-        if (hierarchyFilter !== 'ALL') {
-          const h = getEffectivePackageHierarchy(pkg);
-          if (h !== hierarchyFilter) return false;
-        }
         if (isPtSelected && packageTypeFilter === 'ALL' && !isPkgPt) {
           return false;
         }
-      } else {
-        const pkgForMatch = { ...pkg, type: (isPkgPt ? 'Private' : 'Group') as Package['type'] };
-        const shouldMatchPt = packageTypeFilter === 'PT' || isPtSelected;
-        if (!isPackageMatchingFilter(pkgForMatch, category, branch, shouldMatchPt)) {
-          return false;
-        }
+        return matchesInzanPackageBucket(pkg, packageTypeFilter);
       }
 
-      const effCatLower = showCategoryTabs ? getEffectivePackageCategory(pkg).toLowerCase().trim() : '';
+      const pkgForMatch = { ...pkg, type: (isPkgPt ? 'Private' : 'Group') as Package['type'] };
+      const shouldMatchPt = packageTypeFilter === 'PT' || isPtSelected;
+      if (!isPackageMatchingFilter(pkgForMatch, category, branch, shouldMatchPt)) {
+        return false;
+      }
 
-      if (packageTypeFilter === 'MEMBERSHIP') {
-        return effCatLower ? effCatLower === 'membership' || effCatLower === 'memberships' : isMembershipPackage(pkg);
-      }
-      if (packageTypeFilter === 'PT') {
-        return effCatLower ? effCatLower.includes('personal training') || effCatLower === 'pt' || isPkgPt : isPkgPt;
-      }
-      if (packageTypeFilter === 'CLASSES') {
-        return effCatLower ? effCatLower === 'classes' || effCatLower === 'mma' || effCatLower.includes('class') : isClassesPackage(pkg);
-      }
-      if (packageTypeFilter === 'SGF') {
-        return effCatLower ? effCatLower === 'sgf' || effCatLower.includes('sgf') : isSgfPackage(pkg);
-      }
-      if (packageTypeFilter === 'GYMNASTICS') {
-        return effCatLower ? effCatLower.includes('gymnastic') : isGymnasticsPackage(pkg);
-      }
-      if (packageTypeFilter === 'NUTRITION') {
-        return effCatLower ? effCatLower.includes('nutrition') : isNutritionPackage(pkg);
-      }
-      if (packageTypeFilter === 'PHYSIO') {
-        return effCatLower ? effCatLower.includes('physio') : isPhysioPackage(pkg);
-      }
-      if (packageTypeFilter === 'DROPIN') {
-        return effCatLower ? effCatLower === 'complimentary' || effCatLower.includes('drop') : isDropInPackage(pkg);
-      }
+      if (packageTypeFilter === 'MEMBERSHIP') return isMembershipPackage(pkg);
+      if (packageTypeFilter === 'PT') return isPkgPt;
+      if (packageTypeFilter === 'CLASSES') return isClassesPackage(pkg);
       return true;
     });
-  }, [activePackagesList, category, branch, isPtSelected, hierarchyFilter, packageTypeFilter, showCategoryTabs]);
+  }, [activePackagesList, category, branch, isPtSelected, packageTypeFilter, showCategoryTabs]);
 
   // Currently selected package object
   const activePackage = useMemo(() => {
@@ -561,11 +583,6 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1">
-                          {pkg.category && (
-                            <span className="inline-flex items-center rounded px-1.5 py-0.2 text-[10px] font-semibold bg-muted text-muted-foreground border border-border/40">
-                              {pkg.category}
-                            </span>
-                          )}
                           {(pkg as any).memberCategory && (
                             <span className="inline-flex items-center rounded px-1.5 py-0.2 text-[10px] font-medium bg-primary/10 text-primary border border-primary/20">
                               {(pkg as any).memberCategory}
@@ -717,142 +734,79 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
         </>
       )}
 
-      {/* Inzan Primary / Secondary Hierarchy + Package Category Filter Tabs */}
+      {/* Unified Inzan Category Filter Tabs */}
       {showCategoryTabs && (
-        <div className="space-y-3 pt-1">
-          {/* Primary vs Secondary Hierarchy Filter */}
-          <div className="space-y-1.5">
-            <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center justify-between">
-              <span className="flex items-center gap-1.5">
-                <ShieldAlert className="h-3.5 w-3.5 text-primary" />
-                Step 1: Package Hierarchy (Primary vs Secondary)
-              </span>
-              <span className="text-[11px] text-muted-foreground">
-                {hierarchyFilter === 'ALL' && 'All Packages'}
-                {hierarchyFilter === 'Primary' && 'Primary (Core Gym Memberships)'}
-                {hierarchyFilter === 'Secondary' && 'Secondary (PT, Classes & Add-ons)'}
-              </span>
-            </Label>
-            <div className="grid grid-cols-3 gap-1.5 bg-muted/40 p-1.5 rounded-xl border border-border/40">
-              {([
-                {
-                  id: 'ALL' as const,
-                  label: 'All Packages',
-                  count: hierarchyCounts.all,
-                  activeClass: 'bg-primary text-primary-foreground shadow-sm font-bold',
-                },
-                {
-                  id: 'Primary' as const,
-                  label: 'Primary (Memberships)',
-                  count: hierarchyCounts.primary,
-                  activeClass: 'bg-emerald-600 text-white shadow-sm font-bold',
-                },
-                {
-                  id: 'Secondary' as const,
-                  label: 'Secondary (PT / Add-ons)',
-                  count: hierarchyCounts.secondary,
-                  activeClass: 'bg-purple-600 text-white shadow-sm font-bold',
-                },
-              ]).map((hTab) => {
-                const isSel = hierarchyFilter === hTab.id;
-                return (
-                  <button
-                    key={hTab.id}
-                    type="button"
-                    onClick={() => {
-                      setHierarchyFilter(hTab.id);
-                      if (hTab.id === 'Primary' && packageTypeFilter !== 'ALL' && packageTypeFilter !== 'MEMBERSHIP') {
-                        setPackageTypeFilter('MEMBERSHIP');
-                        setIsPtSelected(false);
-                      } else if (hTab.id === 'Secondary' && packageTypeFilter === 'MEMBERSHIP') {
-                        setPackageTypeFilter('ALL');
-                      }
-                    }}
-                    className={`py-2 px-2.5 rounded-lg text-xs font-semibold transition-all text-center truncate cursor-pointer ${
-                      isSel
-                        ? hTab.activeClass
-                        : 'text-muted-foreground hover:text-foreground hover:bg-background/70'
-                    }`}
-                  >
-                    {hTab.label} ({hTab.count})
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Step 2: POS Package Category */}
-          <div className="space-y-1.5">
-            <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center justify-between">
-              <span className="flex items-center gap-1.5">
-                <Layers className="h-3.5 w-3.5 text-primary" />
-                Step 2: Package Category
-              </span>
-              <span className="text-[11px] text-muted-foreground">
-                {packageTypeFilter === 'ALL' && 'All Categories'}
-                {packageTypeFilter === 'MEMBERSHIP' && 'Primary Memberships'}
-                {packageTypeFilter === 'PT' && 'Personal Training (Secondary)'}
-                {packageTypeFilter === 'CLASSES' && 'Classes (Secondary)'}
-                {packageTypeFilter === 'SGF' && 'Small Group Fitness / SGF (Secondary)'}
-                {packageTypeFilter === 'GYMNASTICS' && 'Gymnastics (Secondary)'}
-                {packageTypeFilter === 'NUTRITION' && 'Nutrition & Diet (Secondary)'}
-                {packageTypeFilter === 'PHYSIO' && 'Physiotherapy & Recovery (Secondary)'}
-                {packageTypeFilter === 'DROPIN' && 'Complimentary / Drop-in (Secondary)'}
-              </span>
-            </Label>
-            <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 bg-muted/40 p-1.5 rounded-xl border border-border/40">
-              {[
-                { id: 'ALL', label: 'All Categories' },
-                { id: 'MEMBERSHIP', label: 'Membership' },
-                { id: 'PT', label: 'Personal Training' },
-                { id: 'CLASSES', label: 'Classes' },
-                { id: 'SGF', label: 'SGF' },
-                { id: 'GYMNASTICS', label: 'Gymnastics' },
-                { id: 'NUTRITION', label: 'Nutrition' },
-                { id: 'PHYSIO', label: 'Physiotherapy' },
-                { id: 'DROPIN', label: 'Complimentary' },
-              ].map((tab) => {
+        <div className="space-y-2 pt-1">
+          <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center justify-between gap-2 flex-wrap">
+            <span className="flex items-center gap-1.5">
+              <Layers className="h-3.5 w-3.5 text-primary" />
+              Step 1: Choose Category
+            </span>
+            <span className="text-[11px] font-normal text-muted-foreground">
+              {packageTypeFilter === 'ALL' && `Showing all ${categoryCounts.ALL} active packages`}
+              {packageTypeFilter === 'MEMBERSHIP' && 'Primary Gym Memberships'}
+              {packageTypeFilter === 'PT' && 'Personal Training (Requires Active Primary Membership for Adults)'}
+              {packageTypeFilter === 'CLASSES' && 'Group Classes & MMA'}
+              {packageTypeFilter === 'SGF' && 'Small Group Fitness (SGF)'}
+              {packageTypeFilter === 'GYMNASTICS' && 'Gymnastics Academy'}
+              {packageTypeFilter === 'NUTRITION' && 'Nutrition & Diet Plans'}
+              {packageTypeFilter === 'PHYSIO' && 'Physiotherapy & Recovery'}
+              {packageTypeFilter === 'DROPIN' && 'Drop-in & Complimentary Passes'}
+            </span>
+          </Label>
+          <div className="flex flex-wrap gap-1.5 bg-muted/40 p-2 rounded-xl border border-border/50">
+            {[
+              { id: 'ALL' as const, label: 'All Packages', count: categoryCounts.ALL },
+              { id: 'MEMBERSHIP' as const, label: 'Membership', count: categoryCounts.MEMBERSHIP },
+              { id: 'PT' as const, label: 'Personal Training', count: categoryCounts.PT },
+              { id: 'CLASSES' as const, label: 'Classes & MMA', count: categoryCounts.CLASSES },
+              { id: 'SGF' as const, label: 'SGF', count: categoryCounts.SGF },
+              { id: 'GYMNASTICS' as const, label: 'Gymnastics', count: categoryCounts.GYMNASTICS },
+              { id: 'NUTRITION' as const, label: 'Nutrition', count: categoryCounts.NUTRITION },
+              { id: 'PHYSIO' as const, label: 'Physiotherapy', count: categoryCounts.PHYSIO },
+              { id: 'DROPIN' as const, label: 'Drop-in / Complimentary', count: categoryCounts.DROPIN },
+            ]
+              .filter((tab) => tab.id === 'ALL' || tab.count > 0)
+              .map((tab) => {
                 const isSel = packageTypeFilter === tab.id;
                 return (
                   <button
                     key={tab.id}
                     type="button"
                     onClick={() => {
-                      setPackageTypeFilter(tab.id as any);
-                      if (tab.id === 'MEMBERSHIP' && hierarchyFilter === 'Secondary') {
-                        setHierarchyFilter('ALL');
-                      } else if (tab.id !== 'ALL' && tab.id !== 'MEMBERSHIP' && hierarchyFilter === 'Primary') {
-                        setHierarchyFilter('ALL');
-                      }
-                      if (tab.id === 'PT') {
-                        setIsPtSelected(true);
-                      } else {
-                        setIsPtSelected(false);
-                      }
+                      setPackageTypeFilter(tab.id);
+                      setSearchQuery('');
+                      setIsPtSelected(tab.id === 'PT');
                     }}
-                    className={`py-2 px-2 rounded-lg text-xs font-semibold transition-all text-center truncate cursor-pointer ${
+                    className={`py-1.5 px-3 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1.5 cursor-pointer ${
                       isSel
-                        ? 'bg-primary text-primary-foreground shadow-sm font-bold scale-[1.02]'
-                        : 'text-muted-foreground hover:text-foreground hover:bg-background/70'
+                        ? 'bg-primary text-primary-foreground shadow-sm font-bold'
+                        : 'bg-background/80 text-muted-foreground hover:text-foreground hover:bg-background border border-border/50'
                     }`}
                   >
-                    {tab.label}
+                    <span>{tab.label}</span>
+                    <span
+                      className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${
+                        isSel ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
                   </button>
                 );
               })}
-            </div>
           </div>
         </div>
       )}
 
-      {/* Step 3: Fast Lightweight Package Listbox (zero Radix Select subtree lag) */}
+      {/* Package Selection Listbox (zero Radix Select subtree lag) */}
       <div className="space-y-2 pt-1" ref={dropdownContainerRef}>
         <div className="flex items-center justify-between">
           <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
             <Sparkles className="h-3.5 w-3.5 text-emerald-500" />
             {isSearching
               ? `Matching Search Packages (${effectiveFilteredPackages.length})`
-              : `Step 3: Select Package (${effectiveFilteredPackages.length})`}
+              : `${showCategoryTabs ? 'Step 2' : 'Step 3'}: Select Package (${effectiveFilteredPackages.length})`}
           </Label>
           {effectiveFilteredPackages.length === 0 && (
             <span className="text-[11px] text-amber-500 font-medium">

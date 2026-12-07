@@ -1484,27 +1484,43 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
         ensureSalesRepUser(cleanStaffName);
       }
       const cId = `redgits-staff-${sCode || slugifyName(cleanStaffName)}`;
-      const isActiveStaff = sStatus !== 'Suspend';
-      coachDocs.push({
-        id: cId,
-        data: {
+      // Column 14 in RedGITS /admin/staff/show is the "Suspend" action button on active staff rows;
+      // only explicit state words indicate suspended/inactive accounts.
+      const isActiveStaff = !/^(suspended|inactive|terminated|resigned|disabled|archived)$/i.test(
+        String(sStatus || '').trim()
+      );
+      const isNutritionStaff = /nutrition|dietitian/i.test(`${dept} ${pos}`);
+      const isNonCoachRole =
+        /^\d+$/.test(cleanStaffName) ||
+        /^(inzan\s*athletics|black[\s-]*list|transfer|admin|system|test|walk[\s-]*in)$/i.test(cleanStaffName) ||
+        /\b(sales|salesman|sales\s*rep|sales\s*manager|operation|operations|reception|receptionist|front\s*desk|accountant|accountants|finance|management|ceo|gm|general\s*manager|marketing|marketer|hr|human\s*resources|housekeeping|cleaner|security|maintenance|kitchen|nutrition|nutritionist|dietitian)\b/i.test(
+          `${dept} ${pos}`
+        );
+      if (!isNonCoachRole) {
+        const isFitnessMgr = /fitness\s*manager/i.test(`${dept} ${pos}`);
+        coachDocs.push({
           id: cId,
-          coachId: `STAFF-${String(sCode || '000').padStart(3, '0')}`,
-          name: cleanStaffName,
-          phone: normalizePhone(sMobile),
-          specialty: pos,
-          department: dept,
-          status: isActiveStaff ? 'Active' : 'Inactive',
-          salary: parseFloat(String(sSalary || '0').replace(/[^\d.]/g, '')) || 0,
-          nationalId: sNatId || '',
-          hireDate: sStart || nowIso.slice(0, 10),
-          username: sUsername || '',
-          branch: 'Inzan Athletics',
-          sourceSystem: 'RedGITS_v17.12',
-          updatedAt: nowIso,
-        },
-      });
-      if (/nutrition/i.test(`${dept} ${pos}`)) {
+          data: {
+            id: cId,
+            coachId: `STAFF-${String(sCode || '000').padStart(3, '0')}`,
+            name: cleanStaffName,
+            phone: normalizePhone(sMobile),
+            specialty: pos,
+            department: dept,
+            active: isActiveStaff,
+            isFitnessManager: isFitnessMgr,
+            status: isActiveStaff ? 'Active' : 'Inactive',
+            salary: parseFloat(String(sSalary || '0').replace(/[^\d.]/g, '')) || 0,
+            nationalId: sNatId || '',
+            hireDate: sStart || nowIso.slice(0, 10),
+            username: sUsername || '',
+            branch: 'Inzan Athletics',
+            sourceSystem: 'RedGITS_v17.12',
+            updatedAt: nowIso,
+          },
+        });
+      }
+      if (isNutritionStaff) {
         nutritionProfileDocs.push({
           id: cId,
           data: {
