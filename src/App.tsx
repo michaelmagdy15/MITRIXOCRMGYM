@@ -41,6 +41,7 @@ import { OfflineBanner } from './components/OfflineBanner';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { GlobalLoadingBar, InlineSearchLoadingBar } from './components/ui/GlobalLoadingBar';
 import { isD1AdapterActive, searchClientsFastD1 } from './lib/d1FirestoreAdapter';
+import { initGlobalErrorTelemetry } from './services/errorTelemetry';
 import { TenantInitScreen } from './components/TenantInitScreen';
 import { NotificationEnforcementGate } from './components/NotificationEnforcementGate';
 import { SmartPWAInstallGate } from './components/SmartPWAInstallGate';
@@ -2994,6 +2995,10 @@ function GlobalLoadingBarGate() {
 }
 
 export default function App() {
+  React.useEffect(() => {
+    initGlobalErrorTelemetry();
+  }, []);
+
   return (
     <ErrorBoundary>
       <BrowserRouter>

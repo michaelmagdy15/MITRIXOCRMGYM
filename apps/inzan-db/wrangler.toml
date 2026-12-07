@@ -19,3 +19,6 @@ id = "e876013fae0046fbb7e2f7bbb4fdfe39"
 [vars]
 FIREBASE_PROJECT_ID = "inzan-crm-spark-26"
 ENVIRONMENT = "production"
+
+[triggers]
+crons = ["*/30 * * * *", "0 2 * * *"]

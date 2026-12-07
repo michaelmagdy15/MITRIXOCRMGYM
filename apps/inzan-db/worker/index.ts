@@ -1,9 +1,14 @@
 import { verifyFirebaseIdToken, type VerifiedFirebaseUser } from './auth';
 import {
   buildClientSearchSql,
+  buildDeleteClientFtsStmt,
+  buildFtsMatchQuery,
+  buildSyncClientFtsStmts,
   normalizeClientSearchQuery,
   scoreClientDocMatch,
 } from './clientSearch';
+import { getCairoTodayIso, sweepExpiredAndFrozenClients } from './cronTasks';
+import { validatePaymentMutation } from './financialGuardrails';
 import {
   applyFieldOps,
   executeQueryInMemory,
@@ -35,6 +40,111 @@ import {
   withTimeout,
 } from '../shared/failoverEngine';
 import { runWorkerRedgitsDiffSync } from './redgitsSync';
+
+async function syncClientFtsBestEffort(
+  db: D1Database,
+  ops: Array<{ type: 'upsert' | 'delete'; id: string; data?: Record<string, unknown> }>
+): Promise<void> {
+  if (ops.length === 0) return;
+  try {
+    const stmts: D1PreparedStatement[] = [];
+    for (const op of ops) {
+      if (op.type === 'delete') {
+        stmts.push(buildDeleteClientFtsStmt(db, op.id));
+      } else if (op.data) {
+        stmts.push(...buildSyncClientFtsStmts(db, op.id, op.data));
+      }
+    }
+    for (let i = 0; i < stmts.length; i += 40) {
+      await db.batch(stmts.slice(i, i + 40));
+    }
+  } catch (ftsErr) {
+    console.warn('[inzan-db] Non-fatal FTS5 sync error:', ftsErr);
+  }
+}
+
+async function runExpirySweepAndPersist(
+  env: Env,
+  secondary: SecondaryStore | null
+): Promise<{
+  scanned: number;
+  updated: number;
+  expiredCount: number;
+  resumedCount: number;
+}> {
+  const rows = await env.DB.prepare(
+    `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE col_path = 'clients'`
+  ).all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+
+  const docs: StoredDoc[] = [];
+  for (const r of rows.results ?? []) {
+    try {
+      docs.push({
+        id: r.doc_id,
+        data: JSON.parse(r.data) as Record<string, unknown>,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      });
+    } catch {
+      // skip malformed JSON row
+    }
+  }
+
+  const todayIso = getCairoTodayIso();
+  const sweep = sweepExpiredAndFrozenClients(docs, todayIso);
+  const nowMs = Date.now();
+  const secondaryOps: SecondaryMutationOp[] = [];
+  const ftsOps: Array<{ type: 'upsert'; id: string; data: Record<string, unknown> }> = [];
+
+  if (sweep.changedDocs.length > 0) {
+    for (let i = 0; i < sweep.changedDocs.length; i += 40) {
+      const chunk = sweep.changedDocs.slice(i, i + 40);
+      const stmts = chunk.map((doc) => {
+        secondaryOps.push({ type: 'set', col: 'clients', id: doc.id, data: doc.data });
+        ftsOps.push({ type: 'upsert', id: doc.id, data: doc.data });
+        return env.DB.prepare(
+          `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+           VALUES ('clients', ?, ?, ?, ?)
+           ON CONFLICT(col_path, doc_id) DO UPDATE SET
+             data = excluded.data,
+             updated_at = excluded.updated_at`
+        ).bind(doc.id, JSON.stringify(doc.data), doc.createdAt, nowMs);
+      });
+      stmts.push(buildBumpMetaStmt(env.DB, 'clients', nowMs));
+      await env.DB.batch(stmts);
+    }
+    await syncClientFtsBestEffort(env.DB, ftsOps);
+    if (secondary && secondaryOps.length > 0) {
+      await mirrorOpsToSecondary(secondary, secondaryOps, nowMs).catch(() => {});
+    }
+  }
+
+  const statusPayload = {
+    lastRunAt: new Date(nowMs).toISOString(),
+    todayIso,
+    scanned: docs.length,
+    updated: sweep.changedDocs.length,
+    expiredCount: sweep.expiredCount,
+    resumedCount: sweep.resumedCount,
+  };
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+       VALUES ('settings', 'nightly_cron_status', ?, ?, ?)
+       ON CONFLICT(col_path, doc_id) DO UPDATE SET
+         data = excluded.data,
+         updated_at = excluded.updated_at`
+    ).bind(JSON.stringify(statusPayload), nowMs, nowMs),
+    buildBumpMetaStmt(env.DB, 'settings', nowMs),
+  ]).catch(() => {});
+
+  return {
+    scanned: docs.length,
+    updated: sweep.changedDocs.length,
+    expiredCount: sweep.expiredCount,
+    resumedCount: sweep.resumedCount,
+  };
+}
 
 export interface Env {
   DB: D1Database;
@@ -954,6 +1064,42 @@ export default {
         }
       }
 
+      // 2g. Admin endpoint: manually run nightly expiry & freeze auto-resume sweep
+      if (pathname === '/v1/cron/run-expiry-sweep' && request.method === 'POST') {
+        if (!profile?.isAdmin) {
+          return jsonResponse(request, { error: 'Admin permission required' }, user ? 403 : 401);
+        }
+        const sweepRes = await runExpirySweepAndPersist(env, secondary);
+        return jsonResponse(request, { ok: true, ...sweepRes });
+      }
+
+      // 2h. Admin endpoint: rebuild FTS5 clients_search_fts index from fs_docs
+      if (pathname === '/v1/search/rebuild-index' && request.method === 'POST') {
+        if (!profile?.isAdmin) {
+          return jsonResponse(request, { error: 'Admin permission required' }, user ? 403 : 401);
+        }
+        await env.DB.prepare(`DELETE FROM clients_search_fts`).run();
+        const rows = await env.DB.prepare(
+          `SELECT doc_id, data FROM fs_docs WHERE col_path = 'clients'`
+        ).all<{ doc_id: string; data: string }>();
+
+        let indexed = 0;
+        const stmts: D1PreparedStatement[] = [];
+        for (const r of rows.results ?? []) {
+          try {
+            const parsedData = JSON.parse(r.data) as Record<string, unknown>;
+            stmts.push(...buildSyncClientFtsStmts(env.DB, r.doc_id, parsedData));
+            indexed += 1;
+          } catch {
+            // Skip malformed row
+          }
+        }
+        for (let i = 0; i < stmts.length; i += 40) {
+          await env.DB.batch(stmts.slice(i, i + 40));
+        }
+        return jsonResponse(request, { ok: true, indexed });
+      }
+
       // 3. Single document read/write/delete
       if (pathname === '/v1/doc') {
         if (request.method === 'GET') {
@@ -1101,7 +1247,34 @@ export default {
             }
           }
 
+          if (col === 'payments' && !profile?.isAdmin && mode === 'set' && explicitId && !existingData) {
+            const ovSet = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, col, id);
+            if (ovSet && ovSet !== 'deleted') {
+              existingData = ovSet.data;
+              existingCreatedAt = ovSet.createdAt;
+            } else if (ovSet !== 'deleted') {
+              const existingSet = await readD1Doc(env.DB, col, id).catch(() => null);
+              if (existingSet) {
+                existingData = existingSet.data;
+                existingCreatedAt = existingSet.createdAt;
+              }
+            }
+          }
+
           const nextData = applyFieldOps(existingData, body.data, mode, nowMs);
+          if (col === 'payments') {
+            const guard = validatePaymentMutation({
+              op: mode,
+              existingData,
+              existingCreatedAt,
+              nextData,
+              isAdmin: Boolean(profile?.isAdmin),
+              nowMs,
+            });
+            if (!guard.allowed) {
+              return jsonResponse(request, { error: guard.reason || 'Payment write blocked' }, guard.status);
+            }
+          }
           const jsonStr = JSON.stringify(nextData);
           const opForSecondary: SecondaryMutationOp = { type: mode, col, id, data: body.data };
 
@@ -1122,6 +1295,9 @@ export default {
                 ]);
                 await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
                 invalidateStaffProfileCacheForCol(col);
+                if (col === 'clients') {
+                  await syncClientFtsBestEffort(env.DB, [{ type: 'upsert', id, data: nextData }]);
+                }
                 return { data: nextData };
               },
               secondaryFn: secondary
@@ -1237,6 +1413,19 @@ export default {
 
           const nowMs = Date.now();
           const nextData = applyFieldOps(existing.data, body.data, 'update', nowMs);
+          if (col === 'payments') {
+            const guard = validatePaymentMutation({
+              op: 'update',
+              existingData: existing.data,
+              existingCreatedAt: existing.createdAt,
+              nextData,
+              isAdmin: Boolean(profile?.isAdmin),
+              nowMs,
+            });
+            if (!guard.allowed) {
+              return jsonResponse(request, { error: guard.reason || 'Payment update blocked' }, guard.status);
+            }
+          }
           const jsonStr = JSON.stringify(nextData);
           const opForSecondary: SecondaryMutationOp = { type: 'update', col, id, data: body.data };
 
@@ -1257,6 +1446,9 @@ export default {
                 ]);
                 await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
                 invalidateStaffProfileCacheForCol(col);
+                if (col === 'clients') {
+                  await syncClientFtsBestEffort(env.DB, [{ type: 'upsert', id, data: nextData }]);
+                }
                 return { data: nextData };
               },
               secondaryFn: secondary
@@ -1350,6 +1542,26 @@ export default {
           }
 
           const nowMs = Date.now();
+          if (col === 'payments' && !profile?.isAdmin) {
+            let existingDel: { data: Record<string, unknown>; createdAt: number } | null = null;
+            const ovDel = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, col, id);
+            if (ovDel && ovDel !== 'deleted') {
+              existingDel = { data: ovDel.data, createdAt: ovDel.createdAt };
+            } else if (ovDel !== 'deleted') {
+              existingDel = await readD1Doc(env.DB, col, id).catch(() => null);
+            }
+            const guard = validatePaymentMutation({
+              op: 'delete',
+              existingData: existingDel?.data ?? null,
+              existingCreatedAt: existingDel?.createdAt,
+              nextData: {},
+              isAdmin: false,
+              nowMs,
+            });
+            if (!guard.allowed) {
+              return jsonResponse(request, { error: guard.reason || 'Payment delete blocked' }, guard.status);
+            }
+          }
           const opForSecondary: SecondaryMutationOp = { type: 'delete', col, id };
 
           try {
@@ -1363,6 +1575,9 @@ export default {
                 ]);
                 await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
                 invalidateStaffProfileCacheForCol(col);
+                if (col === 'clients') {
+                  await syncClientFtsBestEffort(env.DB, [{ type: 'delete', id }]);
+                }
                 return true;
               },
               secondaryFn: secondary
@@ -1660,19 +1875,44 @@ export default {
         }
 
         const { whereClause, binds } = buildClientSearchSql(parsed);
+        const ftsMatchQuery = buildFtsMatchQuery(parsed, scope);
 
         const readRes = await executeReadWithFailover({
           breaker: circuitBreaker,
           label: `GET /v1/search/clients`,
           primaryFn: async () => {
-            const rows = await env.DB.prepare(
-              `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE ${whereClause} LIMIT 160`
-            )
-              .bind(...binds)
-              .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+            let rowResults: Array<{ doc_id: string; data: string; created_at: number; updated_at: number }> = [];
+
+            if (ftsMatchQuery) {
+              try {
+                const ftsRes = await env.DB.prepare(
+                  `SELECT d.doc_id, d.data, d.created_at, d.updated_at
+                   FROM clients_search_fts f
+                   JOIN fs_docs d ON d.col_path = 'clients' AND d.doc_id = f.doc_id
+                   WHERE clients_search_fts MATCH ?
+                   ORDER BY bm25(clients_search_fts)
+                   LIMIT 140`
+                )
+                  .bind(ftsMatchQuery)
+                  .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+                rowResults = ftsRes.results ?? [];
+              } catch {
+                // FTS table unavailable or query unsupported -> fall through to SQL LIKE
+                rowResults = [];
+              }
+            }
+
+            if (rowResults.length === 0) {
+              const rows = await env.DB.prepare(
+                `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE ${whereClause} LIMIT 160`
+              )
+                .bind(...binds)
+                .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+              rowResults = rows.results ?? [];
+            }
 
             const list: StoredDoc[] = [];
-            for (const r of rows.results ?? []) {
+            for (const r of rowResults) {
               try {
                 list.push({
                   id: r.doc_id,
@@ -1750,7 +1990,7 @@ export default {
         for (const op of ops) {
           const col = normalizePath(op.col);
           const id = op.id.trim();
-          if (op.type === 'merge' || op.type === 'update') {
+          if (op.type === 'merge' || op.type === 'update' || (col === 'payments' && !profile?.isAdmin)) {
             let set = needIdsByCol.get(col);
             if (!set) {
               set = new Set();
@@ -1798,6 +2038,7 @@ export default {
         const nowMs = Date.now();
         const stmts: D1PreparedStatement[] = [];
         const touchedCols = new Set<string>();
+        const clientFtsOps: Array<{ type: 'upsert' | 'delete'; id: string; data?: Record<string, unknown> }> = [];
         const normalizedOps: SecondaryMutationOp[] = ops.map((op) => ({
           type: op.type,
           col: normalizePath(op.col),
@@ -1811,7 +2052,24 @@ export default {
           touchedCols.add(col);
 
           if (op.type === 'delete') {
+            if (col === 'payments' && !profile?.isAdmin) {
+              const existingDel = docCache.get(key) ?? null;
+              const guard = validatePaymentMutation({
+                op: 'delete',
+                existingData: existingDel?.data ?? null,
+                existingCreatedAt: existingDel?.createdAt,
+                nextData: {},
+                isAdmin: false,
+                nowMs,
+              });
+              if (!guard.allowed) {
+                return jsonResponse(request, { error: guard.reason || 'Payment delete blocked' }, guard.status);
+              }
+            }
             docCache.set(key, null);
+            if (col === 'clients') {
+              clientFtsOps.push({ type: 'delete', id });
+            }
             stmts.push(
               env.DB.prepare(`DELETE FROM fs_docs WHERE col_path = ? AND doc_id = ?`).bind(col, id)
             );
@@ -1828,7 +2086,23 @@ export default {
               );
             }
             const nextData = applyFieldOps(existing.data, op.data ?? {}, 'update', nowMs);
+            if (col === 'payments') {
+              const guard = validatePaymentMutation({
+                op: 'update',
+                existingData: existing.data,
+                existingCreatedAt: existing.createdAt,
+                nextData,
+                isAdmin: Boolean(profile?.isAdmin),
+                nowMs,
+              });
+              if (!guard.allowed) {
+                return jsonResponse(request, { error: guard.reason || 'Payment update blocked' }, guard.status);
+              }
+            }
             docCache.set(key, { data: nextData, createdAt: existing.createdAt });
+            if (col === 'clients') {
+              clientFtsOps.push({ type: 'upsert', id, data: nextData });
+            }
             stmts.push(
               env.DB.prepare(
                 `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
@@ -1841,15 +2115,31 @@ export default {
             continue;
           }
 
-          const existing = op.type === 'merge' ? docCache.get(key) ?? null : null;
+          const existing = docCache.get(key) ?? null;
           const nextData = applyFieldOps(
-            existing ? existing.data : null,
+            op.type === 'merge' && existing ? existing.data : null,
             op.data ?? {},
             op.type,
             nowMs
           );
+          if (col === 'payments') {
+            const guard = validatePaymentMutation({
+              op: op.type,
+              existingData: existing?.data ?? null,
+              existingCreatedAt: existing?.createdAt,
+              nextData,
+              isAdmin: Boolean(profile?.isAdmin),
+              nowMs,
+            });
+            if (!guard.allowed) {
+              return jsonResponse(request, { error: guard.reason || 'Payment write blocked' }, guard.status);
+            }
+          }
           const createdAt = existing?.createdAt ?? nowMs;
           docCache.set(key, { data: nextData, createdAt });
+          if (col === 'clients') {
+            clientFtsOps.push({ type: 'upsert', id, data: nextData });
+          }
           stmts.push(
             env.DB.prepare(
               `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
@@ -1908,6 +2198,10 @@ export default {
             );
           }
 
+          if (clientFtsOps.length > 0) {
+            await syncClientFtsBestEffort(env.DB, clientFtsOps);
+          }
+
           return jsonResponse(request, {
             ok: true,
             count: normalizedOps.length,
@@ -1944,5 +2238,59 @@ export default {
       const message = err instanceof Error ? err.message : 'Internal server error';
       return jsonResponse(request, { error: message }, 500);
     }
+  },
+
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    const secondary = createSecondaryStore(env);
+    const runTask = async () => {
+      // 1. Always flush any KV write-overlay buffer back into D1 first
+      if (env.WRITE_OVERLAY) {
+        try {
+          await flushAllOverlayToD1(env.WRITE_OVERLAY, env.DB, buildBumpMetaStmt);
+        } catch (err) {
+          console.warn('[cron] KV overlay flush error:', err);
+        }
+      }
+
+      // 2. Every 30 min: delta-only RedGITS sync (unless another sync is currently active)
+      if (controller.cron === '*/30 * * * *') {
+        try {
+          const curStatus = await readD1Doc(env.DB, 'settings', 'redgits_sync_status').catch(() => null);
+          const statusData = curStatus?.data as Record<string, unknown> | undefined;
+          const alreadyRunning =
+            statusData?.status === 'running' &&
+            statusData?.startedAt &&
+            Date.now() - Date.parse(String(statusData.startedAt)) < 90_000;
+
+          if (!alreadyRunning) {
+            const result = await runWorkerRedgitsDiffSync({
+              db: env.DB,
+              secondary,
+              mode: 'fast',
+              caller: {
+                email: 'cron@inzanathletics.com',
+                name: 'Automated Cron Sync',
+              },
+            });
+            if (secondary && result.secondaryOps.length > 0) {
+              await mirrorOpsToSecondary(secondary, result.secondaryOps, Date.now()).catch(() => {});
+            }
+          }
+        } catch (err) {
+          console.warn('[cron] Automated RedGITS diff sync warning:', err);
+        }
+      }
+
+      // 3. Nightly at 02:00 UTC (04:00 Cairo): expire overdue packages & auto-resume ended freezes
+      if (controller.cron === '0 2 * * *') {
+        try {
+          await runExpirySweepAndPersist(env, secondary);
+        } catch (err) {
+          console.warn('[cron] Nightly expiry sweep warning:', err);
+        }
+      }
+    };
+
+    ctx.waitUntil(runTask());
   },
 };

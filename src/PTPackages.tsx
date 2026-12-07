@@ -5,13 +5,16 @@ import { Calendar } from '@/components/ui/calendar';
 import { Button } from '@/components/ui/button';
 import { format, startOfMonth, endOfMonth, isWithinInterval } from 'date-fns';
 import { safeFormatDate, safeIsSameDay, toValidDate, safeIsoDate } from './utils/dateUtils';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { PTPackageRecord, Branch } from './types';
+import { resolveMemberPtPin, verifyMemberPtPin } from './utils/ptPinVerification';
+import { toast } from 'sonner';
 import { 
   MapPin, 
   Users as TrainerIcon, 
@@ -23,7 +26,9 @@ import {
   Calendar as CalendarIcon,
   ChevronRight,
   User,
-  History
+  History,
+  ShieldCheck,
+  KeyRound
 } from 'lucide-react';
 import { isTenantInzan } from './utils/inzanOrg';
 
@@ -45,6 +50,27 @@ export default function PTPackages() {
   const [salesCommissionPct, setSalesCommissionPct] = useState<number>(10);
   const [sessionExecutionPct, setSessionExecutionPct] = useState<number>(35);
   const [defaultSessionPrice, setDefaultSessionPrice] = useState<number>(350);
+
+  // PT Session Member PIN verification toggle & modal state
+  const [requireMemberPin, setRequireMemberPin] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('inzan_pt_require_pin') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [pendingPinRecord, setPendingPinRecord] = useState<PTPackageRecord | null>(null);
+  const [ptPinInput, setPtPinInput] = useState('');
+  const [ptPinError, setPtPinError] = useState('');
+
+  const handleToggleRequirePin = (checked: boolean) => {
+    setRequireMemberPin(checked);
+    try {
+      localStorage.setItem('inzan_pt_require_pin', checked ? 'true' : 'false');
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   // Analytics
   const monthStats = useMemo(() => {
@@ -180,8 +206,12 @@ export default function PTPackages() {
     }
   };
 
-  const handleUpdateStatus = (record: PTPackageRecord, status: PTPackageRecord['status']) => {
-    updatePTPackageRecord(record.id, { status });
+  const applyStatusUpdate = (
+    record: PTPackageRecord,
+    status: PTPackageRecord['status'],
+    extraUpdates?: Partial<PTPackageRecord>
+  ) => {
+    updatePTPackageRecord(record.id, { status, ...(extraUpdates || {}) });
     
     if (status === 'Attended' || status === 'No Show') {
       const client = clients.find(c => c.id === record.clientId);
@@ -203,6 +233,44 @@ export default function PTPackages() {
         }
       }
     }
+  };
+
+  const handleUpdateStatus = (record: PTPackageRecord, status: PTPackageRecord['status']) => {
+    if (status === 'Attended' && requireMemberPin) {
+      const client = clients.find((c) => c.id === record.clientId);
+      const pinInfo = resolveMemberPtPin(client);
+      if (pinInfo.source !== 'none') {
+        setPendingPinRecord(record);
+        setPtPinInput('');
+        setPtPinError('');
+        return;
+      }
+    }
+    applyStatusUpdate(record, status);
+  };
+
+  const handleConfirmPinAttendance = (adminOverride = false) => {
+    if (!pendingPinRecord) return;
+    const client = clients.find((c) => c.id === pendingPinRecord.clientId);
+    if (!adminOverride) {
+      const res = verifyMemberPtPin(client, ptPinInput);
+      if (!res.valid) {
+        setPtPinError('Incorrect PIN. Ask the member for their 4-digit check-in PIN (or last 4 digits of phone).');
+        return;
+      }
+    }
+    applyStatusUpdate(pendingPinRecord, 'Attended', {
+      pinVerified: !adminOverride,
+      pinVerifiedAt: new Date().toISOString(),
+    });
+    toast.success(
+      adminOverride
+        ? `Session attended (Admin override) for ${client?.name || 'member'}.`
+        : `PIN verified & session attended for ${client?.name || 'member'}.`
+    );
+    setPendingPinRecord(null);
+    setPtPinInput('');
+    setPtPinError('');
   };
 
   const packagesForSelectedDate = ptPackageRecords
@@ -234,7 +302,15 @@ export default function PTPackages() {
           <h2 className="text-2xl font-bold tracking-tight">PT Packages</h2>
           <p className="text-muted-foreground">Manage 1-on-1 member training and package records.</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg border bg-card text-xs font-medium cursor-pointer select-none">
+            <Checkbox
+              checked={requireMemberPin}
+              onCheckedChange={(v) => handleToggleRequirePin(Boolean(v))}
+            />
+            <KeyRound className="h-3.5 w-3.5 text-primary" />
+            <span>Require Member PIN</span>
+          </label>
           <Button variant="outline" size="sm" onClick={() => setIsHistoryOpen(true)}>
             <History className="mr-2 h-4 w-4" /> Client History
           </Button>
@@ -461,6 +537,11 @@ export default function PTPackages() {
                               <span className="flex items-center gap-1"><TrainerIcon className="h-3 w-3" /> {trainer?.name || 'Unassigned'}</span>
                               <span className="flex items-center gap-1"><MapPin className="h-3 w-3" /> {record.branch || 'N/A'}</span>
                               <span>{getStatusBadge(record.status)}</span>
+                              {record.pinVerified && (
+                                <Badge variant="outline" className="text-[10px] bg-emerald-500/10 text-emerald-600 border-emerald-500/30 flex items-center gap-1">
+                                  <ShieldCheck className="h-3 w-3" /> PIN Verified
+                                </Badge>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -617,6 +698,82 @@ export default function PTPackages() {
               </div>
             )}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* PT Session Member PIN Verification Dialog */}
+      <Dialog
+        open={Boolean(pendingPinRecord)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPendingPinRecord(null);
+            setPtPinInput('');
+            setPtPinError('');
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <KeyRound className="h-5 w-5 text-primary" />
+              Verify Member PIN for PT Session
+            </DialogTitle>
+          </DialogHeader>
+          {(() => {
+            const targetClient = pendingPinRecord ? clients.find((c) => c.id === pendingPinRecord.clientId) : null;
+            const resolvedPin = resolveMemberPtPin(targetClient);
+            const hintLabel =
+              resolvedPin.source === 'custom_pin'
+                ? 'Member custom check-in PIN'
+                : resolvedPin.source === 'phone_last4'
+                ? 'Last 4 digits of member phone number'
+                : 'Last 4 digits of member ID';
+            const canOverride = ['super_admin', 'crm_admin', 'manager', 'admin'].includes(currentUser?.role || '');
+            return (
+              <div className="space-y-4 py-2">
+                <div className="rounded-xl bg-muted/50 p-3 text-xs space-y-1">
+                  <div className="font-semibold text-foreground">
+                    Member: {targetClient?.name || 'Unknown'} {targetClient?.memberId ? `(#${targetClient.memberId})` : ''}
+                  </div>
+                  <div className="text-muted-foreground">Accepted verification: {hintLabel}</div>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="pt-member-pin-input">Enter 4–6 Digit PIN</Label>
+                  <Input
+                    id="pt-member-pin-input"
+                    type="password"
+                    inputMode="numeric"
+                    autoFocus
+                    placeholder="••••"
+                    maxLength={6}
+                    value={ptPinInput}
+                    onChange={(e) => {
+                      setPtPinInput(e.target.value);
+                      if (ptPinError) setPtPinError('');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleConfirmPinAttendance(false);
+                      }
+                    }}
+                    className="text-center text-xl tracking-[0.5em] font-mono h-12"
+                  />
+                  {ptPinError && <p className="text-xs font-medium text-destructive">{ptPinError}</p>}
+                </div>
+                <DialogFooter className="flex flex-col sm:flex-row gap-2 sm:justify-between">
+                  {canOverride && (
+                    <Button type="button" variant="outline" size="sm" onClick={() => handleConfirmPinAttendance(true)}>
+                      Manager Override
+                    </Button>
+                  )}
+                  <Button type="button" className="bg-emerald-600 hover:bg-emerald-700 font-bold" onClick={() => handleConfirmPinAttendance(false)}>
+                    <CheckCircle className="mr-1.5 h-4 w-4" /> Verify &amp; Deduct Session
+                  </Button>
+                </DialogFooter>
+              </div>
+            );
+          })()}
         </DialogContent>
       </Dialog>
     </div>

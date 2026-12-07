@@ -1,4 +1,5 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
+import { reportClientError } from '../services/errorTelemetry';
 
 interface Props {
   children: ReactNode;
@@ -30,6 +31,10 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('[ErrorBoundary] Uncaught error:', error, errorInfo);
+    void reportClientError(error, {
+      source: 'ErrorBoundary',
+      componentStack: errorInfo?.componentStack || undefined,
+    });
     const msg = error?.message || '';
     if (
       /failed to fetch dynamically imported module|importing a module script failed|unable to preload css|mime type|expected a javascript-or-wasm module|reading 'default'|cannot read propert.*default/i.test(msg)

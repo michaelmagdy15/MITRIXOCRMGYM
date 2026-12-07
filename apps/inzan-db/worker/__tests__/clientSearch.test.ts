@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildClientSearchSql,
+  buildFtsMatchQuery,
+  extractClientFtsFields,
   normalizeClientSearchQuery,
   scoreClientDocMatch,
 } from '../clientSearch';
@@ -51,5 +53,25 @@ describe('worker clientSearch', () => {
     expect(scoreClientDocMatch(doc, normalizeClientSearchQuery('ahmed tarek'), 'all')).toBeGreaterThan(400);
     expect(scoreClientDocMatch(doc, normalizeClientSearchQuery('010 1234 5678'), 'all')).toBeGreaterThan(600);
     expect(scoreClientDocMatch(doc, normalizeClientSearchQuery('phone'), 'all')).toBe(0);
+  });
+
+  it('extracts normalized FTS fields with Egyptian phone variants and builds safe FTS5 queries', () => {
+    const fts = extractClientFtsFields('doc-99', {
+      name: 'Mariam Khaled',
+      phone: '01098765432',
+      memberId: 'INZ-32319',
+      barcode: '32319',
+      packages: [{ name: '6 Months Membership' }],
+    });
+    expect(fts.phone).toContain('01098765432');
+    expect(fts.phone).toContain('1098765432');
+    expect(fts.identifiers).toContain('inz-32319');
+    expect(fts.packagesText).toContain('6 months membership');
+
+    const qAll = buildFtsMatchQuery(normalizeClientSearchQuery('Mariam "NOT"* OR'), 'all');
+    expect(qAll).toBe('"mariam"* "not"* "or"*');
+
+    const qId = buildFtsMatchQuery(normalizeClientSearchQuery('32319'), 'id');
+    expect(qId).toBe('{member_id identifiers}:"32319"*');
   });
 });

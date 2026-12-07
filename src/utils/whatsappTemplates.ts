@@ -1,4 +1,5 @@
 import type { Client, Payment, ClientPackage } from '../types';
+import { toast } from 'sonner';
 
 /**
  * Normalizes a phone number into international WhatsApp format (digits only, E.164 without '+').
@@ -449,5 +450,42 @@ function triggerNativeProtocol(uri: string): void {
       }
     }, 3000);
   }
+}
+
+export interface NotifyPaymentWhatsAppParams {
+  title: string;
+  description?: string;
+  payment: Partial<Payment>;
+  client?: Partial<Client> | null;
+  clubName?: string;
+}
+
+/**
+ * Displays a success toast after payment/renewal/upgrade with a 1-click "WhatsApp Receipt" button.
+ */
+export function notifyPaymentWithWhatsAppReceipt({
+  title,
+  description,
+  payment,
+  client,
+  clubName,
+}: NotifyPaymentWhatsAppParams): void {
+  const waUrl = buildWhatsAppPaymentReceiptUrl({
+    payment: payment as Payment,
+    client: client as Client | null | undefined,
+    clubName,
+  });
+  if (!waUrl) {
+    toast.success(title, description ? { description } : undefined);
+    return;
+  }
+  toast.success(title, {
+    description,
+    duration: 9000,
+    action: {
+      label: 'WhatsApp Receipt',
+      onClick: () => openWhatsAppUrl(waUrl),
+    },
+  });
 }
 

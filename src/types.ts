@@ -374,6 +374,8 @@ export interface PTPackageRecord {
   notes?: string;
   trainerId?: string; // userId
   branch?: Branch;
+  pinVerified?: boolean;
+  pinVerifiedAt?: string;
 }
 
 export interface CRMComment {

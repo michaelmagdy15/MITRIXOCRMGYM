@@ -44,7 +44,7 @@ import { useOperationId } from './hooks/useOperationId';
 import { ActionProgressBar } from './components/ui/ActionProgressBar';
 import { ShieldAlert, Paperclip, MessageCircle, CheckCircle, Clock, Download } from 'lucide-react';
 import { calculateSplitTenderRemaining, splitInstallmentsEvenly } from './utils/installmentSplitter';
-import { buildWhatsAppPaymentReceiptUrl, openWhatsAppUrl } from './utils/whatsappTemplates';
+import { buildWhatsAppPaymentReceiptUrl, notifyPaymentWithWhatsAppReceipt, openWhatsAppUrl } from './utils/whatsappTemplates';
 import {
   validateOrExtractInstapayRef,
   calculateBnplSchedule,
@@ -808,6 +808,28 @@ function Payments() {
       if (isInzan && !isGuest && clientId && discountReason === 'Corporate' && corporateProofUrl) {
         await updateClient(clientId, { corporateProofUrl } as Partial<Client>);
       }
+      if (!isGuest && selectedClient) {
+        notifyPaymentWithWhatsAppReceipt({
+          title: `Payment recorded for ${effectiveClientName}`,
+          description: `${finalPackageType} • ${pricingBreakdown.amountPaid.toLocaleString()} LE (${method})`,
+          clubName: branding?.companyName || (isInzan ? 'Inzan Athletics' : 'Strike Boxing Club'),
+          client: selectedClient,
+          payment: {
+            id: newPaymentOperationId,
+            clientId,
+            client_name: effectiveClientName,
+            amount: finalAmount,
+            originalAmount: parseFloat(amount),
+            amount_paid: pricingBreakdown.amountPaid,
+            discountedAmount: finalAmount,
+            method,
+            receiptSerial: receiptNumber.trim() || undefined,
+            packageType: finalPackageType,
+            date: safeIsoDate(paymentDate, true),
+            created_at: new Date().toISOString(),
+          },
+        });
+      }
     } catch (error) {
       console.error('Error processing payment:', error);
       setAlertTitle('Error');
@@ -1070,6 +1092,26 @@ function Payments() {
       setAlertTitle('Success');
       setAlertDescription(`${client.name} has been upgraded to ${pkg.name}. Upgrade difference collected: ${upgradePricingResult.amountPaid.toLocaleString()} LE (Credit applied: ${upgradeCredit.toLocaleString()} LE).`);
       setAlertOpen(true);
+
+      notifyPaymentWithWhatsAppReceipt({
+        title: `Upgraded ${client.name} to ${pkg.name}`,
+        description: `Collected ${upgradePricingResult.amountPaid.toLocaleString()} LE (Credit: ${upgradeCredit.toLocaleString()} LE)`,
+        clubName: branding?.companyName || (isInzan ? 'Inzan Athletics' : 'Strike Boxing Club'),
+        client,
+        payment: {
+          id: upgradeOperationId,
+          clientId: client.id,
+          client_name: client.name,
+          amount: upgradePricingResult.netAmount,
+          originalAmount: grossAmount,
+          amount_paid: upgradePricingResult.amountPaid,
+          discountedAmount: upgradePricingResult.netAmount,
+          method: upgradeMethod,
+          packageType: pkg.name,
+          date: safeIsoDate(upgradeStartDate, true),
+          created_at: new Date().toISOString(),
+        },
+      });
     } catch (error) {
       console.error('Error upgrading package:', error);
       setAlertTitle('Error');

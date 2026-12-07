@@ -50,7 +50,7 @@ const envBaseUrl =
 
 const config: AdapterConfig = {
   baseUrl: (envBaseUrl || 'https://db.inzanathletics.com').replace(/\/+$/, ''),
-  pollIntervalMs: 30000,
+  pollIntervalMs: 10000,
 };
 
 export function configureD1Adapter(partial: Partial<AdapterConfig>): void {
@@ -1387,9 +1387,20 @@ function getEffectivePollIntervalMs(): number {
     return baseMs;
   }
   const idleMs = Date.now() - lastUserActivityAt;
-  if (idleMs >= 10 * 60_000) return baseMs * 6; // 180s deep idle
-  if (idleMs >= 2 * 60_000) return baseMs * 2;  // 60s idle
-  return baseMs;                                 // 30s active
+  if (idleMs >= 10 * 60_000) return baseMs * 12; // 120s deep idle
+  if (idleMs >= 2 * 60_000) return baseMs * 3;   // 30s idle
+  return baseMs;                                  // 10s active
+}
+
+function handleWindowFocus(): void {
+  markUserActivity();
+  if (
+    activeSubscriptions.size > 0 &&
+    (typeof document === 'undefined' || document.visibilityState === 'visible') &&
+    Date.now() - lastPollAt >= 3000
+  ) {
+    void pollAllSubscriptions();
+  }
 }
 
 function ensurePollerStarted(): void {
@@ -1400,7 +1411,7 @@ function ensurePollerStarted(): void {
     window.addEventListener('pointerdown', markUserActivity, { passive: true });
     window.addEventListener('keydown', markUserActivity, { passive: true });
     window.addEventListener('touchstart', markUserActivity, { passive: true });
-    window.addEventListener('focus', markUserActivity, { passive: true });
+    window.addEventListener('focus', handleWindowFocus, { passive: true });
   }
 
   if (!visibilityBound && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {

@@ -95,12 +95,14 @@ import MemberBodyTracker from './member/MemberBodyTracker';
 import {
   buildWhatsAppPaymentReceiptUrl,
   buildWhatsAppRenewalReminderUrl,
+  notifyPaymentWithWhatsAppReceipt,
   openWhatsAppUrl,
 } from './utils/whatsappTemplates';
 import { PhoneInput } from './components/ui/PhoneInput';
 import { safeFormatDate as utilsSafeFormatDate, toValidDate, safeIsoDate, safeAddDays } from './utils/dateUtils';
 import { computeMemberGlobalStatus, resolveLatestMemberNote } from './utils/memberLifecycle';
 import { checkPhoneSimilarityForCandidate, maskEgyptianPhone } from './utils/phoneSimilarity';
+import { DuplicateMemberBanner } from './components/DuplicateMemberBanner';
 
 const safeFormatDate = (dateStr: any, formatStr: string, fallback: string = '—') => utilsSafeFormatDate(dateStr, formatStr, fallback);
 
@@ -987,6 +989,30 @@ function Clients() {
           corporateCompanyName: selectedCorp ? (selectedCorp.code || selectedCorp.name) : undefined,
           operationId: newMemberOperationId,
         });
+
+        notifyPaymentWithWhatsAppReceipt({
+          title: `Enrolled ${nameCheck.normalized || newMemberName.trim()}`,
+          description: `${enrollPackageName} • ${enrollPricingResult.amountPaid.toLocaleString()} LE collected`,
+          clubName: branding?.companyName || (isInzanTenant ? 'Inzan Athletics' : 'Strike Boxing Club'),
+          client: {
+            id: targetClientId,
+            name: nameCheck.normalized || newMemberName.trim(),
+            phone: phoneCheck.normalized || newMemberPhone.trim(),
+            status: 'Active',
+          },
+          payment: {
+            id: newMemberOperationId,
+            clientId: targetClientId,
+            client_name: nameCheck.normalized || newMemberName.trim(),
+            amount: enrollPricingResult.netAmount,
+            amount_paid: enrollPricingResult.amountPaid,
+            discountedAmount: enrollPricingResult.netAmount,
+            method: enrollPaymentMethod as any,
+            packageType: enrollPackageName,
+            date: safeIsoDate(enrollStartDate, true),
+            created_at: new Date().toISOString(),
+          },
+        });
       }
 
       setIsNewMemberOpen(false);
@@ -1214,6 +1240,24 @@ function Clients() {
         });
       }
       await refreshFallbackClientIfNeeded(client.id);
+      notifyPaymentWithWhatsAppReceipt({
+        title: `Upgraded ${client.name} to ${pkg.name}`,
+        description: `Collected: ${upgradePricingResult.amountPaid.toLocaleString()} LE`,
+        clubName: branding?.companyName || (isInzanTenant ? 'Inzan Athletics' : 'Strike Boxing Club'),
+        client,
+        payment: {
+          id: upgradeOperationId,
+          clientId: client.id,
+          client_name: client.name,
+          amount: upgradePricingResult.netAmount,
+          amount_paid: upgradePricingResult.amountPaid,
+          discountedAmount: upgradePricingResult.netAmount,
+          method: upgradePaymentMethod as any,
+          packageType: pkg.name,
+          date: safeIsoDate(upgradeStartDate, true),
+          created_at: new Date().toISOString(),
+        },
+      });
     } catch (error) {
       console.error("Error during upgrade transaction:", error);
       alert(error instanceof Error ? error.message : "Failed to process upgrade. Please try again.");
@@ -1364,6 +1408,24 @@ function Clients() {
         operationId: renewOperationId,
       });
       await refreshFallbackClientIfNeeded(client.id);
+      notifyPaymentWithWhatsAppReceipt({
+        title: `Renewed ${pkg.name} for ${client.name}`,
+        description: `${renewPricingResult.amountPaid.toLocaleString()} LE collected`,
+        clubName: branding?.companyName || (isInzanTenant ? 'Inzan Athletics' : 'Strike Boxing Club'),
+        client,
+        payment: {
+          id: renewOperationId,
+          clientId: client.id,
+          client_name: client.name,
+          amount: renewPricingResult.netAmount,
+          amount_paid: renewPricingResult.amountPaid,
+          discountedAmount: renewPricingResult.netAmount,
+          method: renewPaymentMethod as any,
+          packageType: pkg.name,
+          date: safeIsoDate(renewStartDate, true),
+          created_at: new Date().toISOString(),
+        },
+      });
     } catch (error) {
       console.error("Error during renewal transaction:", error);
       alert(error instanceof Error ? error.message : "Failed to process renewal. Please try again.");
@@ -1537,6 +1599,25 @@ function Clients() {
           corporateCompanyId: selectedCorp?.id || undefined,
           corporateCompanyName: selectedCorp ? (selectedCorp.code || selectedCorp.name) : undefined,
           operationId: addPackageOperationId,
+        });
+
+        notifyPaymentWithWhatsAppReceipt({
+          title: `Added ${pkg.name} for ${client.name}`,
+          description: `${addPackagePricingResult.amountPaid.toLocaleString()} LE collected`,
+          clubName: branding?.companyName || (isInzanTenant ? 'Inzan Athletics' : 'Strike Boxing Club'),
+          client,
+          payment: {
+            id: addPackageOperationId,
+            clientId: client.id,
+            client_name: client.name,
+            amount: addPackagePricingResult.netAmount,
+            amount_paid: addPackagePricingResult.amountPaid,
+            discountedAmount: addPackagePricingResult.netAmount,
+            method: addPackageMethod as any,
+            packageType: pkg.name,
+            date: safeIsoDate(addPackageStartDate, true),
+            created_at: new Date().toISOString(),
+          },
         });
       } else {
         // Complimentary / non-payment package addition
@@ -3460,34 +3541,16 @@ function Clients() {
                     value={newMemberPhone} 
                     onChange={(val) => setNewMemberPhone(val)} 
                   />
-                  {(() => {
-                    if (!newMemberPhone || newMemberPhone.replace(/\D/g, '').length < 7) return null;
-                    const simMatches = checkPhoneSimilarityForCandidate(newMemberPhone, clients);
-                    if (simMatches.length === 0) return null;
-                    return (
-                      <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs space-y-1.5">
-                        <div className="flex items-center gap-1.5 font-bold text-amber-600 dark:text-amber-400">
-                          <AlertTriangle className="h-4 w-4 shrink-0" />
-                          <span>
-                            {`7-Digit Phone Similarity Alert (${simMatches.length})`}
-                          </span>
-                        </div>
-                        <div className="space-y-1 max-h-28 overflow-y-auto">
-                          {simMatches.map(({ matchedClient: m, sharedDigits }) => (
-                            <div key={m.id} className="flex items-center justify-between bg-background/70 px-2.5 py-1.5 rounded border border-amber-500/20">
-                              <span className="font-semibold">{m.name} {m.memberId ? `(#${m.memberId})` : ''}</span>
-                              <span className="text-muted-foreground">{m.status} • {maskEgyptianPhone(m.phone, true)} (<code className="font-mono text-amber-600 dark:text-amber-400">{sharedDigits}</code>)</span>
-                            </div>
-                          ))}
-                        </div>
-                        {!newMemberLinked && (
-                          <p className="text-[11px] text-muted-foreground">
-                            Verify this is not a duplicate account or unpaid debtor. Check "Linked family account" below if sharing a family phone.
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })()}
+                  <DuplicateMemberBanner
+                    phone={newMemberPhone}
+                    nationalId={newMemberNationalId}
+                    name={newMemberName}
+                    clients={allClients || clients}
+                    onOpenExisting={(existingId) => {
+                      setIsNewMemberOpen(false);
+                      setActiveClientId(existingId);
+                    }}
+                  />
                 </div>
                 <div className="space-y-3">
                   <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">{t('leads.branch')}</Label>

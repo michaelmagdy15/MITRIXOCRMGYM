@@ -1,0 +1,57 @@
+name: Inzan CI Verification Gate
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+concurrency:
+  group: ci-inzan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-inzan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Run Inzan unit tests
+        run: |
+          npx tsx src/utils/packageSearch.test.ts
+          npx tsx src/utils/packageNameNormalizer.test.ts
+          npx tsx src/utils/coachFilters.test.ts
+          npx tsx src/utils/pricing.test.ts
+          npx tsx src/utils/duplicateMemberGuard.test.ts
+          npx tsx src/utils/ptPinVerification.test.ts
+          npx tsx src/services/errorTelemetry.test.ts
+          npx tsx src/lib/d1FirestoreAdapter.test.ts
+
+      - name: Verify frontend src/ TypeScript
+        run: |
+          npx tsc --noEmit 2>&1 | tee tsc.log
+          if grep -q '^src/' tsc.log; then
+            echo "Found TypeScript errors in src/:"
+            grep '^src/' tsc.log
+            exit 1
+          fi
+
+      - name: Verify D1 Worker tests and TypeScript
+        working-directory: apps/inzan-db
+        run: |
+          npm ci
+          npx vitest run
+          npx tsc --noEmit
+
+      - name: Build Inzan Cloudflare Pages bundle
+        run: npm run build:inzan-pages

@@ -197,3 +197,136 @@ export function scoreClientDocMatch(
 
   return best;
 }
+
+export interface ClientFtsFields {
+  docId: string;
+  name: string;
+  phone: string;
+  memberId: string;
+  identifiers: string;
+  email: string;
+  packagesText: string;
+}
+
+export function extractClientFtsFields(
+  docId: string,
+  data: Record<string, unknown>
+): ClientFtsFields {
+  const d = data || {};
+  const rawPhones = [normVal(d.phone), normVal(d.normalized_phone)].filter(Boolean);
+  const phoneTokens = new Set<string>();
+  for (const p of rawPhones) {
+    phoneTokens.add(p);
+    const digits = p.replace(/\D/g, '');
+    if (digits) {
+      phoneTokens.add(digits);
+      if (digits.startsWith('20') && digits.length >= 10) {
+        phoneTokens.add(digits.slice(2));
+        phoneTokens.add(`0${digits.slice(2)}`);
+      } else if (digits.startsWith('0') && digits.length >= 9) {
+        phoneTokens.add(digits.slice(1));
+      }
+    }
+  }
+
+  const memberId = [normVal(d.memberId), normVal(d.memberCodePrefix)].filter(Boolean).join(' ');
+
+  const identifierSet = new Set<string>();
+  for (const cand of [
+    docId,
+    d.memberId,
+    d.barcode,
+    d.leadId,
+    d.accountNumber,
+    d.redgitsId,
+    d.nationalId,
+    d.memberCodePrefix,
+  ]) {
+    const s = normVal(cand);
+    if (s) {
+      identifierSet.add(s);
+      const compact = s.replace(/\D/g, '');
+      if (compact) identifierSet.add(compact);
+    }
+  }
+  if (Array.isArray(d.secondaryBarcodes)) {
+    for (const b of d.secondaryBarcodes) {
+      const s = normVal(b);
+      if (s) identifierSet.add(s);
+    }
+  }
+
+  const pkgNames = Array.isArray(d.packages)
+    ? d.packages.map((p: any) => normVal(p?.name || p?.packageName || '')).filter(Boolean).join(' ')
+    : '';
+  const packagesText = [normVal(d.package), normVal(d.activePackage), pkgNames]
+    .filter(Boolean)
+    .join(' ');
+
+  return {
+    docId,
+    name: normVal(d.name),
+    phone: Array.from(phoneTokens).join(' '),
+    memberId,
+    identifiers: Array.from(identifierSet).join(' '),
+    email: normVal(d.email),
+    packagesText,
+  };
+}
+
+/**
+ * Generates a safe FTS5 MATCH query string using quoted prefix tokens so special characters
+ * or boolean keywords (AND/OR/NOT) never cause FTS5 syntax errors.
+ */
+export function buildFtsMatchQuery(
+  parsed: ParsedClientSearchQuery,
+  scope: 'id' | 'all'
+): string | null {
+  if (!parsed.normalized) return null;
+
+  const rawTokens =
+    parsed.isNumericLike && parsed.coreDigits.length >= 3
+      ? [parsed.coreDigits]
+      : parsed.tokens;
+
+  const cleanTokens = rawTokens
+    .map((t) =>
+      t
+        .replace(/["*:^(){}[\]]/g, '')
+        .replace(/[^a-z0-9\u0600-\u06ff@.+\-_]/gi, ' ')
+        .trim()
+    )
+    .flatMap((chunk) => chunk.split(/\s+/))
+    .filter((t) => t.length >= 1)
+    .slice(0, 6);
+
+  if (cleanTokens.length === 0) return null;
+
+  return cleanTokens
+    .map((tok) => {
+      const quoted = `"${tok}"*`;
+      return scope === 'id' ? `{member_id identifiers}:${quoted}` : quoted;
+    })
+    .join(' ');
+}
+
+export function buildDeleteClientFtsStmt(db: D1Database, docId: string): D1PreparedStatement {
+  return db.prepare(`DELETE FROM clients_search_fts WHERE doc_id = ?`).bind(docId);
+}
+
+export function buildSyncClientFtsStmts(
+  db: D1Database,
+  docId: string,
+  data: Record<string, unknown>
+): D1PreparedStatement[] {
+  const f = extractClientFtsFields(docId, data);
+  return [
+    buildDeleteClientFtsStmt(db, docId),
+    db
+      .prepare(
+        `INSERT INTO clients_search_fts (doc_id, name, phone, member_id, identifiers, email, packages_text)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(f.docId, f.name, f.phone, f.memberId, f.identifiers, f.email, f.packagesText),
+  ];
+}

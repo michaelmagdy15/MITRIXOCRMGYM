@@ -231,6 +231,11 @@ export default defineConfig(({ mode }) => {
                 normalizedId.includes('node_modules/jspdf-autotable')) {
               return 'vendor-export';
             }
+            // Heavy static workout / exercise catalog (keeps ExerciseLibraryHub / CoachFloorMode lean & deduplicated)
+            if (normalizedId.includes('/src/data/exerciseLibraryData') ||
+                normalizedId.includes('/src/data/workoutTemplatesData')) {
+              return 'data-workout-catalog';
+            }
             return;
           },
         },
