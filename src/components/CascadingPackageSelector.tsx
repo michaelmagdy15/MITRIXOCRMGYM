@@ -130,6 +130,7 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
       c === 'physiotherapy' ||
       c === 'sgf' ||
       c === 'classes' ||
+      c === 'mma' ||
       c === 'gymnastics' ||
       c === 'complimentary' ||
       c === 'membership' ||
@@ -137,19 +138,15 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
     ) {
       return false;
     }
-    const t = (pkg.type || '').toLowerCase();
     const n = (pkg.name || '').toLowerCase();
     const team = (pkg.targetTeam || '').toLowerCase().trim();
-    return (
-      c === 'personal training' ||
-      c === 'personal training (pt)' ||
-      c === 'pt' ||
-      team === 'pt' ||
-      t === 'private' ||
-      n.includes('pt') ||
-      n.includes('private') ||
-      n.includes('personal')
-    );
+    if (c === 'personal training' || c === 'personal training (pt)' || c === 'pt' || team === 'pt') {
+      return true;
+    }
+    if (/\b(pt|personal\s+training|private\s+training)\b/i.test(n)) {
+      return true;
+    }
+    return !showCategoryTabs && (pkg.type || '').toLowerCase() === 'private';
   };
 
   const isDropInPackage = (pkg: Package) => {

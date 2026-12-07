@@ -216,7 +216,16 @@ function Clients() {
   }, [packages]);
   const visiblePackages = React.useMemo(() => {
     return packages.filter(p => {
-      const active = p.isActive !== false && p.is_active !== false && !p.archivedAt;
+      const cleanName = (p.name || '').trim();
+      if (!cleanName || cleanName.toLowerCase() === 'package code') return false;
+      if (/^\d+$/.test(cleanName) && !p.category) return false;
+      const statusLower = String(p.status || '').toLowerCase().trim();
+      const active =
+        statusLower !== 'inactive' &&
+        statusLower !== 'hold' &&
+        p.isActive !== false &&
+        p.is_active !== false &&
+        !p.archivedAt;
       return active && (features?.ptPackages !== false || p.type !== 'Private');
     });
   }, [packages, features]);
@@ -7531,62 +7540,52 @@ function Clients() {
                   <Label className="text-sm font-semibold">New Package</Label>
                   {isInzanTenant && (
                     <div className="space-y-2">
-                      <div className="flex flex-wrap gap-1.5">
-                        {(['ALL', 'Primary', 'Secondary'] as const).map((h) => (
-                          <button
-                            key={h}
-                            type="button"
-                            onClick={() => setUpgradeHierarchyFilter(h)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all ${
-                              upgradeHierarchyFilter === h
-                                ? h === 'Primary'
-                                  ? 'bg-emerald-600 text-white border-emerald-600'
-                                  : h === 'Secondary'
-                                  ? 'bg-blue-600 text-white border-blue-600'
-                                  : 'bg-primary text-primary-foreground border-primary'
-                                : 'bg-background text-muted-foreground border-border/60 hover:border-primary/40'
-                            }`}
-                          >
-                            {h === 'ALL' ? 'All Tiers' : h === 'Primary' ? 'Primary (Memberships)' : 'Secondary (PT / Add-ons)'}
-                          </button>
-                        ))}
-                      </div>
                       <div className="flex flex-wrap gap-1">
-                        {(['ALL', 'Membership', 'Personal Training', 'Classes', 'SGF', 'Gymnastics', 'Nutrition', 'Physiotherapy', 'Complimentary'] as const).map((cat) => (
-                          <button
-                            key={cat}
-                            type="button"
-                            onClick={() => setUpgradeCategoryFilter(cat)}
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border transition-all ${
-                              upgradeCategoryFilter === cat
-                                ? 'bg-primary text-primary-foreground border-primary'
-                                : 'bg-background/60 text-muted-foreground border-border/60 hover:text-foreground'
-                            }`}
-                          >
-                            {cat === 'ALL' ? 'All Categories' : cat}
-                          </button>
-                        ))}
+                        {(['ALL', 'Membership', 'Personal Training', 'Classes', 'SGF', 'Gymnastics', 'Nutrition', 'Physiotherapy', 'Complimentary'] as const).map((cat) => {
+                          const catCount =
+                            cat === 'ALL'
+                              ? dedupedVisiblePackages.length
+                              : dedupedVisiblePackages.filter(p => getEffectivePackageCategory(p).toLowerCase() === cat.toLowerCase()).length;
+                          if (cat !== 'ALL' && catCount === 0) return null;
+                          return (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => {
+                                setUpgradeCategoryFilter(cat);
+                                setUpgradePkgSearch('');
+                              }}
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border transition-all ${
+                                upgradeCategoryFilter === cat
+                                  ? 'bg-primary text-primary-foreground border-primary'
+                                  : 'bg-background/60 text-muted-foreground border-border/60 hover:text-foreground'
+                              }`}
+                            >
+                              {cat === 'ALL' ? `All (${catCount})` : `${cat} (${catCount})`}
+                            </button>
+                          );
+                        })}
                       </div>
                       {(() => {
-                        const basePool = dedupedVisiblePackages.filter(p => {
-                          if (!isInzanTenant) return true;
-                          const effH = getEffectivePackageHierarchy(p);
+                        const isSearchingUpgrade = upgradePkgSearch.trim().length > 0;
+                        const categoryPool = dedupedVisiblePackages.filter(p => {
                           const effCat = getEffectivePackageCategory(p);
-                          if (upgradeHierarchyFilter !== 'ALL' && effH !== upgradeHierarchyFilter) return false;
                           if (upgradeCategoryFilter !== 'ALL' && effCat.toLowerCase() !== upgradeCategoryFilter.toLowerCase()) return false;
                           return true;
                         });
-                        const rankedUpgradePkgs = upgradePkgSearch.trim()
-                          ? rankPackagesForSearch(basePool, upgradePkgSearch, 30).map(m => m.pkg)
-                          : basePool;
+                        // When actively typing a search query, search across ALL packages so a selected category pill never hides matches!
+                        const searchPool = isSearchingUpgrade ? dedupedVisiblePackages : categoryPool;
+                        const rankedUpgradePkgs = isSearchingUpgrade
+                          ? rankPackagesForSearch(searchPool, upgradePkgSearch, 30).map(m => m.pkg)
+                          : categoryPool;
                         return (
                           <div className="relative">
                             <Input
-                              placeholder="🔍 Smart search (e.g. 6m, 12m, pt 12, morning, price)..."
+                              placeholder="🔍 Smart search any package (e.g. 6m, pt 16, 1on1, sgf, price)..."
                               value={upgradePkgSearch}
                               onChange={(e) => setUpgradePkgSearch(e.target.value)}
                               onKeyDown={(e) => {
-                                if (e.key === 'Enter' && upgradePkgSearch.trim()) {
+                                if (e.key === 'Enter' && isSearchingUpgrade) {
                                   const topPkg = rankedUpgradePkgs[0];
                                   if (topPkg) {
                                     e.preventDefault();
@@ -7597,10 +7596,9 @@ function Clients() {
                               }}
                               className="h-9 rounded-xl text-xs"
                             />
-                            {upgradePkgSearch.trim() && rankedUpgradePkgs.length > 0 && (
-                              <div className="mt-1 rounded-xl border border-border bg-popover divide-y divide-border/50 max-h-36 overflow-y-auto shadow-md">
-                                {rankedUpgradePkgs.slice(0, 6).map(p => {
-                                  const effH = getEffectivePackageHierarchy(p);
+                            {isSearchingUpgrade && rankedUpgradePkgs.length > 0 && (
+                              <div className="mt-1 rounded-xl border border-border bg-popover divide-y divide-border/50 max-h-60 overflow-y-auto shadow-md">
+                                {rankedUpgradePkgs.slice(0, 12).map(p => {
                                   const effCat = getEffectivePackageCategory(p);
                                   return (
                                     <button
@@ -7610,13 +7608,21 @@ function Clients() {
                                         setUpgradePkgName(p.name);
                                         setUpgradePkgSearch('');
                                       }}
-                                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-muted/60 flex items-center justify-between gap-2"
+                                      className="w-full px-3 py-2 text-left text-xs hover:bg-muted/60 flex items-center justify-between gap-2"
                                     >
-                                      <span className="font-semibold truncate">[{effH}] {p.name}</span>
+                                      <span className="font-semibold truncate">{p.name}</span>
                                       <span className="text-[10px] text-muted-foreground shrink-0">{effCat}</span>
                                     </button>
                                   );
                                 })}
+                              </div>
+                            )}
+                            {isSearchingUpgrade && rankedUpgradePkgs.length === 0 && (
+                              <div className="mt-1 p-2.5 rounded-xl border border-dashed text-center text-xs text-muted-foreground flex items-center justify-between gap-2">
+                                <span>No packages matched &ldquo;{upgradePkgSearch}&rdquo;</span>
+                                <button type="button" onClick={() => setUpgradePkgSearch('')} className="text-primary font-semibold hover:underline">
+                                  Clear
+                                </button>
                               </div>
                             )}
                           </div>
@@ -7630,23 +7636,21 @@ function Clients() {
                     </SelectTrigger>
                     <SelectContent className="max-h-72">
                       {(() => {
-                        const basePool = dedupedVisiblePackages.filter(p => {
+                        const isSearchingUpgrade = upgradePkgSearch.trim().length > 0;
+                        const categoryPool = dedupedVisiblePackages.filter(p => {
                           if (!isInzanTenant) return true;
-                          const effH = getEffectivePackageHierarchy(p);
                           const effCat = getEffectivePackageCategory(p);
-                          if (upgradeHierarchyFilter !== 'ALL' && effH !== upgradeHierarchyFilter) return false;
                           if (upgradeCategoryFilter !== 'ALL' && effCat.toLowerCase() !== upgradeCategoryFilter.toLowerCase()) return false;
                           return true;
                         });
-                        const list = upgradePkgSearch.trim()
-                          ? rankPackagesForSearch(basePool, upgradePkgSearch, 40).map(m => m.pkg)
-                          : basePool;
+                        const list = isSearchingUpgrade
+                          ? rankPackagesForSearch(dedupedVisiblePackages, upgradePkgSearch, 40).map(m => m.pkg)
+                          : categoryPool;
                         return list.map(p => {
-                          const effH = getEffectivePackageHierarchy(p);
                           const effCat = getEffectivePackageCategory(p);
                           return (
                             <SelectItem key={p.id} value={p.name}>
-                              {isInzanTenant ? `[${effH}] [${effCat}] ${p.name}` : `[${effH}] [${effCat}] ${p.name} (${p.price.toLocaleString()} LE)`}
+                              {isInzanTenant ? `[${effCat}] ${p.name}` : `[${effCat}] ${p.name} (${p.price.toLocaleString()} LE)`}
                             </SelectItem>
                           );
                         });
@@ -8322,62 +8326,52 @@ function Clients() {
                   <Label className="text-sm font-semibold">Select Package</Label>
                   {isInzanTenant && (
                     <div className="space-y-2">
-                      <div className="flex flex-wrap gap-1.5">
-                        {(['ALL', 'Primary', 'Secondary'] as const).map((h) => (
-                          <button
-                            key={h}
-                            type="button"
-                            onClick={() => setAddPkgHierarchyFilter(h)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all ${
-                              addPkgHierarchyFilter === h
-                                ? h === 'Primary'
-                                  ? 'bg-emerald-600 text-white border-emerald-600'
-                                  : h === 'Secondary'
-                                  ? 'bg-blue-600 text-white border-blue-600'
-                                  : 'bg-primary text-primary-foreground border-primary'
-                                : 'bg-background text-muted-foreground border-border/60 hover:border-primary/40'
-                            }`}
-                          >
-                            {h === 'ALL' ? 'All Tiers' : h === 'Primary' ? 'Primary (Memberships)' : 'Secondary (PT / Add-ons)'}
-                          </button>
-                        ))}
-                      </div>
                       <div className="flex flex-wrap gap-1">
-                        {(['ALL', 'Membership', 'Personal Training', 'Classes', 'SGF', 'Gymnastics', 'Nutrition', 'Physiotherapy', 'Complimentary'] as const).map((cat) => (
-                          <button
-                            key={cat}
-                            type="button"
-                            onClick={() => setAddPkgCategoryFilter(cat)}
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border transition-all ${
-                              addPkgCategoryFilter === cat
-                                ? 'bg-primary text-primary-foreground border-primary'
-                                : 'bg-background/60 text-muted-foreground border-border/60 hover:text-foreground'
-                            }`}
-                          >
-                            {cat === 'ALL' ? 'All Categories' : cat}
-                          </button>
-                        ))}
+                        {(['ALL', 'Membership', 'Personal Training', 'Classes', 'SGF', 'Gymnastics', 'Nutrition', 'Physiotherapy', 'Complimentary'] as const).map((cat) => {
+                          const catCount =
+                            cat === 'ALL'
+                              ? dedupedVisiblePackages.length
+                              : dedupedVisiblePackages.filter(p => getEffectivePackageCategory(p).toLowerCase() === cat.toLowerCase()).length;
+                          if (cat !== 'ALL' && catCount === 0) return null;
+                          return (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => {
+                                setAddPkgCategoryFilter(cat);
+                                setAddPkgSearch('');
+                              }}
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border transition-all ${
+                                addPkgCategoryFilter === cat
+                                  ? 'bg-primary text-primary-foreground border-primary'
+                                  : 'bg-background/60 text-muted-foreground border-border/60 hover:text-foreground'
+                              }`}
+                            >
+                              {cat === 'ALL' ? `All (${catCount})` : `${cat} (${catCount})`}
+                            </button>
+                          );
+                        })}
                       </div>
                       {(() => {
-                        const basePool = dedupedVisiblePackages.filter(p => {
-                          if (!isInzanTenant) return true;
-                          const effH = getEffectivePackageHierarchy(p);
+                        const isSearchingAdd = addPkgSearch.trim().length > 0;
+                        const categoryPool = dedupedVisiblePackages.filter(p => {
                           const effCat = getEffectivePackageCategory(p);
-                          if (addPkgHierarchyFilter !== 'ALL' && effH !== addPkgHierarchyFilter) return false;
                           if (addPkgCategoryFilter !== 'ALL' && effCat.toLowerCase() !== addPkgCategoryFilter.toLowerCase()) return false;
                           return true;
                         });
-                        const rankedAddPkgs = addPkgSearch.trim()
-                          ? rankPackagesForSearch(basePool, addPkgSearch, 30).map(m => m.pkg)
-                          : basePool;
+                        // When actively typing a search query, search across ALL packages so a selected category pill never hides matches!
+                        const searchPool = isSearchingAdd ? dedupedVisiblePackages : categoryPool;
+                        const rankedAddPkgs = isSearchingAdd
+                          ? rankPackagesForSearch(searchPool, addPkgSearch, 30).map(m => m.pkg)
+                          : categoryPool;
                         return (
                           <div className="relative">
                             <Input
-                              placeholder="🔍 Smart search (e.g. 3m, pt 12, sgf, morning, price)..."
+                              placeholder="🔍 Smart search any package (e.g. 3m, pt 16, 1on1, sgf, price)..."
                               value={addPkgSearch}
                               onChange={(e) => setAddPkgSearch(e.target.value)}
                               onKeyDown={(e) => {
-                                if (e.key === 'Enter' && addPkgSearch.trim()) {
+                                if (e.key === 'Enter' && isSearchingAdd) {
                                   const top = rankedAddPkgs[0];
                                   if (top) {
                                     e.preventDefault();
@@ -8389,10 +8383,9 @@ function Clients() {
                               }}
                               className="h-9 rounded-xl text-xs"
                             />
-                            {addPkgSearch.trim() && rankedAddPkgs.length > 0 && (
-                              <div className="mt-1 rounded-xl border border-border bg-popover divide-y divide-border/50 max-h-36 overflow-y-auto shadow-md">
-                                {rankedAddPkgs.slice(0, 6).map(p => {
-                                  const effH = getEffectivePackageHierarchy(p);
+                            {isSearchingAdd && rankedAddPkgs.length > 0 && (
+                              <div className="mt-1 rounded-xl border border-border bg-popover divide-y divide-border/50 max-h-60 overflow-y-auto shadow-md">
+                                {rankedAddPkgs.slice(0, 12).map(p => {
                                   const effCat = getEffectivePackageCategory(p);
                                   return (
                                     <button
@@ -8403,13 +8396,21 @@ function Clients() {
                                         setAddPackageAmount(p.price.toString());
                                         setAddPkgSearch('');
                                       }}
-                                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-muted/60 flex items-center justify-between gap-2"
+                                      className="w-full px-3 py-2 text-left text-xs hover:bg-muted/60 flex items-center justify-between gap-2"
                                     >
-                                      <span className="font-semibold truncate">[{effH}] {p.name}</span>
+                                      <span className="font-semibold truncate">{p.name}</span>
                                       <span className="text-[10px] text-muted-foreground shrink-0">{effCat}</span>
                                     </button>
                                   );
                                 })}
+                              </div>
+                            )}
+                            {isSearchingAdd && rankedAddPkgs.length === 0 && (
+                              <div className="mt-1 p-2.5 rounded-xl border border-dashed text-center text-xs text-muted-foreground flex items-center justify-between gap-2">
+                                <span>No packages matched &ldquo;{addPkgSearch}&rdquo;</span>
+                                <button type="button" onClick={() => setAddPkgSearch('')} className="text-primary font-semibold hover:underline">
+                                  Clear
+                                </button>
                               </div>
                             )}
                           </div>
@@ -8433,23 +8434,21 @@ function Clients() {
                     </SelectTrigger>
                     <SelectContent className="max-h-72">
                       {(() => {
-                        const basePool = dedupedVisiblePackages.filter(p => {
+                        const isSearchingAdd = addPkgSearch.trim().length > 0;
+                        const categoryPool = dedupedVisiblePackages.filter(p => {
                           if (!isInzanTenant) return true;
-                          const effH = getEffectivePackageHierarchy(p);
                           const effCat = getEffectivePackageCategory(p);
-                          if (addPkgHierarchyFilter !== 'ALL' && effH !== addPkgHierarchyFilter) return false;
                           if (addPkgCategoryFilter !== 'ALL' && effCat.toLowerCase() !== addPkgCategoryFilter.toLowerCase()) return false;
                           return true;
                         });
-                        const list = addPkgSearch.trim()
-                          ? rankPackagesForSearch(basePool, addPkgSearch, 40).map(m => m.pkg)
-                          : basePool;
+                        const list = isSearchingAdd
+                          ? rankPackagesForSearch(dedupedVisiblePackages, addPkgSearch, 40).map(m => m.pkg)
+                          : categoryPool;
                         return list.map(p => {
-                          const effH = getEffectivePackageHierarchy(p);
                           const effCat = getEffectivePackageCategory(p);
                           return (
                             <SelectItem key={p.id} value={p.name}>
-                              {isInzanTenant ? `[${effH}] [${effCat}] ${p.name}` : `[${effH}] [${effCat}] ${p.name} (${p.price.toLocaleString()} LE)`}
+                              {isInzanTenant ? `[${effCat}] ${p.name}` : `[${effCat}] ${p.name} (${p.price.toLocaleString()} LE)`}
                             </SelectItem>
                           );
                         });

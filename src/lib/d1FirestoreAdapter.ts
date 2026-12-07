@@ -178,6 +178,9 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
 
       return parsed as T;
     } catch (err) {
+      if (init.signal?.aborted) {
+        throw err;
+      }
       lastError = err;
       if (isIdempotentRead && attempt + 1 < maxAttempts && isRetryableOfflineError(err)) {
         const delayMs = config.fetchImpl ? 25 : 300 * Math.pow(3, attempt);
@@ -1892,5 +1895,68 @@ export function onSnapshot(
     entry.unsubscribed = true;
     activeSubscriptions.delete(entry.id);
     stopPollerIfIdle();
+  };
+}
+
+export function isD1AdapterActive(): boolean {
+  try {
+    if (
+      typeof import.meta !== 'undefined' &&
+      (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_DB_BACKEND === 'd1'
+    ) {
+      return true;
+    }
+  } catch {
+    // Ignore env read failure
+  }
+  return false;
+}
+
+export interface FastClientSearchResult<T = DocumentData> {
+  docs: Array<T & { id: string }>;
+  total: number;
+  source?: string;
+}
+
+/**
+ * Single-hop server-side client search against the Cloudflare D1 Worker (/v1/search/clients).
+ * Avoids firing 10+ sequential /v1/query round-trips when searching members in header/Ctrl+K/Clients tab.
+ */
+export async function searchClientsFastD1<T = DocumentData>(
+  queryText: string,
+  scope: 'id' | 'all' = 'all',
+  limit = 25,
+  signal?: AbortSignal
+): Promise<FastClientSearchResult<T>> {
+  const q = String(queryText || '').trim();
+  if (!q) return { docs: [], total: 0 };
+
+  const params = new URLSearchParams({
+    q,
+    scope,
+    limit: String(limit),
+  });
+
+  const res = await apiRequest<{
+    docs: Array<{ id: string; data: Record<string, unknown>; createdAt?: number; updatedAt?: number }>;
+    total: number;
+    source?: string;
+  }>(`/v1/search/clients?${params.toString()}`, {
+    method: 'GET',
+    signal,
+  });
+
+  const rawDocs = Array.isArray(res?.docs) ? res.docs : [];
+  if (rawDocs.length > 0) {
+    void cacheDocs('clients', rawDocs).catch(() => {});
+  }
+
+  return {
+    docs: rawDocs.map((item) => ({
+      ...(hydrateData(item.data) as T),
+      id: item.id,
+    })),
+    total: typeof res?.total === 'number' ? res.total : rawDocs.length,
+    source: res?.source,
   };
 }

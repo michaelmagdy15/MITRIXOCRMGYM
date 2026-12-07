@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useAppContext } from '../context';
 import { matchMemberAccountInfo } from '../utils/memberSearch';
+import { rankPackagesForSearch } from '../utils/packageSearch';
+import { getTenantId } from '../firebase';
+import { searchMembersLocalBroad } from '../services/localDb';
+import { isD1AdapterActive, searchClientsFastD1 } from '../lib/d1FirestoreAdapter';
+import { InlineSearchLoadingBar } from './ui/GlobalLoadingBar';
 import {
   Search,
   BarChart3,
@@ -57,6 +62,8 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
 
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [remoteClients, setRemoteClients] = useState<any[]>([]);
+  const [isRemoteSearching, setIsRemoteSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -64,9 +71,13 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
     if (isOpen) {
       setQuery('');
       setSelectedIndex(0);
+      setRemoteClients([]);
+      setIsRemoteSearching(false);
       setTimeout(() => inputRef.current?.focus(), 50);
       document.body.style.overflow = 'hidden';
     } else {
+      setRemoteClients([]);
+      setIsRemoteSearching(false);
       document.body.style.overflow = '';
     }
     return () => {
@@ -107,6 +118,67 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
   const trimmedQuery = query.trim();
   const lowerQuery = trimmedQuery.toLowerCase();
 
+  useEffect(() => {
+    if (!isOpen || !trimmedQuery) {
+      setRemoteClients([]);
+      setIsRemoteSearching(false);
+      return;
+    }
+
+    let cancelled = false;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    setIsRemoteSearching(true);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const mergedMap = new Map<string, any>();
+        const tid = getTenantId();
+        if (tid) {
+          try {
+            const localRows = await searchMembersLocalBroad(tid, trimmedQuery);
+            if (!cancelled && localRows && localRows.length > 0) {
+              for (const row of localRows) {
+                if (row?.id) mergedMap.set(row.id, row);
+              }
+              setRemoteClients(Array.from(mergedMap.values()));
+            }
+          } catch {
+            // ignore local cache error
+          }
+        }
+
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          if (isD1AdapterActive()) {
+            const fastRes = await searchClientsFastD1<Record<string, any>>(
+              trimmedQuery,
+              'all',
+              12,
+              controller?.signal
+            );
+            if (!cancelled && fastRes.docs.length > 0) {
+              for (const docItem of fastRes.docs) {
+                if (docItem?.id) mergedMap.set(docItem.id, docItem);
+              }
+              setRemoteClients(Array.from(mergedMap.values()));
+            }
+          }
+        }
+      } catch {
+        // ignore abort or transient network failures
+      } finally {
+        if (!cancelled) {
+          setIsRemoteSearching(false);
+        }
+      }
+    }, 80);
+
+    return () => {
+      cancelled = true;
+      controller?.abort();
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, trimmedQuery]);
+
   const filteredNav = useMemo(() => {
     if (!lowerQuery) return navigationItems.slice(0, 10);
     return navigationItems.filter(
@@ -121,7 +193,9 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
     if (!trimmedQuery) return [];
     const seen = new Set<string>();
     const out: Array<{ client: any; score: number; matchReason: string; matchedValue: string }> = [];
-    for (const c of clients) {
+    const remoteIdSet = new Set(remoteClients.map((rc) => rc?.id).filter(Boolean));
+    const combinedPool = [...clients, ...remoteClients];
+    for (const c of combinedPool) {
       if (!c) continue;
       const canonicalId = (c as any).mergedInto || c.id;
       if (seen.has(canonicalId)) continue;
@@ -129,10 +203,18 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
       if (res.matched) {
         seen.add(canonicalId);
         out.push({ client: c, score: res.score, matchReason: res.matchReason, matchedValue: res.matchedValue });
+      } else if (remoteIdSet.has(c.id)) {
+        seen.add(canonicalId);
+        out.push({
+          client: c,
+          score: 50,
+          matchReason: 'Database Match',
+          matchedValue: String(c.memberId || c.phone || c.name || trimmedQuery),
+        });
       }
     }
-    return out.sort((a, b) => b.score - a.score).slice(0, 8);
-  }, [clients, trimmedQuery]);
+    return out.sort((a, b) => b.score - a.score).slice(0, 10);
+  }, [clients, remoteClients, trimmedQuery]);
 
   const filteredCoaches = useMemo(() => {
     if (!lowerQuery) return [];
@@ -154,15 +236,20 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
   }, [coaches, lowerQuery]);
 
   const filteredPackages = useMemo(() => {
-    if (!lowerQuery) return [];
-    return (packages || [])
-      .filter((pkg) => !pkg.archivedAt)
-      .filter((pkg) => {
-        const hay = [pkg.name, pkg.category, pkg.branch, pkg.type, pkg.tier].filter(Boolean).join(' ').toLowerCase();
-        return hay.includes(lowerQuery);
-      })
-      .slice(0, 5);
-  }, [packages, lowerQuery]);
+    if (!trimmedQuery) return [];
+    const visiblePkgs = (packages || []).filter((pkg: any) => {
+      if (!pkg || pkg.archivedAt || pkg.onHold === true) return false;
+      const st = String(pkg.status || 'Active').trim().toLowerCase();
+      if (st === 'inactive' || st === 'hold' || st === 'archived') return false;
+      const name = String(pkg.name || '').trim();
+      const cat = String(pkg.category || '').trim();
+      if (!name || name === 'Package Code' || (/^\d+$/.test(name) && !cat)) return false;
+      return true;
+    });
+    return rankPackagesForSearch(visiblePkgs, trimmedQuery)
+      .slice(0, 6)
+      .map((r) => r.pkg);
+  }, [packages, trimmedQuery]);
 
   const filteredPayments = useMemo(() => {
     if (!lowerQuery) return [];
@@ -315,11 +402,18 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
           </Button>
         </div>
 
+        <InlineSearchLoadingBar active={isRemoteSearching} label="Searching entire database..." />
+
         {/* Results List */}
         <div ref={listRef} className="flex-1 overflow-y-auto p-2 space-y-4 no-scrollbar">
-          {totalResults === 0 && (
+          {totalResults === 0 && !isRemoteSearching && (
             <div className="py-12 text-center text-sm text-muted-foreground">
               No system results found for &ldquo;{query}&rdquo;
+            </div>
+          )}
+          {totalResults === 0 && isRemoteSearching && (
+            <div className="py-12 text-center text-sm text-muted-foreground animate-pulse">
+              Searching members, packages &amp; payments for &ldquo;{query}&rdquo;...
             </div>
           )}
 

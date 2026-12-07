@@ -71,6 +71,7 @@ export interface AppContextType {
   clients: Client[];
   allClients: Client[];
   loadingClients: boolean;
+  isSearchingClients: boolean;
   loadingExpired: boolean;
   expiredLoaded: boolean;
   fetchExpiredMembers: () => Promise<void>;
@@ -210,6 +211,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const {
     clients,
     loading: loadingClients,
+    isSearchingClients,
     loadingExpired,
     expiredLoaded,
     fetchExpiredMembers,
@@ -714,6 +716,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     clients: visibleClients,
     allClients: roleScopedClients,
     loadingClients,
+    isSearchingClients,
     loadingExpired,
     expiredLoaded,
     fetchExpiredMembers,
@@ -812,7 +815,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     canAll,
     userPermissions
   }), [
-    currentUser, effectiveRole, users, visibleClients, roleScopedClients, loadingClients,
+    currentUser, effectiveRole, users, visibleClients, roleScopedClients, loadingClients, isSearchingClients,
     loadingExpired, expiredLoaded, fetchExpiredMembers,
     salesStats, visiblePayments, loadingPayments, historicalPaymentsLoaded, loadingHistoricalPayments, fetchHistoricalPayments, ptPackageRecords,
     visibleTasks, allTasks, packages, loadingPackages,

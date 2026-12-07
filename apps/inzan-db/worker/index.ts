@@ -1,5 +1,10 @@
 import { verifyFirebaseIdToken, type VerifiedFirebaseUser } from './auth';
 import {
+  buildClientSearchSql,
+  normalizeClientSearchQuery,
+  scoreClientDocMatch,
+} from './clientSearch';
+import {
   applyFieldOps,
   executeQueryInMemory,
   type SerializedQuery,
@@ -1633,6 +1638,80 @@ export default {
           mode: 'full',
           maxUpdatedAt,
           docs: matched,
+          source: readRes.source,
+          ...(readRes.failoverUsed ? { secondaryFallback: true } : {}),
+        });
+      }
+
+      // 4b. Fast single-hop member search endpoint (avoids N sequential /v1/query round-trips)
+      if (pathname === '/v1/search/clients' && request.method === 'GET') {
+        if (!user) {
+          return jsonResponse(request, { error: 'Authentication required' }, 401);
+        }
+
+        const rawQ = (url.searchParams.get('q') || '').trim();
+        const scope: 'id' | 'all' = url.searchParams.get('scope') === 'id' ? 'id' : 'all';
+        const limitRaw = parseInt(url.searchParams.get('limit') || '25', 10);
+        const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 60) : 25;
+
+        const parsed = normalizeClientSearchQuery(rawQ);
+        if (!parsed.normalized) {
+          return jsonResponse(request, { docs: [], total: 0, source: 'primary' });
+        }
+
+        const { whereClause, binds } = buildClientSearchSql(parsed);
+
+        const readRes = await executeReadWithFailover({
+          breaker: circuitBreaker,
+          label: `GET /v1/search/clients`,
+          primaryFn: async () => {
+            const rows = await env.DB.prepare(
+              `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE ${whereClause} LIMIT 160`
+            )
+              .bind(...binds)
+              .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+
+            const list: StoredDoc[] = [];
+            for (const r of rows.results ?? []) {
+              try {
+                list.push({
+                  id: r.doc_id,
+                  data: JSON.parse(r.data) as Record<string, unknown>,
+                  createdAt: r.created_at,
+                  updatedAt: r.updated_at,
+                });
+              } catch {
+                // Skip malformed JSON row
+              }
+            }
+            return list;
+          },
+          secondaryFn: secondary ? async () => secondary.queryCollection('clients') : null,
+        });
+
+        const overlayShards = await loadOverlayShardsForCollection(
+          env.WRITE_OVERLAY,
+          overlayIndex,
+          'clients'
+        );
+        const mergedCandidates = mergeOverlayShardsIntoDocs(overlayShards, readRes.value);
+
+        const scored: Array<{ doc: StoredDoc; score: number }> = [];
+        for (const doc of mergedCandidates) {
+          const s = scoreClientDocMatch(doc, parsed, scope);
+          if (s > 0) {
+            scored.push({ doc, score: s });
+          }
+        }
+        scored.sort((a, b) => {
+          if (b.score !== a.score) return b.score - a.score;
+          return (b.doc.updatedAt ?? 0) - (a.doc.updatedAt ?? 0);
+        });
+
+        const top = scored.slice(0, limit).map((item) => item.doc);
+        return jsonResponse(request, {
+          docs: top,
+          total: scored.length,
           source: readRes.source,
           ...(readRes.failoverUsed ? { secondaryFallback: true } : {}),
         });

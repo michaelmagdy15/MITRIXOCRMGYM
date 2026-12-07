@@ -19,6 +19,7 @@ import { cleanData } from './utils';
 import { addAuditLog } from './services/auditService';
 import { isTenantInzan } from './utils/inzanOrg';
 import { getEffectivePackageHierarchy, getEffectivePackageCategory } from './utils/membershipRules';
+import { rankPackagesForSearch } from './utils/packageSearch';
 import { uploadTenantAsset } from './services/storageService';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import ImageCropperDialog from './components/ImageCropperDialog';
@@ -100,7 +101,7 @@ export default function Packages() {
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortBy, setSortBy] = useState<'default' | 'price-asc' | 'price-desc' | 'duration-desc' | 'name-asc' | 'type'>('default');
-  const [typeFilter, setTypeFilter] = useState<'ALL' | 'Primary' | 'Secondary' | 'Private' | 'Group'>('ALL');
+  const [typeFilter, setTypeFilter] = useState<'ALL' | 'Primary' | 'Secondary'>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'Active' | 'Hold'>('ALL');
   const [selectedPackageIds, setSelectedPackageIds] = useState<Set<string>>(() => new Set());
   const [imageUrl, setImageUrl] = useState('');
@@ -194,6 +195,9 @@ export default function Packages() {
       setIsSubmitting(true);
       try {
         const numericPrice = Number(price);
+        const resolvedStoredType: Package['type'] = isInzan
+          ? (getEffectivePackageCategory({ name, category }) === 'Personal Training' ? 'Private' : 'Group')
+          : packageType;
         await addPackage({
           name,
           benefitSubtitle: benefitSubtitle.trim() || undefined,
@@ -202,7 +206,7 @@ export default function Packages() {
           expiryDays: Number(expiryDays),
           branch,
           category,
-          type: packageType,
+          type: resolvedStoredType,
           imageUrl: imageUrl || undefined,
           ...(isInzan ? buildEnhancementPayload(numericPrice) : {}),
         });
@@ -221,6 +225,9 @@ export default function Packages() {
       setIsSubmitting(true);
       try {
         const numericPrice = Number(price);
+        const resolvedStoredType: Package['type'] = isInzan
+          ? (getEffectivePackageCategory({ name, category }) === 'Personal Training' ? 'Private' : 'Group')
+          : packageType;
         await updatePackage(editingPackage.id, {
           name,
           benefitSubtitle: benefitSubtitle.trim() || undefined,
@@ -229,7 +236,7 @@ export default function Packages() {
           expiryDays: Number(expiryDays),
           branch,
           category,
-          type: packageType,
+          type: resolvedStoredType,
           imageUrl: imageUrl || undefined,
           ...(isInzan ? buildEnhancementPayload(numericPrice) : {}),
         });
@@ -507,18 +514,12 @@ export default function Packages() {
     })
     .filter(pkg => {
       if (!isInzan || typeFilter === 'ALL') return true;
-      if (typeFilter === 'Primary' || typeFilter === 'Secondary') {
-        const h = getEffectivePackageHierarchy(pkg);
-        return h === typeFilter;
-      }
-      return pkg.type === typeFilter;
+      const h = getEffectivePackageHierarchy(pkg);
+      return h === typeFilter;
     })
     .filter(pkg => {
       if (!isInzan || !searchQuery.trim()) return true;
-      const q = searchQuery.toLowerCase();
-      const cat = getEffectivePackageCategory(pkg);
-      const h = getEffectivePackageHierarchy(pkg);
-      return `${pkg.name} ${cat} ${h} ${pkg.type || ''} ${pkg.price} ${pkg.expiryDays}`.toLowerCase().includes(q);
+      return rankPackagesForSearch([pkg], searchQuery, 1).length > 0;
     })
     .sort((a, b) => {
       if (sortBy === 'price-asc') return (a.price || 0) - (b.price || 0);
@@ -549,7 +550,7 @@ export default function Packages() {
         }
         if (n.includes('kids mivida')) return 100 + (pkg.sessions || 0);
         if (n.includes('extra ')) return (n.includes('pro') ? 250 : 200) + (pkg.sessions || 0);
-        const isPT = n.includes('pt') || n.includes('private') || pkg.type === 'Private';
+        const isPT = getEffectivePackageCategory(pkg) === 'Personal Training' || /\bpt\b/i.test(n);
         if (!isPT) {
           if (n.includes('drop') || pkg.sessions === 1) return 301;
           if (pkg.sessions === 5) return 305;
@@ -676,7 +677,7 @@ export default function Packages() {
                     </Select>
                   </div>
                 </div>
-                {features?.ptPackages !== false && (
+                {!isInzan && features?.ptPackages !== false && (
                   <div className="space-y-2">
                     <Label>Type</Label>
                     <Select value={packageType} onValueChange={(v: any) => v && setPackageType(v)}>
@@ -789,7 +790,7 @@ export default function Packages() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1 bg-background border rounded-xl p-1">
-              {(['ALL', 'Primary', 'Secondary', 'Private', 'Group'] as const).map((tf) => (
+              {(['ALL', 'Primary', 'Secondary'] as const).map((tf) => (
                 <button
                   key={tf}
                   type="button"
@@ -1345,7 +1346,7 @@ export default function Packages() {
                 </Select>
               </div>
             </div>
-            {features?.ptPackages !== false && (
+            {!isInzan && features?.ptPackages !== false && (
               <div className="space-y-2">
                 <Label>Type</Label>
                 <Select value={packageType} onValueChange={(v: any) => v && setPackageType(v)}>

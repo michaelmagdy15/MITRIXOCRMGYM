@@ -39,6 +39,8 @@ import BuildVersionFooter from './components/BuildVersionFooter';
 import { CartProvider, useCart } from './member/CartContext';
 import { OfflineBanner } from './components/OfflineBanner';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
+import { GlobalLoadingBar, InlineSearchLoadingBar } from './components/ui/GlobalLoadingBar';
+import { isD1AdapterActive, searchClientsFastD1 } from './lib/d1FirestoreAdapter';
 import { TenantInitScreen } from './components/TenantInitScreen';
 import { NotificationEnforcementGate } from './components/NotificationEnforcementGate';
 import { SmartPWAInstallGate } from './components/SmartPWAInstallGate';
@@ -261,6 +263,7 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
   const [accountInput, setAccountInput] = React.useState(() => (searchScope === 'account' ? searchQuery : ''));
   const [openDropdown, setOpenDropdown] = React.useState<'id' | 'account' | null>(null);
   const [asyncMatches, setAsyncMatches] = React.useState<any[]>([]);
+  const [isDropdownSearching, setIsDropdownSearching] = React.useState(false);
   const containerRef = React.useRef<HTMLDivElement>(null);
   const idDirtyRef = React.useRef(false);
   const accountDirtyRef = React.useRef(false);
@@ -314,24 +317,62 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
   React.useEffect(() => {
     if (!openDropdown || !activeQuery) {
       setAsyncMatches([]);
+      setIsDropdownSearching(false);
       return;
     }
     let cancelled = false;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    setIsDropdownSearching(true);
+
     const timer = window.setTimeout(async () => {
       try {
+        const mergedMap = new Map<string, any>();
         const tid = getTenantId();
-        if (!tid) return;
-        const rows =
-          openDropdown === 'account'
-            ? await searchMembersLocalBroad(tid, activeQuery)
-            : await searchMembersLocal(tid, activeQuery);
-        if (!cancelled) setAsyncMatches(rows || []);
+        if (tid) {
+          try {
+            const rows =
+              openDropdown === 'account'
+                ? await searchMembersLocalBroad(tid, activeQuery)
+                : await searchMembersLocal(tid, activeQuery);
+            if (!cancelled && rows && rows.length > 0) {
+              for (const r of rows) {
+                if (r?.id) mergedMap.set(r.id, r);
+              }
+              setAsyncMatches(Array.from(mergedMap.values()));
+            }
+          } catch {
+            // ignore IndexedDB error
+          }
+        }
+
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          if (isD1AdapterActive()) {
+            const fastRes = await searchClientsFastD1<Record<string, any>>(
+              activeQuery,
+              openDropdown === 'id' ? 'id' : 'all',
+              12,
+              controller?.signal
+            );
+            if (!cancelled && fastRes.docs.length > 0) {
+              for (const d of fastRes.docs) {
+                if (d?.id) mergedMap.set(d.id, d);
+              }
+              setAsyncMatches(Array.from(mergedMap.values()));
+            }
+          }
+        }
       } catch {
-        if (!cancelled) setAsyncMatches([]);
+        // ignore abort / transient error
+      } finally {
+        if (!cancelled) {
+          setIsDropdownSearching(false);
+        }
       }
-    }, 200);
+    }, 80);
+
     return () => {
       cancelled = true;
+      controller?.abort();
       window.clearTimeout(timer);
     };
   }, [openDropdown, activeQuery]);
@@ -521,12 +562,16 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
                 ? 'ID-Only Matches (Member / Lead / Account / Barcode)'
                 : 'Account Info Matches (ID, Lead, Phone, Name, Email, Package)'}
             </span>
-            <span>{dropdownResults.total} found</span>
+            <span>{isDropdownSearching ? 'Searching...' : `${dropdownResults.total} found`}</span>
           </div>
+
+          <InlineSearchLoadingBar active={isDropdownSearching} />
 
           {dropdownResults.items.length === 0 ? (
             <div className="px-3 py-4 text-xs text-muted-foreground text-center">
-              No {openDropdown === 'id' ? 'ID' : 'account'} match for &ldquo;{activeQuery}&rdquo;. Press Enter to check cloud records.
+              {isDropdownSearching
+                ? `Searching all member records for "${activeQuery}"...`
+                : `No ${openDropdown === 'id' ? 'ID' : 'account'} match for "${activeQuery}". Press Enter to check cloud records.`}
             </div>
           ) : (
             <div className="max-h-80 overflow-y-auto divide-y divide-border/40">
@@ -2923,6 +2968,31 @@ function TenantInitWrapper({ children }: { children: React.ReactNode }) {
   );
 }
 
+function GlobalLoadingBarGate() {
+  const { currentUser } = useAuth();
+  const {
+    loadingClients,
+    loadingPayments,
+    loadingPackages,
+    isSearchingClients,
+    loadingExpired,
+    loadingHistoricalPayments,
+  } = useAppContext();
+  if (!currentUser) return null;
+  return (
+    <GlobalLoadingBar
+      active={Boolean(
+        loadingClients ||
+          loadingPayments ||
+          loadingPackages ||
+          isSearchingClients ||
+          loadingExpired ||
+          loadingHistoricalPayments
+      )}
+    />
+  );
+}
+
 export default function App() {
   return (
     <ErrorBoundary>
@@ -2934,6 +3004,7 @@ export default function App() {
                 <LanguageProvider>
                   <CartProvider>
                     <TenantInitWrapper>
+                      <GlobalLoadingBarGate />
                       <OfflineBanner />
                       <AppUpdateBanner />
                       <SmartPWAInstallGate />

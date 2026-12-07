@@ -40,6 +40,7 @@ import {
   searchMembersLocal,
   getMemberById,
 } from '../services/localDb';
+import { isD1AdapterActive, searchClientsFastD1 } from '../lib/d1FirestoreAdapter';
 import { enqueueOperation } from '../services/outbox';
 import { isFirestoreQuotaOrUnavailableError } from '../utils/firestoreQuota';
 import {
@@ -167,6 +168,7 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
   const [leadsList, setLeadsList] = useState<Omit<Client, 'comments' | 'interactions'>[]>([]);
   const [searchResults, setSearchResults] = useState<Omit<Client, 'comments' | 'interactions'>[]>([]);
   const [loading, setLoading] = useState(true);
+  const [isSearchingClients, setIsSearchingClients] = useState(false);
 
   const normalizedMembers = useMemo(() => normalizeClientSlice(membersList), [membersList]);
   const normalizedExpired = useMemo(() => normalizeClientSlice(expiredMembersList), [expiredMembersList]);
@@ -438,22 +440,29 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
   useEffect(() => {
     if (!currentUser || !searchTerm || searchTerm.trim().length < 1) {
       setSearchResults([]);
+      setIsSearchingClients(false);
       return;
     }
-    if (effectiveRole === 'client' || effectiveRole === 'coach') return;
+    if (effectiveRole === 'client' || effectiveRole === 'coach') {
+      setIsSearchingClients(false);
+      return;
+    }
 
     const term = searchTerm.trim();
     const cleanIdTerm = term.replace(/^#/, '').trim();
     const isSinglePrefixLetter = /^[qcpo]$/i.test(cleanIdTerm);
     if (term.length < 2 && !/^\d+$/.test(cleanIdTerm) && !isSinglePrefixLetter) {
       setSearchResults([]);
+      setIsSearchingClients(false);
       return;
     }
     let active = true;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    setIsSearchingClients(true);
 
     const delayDebounce = setTimeout(async () => {
       try {
-        let resultsMap = new Map();
+        const resultsMap = new Map<string, any>();
 
         // 1. Immediately search local IndexedDB first for instant results (< 5ms)
         const tenantId = getTenantId();
@@ -479,168 +488,155 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
           return;
         }
 
-        // Query by phone exact match & phone variants (handles numbers with or without leading zero)
-        const phoneVariants = getEgyptPhoneVariants(term);
-        const normSearchPhone = normalizeEgyptPhone(term);
+        let quotaHitDuringSearch = false;
 
-        if (phoneVariants.length > 0 && term.length >= 4) {
-          try {
-            const qPhone = query(
-              collection(db, 'clients'),
-              where('phone', 'in', phoneVariants.slice(0, 10))
+        if (isD1AdapterActive()) {
+          // Single-hop server search on D1 Worker (replaces 10+ sequential /v1/query calls)
+          const fastRes = await searchClientsFastD1<Record<string, any>>(
+            term,
+            'all',
+            35,
+            controller?.signal
+          );
+          if (!active) return;
+          for (const docItem of fastRes.docs) {
+            resultsMap.set(docItem.id, docItem);
+          }
+        } else {
+          // Parallel Firestore queries for non-D1 deployments
+          const phoneVariants = getEgyptPhoneVariants(term);
+          const normSearchPhone = normalizeEgyptPhone(term);
+          const compactIdTerm = cleanIdTerm.replace(/\s|-/g, '');
+          const idStringVariants = Array.from(
+            new Set([
+              cleanIdTerm,
+              cleanIdTerm.toUpperCase(),
+              cleanIdTerm.toLowerCase(),
+              compactIdTerm,
+              compactIdTerm.toUpperCase(),
+              compactIdTerm.toLowerCase(),
+            ].filter(Boolean))
+          ).slice(0, 10);
+
+          const parallelTasks: Array<Promise<void>> = [];
+
+          if (phoneVariants.length > 0 && term.length >= 4) {
+            parallelTasks.push(
+              getDocs(query(collection(db, 'clients'), where('phone', 'in', phoneVariants.slice(0, 10))))
+                .then((snap) => { if (active) snap.docs.forEach((d) => resultsMap.set(d.id, d.data())); })
+                .catch((err) => { if (isFirestoreQuotaOrUnavailableError(err)) quotaHitDuringSearch = true; })
             );
-            const phoneSnap = await getDocs(qPhone);
-            if (active) phoneSnap.docs.forEach(d => resultsMap.set(d.id, d.data()));
-          } catch {}
-        }
+          }
 
-        if (normSearchPhone && term.length >= 4) {
-          try {
-            const qNormPhone = query(
-              collection(db, 'clients'),
-              where('normalized_phone', '==', normSearchPhone)
+          if (normSearchPhone && term.length >= 4) {
+            parallelTasks.push(
+              getDocs(query(collection(db, 'clients'), where('normalized_phone', '==', normSearchPhone)))
+                .then((snap) => { if (active) snap.docs.forEach((d) => resultsMap.set(d.id, d.data())); })
+                .catch((err) => { if (isFirestoreQuotaOrUnavailableError(err)) quotaHitDuringSearch = true; })
             );
-            const normSnap = await getDocs(qNormPhone);
-            if (active) normSnap.docs.forEach(d => resultsMap.set(d.id, d.data()));
-          } catch {}
-        }
+          }
 
-        // Query by memberId, leadId, or secondaryBarcodes (supports exact + case-insensitive Q/C/P/O prefix variants + numeric IDs)
-        const compactIdTerm = cleanIdTerm.replace(/\s|-/g, '');
-        const idStringVariants = Array.from(
-          new Set([
-            cleanIdTerm,
-            cleanIdTerm.toUpperCase(),
-            cleanIdTerm.toLowerCase(),
-            compactIdTerm,
-            compactIdTerm.toUpperCase(),
-            compactIdTerm.toLowerCase(),
-          ].filter(Boolean))
-        ).slice(0, 10);
-
-        if (idStringVariants.length > 0) {
-          try {
-            const qMemberId = query(collection(db, 'clients'), where('memberId', 'in', idStringVariants));
-            const memberIdSnap = await getDocs(qMemberId);
-            if (active) memberIdSnap.docs.forEach(d => resultsMap.set(d.id, d.data()));
-          } catch {}
-          try {
-            const qBarcode = query(collection(db, 'clients'), where('barcode', 'in', idStringVariants));
-            const barcodeSnap = await getDocs(qBarcode);
-            if (active) barcodeSnap.docs.forEach(d => resultsMap.set(d.id, d.data()));
-          } catch {}
-        }
-
-        if (/^\d+$/.test(cleanIdTerm)) {
-          try {
-            const qMemberIdNum = query(collection(db, 'clients'), where('memberId', '==', Number(cleanIdTerm)));
-            const memberIdNumSnap = await getDocs(qMemberIdNum);
-            if (active) memberIdNumSnap.docs.forEach(d => resultsMap.set(d.id, d.data()));
-          } catch {}
-        }
-
-        if (idStringVariants.length > 0) {
-          try {
-            const qSecondary = query(
-              collection(db, 'clients'),
-              where('secondaryBarcodes', 'array-contains-any', idStringVariants)
-            );
-            const secondarySnap = await getDocs(qSecondary);
-            if (active) secondarySnap.docs.forEach(d => resultsMap.set(d.id, d.data()));
-          } catch {}
-        }
-
-        try {
           if (idStringVariants.length > 0) {
-            const qLeadId = query(collection(db, 'clients'), where('leadId', 'in', idStringVariants));
-            const leadIdSnap = await getDocs(qLeadId);
-            if (active) leadIdSnap.docs.forEach(d => resultsMap.set(d.id, d.data()));
+            parallelTasks.push(
+              getDocs(query(collection(db, 'clients'), where('memberId', 'in', idStringVariants)))
+                .then((snap) => { if (active) snap.docs.forEach((d) => resultsMap.set(d.id, d.data())); })
+                .catch(() => {}),
+              getDocs(query(collection(db, 'clients'), where('barcode', 'in', idStringVariants)))
+                .then((snap) => { if (active) snap.docs.forEach((d) => resultsMap.set(d.id, d.data())); })
+                .catch(() => {}),
+              getDocs(query(collection(db, 'clients'), where('secondaryBarcodes', 'array-contains-any', idStringVariants)))
+                .then((snap) => { if (active) snap.docs.forEach((d) => resultsMap.set(d.id, d.data())); })
+                .catch(() => {}),
+              getDocs(query(collection(db, 'clients'), where('leadId', 'in', idStringVariants)))
+                .then((snap) => { if (active) snap.docs.forEach((d) => resultsMap.set(d.id, d.data())); })
+                .catch(() => {}),
+              getDocs(query(collection(db, 'clients'), where('accountNumber', 'in', idStringVariants)))
+                .then((snap) => { if (active) snap.docs.forEach((d) => resultsMap.set(d.id, d.data())); })
+                .catch(() => {})
+            );
           }
-          if (/^\d+$/.test(cleanIdTerm)) {
-            const qLeadIdNum = query(collection(db, 'clients'), where('leadId', '==', Number(cleanIdTerm)));
-            const leadIdNumSnap = await getDocs(qLeadIdNum);
-            if (active) leadIdNumSnap.docs.forEach(d => resultsMap.set(d.id, d.data()));
-          }
-        } catch {}
 
-        try {
-          if (idStringVariants.length > 0) {
-            const qAcc = query(collection(db, 'clients'), where('accountNumber', 'in', idStringVariants));
-            const accSnap = await getDocs(qAcc);
-            if (active) accSnap.docs.forEach(d => resultsMap.set(d.id, d.data()));
-          }
           if (/^\d+$/.test(cleanIdTerm)) {
-            const qAccNum = query(collection(db, 'clients'), where('accountNumber', '==', Number(cleanIdTerm)));
-            const accNumSnap = await getDocs(qAccNum);
-            if (active) accNumSnap.docs.forEach(d => resultsMap.set(d.id, d.data()));
+            const numVal = Number(cleanIdTerm);
+            parallelTasks.push(
+              getDocs(query(collection(db, 'clients'), where('memberId', '==', numVal)))
+                .then((snap) => { if (active) snap.docs.forEach((d) => resultsMap.set(d.id, d.data())); })
+                .catch(() => {}),
+              getDocs(query(collection(db, 'clients'), where('leadId', '==', numVal)))
+                .then((snap) => { if (active) snap.docs.forEach((d) => resultsMap.set(d.id, d.data())); })
+                .catch(() => {}),
+              getDocs(query(collection(db, 'clients'), where('accountNumber', '==', numVal)))
+                .then((snap) => { if (active) snap.docs.forEach((d) => resultsMap.set(d.id, d.data())); })
+                .catch(() => {})
+            );
           }
-        } catch {}
 
-        // Support prefix searches for Q, C, P, O member code groups (including expired members not yet in memory)
-        if (/^[qcpo](?:\d*)?$/i.test(compactIdTerm)) {
-          const upperPrefix = compactIdTerm.toUpperCase();
-          const lowerPrefix = compactIdTerm.toLowerCase();
-          if (isSinglePrefixLetter) {
-            try {
-              const qCodePrefix = query(
-                collection(db, 'clients'),
-                where('memberCodePrefix', '==', upperPrefix),
-                limit(500)
+          if (/^[qcpo](?:\d*)?$/i.test(compactIdTerm)) {
+            const upperPrefix = compactIdTerm.toUpperCase();
+            const lowerPrefix = compactIdTerm.toLowerCase();
+            if (isSinglePrefixLetter) {
+              parallelTasks.push(
+                getDocs(query(collection(db, 'clients'), where('memberCodePrefix', '==', upperPrefix), limit(500)))
+                  .then((snap) => { if (active) snap.docs.forEach((d) => resultsMap.set(d.id, d.data())); })
+                  .catch(() => {})
               );
-              const codePrefixSnap = await getDocs(qCodePrefix);
-              if (active) codePrefixSnap.docs.forEach(d => resultsMap.set(d.id, d.data()));
-            } catch {}
-          }
-          for (const prefixVariant of Array.from(new Set([upperPrefix, lowerPrefix]))) {
-            try {
-              const qPrefix = query(
-                collection(db, 'clients'),
-                orderBy('memberId'),
-                startAt(prefixVariant),
-                endAt(prefixVariant + '\uf8ff'),
-                limit(250)
+            }
+            for (const prefixVariant of Array.from(new Set([upperPrefix, lowerPrefix]))) {
+              parallelTasks.push(
+                getDocs(
+                  query(
+                    collection(db, 'clients'),
+                    orderBy('memberId'),
+                    startAt(prefixVariant),
+                    endAt(prefixVariant + '\uf8ff'),
+                    limit(250)
+                  )
+                )
+                  .then((snap) => { if (active) snap.docs.forEach((d) => resultsMap.set(d.id, d.data())); })
+                  .catch(() => {})
               );
-              const prefixSnap = await getDocs(qPrefix);
-              if (active) prefixSnap.docs.forEach(d => resultsMap.set(d.id, d.data()));
-            } catch {}
+            }
           }
+
+          if (term.length >= 2 && !/^\d+$/.test(cleanIdTerm)) {
+            const capitalizedTerm = term.charAt(0).toUpperCase() + term.slice(1);
+            parallelTasks.push(
+              getDocs(
+                query(
+                  collection(db, 'clients'),
+                  orderBy('name'),
+                  startAt(capitalizedTerm),
+                  endAt(capitalizedTerm + '\uf8ff'),
+                  limit(30)
+                )
+              )
+                .then((snap) => { if (active) snap.docs.forEach((d) => resultsMap.set(d.id, d.data())); })
+                .catch((nameErr) => { if (isFirestoreQuotaOrUnavailableError(nameErr)) quotaHitDuringSearch = true; })
+            );
+          }
+
+          await Promise.allSettled(parallelTasks);
         }
 
-        // If any matched record was merged into another unified client record, also ensure the target unified client is loaded
+        // Resolve any merged target unified client records in parallel
         const mergedTargetIds = new Set<string>();
         resultsMap.forEach((val: any) => {
           if (val?.mergedInto && typeof val.mergedInto === 'string' && !resultsMap.has(val.mergedInto)) {
             mergedTargetIds.add(val.mergedInto);
           }
         });
-        for (const targetId of mergedTargetIds) {
-          try {
-            const targetSnap = await getDoc(doc(db, 'clients', targetId));
-            if (active && targetSnap.exists()) {
-              resultsMap.set(targetSnap.id, targetSnap.data());
-            }
-          } catch {}
-        }
-
-        // Query by name prefix match (capitalized prefix logic)
-        let quotaHitDuringSearch = false;
-        if (term.length >= 2 && !/^\d+$/.test(cleanIdTerm)) {
-          try {
-            const capitalizedTerm = term.charAt(0).toUpperCase() + term.slice(1);
-            const qName = query(
-              collection(db, 'clients'),
-              orderBy('name'),
-              startAt(capitalizedTerm),
-              endAt(capitalizedTerm + '\uf8ff'),
-              limit(30)
-            );
-            const nameSnap = await getDocs(qName);
-            if (active) nameSnap.docs.forEach(d => resultsMap.set(d.id, d.data()));
-          } catch (nameErr) {
-            if (isFirestoreQuotaOrUnavailableError(nameErr)) {
-              quotaHitDuringSearch = true;
-            }
-          }
+        if (active && mergedTargetIds.size > 0) {
+          await Promise.allSettled(
+            Array.from(mergedTargetIds).map((targetId) =>
+              getDoc(doc(db, 'clients', targetId))
+                .then((targetSnap) => {
+                  if (active && targetSnap.exists()) {
+                    resultsMap.set(targetSnap.id, targetSnap.data());
+                  }
+                })
+                .catch(() => {})
+            )
+          );
         }
 
         if (active && (quotaHitDuringSearch || (resultsMap.size === 0 && backupFailoverActiveRef.current))) {
@@ -662,24 +658,31 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
           setSearchResults(
             Array.from(resultsMap.entries()).map(([id, data]) => ({
               ...data,
-              id
+              id,
             } as Omit<Client, 'comments' | 'interactions'>))
           );
         }
       } catch (error) {
-        if (isFirestoreQuotaOrUnavailableError(error)) {
+        if (!controller?.signal.aborted && isFirestoreQuotaOrUnavailableError(error)) {
           const pool = await engageQuotaFailover();
           if (active && pool.length > 0) {
             setSearchResults(searchBackupClients(pool, term, 40) as Omit<Client, 'comments' | 'interactions'>[]);
           }
+        } else if (!controller?.signal.aborted) {
+          console.error('Error running on-demand search:', error);
         }
-        console.error('Error running on-demand search:', error);
+      } finally {
+        if (active) {
+          setIsSearchingClients(false);
+        }
       }
-    }, 300);
+    }, 100);
 
     return () => {
       active = false;
+      controller?.abort();
       clearTimeout(delayDebounce);
+      setIsSearchingClients(false);
     };
   }, [currentUser?.id, currentUser?.role, effectiveRole, searchTerm, engageQuotaFailover]);
 
@@ -1646,6 +1649,7 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
   return {
     clients,
     loading,
+    isSearchingClients,
     loadingExpired,
     expiredLoaded,
     fetchExpiredMembers,
