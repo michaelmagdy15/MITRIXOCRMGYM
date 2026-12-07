@@ -24,6 +24,7 @@ import { Client, CRMComment, InteractionLog, User } from '../types';
 import { handleFirestoreError, OperationType } from '../utils/errorHandler';
 import { cleanData } from '../utils';
 import { normalizeEgyptPhone, getEgyptPhoneVariants } from '../utils/phoneUtils';
+import { mapOldToNewPackage } from '../utils/packageNameNormalizer';
 import {
   sanitizeMemberCodeValue,
   sanitizeSecondaryBarcodesList,
@@ -101,50 +102,6 @@ const MALE_NAMES = new Set([
   'sameer', 'samih', 'shabaan', 'shawky', 'sobhy', 'sobhey', 'soliman', 'talat', 'talaat', 'tawfik',
   'tawfeeq', 'zakaria', 'zaki'
 ]);
-
-function mapOldToNewPackage(oldName: string, client: any): string {
-  if (!oldName) return oldName;
-  const name = oldName.trim().toUpperCase();
-
-  // Exact match or simple case normalize
-  if (name === "10 S GT (ADULT)" || name === "10 S GT (ADULTS)") return "10 S GT (Adult)";
-  if (name === "20 S GT (ADULT)" || name === "20 S GT (ADULTS)") return "20 S GT (Adult)";
-  if (name === "30 S GT (ADULT)" || name === "30 S GT (ADULTS)") return "30 S GT (Adult)";
-  if (name === "5 S GT(ADULT)" || name === "5 S GT (ADULT)") return "5 S GT (Adult)";
-  
-  if (name === "6MONTHS UNLIMITED" || name === "6 MONTHS UNLIMITED") return "6 Month";
-  
-  // Kids/Juniors combined packages
-  if (name.includes("KIDS/JUNIORS")) {
-    const type = (client.typeOfClient || client.memberCategory || "").toUpperCase();
-    const isJunior = type.includes("JUNIOR");
-    if (name.includes("10 S")) return isJunior ? "10 S GT (Juniors)" : "10 S GT (Kids)";
-    if (name.includes("20 S")) return isJunior ? "20 S GT (Juniors)" : "20 S GT (Kids)";
-    if (name.includes("30 S")) return isJunior ? "30 S GT (Juniors)" : "30 S GT (Kids)";
-  }
-
-  // Raw session counts (Historically PT)
-  if (name.includes("SESSIONS") || name.includes("SESSION PRIVATE")) {
-    const numMatch = name.match(/\d+/);
-    if (numMatch) {
-      const num = parseInt(numMatch[0]);
-      if (num <= 7) return "5 S PT";
-      if (num <= 15) return "10 S PT";
-      if (num <= 25) return "20 S PT";
-      return "30 S PT";
-    }
-  }
-
-  // Deposits or Complete Payments
-  if (name.includes("DEPOSIT") || name.includes("DEPOSITE") || name.includes("COMPLETE PAYMENT")) {
-    if (name.includes("10 S GT") || name.includes("10S GT")) return "10 S GT (Adult)";
-    if (name.includes("10 S PT") || name.includes("10S PT")) return "10 S PT";
-    if (name.includes("20 S PT") || name.includes("20S PT")) return "20 S PT";
-  }
-
-  // Fallbacks
-  return oldName;
-}
 
 function predictGender(clientName: string): 'Male' | 'Female' | null {
   if (!clientName) return null;
@@ -958,14 +915,14 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
     try {
       const { comments, ...clientData } = client;
 
-      // Normalize package name and packageType
+      // Normalize package name and packageType (Strike legacy only; Inzan preserves exact catalog names)
       if (clientData.packageType) {
-        clientData.packageType = mapOldToNewPackage(clientData.packageType, clientData);
+        clientData.packageType = mapOldToNewPackage(clientData.packageType, clientData, tenantId);
       }
       if (clientData.packages && Array.isArray(clientData.packages)) {
         clientData.packages = clientData.packages.map(p => {
           if (p.packageName) {
-            p.packageName = mapOldToNewPackage(p.packageName, clientData);
+            p.packageName = mapOldToNewPackage(p.packageName, clientData, tenantId);
           }
           return p;
         });
@@ -1362,14 +1319,15 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
         setSearchResults(prevSearch);
       };
 
-      // Normalize package name and packageType
+      // Normalize package name and packageType (Strike legacy only; Inzan preserves exact catalog names)
+      const activeTenantId = getTenantId();
       if (updateData.packageType) {
-        updateData.packageType = mapOldToNewPackage(updateData.packageType, updateData);
+        updateData.packageType = mapOldToNewPackage(updateData.packageType, updateData, activeTenantId);
       }
       if (updateData.packages && Array.isArray(updateData.packages)) {
         updateData.packages = updateData.packages.map((p: any) => {
           if (p.packageName) {
-            p.packageName = mapOldToNewPackage(p.packageName, updateData);
+            p.packageName = mapOldToNewPackage(p.packageName, updateData, activeTenantId);
           }
           return p;
         });

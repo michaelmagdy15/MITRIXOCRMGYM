@@ -698,8 +698,9 @@ export function computeRedgitsDiff(
       endTimeRaw,
     ] = row;
     if (!sessionName || sessionName === 'No data available in table') continue;
-    totalScrapedPackages++;
     const trimmedName = sessionName.trim();
+    if (!trimmedName || trimmedName.toLowerCase() === 'package code' || /^\d+$/.test(trimmedName)) continue;
+    totalScrapedPackages++;
     const id = `redgits-pkg-${pkgCode || slugifyName(trimmedName)}`;
     const price = parseFloat(String(pkgPrice || '0').replace(/[^\d.]/g, '')) || 0;
     const expiryDays = parseInt(String(pkgDays || '30'), 10) || 30;
@@ -732,6 +733,10 @@ export function computeRedgitsDiff(
         : 0;
     const defaultClassTrials = !isPtName && !isSecondary && expiryDays >= 90 ? 1 : 0;
 
+    const isOldRatePkg = /\[\s*old(?:\s+rates?)?\s*\]|\(\s*old(?:\s+rates?)?\s*\)/i.test(trimmedName);
+    const isExplicitlyInactive = /^(inactive|archived|disabled)$/i.test(String(pkgStatus || '').trim());
+    const pkgIsActive = !isOldRatePkg && !isExplicitlyInactive;
+
     const pkgData = stripUndefined({
       id,
       name: trimmedName,
@@ -743,7 +748,9 @@ export function computeRedgitsDiff(
       hierarchyType: isSecondary ? 'Secondary' : 'Primary',
       requiresPrimaryPackage: requiresPrimary,
       targetAttribution: targetRoleRaw?.trim() || 'Sales',
-      status: pkgStatus === 'Hold' ? 'Inactive' : 'Active',
+      status: pkgIsActive ? 'Active' : 'Inactive',
+      isActive: pkgIsActive,
+      is_active: pkgIsActive,
       invitationsTotal: invitations,
       guestInvitations: invitations,
       freezeLimitDays: freezeMaxDays,

@@ -1350,7 +1350,9 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
         endTimeRaw,
       ] = row;
       if (!sessionName || sessionName === 'No data available in table') continue;
-      const id = `redgits-pkg-${pkgCode || slugifyName(sessionName)}`;
+      const trimmedName = sessionName.trim();
+      if (!trimmedName || trimmedName.toLowerCase() === 'package code' || /^\d+$/.test(trimmedName)) continue;
+      const id = `redgits-pkg-${pkgCode || slugifyName(trimmedName)}`;
       const price = parseFloat(String(pkgPrice).replace(/[^\d.]/g, '')) || 0;
       const expiryDays = parseInt(String(pkgDays), 10) || 30;
       const invitations = parseInt(String(invBalance), 10) || 0;
@@ -1380,8 +1382,10 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
       const isTimeRestricted =
         Boolean(startHm && endHm) && !(startHm === '00:00' && (endHm === '23:00' || endHm === '23:59'));
 
-      const trimmedName = sessionName.trim();
       const nameLower = trimmedName.toLowerCase();
+      const isOldRatePkg = /\[\s*old(?:\s+rates?)?\s*\]|\(\s*old(?:\s+rates?)?\s*\)/i.test(trimmedName);
+      const isExplicitlyInactive = /^(inactive|archived|disabled)$/i.test(String(pkgStatus || '').trim());
+      const pkgIsActive = !isOldRatePkg && !isExplicitlyInactive;
       const isNonMemberOrClassExempt =
         resolvedCatLower === 'complimentary' ||
         resolvedCatLower === 'drop-in / day pass' ||
@@ -1416,7 +1420,9 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
         hierarchyType: isSecondary ? 'Secondary' : 'Primary',
         requiresPrimaryPackage: requiresPrimary,
         targetAttribution: targetRoleRaw?.trim() || 'Sales',
-        status: pkgStatus === 'Hold' ? 'Inactive' : 'Active',
+        status: pkgIsActive ? 'Active' : 'Inactive',
+        isActive: pkgIsActive,
+        is_active: pkgIsActive,
         invitationsTotal: invitations,
         guestInvitations: invitations,
         freezeLimitDays: freezeMaxDays,

@@ -341,4 +341,26 @@ describe('Worker diff-only RedGITS sync engine (computeRedgitsDiff)', () => {
     expect(res.ops.some((o) => o.col === 'nutritionistProfiles' && o.data?.name === 'Melissia Magdy')).toBe(true);
     expect(res.ops.some((o) => o.col === 'users' && o.data?.name === 'Abdelrahman Simary')).toBe(true);
   });
+
+  it('7. Treats RedGITS Hold action button on current packages as Active, marks [old rate] as Inactive, and skips garbage rows', () => {
+    const existing = emptyExisting();
+    const scraped = emptyScraped();
+    scraped.pkgCatalogRows = [
+      ['67', 'Personal Training', 'Yes', '16 Sessions - Group PT from 3 to 5 Persons', '', '7650', '', 'Sales', 'Hold', '7', '1', '0', '30', '00:00', '23:59'],
+      ['20', 'Personal Training', 'Yes', '16 Sessions - Group PT [ 3 to 5 ] - [ old rate ]', '', '5520', '', 'Sales', 'Active', '7', '1', '0', '30', '00:00', '23:59'],
+      ['105', 'Classes', 'No', '105', '', '0', '', 'Sales', 'Active', '0', '0', '0', '30', '00:00', '23:59'],
+      ['package-code', 'Membership', 'No', 'Package Code', '', '0', '', 'Sales', 'Active', '0', '0', '0', '30', '00:00', '23:59'],
+    ];
+
+    const res = computeRedgitsDiff(existing, scraped, { nowIso: '2026-12-07T13:20:00.000Z' });
+    const pkgOps = res.ops.filter((o) => o.col === 'packages');
+    expect(pkgOps.length).toBe(2);
+
+    const currentPt = pkgOps.find((o) => o.id === 'redgits-pkg-67')?.data;
+    const oldRatePt = pkgOps.find((o) => o.id === 'redgits-pkg-20')?.data;
+    expect(currentPt?.status).toBe('Active');
+    expect(currentPt?.isActive).toBe(true);
+    expect(oldRatePt?.status).toBe('Inactive');
+    expect(oldRatePt?.isActive).toBe(false);
+  });
 });
