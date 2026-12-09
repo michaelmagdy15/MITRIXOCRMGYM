@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { classifyPaymentStream, computeMasterCrmMetrics } from '../../shared/masterAnalytics';
+import {
+  buildDrilldownPayload,
+  classifyPaymentStream,
+  computeMasterCrmMetrics,
+} from '../../shared/masterAnalytics';
 
 describe('masterAnalytics', () => {
   it('classifies sales vs fitness payments with exact MTD total invariance', () => {
@@ -156,7 +160,43 @@ describe('masterAnalytics', () => {
 
     expect(res.loyalty.tiers.resident).toBe(1); // 3+ yr + 3500 pts
     expect(res.loyalty.tiers.resilient).toBe(1); // 2+ yr + 2100 pts
+    expect(res.historicalTrends).toHaveLength(6);
+    expect(res.historicalTrends[4]!.totalRevenue).toBe(10000);
+    expect(res.historicalTrends[5]!.totalRevenue).toBe(35650);
+    expect(res.loyalty.radar.length).toBeGreaterThanOrEqual(1);
     expect(res.leaderboards.sales[0]!.name).toBe('Abdelrahman Simary');
     expect(res.leaderboards.fitness[0]!.name).toBe('Ahmed Tarek');
+  });
+
+  it('builds drilldown payloads for expiring_7d, sales_slice, and lockers_issues', () => {
+    const input = {
+      monthKey: '2026-12',
+      todayIso: '2026-12-09',
+      payments: [
+        { id: 'p1', data: { amount_paid: 20000, date: '2026-12-03', status: 'paid', type: 'new', packageName: '6 Months Membership', clientName: 'Hassan' } },
+      ],
+      clients: [
+        { id: 'c1', data: { name: 'Hassan', phone: '01009998877', status: 'Active', expiryDate: '2026-12-11', packageName: '6 Months Membership' } },
+      ],
+      attendance: [],
+      classSchedules: [],
+      coaches: [],
+      lockers: [
+        { id: 'l2', data: { number: 'M2', status: 'Maintenance', hardwareStatus: 'fault', groupName: 'Men' } },
+      ],
+      pointsWallets: [],
+    };
+    const exp = buildDrilldownPayload(input, 'expiring_7d');
+    expect(exp.totalCount).toBe(1);
+    expect(exp.rows[0]!.name).toBe('Hassan');
+    expect(String(exp.rows[0]!.whatsappUrl)).toContain('https://wa.me/201009998877');
+
+    const sales = buildDrilldownPayload(input, 'sales_slice', 'memberships');
+    expect(sales.totalCount).toBe(1);
+    expect(sales.totalAmountEgp).toBe(20000);
+
+    const lockerIssues = buildDrilldownPayload(input, 'lockers_issues');
+    expect(lockerIssues.totalCount).toBe(1);
+    expect(lockerIssues.rows[0]!.lockerNumber).toBe('M2');
   });
 });

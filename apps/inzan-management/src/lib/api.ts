@@ -4,17 +4,25 @@ import type {
   ChecklistRun,
   ChecklistTemplate,
   CoordinationItem,
+  CrmMemberMatch,
   DashboardSummary,
   DocumentRecord,
+  DrilldownKind,
+  DrilldownResponse,
   DriveSyncStatus,
   DriveVaultItem,
+  ExecutiveBriefRecord,
   IncidentLog,
+  LoyaltyActionSpec,
+  LoyaltyLedgerEntry,
+  LoyaltyProgramMetrics,
   MasterDashboardPayload,
   Meeting,
   Milestone,
   MonthlyTargets,
   NotificationItem,
   OpenCase,
+  PhotoProof,
   StaffMember,
   TaskItem,
   UnifiedSearchResult,
@@ -317,10 +325,48 @@ export const api = {
       serverTime: string;
     }>('/api/presence/live'),
 
-  getMasterDashboard: (month?: string) =>
-    apiFetch<MasterDashboardPayload>(
-      `/api/master-dashboard${month ? `?month=${encodeURIComponent(month)}` : ''}`
+  getMasterDashboard: (month?: string, refresh?: boolean) => {
+    const qs = new URLSearchParams();
+    if (month) qs.set('month', month);
+    if (refresh) qs.set('refresh', '1');
+    const s = qs.toString();
+    return apiFetch<MasterDashboardPayload>(`/api/master-dashboard${s ? `?${s}` : ''}`);
+  },
+  getMasterDrilldown: (params: { month?: string; kind: DrilldownKind; key?: string }) => {
+    const qs = new URLSearchParams();
+    if (params.month) qs.set('month', params.month);
+    qs.set('kind', params.kind);
+    if (params.key) qs.set('key', params.key);
+    return apiFetch<DrilldownResponse>(`/api/master-dashboard/drilldown?${qs.toString()}`);
+  },
+  searchCrmMembers: (q: string) =>
+    apiFetch<{ members: CrmMemberMatch[] }>(
+      `/api/crm/members/search?q=${encodeURIComponent(q)}`
     ),
+  getLoyaltyOverview: () =>
+    apiFetch<{
+      loyalty: LoyaltyProgramMetrics;
+      actions: LoyaltyActionSpec[];
+      recentAwards: LoyaltyLedgerEntry[];
+    }>('/api/loyalty/overview'),
+  awardLoyaltyPoints: (data: {
+    memberId: string;
+    memberName?: string;
+    actionKey: string;
+    note?: string;
+  }) =>
+    apiFetch<{ ok: boolean; id: string; points: number; newBalance: number }>('/api/loyalty/award', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  syncLoyaltyCrm: () =>
+    apiFetch<{ ok: boolean; monthKey: string; creditsApplied: number; walletsUpdated: number }>(
+      '/api/loyalty/sync-crm',
+      { method: 'POST' }
+    ),
+  getExecutiveBrief: () => apiFetch<{ brief: ExecutiveBriefRecord }>('/api/executive-brief/latest'),
+  sendExecutiveBrief: () =>
+    apiFetch<{ brief: ExecutiveBriefRecord }>('/api/executive-brief/send', { method: 'POST' }),
   updateMonthlyTargets: (data: Partial<MonthlyTargets> & { monthKey?: string }) =>
     apiFetch<{ targets: MonthlyTargets }>('/api/master-dashboard/targets', {
       method: 'PUT',
@@ -359,9 +405,13 @@ export const api = {
     return apiFetch<{ incidents: IncidentLog[] }>(`/api/incidents${s ? `?${s}` : ''}`);
   },
   createIncident: (data: Record<string, unknown>) =>
-    apiFetch<{ incident: IncidentLog }>('/api/incidents', {
+    apiFetch<{ incident: IncidentLog; spawnedTaskId?: string | null }>('/api/incidents', {
       method: 'POST',
       body: JSON.stringify(data),
+    }),
+  escalateIncidentToTask: (id: string) =>
+    apiFetch<{ ok: boolean; taskId: string }>(`/api/incidents/${encodeURIComponent(id)}/escalate-task`, {
+      method: 'POST',
     }),
   updateIncident: (id: string, data: Record<string, unknown>) =>
     apiFetch<{ incident: IncidentLog }>(`/api/incidents/${encodeURIComponent(id)}`, {
@@ -379,7 +429,7 @@ export const api = {
     return apiFetch<{ cases: OpenCase[] }>(`/api/cases${s ? `?${s}` : ''}`);
   },
   createCase: (data: Record<string, unknown>) =>
-    apiFetch<{ caseItem: OpenCase }>('/api/cases', {
+    apiFetch<{ caseItem: OpenCase; approvalId?: string | null }>('/api/cases', {
       method: 'POST',
       body: JSON.stringify(data),
     }),
@@ -441,4 +491,21 @@ export const api = {
       '/api/drive/sync',
       { method: 'POST' }
     ),
+  getContextualDriveSops: (context: string) =>
+    apiFetch<{ items: DriveVaultItem[] }>(
+      `/api/drive/contextual?context=${encodeURIComponent(context)}`
+    ),
+  uploadPhotoProof: (data: {
+    entityType: PhotoProof['entityType'];
+    entityId: string;
+    caption?: string;
+    mimeType?: string;
+    dataUrl: string;
+  }) =>
+    apiFetch<{ proof: PhotoProof }>('/api/proofs', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  deletePhotoProof: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/proofs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };

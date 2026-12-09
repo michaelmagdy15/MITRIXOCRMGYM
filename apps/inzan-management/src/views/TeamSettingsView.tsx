@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import {
   Building2,
   Database,
+  FileText,
   HardDrive,
   Mail,
   Plus,
@@ -20,6 +21,7 @@ import {
   type InzanJobTitle,
 } from '@shared/inzanOrg';
 import type { DriveSyncStatus, MonthlyTargets, StaffMember } from '@shared/types';
+import { ExecutiveBriefModal } from '../components/ExecutiveBriefModal';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import {
@@ -57,6 +59,7 @@ export function TeamSettingsView() {
   const [syncingDrive, setSyncingDrive] = useState(false);
   const [targets, setTargets] = useState<MonthlyTargets | null>(null);
   const [savingTargets, setSavingTargets] = useState(false);
+  const [briefOpen, setBriefOpen] = useState(false);
 
   useEffect(() => {
     void api
@@ -451,15 +454,21 @@ export function TeamSettingsView() {
               <HardDrive className="w-4 h-4 text-[var(--inzan-gold)]" />
               Google Drive Live Sync & RBAC Vault Status
             </h3>
-            <Button
-              size="xs"
-              variant="outline"
-              onClick={() => void handleSyncDriveNow()}
-              disabled={syncingDrive}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncingDrive ? 'animate-spin' : ''}`} />
-              {syncingDrive ? 'Syncing...' : 'Sync Drive Now'}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => void handleSyncDriveNow()}
+                disabled={syncingDrive}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingDrive ? 'animate-spin' : ''}`} />
+                {syncingDrive ? 'Syncing...' : 'Sync Drive Now'}
+              </Button>
+              <Button size="xs" variant="outline" onClick={() => setBriefOpen(true)}>
+                <FileText className="w-3.5 h-3.5 text-[var(--inzan-gold)]" />
+                Morning Brief
+              </Button>
+            </div>
           </div>
           {driveStatus ? (
             <div className="space-y-2 text-xs">
@@ -603,6 +612,7 @@ export function TeamSettingsView() {
       </div>
 
       {/* Add Staff Modal */}
+      <ExecutiveBriefModal open={briefOpen} onClose={() => setBriefOpen(false)} />
       <Modal
         open={addOpen}
         onClose={() => setAddOpen(false)}

@@ -4,13 +4,102 @@ import type {
   ChecklistTemplateItem,
   IncidentLog,
   OpenCase,
+  PhotoProof,
   WeeklyPlan,
   WeeklyPlanGoal,
 } from '../../shared/types';
 import { getCairoDateParts } from '../../shared/masterAnalytics';
 import { loadAllStaff } from '../db';
-import { ApiError, jsonOk, newId, nowIso, parseJsonBody, safeJsonParse, type RequestContext } from '../env';
-import { logActivity } from '../notifications';
+import { ApiError, jsonOk, newId, nowIso, parseJsonBody, safeJsonParse, type Env, type RequestContext } from '../env';
+import { logActivity, notifyAndMaybeEmail } from '../notifications';
+import { invalidateMasterDashboardCache } from './masterDashboard';
+
+async function loadProofsByEntity(
+  db: D1Database,
+  entityType: PhotoProof['entityType'],
+  staffById: Map<string, { fullName: string }>
+): Promise<Map<string, PhotoProof[]>> {
+  const res = await db
+    .prepare('SELECT * FROM ops_photo_proofs WHERE entity_type = ? ORDER BY created_at DESC LIMIT 200')
+    .bind(entityType)
+    .all<Record<string, unknown>>()
+    .catch(() => ({ results: [] }));
+  const map = new Map<string, PhotoProof[]>();
+  for (const r of res.results ?? []) {
+    const entityId = String(r.entity_id);
+    const list = map.get(entityId) ?? [];
+    list.push({
+      id: String(r.id),
+      entityType,
+      entityId,
+      caption: String(r.caption ?? ''),
+      mimeType: String(r.mime_type),
+      dataUrl: String(r.data_url),
+      uploadedById: String(r.uploaded_by_id),
+      uploadedByName: staffById.get(String(r.uploaded_by_id))?.fullName ?? 'Staff',
+      createdAt: String(r.created_at),
+    });
+    map.set(entityId, list);
+  }
+  return map;
+}
+
+async function spawnQ1TaskForIncident(
+  env: Env,
+  actor: RequestContext['user'],
+  incident: { id: string; title: string; zone: string; severity: string; description: string }
+): Promise<string> {
+  const { list: staffList } = await loadAllStaff(env);
+  const opsOwner =
+    staffList.find(
+      (s) =>
+        s.active &&
+        (s.jobTitle === 'Operations Manager' ||
+          s.jobTitle === 'Maintenance' ||
+          s.jobTitle === 'Floor Manager I')
+    ) ||
+    staffList.find((s) => s.active && s.department === 'Operations') ||
+    actor;
+
+  const isCrit = incident.severity === 'critical' || incident.severity === 'high';
+  const deadlineMs = Date.now() + (isCrit ? 2 : 24) * 60 * 60 * 1000;
+  const taskId = newId('tsk');
+  const now = nowIso();
+
+  await env.DB.prepare(
+    `INSERT INTO tasks (
+       id, title, description, department, is_urgent, is_important, quadrant, status,
+       owner_id, delegated_by_id, delegation_status, deadline_at, progress, created_at, updated_at
+     ) VALUES (?, ?, ?, 'Operations', 1, 1, 'Q1', 'backlog', ?, ?, 'accepted', ?, 0, ?, ?)`
+  )
+    .bind(
+      taskId,
+      `[${incident.zone}] ${incident.title}`,
+      `Auto-escalated from Incident ${incident.id} (${incident.severity.toUpperCase()}).\n${incident.description}`,
+      opsOwner.id,
+      actor.id,
+      new Date(deadlineMs).toISOString(),
+      now,
+      now
+    )
+    .run();
+
+  await notifyAndMaybeEmail(env, {
+    recipientId: opsOwner.id,
+    recipientEmail: opsOwner.email,
+    recipientName: opsOwner.fullName,
+    actorId: actor.id,
+    type: 'task_assigned',
+    severity: isCrit ? 'critical' : 'high',
+    title: `Q1 Task Spawned: [${incident.zone}] ${incident.title}`,
+    message: `${actor.fullName} escalated an open ${incident.severity} incident to a Q1 Do-First task.`,
+    entityType: 'task',
+    entityId: taskId,
+    actionUrl: 'tasks',
+  });
+
+  return taskId;
+}
 
 function getMondayIso(todayIso: string): string {
   const dt = new Date(`${todayIso}T00:00:00Z`);
@@ -162,13 +251,16 @@ export async function handleOpsModuleRoutes(
       )
       .run();
 
-    await logActivity(env, {
-      entityType: 'weekly_plan',
-      entityId: id,
-      actor: user,
-      action: 'created',
-      details: { title: body.title.trim(), weekStart, department },
-    });
+    await Promise.all([
+      invalidateMasterDashboardCache(env),
+      logActivity(env, {
+        entityType: 'weekly_plan',
+        entityId: id,
+        actor: user,
+        action: 'created',
+        details: { title: body.title.trim(), weekStart, department },
+      }),
+    ]);
 
     const { byId } = await loadAllStaff(env);
     const created = await env.DB.prepare('SELECT * FROM weekly_plans WHERE id = ?').bind(id).first<Record<string, unknown>>();
@@ -230,17 +322,25 @@ export async function handleOpsModuleRoutes(
       loadAllStaff(env),
       env.DB.prepare('SELECT * FROM incident_logs ORDER BY occurred_at DESC LIMIT 200').all<Record<string, unknown>>(),
     ]);
-    let incidents = (res.results ?? []).map((r) => mapIncidentRow(r, staffById));
+    const proofsMap = await loadProofsByEntity(env.DB, 'incident', staffById);
+    let incidents = (res.results ?? []).map((r) => {
+      const inc = mapIncidentRow(r, staffById);
+      inc.proofs = proofsMap.get(inc.id) ?? [];
+      return inc;
+    });
     if (status && status !== 'all') incidents = incidents.filter((i) => i.status === status);
     if (severity && severity !== 'all') incidents = incidents.filter((i) => i.severity === severity);
     return jsonOk({ incidents });
   }
 
   if (path === '/api/incidents' && request.method === 'POST') {
-    const body = await parseJsonBody<Partial<IncidentLog>>(request);
+    const body = await parseJsonBody<Partial<IncidentLog> & { createQ1Task?: boolean }>(request);
     if (!body.title?.trim()) throw new ApiError(400, 'Incident title is required.');
     const id = newId('inc');
     const now = nowIso();
+    const sev = body.severity || 'medium';
+    const zone = (body.zone || 'Main Gym Floor').trim();
+    const desc = (body.description || '').trim();
     await env.DB.prepare(
       `INSERT INTO incident_logs (
          id, title, category, severity, zone, description, reported_by_id, owner_id,
@@ -251,9 +351,9 @@ export async function handleOpsModuleRoutes(
         id,
         body.title.trim(),
         body.category || 'facility',
-        body.severity || 'medium',
-        (body.zone || 'Main Gym Floor').trim(),
-        (body.description || '').trim(),
+        sev,
+        zone,
+        desc,
         user.id,
         body.ownerId || user.id,
         'open',
@@ -264,17 +364,49 @@ export async function handleOpsModuleRoutes(
       )
       .run();
 
-    await logActivity(env, {
-      entityType: 'incident',
-      entityId: id,
-      actor: user,
-      action: 'logged',
-      details: { title: body.title.trim(), severity: body.severity || 'medium', zone: body.zone || 'Main Gym Floor' },
-    });
+    let spawnedTaskId: string | null = null;
+    if (body.createQ1Task) {
+      spawnedTaskId = await spawnQ1TaskForIncident(env, user, {
+        id,
+        title: body.title.trim(),
+        zone,
+        severity: sev,
+        description: desc,
+      });
+    }
+
+    await Promise.all([
+      invalidateMasterDashboardCache(env),
+      logActivity(env, {
+        entityType: 'incident',
+        entityId: id,
+        actor: user,
+        action: 'logged',
+        details: { title: body.title.trim(), severity: sev, zone, spawnedTaskId },
+      }),
+    ]);
 
     const { byId } = await loadAllStaff(env);
     const row = await env.DB.prepare('SELECT * FROM incident_logs WHERE id = ?').bind(id).first<Record<string, unknown>>();
-    return jsonOk({ incident: mapIncidentRow(row!, byId) }, 201);
+    const incident = mapIncidentRow(row!, byId);
+    incident.proofs = [];
+    return jsonOk({ incident, spawnedTaskId }, 201);
+  }
+
+  const incEscMatch = path.match(/^\/api\/incidents\/([^/]+)\/escalate-task$/);
+  if (incEscMatch && request.method === 'POST') {
+    const id = decodeURIComponent(incEscMatch[1]!);
+    const existing = await env.DB.prepare('SELECT * FROM incident_logs WHERE id = ?').bind(id).first<Record<string, unknown>>();
+    if (!existing) throw new ApiError(404, 'Incident not found.');
+    const taskId = await spawnQ1TaskForIncident(env, user, {
+      id,
+      title: String(existing.title),
+      zone: String(existing.zone ?? 'Main Gym Floor'),
+      severity: String(existing.severity ?? 'medium'),
+      description: String(existing.description ?? ''),
+    });
+    await invalidateMasterDashboardCache(env);
+    return jsonOk({ ok: true, taskId }, 201);
   }
 
   const incMatch = path.match(/^\/api\/incidents\/([^/]+)$/);
@@ -335,27 +467,34 @@ export async function handleOpsModuleRoutes(
   }
 
   if (path === '/api/cases' && request.method === 'POST') {
-    const body = await parseJsonBody<Partial<OpenCase>>(request);
+    const body = await parseJsonBody<Partial<OpenCase> & { autoRouteApproval?: boolean }>(request);
     if (!body.subject?.trim()) throw new ApiError(400, 'Case subject is required.');
     const id = newId('case');
     const now = nowIso();
+    const caseType = body.caseType || 'concern';
+    const shouldRouteApproval = caseType === 'refund' && body.autoRouteApproval !== false;
+    const initialStatus: OpenCase['status'] = shouldRouteApproval ? 'awaiting_approval' : 'open';
+    const memberName = (body.memberName || '').trim();
+    const amountEgp = Number(body.amountEgp ?? 0);
+
     await env.DB.prepare(
       `INSERT INTO open_cases (
          id, case_type, member_name, member_id, member_phone, department, priority,
          subject, details, amount_egp, status, owner_id, resolution_note, opened_at, resolved_at, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, '', ?, NULL, ?, ?)`
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, NULL, ?, ?)`
     )
       .bind(
         id,
-        body.caseType || 'concern',
-        (body.memberName || '').trim(),
+        caseType,
+        memberName,
         (body.memberId || '').trim(),
         (body.memberPhone || '').trim(),
         body.department || 'Experience',
         body.priority || 'medium',
         body.subject.trim(),
         (body.details || '').trim(),
-        Number(body.amountEgp ?? 0),
+        amountEgp,
+        initialStatus,
         body.ownerId || user.id,
         now,
         now,
@@ -363,17 +502,87 @@ export async function handleOpsModuleRoutes(
       )
       .run();
 
-    await logActivity(env, {
-      entityType: 'open_case',
-      entityId: id,
-      actor: user,
-      action: 'opened',
-      details: { caseType: body.caseType || 'concern', subject: body.subject.trim() },
-    });
+    let approvalId: string | null = null;
+    if (shouldRouteApproval) {
+      const { list: staffList } = await loadAllStaff(env);
+      const approver =
+        staffList.find((s) => s.active && s.jobTitle === 'Financial Manager') ||
+        staffList.find((s) => s.active && s.jobTitle === 'General Manager') ||
+        staffList.find((s) => s.active && s.roleLevel === 'executive') ||
+        user;
+
+      const coordId = newId('crd');
+      approvalId = newId('apr');
+      const approvalTitle = `Refund Request (${amountEgp.toLocaleString()} EGP) — ${memberName || body.subject.trim()}`;
+
+      await env.DB.prepare(
+        `INSERT INTO coordination_items (
+           id, track, title, description, source_department, target_department,
+           requester_id, owner_id, approver_id, status, priority, metadata_json, approval_status, created_at, updated_at
+         ) VALUES (?, 'finance_ops', ?, ?, ?, 'Finance', ?, ?, ?, 'needs_approval', ?, ?, 'pending', ?, ?)`
+      )
+        .bind(
+          coordId,
+          approvalTitle,
+          (body.details || '').trim(),
+          body.department || 'Experience',
+          user.id,
+          approver.id,
+          approver.id,
+          body.priority || 'high',
+          JSON.stringify({ openCaseId: id, memberName, amountEgp }),
+          now,
+          now
+        )
+        .run();
+
+      await env.DB.prepare(
+        `INSERT INTO approval_requests (
+           id, entity_type, entity_id, entity_title, department, requester_id, approver_id,
+           status, priority, submission_note, created_at
+         ) VALUES (?, 'coordination', ?, ?, 'Finance', ?, ?, 'pending', ?, ?, ?)`
+      )
+        .bind(
+          approvalId,
+          coordId,
+          approvalTitle,
+          user.id,
+          approver.id,
+          body.priority || 'high',
+          `Auto-routed from Refund Case ${id}${memberName ? ` for ${memberName}` : ''}`,
+          now
+        )
+        .run();
+
+      await notifyAndMaybeEmail(env, {
+        recipientId: approver.id,
+        recipientEmail: approver.email,
+        recipientName: approver.fullName,
+        actorId: user.id,
+        type: 'approval_requested',
+        severity: 'high',
+        title: `Refund Approval Needed: ${amountEgp.toLocaleString()} EGP`,
+        message: `${user.fullName} opened refund case "${body.subject.trim()}" requiring sign-off.`,
+        entityType: 'coordination',
+        entityId: coordId,
+        actionUrl: 'approvals',
+      });
+    }
+
+    await Promise.all([
+      invalidateMasterDashboardCache(env),
+      logActivity(env, {
+        entityType: 'open_case',
+        entityId: id,
+        actor: user,
+        action: 'opened',
+        details: { caseType, subject: body.subject.trim(), approvalId },
+      }),
+    ]);
 
     const { byId } = await loadAllStaff(env);
     const row = await env.DB.prepare('SELECT * FROM open_cases WHERE id = ?').bind(id).first<Record<string, unknown>>();
-    return jsonOk({ caseItem: mapOpenCaseRow(row!, byId) }, 201);
+    return jsonOk({ caseItem: mapOpenCaseRow(row!, byId), approvalId }, 201);
   }
 
   const caseMatch = path.match(/^\/api\/cases\/([^/]+)$/);
@@ -429,6 +638,7 @@ export async function handleOpsModuleRoutes(
       >(),
       env.DB.prepare('SELECT * FROM checklist_runs WHERE run_date = ?').bind(runDate).all<Record<string, unknown>>(),
     ]);
+    const proofsMap = await loadProofsByEntity(env.DB, 'checklist_run', staffById);
 
     const templates: ChecklistTemplate[] = (templatesRes.results ?? []).map((r) => ({
       id: String(r.id),
@@ -443,19 +653,23 @@ export async function handleOpsModuleRoutes(
       updatedAt: String(r.updated_at),
     }));
 
-    const runs: ChecklistRun[] = (runsRes.results ?? []).map((r) => ({
-      id: String(r.id),
-      templateId: String(r.template_id),
-      runDate: String(r.run_date),
-      shift: String(r.shift),
-      completedItemIds: safeJsonParse<string[]>(String(r.completed_items_json ?? '[]'), []),
-      completionPct: Number(r.completion_pct ?? 0),
-      completedById: r.completed_by_id ? String(r.completed_by_id) : null,
-      completedByName: r.completed_by_id ? staffById.get(String(r.completed_by_id))?.fullName ?? null : null,
-      status: String(r.status) as ChecklistRun['status'],
-      notes: String(r.notes ?? ''),
-      updatedAt: String(r.updated_at),
-    }));
+    const runs: ChecklistRun[] = (runsRes.results ?? []).map((r) => {
+      const id = String(r.id);
+      return {
+        id,
+        templateId: String(r.template_id),
+        runDate: String(r.run_date),
+        shift: String(r.shift),
+        completedItemIds: safeJsonParse<string[]>(String(r.completed_items_json ?? '[]'), []),
+        completionPct: Number(r.completion_pct ?? 0),
+        completedById: r.completed_by_id ? String(r.completed_by_id) : null,
+        completedByName: r.completed_by_id ? staffById.get(String(r.completed_by_id))?.fullName ?? null : null,
+        status: String(r.status) as ChecklistRun['status'],
+        notes: String(r.notes ?? ''),
+        updatedAt: String(r.updated_at),
+        proofs: proofsMap.get(id) ?? [],
+      };
+    });
 
     return jsonOk({ runDate, templates, runs });
   }
@@ -559,11 +773,15 @@ export async function handleOpsModuleRoutes(
       )
       .run();
 
+    await invalidateMasterDashboardCache(env);
+
     const row = await env.DB.prepare(
       'SELECT * FROM checklist_runs WHERE template_id = ? AND run_date = ? AND shift = ?'
     )
       .bind(body.templateId, runDate, shift)
       .first<Record<string, unknown>>();
+
+    const existingProofs = (await loadProofsByEntity(env.DB, 'checklist_run', new Map())).get(String(row!.id)) ?? [];
 
     return jsonOk({
       run: {
@@ -578,8 +796,102 @@ export async function handleOpsModuleRoutes(
         status: String(row!.status) as ChecklistRun['status'],
         notes: String(row!.notes ?? ''),
         updatedAt: String(row!.updated_at),
+        proofs: existingProofs,
       },
     });
+  }
+
+  // ================= PHOTO PROOFS (Incidents / Checklists / Cases) =================
+  if (path === '/api/proofs' && request.method === 'GET') {
+    const url = new URL(request.url);
+    const entityType = (url.searchParams.get('entityType') || '').trim();
+    const entityId = (url.searchParams.get('entityId') || '').trim();
+    if (!entityType || !entityId) {
+      throw new ApiError(400, 'entityType and entityId are required.');
+    }
+    const { byId: staffById } = await loadAllStaff(env);
+    const res = await env.DB.prepare(
+      'SELECT * FROM ops_photo_proofs WHERE entity_type = ? AND entity_id = ? ORDER BY created_at DESC'
+    )
+      .bind(entityType, entityId)
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] }));
+    const proofs: PhotoProof[] = (res.results ?? []).map((r) => ({
+      id: String(r.id),
+      entityType: String(r.entity_type) as PhotoProof['entityType'],
+      entityId: String(r.entity_id),
+      caption: String(r.caption ?? ''),
+      mimeType: String(r.mime_type),
+      dataUrl: String(r.data_url),
+      uploadedById: String(r.uploaded_by_id),
+      uploadedByName: staffById.get(String(r.uploaded_by_id))?.fullName ?? 'Staff',
+      createdAt: String(r.created_at),
+    }));
+    return jsonOk({ proofs });
+  }
+
+  if (path === '/api/proofs' && request.method === 'POST') {
+    const body = await parseJsonBody<{
+      entityType?: PhotoProof['entityType'];
+      entityId?: string;
+      caption?: string;
+      mimeType?: string;
+      dataUrl?: string;
+    }>(request);
+
+    if (!body.entityType || !['incident', 'checklist_run', 'open_case'].includes(body.entityType)) {
+      throw new ApiError(400, 'Invalid entityType for photo proof.');
+    }
+    if (!body.entityId?.trim()) throw new ApiError(400, 'entityId is required.');
+    if (!body.dataUrl || !body.dataUrl.startsWith('data:image/')) {
+      throw new ApiError(400, 'Valid compressed image dataUrl is required.');
+    }
+    if (body.dataUrl.length > 650_000) {
+      throw new ApiError(413, 'Compressed photo proof exceeds 650KB limit.');
+    }
+
+    const id = newId('prf');
+    const now = nowIso();
+    const mimeType = (body.mimeType || 'image/jpeg').trim();
+    const caption = (body.caption || '').trim();
+    await env.DB.prepare(
+      `INSERT INTO ops_photo_proofs (id, entity_type, entity_id, caption, mime_type, data_url, uploaded_by_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(id, body.entityType, body.entityId.trim(), caption, mimeType, body.dataUrl, user.id, now)
+      .run();
+
+    await logActivity(env, {
+      entityType: body.entityType,
+      entityId: body.entityId.trim(),
+      actor: user,
+      action: 'attached_photo_proof',
+      details: { proofId: id, caption },
+    });
+
+    return jsonOk(
+      {
+        proof: {
+          id,
+          entityType: body.entityType,
+          entityId: body.entityId.trim(),
+          caption,
+          mimeType,
+          dataUrl: body.dataUrl,
+          uploadedById: user.id,
+          uploadedByName: user.fullName,
+          createdAt: now,
+        } satisfies PhotoProof,
+      },
+      201
+    );
+  }
+
+  const proofMatch = path.match(/^\/api\/proofs\/([^/]+)$/);
+  if (proofMatch && request.method === 'DELETE') {
+    const id = decodeURIComponent(proofMatch[1]!);
+    await env.DB.prepare('DELETE FROM ops_photo_proofs WHERE id = ?').bind(id).run();
+    return jsonOk({ ok: true });
   }
 
   return null;

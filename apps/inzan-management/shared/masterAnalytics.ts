@@ -1,11 +1,134 @@
 import type {
+  DrilldownKind,
+  DrilldownResponse,
   FitnessMonthlyPerformance,
+  HistoricalMonthTrend,
   LeaderboardEntry,
   LockerIssueSummary,
+  LoyaltyActionSpec,
   LoyaltyProgramMetrics,
+  LoyaltyRadarMember,
   RevenueBreakdownSlice,
   ZoneLeaderboardEntry,
 } from './types';
+
+export const LOYALTY_EARNING_ACTIONS: LoyaltyActionSpec[] = [
+  {
+    key: 'refer_friend',
+    label: 'Refer a Friend (Converted)',
+    points: 200,
+    ownerDepartment: 'Sales',
+    category: 'acquisition',
+  },
+  {
+    key: 'yearly_renewal',
+    label: 'Yearly Membership Renewal',
+    points: 100,
+    ownerDepartment: 'Sales',
+    category: 'acquisition',
+  },
+  {
+    key: 'workouts_20',
+    label: 'Complete 20 Workouts Milestone',
+    points: 50,
+    ownerDepartment: 'Operations',
+    category: 'attendance',
+  },
+  {
+    key: 'google_review',
+    label: 'Verified Google Review',
+    points: 50,
+    ownerDepartment: 'Experience',
+    category: 'community',
+  },
+  {
+    key: 'birthday_month',
+    label: 'Birthday Month Check-In',
+    points: 40,
+    ownerDepartment: 'Experience',
+    category: 'community',
+  },
+  {
+    key: 'challenge',
+    label: 'Complete Monthly Inzan Challenge',
+    points: 30,
+    ownerDepartment: 'Fitness',
+    category: 'community',
+  },
+  {
+    key: 'nutrition_session',
+    label: 'Nutrition Consultation Session',
+    points: 25,
+    ownerDepartment: 'Fitness',
+    category: 'service',
+  },
+  {
+    key: 'pt_session',
+    label: 'Personal Training Session',
+    points: 20,
+    ownerDepartment: 'Fitness',
+    category: 'service',
+  },
+  {
+    key: 'physio_session',
+    label: 'Physiotherapy / Recovery Session',
+    points: 20,
+    ownerDepartment: 'Fitness',
+    category: 'service',
+  },
+  {
+    key: 'group_class_booking',
+    label: 'Join Group Class Booking',
+    points: 20,
+    ownerDepartment: 'Fitness',
+    category: 'service',
+  },
+  {
+    key: 'community_event',
+    label: 'Attend Community Event',
+    points: 10,
+    ownerDepartment: 'Experience',
+    category: 'community',
+  },
+  {
+    key: 'class_checkin',
+    label: 'Attend Any Class / Check-In',
+    points: 5,
+    ownerDepartment: 'Operations',
+    category: 'attendance',
+  },
+];
+
+export function classifyLoyaltyTier(
+  tenureYears: number,
+  pts: number
+): 'resident' | 'resilient' | 'regular' | 'building' {
+  if (tenureYears >= 3 && pts >= 3000) return 'resident';
+  if (tenureYears >= 2 && pts >= 2000) return 'resilient';
+  if (tenureYears >= 1 && pts >= 1000) return 'regular';
+  return 'building';
+}
+
+function getTrailingMonthKeys(monthKey: string, count = 6): Array<{ key: string; label: string }> {
+  const m = monthKey.match(/^(\d{4})-(\d{2})$/);
+  const baseYear = m ? Number(m[1]) : 2026;
+  const baseMonth = m ? Number(m[2]) : 12;
+  const out: Array<{ key: string; label: string }> = [];
+  for (let i = count - 1; i >= 0; i--) {
+    const dt = new Date(Date.UTC(baseYear, baseMonth - 1 - i, 1));
+    const key = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+    const label = dt.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' });
+    out.push({ key, label });
+  }
+  return out;
+}
+
+export function buildWhatsappUrl(phoneRaw: string, message: string): string | null {
+  const digits = phoneRaw.replace(/[^\d]/g, '');
+  if (digits.length < 8) return null;
+  const normalized = digits.startsWith('0') && digits.length === 11 ? `2${digits}` : digits;
+  return `https://wa.me/${normalized}?text=${encodeURIComponent(message)}`;
+}
 
 export interface PaymentStreamClassification {
   stream: 'sales' | 'fitness';
@@ -283,6 +406,7 @@ export interface ComputedCrmAnalytics {
     occupancyPct: number;
     issues: LockerIssueSummary[];
   };
+  historicalTrends: HistoricalMonthTrend[];
   loyalty: LoyaltyProgramMetrics;
 }
 
@@ -312,6 +436,21 @@ export function computeMasterCrmMetrics(input: ComputeMasterCrmInput): ComputedC
   let ptSessionsFromPayments = 0;
   let serviceUptakeClientSet = new Set<string>();
 
+  const trailingMonths = getTrailingMonthKeys(monthKey, 6);
+  const trendMap = new Map<string, HistoricalMonthTrend>();
+  for (const tm of trailingMonths) {
+    trendMap.set(tm.key, {
+      monthKey: tm.key,
+      label: tm.label,
+      totalRevenue: 0,
+      salesRevenue: 0,
+      fitnessRevenue: 0,
+      checkIns: 0,
+      acquisitions: 0,
+      renewals: 0,
+    });
+  }
+
   for (const row of payments) {
     const p = row.data || {};
     if (!isValidRevenuePayment(p)) continue;
@@ -319,6 +458,21 @@ export function computeMasterCrmMetrics(input: ComputeMasterCrmInput): ComputedC
     const payDay = parseIsoDay(p.date) || parseIsoDay(p.created_at);
     const payMonth = payDay.slice(0, 7);
     const amount = extractPaymentAmount(p);
+
+    const trendBucket = trendMap.get(payMonth);
+    if (trendBucket) {
+      const clsHist = classifyPaymentStream(p);
+      trendBucket.totalRevenue += amount;
+      if (clsHist.stream === 'sales') trendBucket.salesRevenue += amount;
+      else trendBucket.fitnessRevenue += amount;
+      const pTypeHist = String(p.type || '').toLowerCase();
+      const isRenHist = Boolean(p.isRenewal) || pTypeHist === 'renew' || /\brenew/i.test(String(p.notes || ''));
+      const isUpgHist = Boolean(p.isUpgradePayment) || pTypeHist === 'upgrade';
+      if (isRenHist) trendBucket.renewals += 1;
+      else if (!isUpgHist && (clsHist.bucketKey === 'memberships' || pTypeHist === 'new' || pTypeHist === 'enrollment')) {
+        trendBucket.acquisitions += 1;
+      }
+    }
 
     if (payMonth === prevMonthKey) {
       previousMonthRevenue += amount;
@@ -458,11 +612,16 @@ export function computeMasterCrmMetrics(input: ComputeMasterCrmInput): ComputedC
   let tierResilient = 0;
   let tierRegular = 0;
   let tierBuilding = 0;
+  const radarCandidates: LoyaltyRadarMember[] = [];
+  const topMemberCandidates: LoyaltyProgramMetrics['topMembers'] = [];
 
   for (const row of clients) {
     const c = row.data || {};
     if (c.mergedInto) continue;
     const status = String(c.status || '').trim();
+    const memberName = String(c.name || c.fullName || 'Member').trim();
+    const memberPhone = String(c.phone || c.mobile || '').trim();
+    const memberKey = String(c.memberId || row.id || '').trim();
 
     if (status === 'Active') {
       activeMembers += 1;
@@ -477,22 +636,60 @@ export function computeMasterCrmMetrics(input: ComputeMasterCrmInput): ComputedC
       // Loyalty tier classification (per Inzan Loyalty Program spec: 1yr+1k Regular, 2yr+2k Resilient, 3yr+3k Resident)
       const startDay = parseIsoDay(c.startDate) || parseIsoDay(c.createdAt) || todayIso;
       const startMs = Date.parse(`${startDay}T00:00:00Z`);
-      const tenureYears = Number.isFinite(startMs)
-        ? Math.max(0, (todayMs - startMs) / (365.25 * 24 * 60 * 60 * 1000))
+      const tenureDays = Number.isFinite(startMs)
+        ? Math.max(0, Math.round((todayMs - startMs) / (24 * 60 * 60 * 1000)))
         : 0;
-      const pts =
+      const tenureYears = tenureDays / 365.25;
+      const pts = Math.round(
         walletPointsByClient.get(row.id) ??
-        walletPointsByClient.get(String(c.memberId || '').trim()) ??
-        Number(c.loyaltyPoints ?? 0);
+          walletPointsByClient.get(memberKey) ??
+          Number(c.loyaltyPoints ?? 0)
+      );
 
-      if (tenureYears >= 3 && pts >= 3000) {
-        tierResident += 1;
-      } else if (tenureYears >= 2 && pts >= 2000) {
-        tierResilient += 1;
-      } else if (tenureYears >= 1 && pts >= 1000) {
-        tierRegular += 1;
-      } else {
-        tierBuilding += 1;
+      const tier = classifyLoyaltyTier(tenureYears, pts);
+      if (tier === 'resident') tierResident += 1;
+      else if (tier === 'resilient') tierResilient += 1;
+      else if (tier === 'regular') tierRegular += 1;
+      else tierBuilding += 1;
+
+      if (pts > 0) {
+        topMemberCandidates.push({
+          memberId: memberKey,
+          name: memberName,
+          phone: memberPhone,
+          points: pts,
+          tier,
+        });
+      }
+
+      if (tier !== 'resident') {
+        const nextSpec =
+          tier === 'building'
+            ? { nextTier: 'regular' as const, reqPts: 1000, reqDays: 365 }
+            : tier === 'regular'
+              ? { nextTier: 'resilient' as const, reqPts: 2000, reqDays: 730 }
+              : { nextTier: 'resident' as const, reqPts: 3000, reqDays: 1095 };
+        const ptsPct = Math.min(1, pts / nextSpec.reqPts);
+        const daysPct = Math.min(1, tenureDays / nextSpec.reqDays);
+        const proximityPct = Math.round(((ptsPct * 0.65 + daysPct * 0.35) || 0) * 100);
+        if (pts > 0 || tenureDays >= 90) {
+          radarCandidates.push({
+            memberId: memberKey,
+            name: memberName,
+            phone: memberPhone,
+            currentTier: tier,
+            nextTier: nextSpec.nextTier,
+            currentPoints: pts,
+            pointsNeeded: Math.max(0, nextSpec.reqPts - pts),
+            tenureDays,
+            daysToTenure: Math.max(0, nextSpec.reqDays - tenureDays),
+            proximityPct,
+            whatsappUrl: buildWhatsappUrl(
+              memberPhone,
+              `Hi ${memberName}, you're ${Math.max(0, nextSpec.reqPts - pts)} pts away from unlocking INZAN ${nextSpec.nextTier.toUpperCase()} status and exclusive rewards!`
+            ),
+          });
+        }
       }
     } else if (status === 'Frozen') {
       frozenMembers += 1;
@@ -528,6 +725,10 @@ export function computeMasterCrmMetrics(input: ComputeMasterCrmInput): ComputedC
     const day = parseIsoDay(rawDate);
     if (!day) continue;
     const m = day.slice(0, 7);
+    const attTrend = trendMap.get(m);
+    if (attTrend) {
+      attTrend.checkIns += 1;
+    }
     if (m === prevMonthKey) {
       prevMonthlyCount += 1;
     }
@@ -781,6 +982,15 @@ export function computeMasterCrmMetrics(input: ComputeMasterCrmInput): ComputedC
       occupancyPct,
       issues: lockerIssuesList.slice(0, 25),
     },
+    historicalTrends: trailingMonths.map((tm) => {
+      const b = trendMap.get(tm.key)!;
+      return {
+        ...b,
+        totalRevenue: Math.round(b.totalRevenue),
+        salesRevenue: Math.round(b.salesRevenue),
+        fitnessRevenue: Math.round(b.fitnessRevenue),
+      };
+    }),
     loyalty: {
       enrolledActiveMembers: activeMembers,
       totalPointsIssued: Math.round(totalPointsIssued),
@@ -796,6 +1006,162 @@ export function computeMasterCrmMetrics(input: ComputeMasterCrmInput): ComputedC
         referralRatePct,
         serviceUptakePct,
       },
+      radar: radarCandidates
+        .sort((a, b) => b.proximityPct - a.proximityPct || a.pointsNeeded - b.pointsNeeded)
+        .slice(0, 15),
+      topMembers: topMemberCandidates.sort((a, b) => b.points - a.points).slice(0, 10),
     },
+  };
+}
+
+/**
+ * Pure drilldown builder so Master Dashboard cards, pie slices, leaderboard rows,
+ * and locker issues expand directly into actionable live CRM rows.
+ */
+export function buildDrilldownPayload(
+  input: ComputeMasterCrmInput,
+  kind: DrilldownKind,
+  key?: string
+): DrilldownResponse {
+  const { payments, clients, lockers, monthKey, todayIso } = input;
+  const todayMs = Date.parse(`${todayIso}T00:00:00Z`) || Date.now();
+  const in7DaysMs = todayMs + 7 * 24 * 60 * 60 * 1000;
+  const filterKey = (key || '').trim().toLowerCase();
+
+  if (kind === 'expiring_7d') {
+    const rows: Array<Record<string, unknown>> = [];
+    for (const row of clients) {
+      const c = row.data || {};
+      if (c.mergedInto || String(c.status || '').trim() !== 'Active') continue;
+      const expDay = parseIsoDay(c.expiryDate ?? c.endDate);
+      if (!expDay) continue;
+      const expMs = Date.parse(`${expDay}T00:00:00Z`);
+      if (!Number.isFinite(expMs) || expMs < todayMs || expMs > in7DaysMs) continue;
+      const name = String(c.name || c.fullName || 'Member').trim();
+      const phone = String(c.phone || c.mobile || '').trim();
+      const pkg = String(c.packageName || c.currentPackage || 'Membership').trim();
+      const daysLeft = Math.max(0, Math.round((expMs - todayMs) / (24 * 60 * 60 * 1000)));
+      rows.push({
+        id: row.id,
+        memberId: String(c.memberId || row.id),
+        name,
+        phone,
+        packageName: pkg,
+        expiryDate: expDay,
+        daysLeft,
+        whatsappUrl: buildWhatsappUrl(
+          phone,
+          `Hi ${name}, your ${pkg} at INZAN Athletics expires on ${expDay}. Would you like us to lock in your renewal rate before expiry?`
+        ),
+      });
+    }
+    rows.sort((a, b) => Number(a.daysLeft) - Number(b.daysLeft));
+    return {
+      kind,
+      title: 'Members Expiring Within 7 Days',
+      subtitle: `${rows.length} active memberships due for renewal follow-up`,
+      totalCount: rows.length,
+      rows: rows.slice(0, 100),
+    };
+  }
+
+  if (kind === 'lockers_issues') {
+    const rows: Array<Record<string, unknown>> = [];
+    for (const row of lockers) {
+      const l = row.data || {};
+      const status = String(l.status || 'Available');
+      const hwStatus = String(l.hardwareStatus || '');
+      const isOnline = l.isOnline !== false;
+      const isIssue =
+        status.toLowerCase() === 'maintenance' ||
+        status.toLowerCase() === 'broken' ||
+        hwStatus.toLowerCase() === 'maintenance' ||
+        hwStatus.toLowerCase() === 'fault';
+      if (!isIssue) continue;
+      rows.push({
+        id: row.id,
+        lockerNumber: String(l.number || l.locker_id || row.id),
+        groupName: String(l.groupName || l.branch || 'Lockers'),
+        status,
+        hardwareStatus: hwStatus || status,
+        isOnline,
+        assignedToName: String(l.assignedToName || ''),
+      });
+    }
+    return {
+      kind,
+      title: 'Locker Issues & Maintenance Alerts',
+      subtitle: `${rows.length} lockers flagged for maintenance or fault recovery`,
+      totalCount: rows.length,
+      rows,
+    };
+  }
+
+  // Payment-backed drilldowns (sales_slice, fitness_slice, sales_rep, fitness_coach, acquisitions, renewals)
+  const rows: Array<Record<string, unknown>> = [];
+  let totalAmount = 0;
+
+  for (const row of payments) {
+    const p = row.data || {};
+    if (!isValidRevenuePayment(p)) continue;
+    const payDay = parseIsoDay(p.date) || parseIsoDay(p.created_at);
+    if (payDay.slice(0, 7) !== monthKey) continue;
+    const cls = classifyPaymentStream(p);
+    const amount = extractPaymentAmount(p);
+    const pType = String(p.type || '').toLowerCase();
+    const isRenewal = Boolean(p.isRenewal) || pType === 'renew' || /\brenew/i.test(String(p.notes || ''));
+    const isUpgrade = Boolean(p.isUpgradePayment) || pType === 'upgrade';
+    const repName = String(p.salesName || p.recordedBy || '').trim();
+    const coachName = String(p.coachName || p.trainerName || '').trim();
+
+    let match = false;
+    if (kind === 'sales_slice') {
+      match = cls.stream === 'sales' && (!filterKey || cls.bucketKey === filterKey);
+    } else if (kind === 'fitness_slice') {
+      match = cls.stream === 'fitness' && (!filterKey || cls.bucketKey === filterKey);
+    } else if (kind === 'sales_rep') {
+      match = cls.stream === 'sales' && repName.toLowerCase() === filterKey;
+    } else if (kind === 'fitness_coach') {
+      match = coachName.toLowerCase() === filterKey;
+    } else if (kind === 'renewals') {
+      match = isRenewal;
+    } else if (kind === 'acquisitions') {
+      match = !isRenewal && !isUpgrade && (cls.bucketKey === 'memberships' || pType === 'new' || pType === 'enrollment');
+    }
+
+    if (!match) continue;
+    totalAmount += amount;
+    rows.push({
+      id: row.id,
+      date: payDay,
+      clientName: String(p.clientName || p.memberName || 'Member'),
+      packageName: String(p.packageName || p.packageType || cls.bucketLabel),
+      amount,
+      paymentMethod: String(p.paymentMethod || p.method || 'Cash'),
+      salesName: repName || '—',
+      coachName: coachName || '—',
+    });
+  }
+
+  rows.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
+  const titleMap: Record<DrilldownKind, string> = {
+    expiring_7d: 'Members Expiring Within 7 Days',
+    lockers_issues: 'Locker Issues',
+    sales_slice: `Sales Breakdown${key ? ` · ${key}` : ''}`,
+    fitness_slice: `Fitness Breakdown${key ? ` · ${key}` : ''}`,
+    sales_rep: `Sales Attribution · ${key || 'Specialist'}`,
+    fitness_coach: `Fitness Attribution · ${key || 'Coach'}`,
+    acquisitions: `MTD Acquisitions (${monthKey})`,
+    renewals: `MTD Renewals (${monthKey})`,
+  };
+
+  return {
+    kind,
+    title: titleMap[kind],
+    subtitle: `${rows.length} MTD transactions (${monthKey})`,
+    totalCount: rows.length,
+    totalAmountEgp: Math.round(totalAmount),
+    rows: rows.slice(0, 120),
   };
 }

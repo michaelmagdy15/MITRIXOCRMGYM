@@ -98,6 +98,41 @@ export async function handleDriveVaultRoutes(
     });
   }
 
+  if (path === '/api/drive/contextual' && request.method === 'GET') {
+    const context = (new URL(request.url).searchParams.get('context') || 'checklists').trim().toLowerCase();
+    const itemsRes = await env.DB.prepare(
+      `SELECT * FROM drive_sync_items ORDER BY pinned DESC, modified_time DESC`
+    )
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] }));
+
+    const permitted = (itemsRes.results ?? []).map(mapDriveRow).filter((item) => canUserAccessDriveItem(user, item));
+
+    const matchRules: Record<string, (it: DriveVaultItem) => boolean> = {
+      checklists: (it) =>
+        it.department === 'Operations' ||
+        /checklist|opening|closing|sop|playbook|facility|housekeeping|shift/i.test(`${it.name} ${it.pillar} ${it.subfolderPath}`),
+      incidents: (it) =>
+        it.department === 'Operations' ||
+        it.department === 'Legal' ||
+        /incident|safety|emergency|maintenance|locker|policy|sop/i.test(`${it.name} ${it.pillar} ${it.subfolderPath}`),
+      cases: (it) =>
+        it.department === 'Experience' ||
+        it.department === 'Finance' ||
+        /complaint|refund|policy|experience|crm|client|case/i.test(`${it.name} ${it.pillar} ${it.subfolderPath}`),
+      refunds: (it) =>
+        it.department === 'Finance' ||
+        it.department === 'Legal' ||
+        /refund|freeze|policy|agreement|terms|finance/i.test(`${it.name} ${it.pillar} ${it.subfolderPath}`),
+      sales: (it) => it.department === 'Sales' || /sales|commission|target|corporate|pricing/i.test(it.name),
+      fitness: (it) => it.department === 'Fitness' || /pt|class|coach|instructor|nutrition|fitness/i.test(it.name),
+    };
+
+    const matcher = matchRules[context] ?? matchRules.checklists!;
+    const matched = permitted.filter(matcher).slice(0, 6);
+    return jsonOk({ items: matched });
+  }
+
   if (path === '/api/drive/sync' && request.method === 'POST') {
     if (user.roleLevel === 'staff') {
       throw new ApiError(403, 'Only executives or department managers can trigger a Drive workspace sync.');

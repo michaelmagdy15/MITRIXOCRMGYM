@@ -452,6 +452,7 @@ export interface IncidentLog {
   resolvedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  proofs?: PhotoProof[];
 }
 
 export type OpenCaseType = 'complaint' | 'concern' | 'refund';
@@ -509,6 +510,7 @@ export interface ChecklistRun {
   status: 'in_progress' | 'completed';
   notes: string;
   updatedAt: string;
+  proofs?: PhotoProof[];
 }
 
 export type DriveSensitivity = 'public_staff' | 'department' | 'executive_only';
@@ -539,6 +541,51 @@ export interface DriveSyncStatus {
   serviceAccountConfigured: boolean;
 }
 
+export interface HistoricalMonthTrend {
+  monthKey: string;
+  label: string;
+  totalRevenue: number;
+  salesRevenue: number;
+  fitnessRevenue: number;
+  checkIns: number;
+  acquisitions: number;
+  renewals: number;
+}
+
+export interface LoyaltyActionSpec {
+  key: string;
+  label: string;
+  points: number;
+  ownerDepartment: string;
+  category: 'acquisition' | 'attendance' | 'service' | 'community';
+}
+
+export interface LoyaltyRadarMember {
+  memberId: string;
+  name: string;
+  phone: string;
+  currentTier: 'building' | 'regular' | 'resilient' | 'resident';
+  nextTier: 'regular' | 'resilient' | 'resident';
+  currentPoints: number;
+  pointsNeeded: number;
+  tenureDays: number;
+  daysToTenure: number;
+  proximityPct: number;
+  whatsappUrl: string | null;
+}
+
+export interface LoyaltyLedgerEntry {
+  id: string;
+  memberId: string;
+  memberName: string;
+  actionKey: string;
+  points: number;
+  note: string;
+  awardedById: string;
+  awardedByName?: string;
+  awardedAt: string;
+}
+
 export interface LoyaltyProgramMetrics {
   enrolledActiveMembers: number;
   totalPointsIssued: number;
@@ -554,6 +601,68 @@ export interface LoyaltyProgramMetrics {
     referralRatePct: number;
     serviceUptakePct: number;
   };
+  radar: LoyaltyRadarMember[];
+  topMembers: Array<{
+    memberId: string;
+    name: string;
+    phone: string;
+    points: number;
+    tier: 'resident' | 'resilient' | 'regular' | 'building';
+  }>;
+}
+
+export type DrilldownKind =
+  | 'expiring_7d'
+  | 'sales_slice'
+  | 'fitness_slice'
+  | 'sales_rep'
+  | 'fitness_coach'
+  | 'acquisitions'
+  | 'renewals'
+  | 'lockers_issues';
+
+export interface DrilldownResponse {
+  kind: DrilldownKind;
+  title: string;
+  subtitle: string;
+  totalCount: number;
+  totalAmountEgp?: number;
+  rows: Array<Record<string, unknown>>;
+}
+
+export interface CrmMemberMatch {
+  id: string;
+  memberId: string;
+  name: string;
+  phone: string;
+  status: string;
+  packageName: string;
+  expiryDate: string;
+  points: number;
+  loyaltyTier: 'resident' | 'resilient' | 'regular' | 'building';
+}
+
+export interface PhotoProof {
+  id: string;
+  entityType: 'incident' | 'checklist_run' | 'open_case';
+  entityId: string;
+  caption: string;
+  mimeType: string;
+  dataUrl: string;
+  uploadedById: string;
+  uploadedByName?: string;
+  createdAt: string;
+}
+
+export interface ExecutiveBriefRecord {
+  id: string;
+  briefDate: string;
+  subject: string;
+  markdownText: string;
+  htmlText: string;
+  recipients: string[];
+  deliveryStatus: string;
+  createdAt: string;
 }
 
 export interface FitnessMonthlyPerformance {
@@ -571,6 +680,9 @@ export interface MasterDashboardPayload {
   todayIso: string;
   monthElapsedPct: number;
   crmConnected: boolean;
+  cachedAt?: string;
+  fromCache?: boolean;
+  historicalTrends: HistoricalMonthTrend[];
   targets: MonthlyTargets;
   financials: {
     totalMtdRevenue: number;

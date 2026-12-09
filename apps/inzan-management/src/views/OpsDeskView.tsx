@@ -3,30 +3,39 @@ import { toast } from 'sonner';
 import {
   AlertTriangle,
   CalendarRange,
+  Camera,
   Check,
   CheckCircle2,
   ClipboardCheck,
   ExternalLink,
+  FileText,
+  Flame,
   MessageSquareWarning,
   Plus,
+  Search,
   Trash2,
 } from 'lucide-react';
 import { INZAN_DEPARTMENTS, type InzanDepartment } from '@shared/inzanOrg';
 import type {
   ChecklistRun,
   ChecklistTemplate,
+  CrmMemberMatch,
+  DriveVaultItem,
   IncidentLog,
   IncidentSeverity,
   IncidentStatus,
   OpenCase,
   OpenCaseStatus,
   OpenCaseType,
+  PhotoProof,
   WeeklyPlan,
   WeeklyPlanGoal,
 } from '@shared/types';
 import { useAuth } from '../context/AuthContext';
 import type { OpsDeskTab } from '../components/OpsSpotlightModal';
+import { GoogleEmbedModal } from '../components/GoogleEmbedModal';
 import { api } from '../lib/api';
+import { compressImageToDataUrl } from '../lib/imageCompress';
 import {
   Button,
   Card,
@@ -38,6 +47,7 @@ import {
   SectionEyebrow,
   Select,
   Textarea,
+  TierBadge,
   cn,
 } from '../components/ui';
 
@@ -61,6 +71,11 @@ export function OpsDeskView({
   onTabChange: (tab: OpsDeskTab) => void;
 }) {
   const { user, staff } = useAuth();
+
+  // Contextual Drive SOPs + Lightbox / Embed
+  const [contextualSops, setContextualSops] = useState<DriveVaultItem[]>([]);
+  const [previewSop, setPreviewSop] = useState<{ title: string; url: string } | null>(null);
+  const [lightboxProof, setLightboxProof] = useState<PhotoProof | null>(null);
 
   // Weekly Plans state
   const [weekStart, setWeekStart] = useState(getCurrentMondayIso);
@@ -97,8 +112,9 @@ export function OpsDeskView({
   const [incSeverity, setIncSeverity] = useState<IncidentSeverity>('medium');
   const [incZone, setIncZone] = useState('Main Gym Floor');
   const [incDesc, setIncDesc] = useState('');
+  const [incCreateQ1Task, setIncCreateQ1Task] = useState(true);
 
-  // Open Cases state
+  // Open Cases state + CRM Autocomplete
   const [cases, setCases] = useState<OpenCase[]>([]);
   const [caseTypeFilter, setCaseTypeFilter] = useState('all');
   const [caseStatusFilter, setCaseStatusFilter] = useState('all');
@@ -107,11 +123,47 @@ export function OpsDeskView({
   const [caseType, setCaseType] = useState<OpenCaseType>('complaint');
   const [casePriority, setCasePriority] = useState<OpenCase['priority']>('medium');
   const [caseDept, setCaseDept] = useState<InzanDepartment>('Experience');
+  const [caseMemberQuery, setCaseMemberQuery] = useState('');
+  const [caseMemberMatches, setCaseMemberMatches] = useState<CrmMemberMatch[]>([]);
+  const [selectedCrmMember, setSelectedCrmMember] = useState<CrmMemberMatch | null>(null);
   const [caseMemberName, setCaseMemberName] = useState('');
+  const [caseMemberId, setCaseMemberId] = useState('');
   const [caseMemberPhone, setCaseMemberPhone] = useState('');
   const [caseAmountEgp, setCaseAmountEgp] = useState('0');
   const [caseSubject, setCaseSubject] = useState('');
   const [caseDetails, setCaseDetails] = useState('');
+  const [caseAutoRouteApproval, setCaseAutoRouteApproval] = useState(true);
+
+  useEffect(() => {
+    const ctx =
+      activeTab === 'cases'
+        ? 'cases'
+        : activeTab === 'incidents'
+          ? 'incidents'
+          : activeTab === 'checklists'
+            ? 'checklists'
+            : 'sales';
+    void api
+      .getContextualDriveSops(ctx)
+      .then((res) => setContextualSops(res.items))
+      .catch(() => setContextualSops([]));
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!caseModalOpen) return;
+    const q = caseMemberQuery.trim();
+    if (q.length < 2) {
+      setCaseMemberMatches([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void api
+        .searchCrmMembers(q)
+        .then((res) => setCaseMemberMatches(res.members))
+        .catch(() => setCaseMemberMatches([]));
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [caseModalOpen, caseMemberQuery]);
 
   const loadWeeklyPlans = useCallback(async () => {
     setWpLoading(true);
@@ -251,6 +303,41 @@ export function OpsDeskView({
     }
   };
 
+  const handleUploadChecklistPhoto = async (
+    template: ChecklistTemplate,
+    file: File
+  ) => {
+    try {
+      let currentRun = runs.find((r) => r.templateId === template.id && r.shift === shift);
+      if (!currentRun) {
+        const saved = await api.saveChecklistRun({
+          templateId: template.id,
+          runDate,
+          shift,
+          completedItemIds: [],
+        });
+        currentRun = saved.run;
+      }
+      const { dataUrl, mimeType } = await compressImageToDataUrl(file);
+      const res = await api.uploadPhotoProof({
+        entityType: 'checklist_run',
+        entityId: currentRun.id,
+        caption: `${template.zone} · ${shift} Shift`,
+        mimeType,
+        dataUrl,
+      });
+      toast.success('Photo proof attached to zone checklist');
+      setRuns((prev) => {
+        const nextProofs = [res.proof, ...(currentRun?.proofs ?? [])];
+        const updatedRun: ChecklistRun = { ...currentRun!, proofs: nextProofs };
+        const rest = prev.filter((r) => r.id !== currentRun!.id);
+        return [...rest, updatedRun];
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Photo upload failed');
+    }
+  };
+
   const handleCreateTemplate = async (e: React.FormEvent) => {
     e.preventDefault();
     const items = tplItemsText
@@ -289,14 +376,77 @@ export function OpsDeskView({
         severity: incSeverity,
         zone: incZone.trim(),
         description: incDesc.trim(),
+        createQ1Task: incCreateQ1Task,
       });
       setIncidents((prev) => [res.incident, ...prev]);
-      toast.success('Incident logged');
+      toast.success(
+        res.spawnedTaskId
+          ? 'Incident logged + Q1 Task spawned automatically'
+          : 'Incident logged'
+      );
       setIncModalOpen(false);
       setIncTitle('');
       setIncDesc('');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed logging incident');
+    }
+  };
+
+  const handleEscalateIncident = async (inc: IncidentLog) => {
+    try {
+      await api.escalateIncidentToTask(inc.id);
+      toast.success(`Spawned Q1 Do-First Task for "${inc.title}"`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Escalation failed');
+    }
+  };
+
+  const handleUploadIncidentPhoto = async (inc: IncidentLog, file: File) => {
+    try {
+      const { dataUrl, mimeType } = await compressImageToDataUrl(file);
+      const res = await api.uploadPhotoProof({
+        entityType: 'incident',
+        entityId: inc.id,
+        caption: `[${inc.zone}] ${inc.title}`,
+        mimeType,
+        dataUrl,
+      });
+      setIncidents((prev) =>
+        prev.map((x) =>
+          x.id === inc.id ? { ...x, proofs: [res.proof, ...(x.proofs ?? [])] } : x
+        )
+      );
+      toast.success('Photo proof attached to incident');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Photo upload failed');
+    }
+  };
+
+  const handleDeleteProof = async (proof: PhotoProof) => {
+    if (!window.confirm('Remove this photo proof?')) return;
+    try {
+      await api.deletePhotoProof(proof.id);
+      setLightboxProof(null);
+      if (proof.entityType === 'incident') {
+        setIncidents((prev) =>
+          prev.map((x) =>
+            x.id === proof.entityId
+              ? { ...x, proofs: (x.proofs ?? []).filter((p) => p.id !== proof.id) }
+              : x
+          )
+        );
+      } else if (proof.entityType === 'checklist_run') {
+        setRuns((prev) =>
+          prev.map((r) =>
+            r.id === proof.entityId
+              ? { ...r, proofs: (r.proofs ?? []).filter((p) => p.id !== proof.id) }
+              : r
+          )
+        );
+      }
+      toast.success('Photo proof deleted');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Delete failed');
     }
   };
 
@@ -309,7 +459,7 @@ export function OpsDeskView({
     }
     try {
       const res = await api.updateIncident(inc.id, { status, resolutionNote });
-      setIncidents((prev) => prev.map((x) => (x.id === inc.id ? res.incident : x)));
+      setIncidents((prev) => prev.map((x) => (x.id === inc.id ? { ...res.incident, proofs: x.proofs } : x)));
       toast.success(`Incident marked ${status}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Update failed');
@@ -324,15 +474,24 @@ export function OpsDeskView({
         priority: casePriority,
         department: caseDept,
         memberName: caseMemberName.trim(),
+        memberId: caseMemberId.trim(),
         memberPhone: caseMemberPhone.trim(),
         amountEgp: Number(caseAmountEgp) || 0,
         subject: caseSubject.trim(),
         details: caseDetails.trim(),
+        autoRouteApproval: caseType === 'refund' ? caseAutoRouteApproval : false,
       });
       setCases((prev) => [res.caseItem, ...prev]);
-      toast.success('Member case opened');
+      toast.success(
+        res.approvalId
+          ? 'Refund case opened & auto-routed to Finance Approval Queue'
+          : 'Member case opened'
+      );
       setCaseModalOpen(false);
+      setSelectedCrmMember(null);
+      setCaseMemberQuery('');
       setCaseMemberName('');
+      setCaseMemberId('');
       setCaseMemberPhone('');
       setCaseAmountEgp('0');
       setCaseSubject('');
@@ -365,7 +524,6 @@ export function OpsDeskView({
     { id: 'cases', label: 'Open Cases', icon: MessageSquareWarning },
   ];
 
-  // Overall checklist score for selected date + shift
   const avgChecklistPct =
     templates.length > 0
       ? Math.round(
@@ -413,6 +571,28 @@ export function OpsDeskView({
           })}
         </div>
       </div>
+
+      {/* Contextual Drive SOPs Strip */}
+      {contextualSops.length > 0 && (
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--inzan-gold)] shrink-0">
+            Related Drive SOPs:
+          </span>
+          {contextualSops.map((doc) => (
+            <button
+              key={doc.googleFileId}
+              type="button"
+              onClick={() =>
+                setPreviewSop({ title: doc.name, url: doc.embedUrl || doc.webViewLink })
+              }
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--inzan-gold)]/50 text-xs shrink-0 cursor-pointer"
+            >
+              <FileText className="w-3 h-3 text-[var(--inzan-gold)]" />
+              <span className="truncate max-w-48">{doc.name}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* TAB 1: WEEKLY PLAN */}
       {activeTab === 'weekly_plans' && (
@@ -580,6 +760,7 @@ export function OpsDeskView({
                 const run = runs.find((r) => r.templateId === tpl.id && r.shift === shift);
                 const doneSet = new Set(run?.completedItemIds ?? []);
                 const pct = run?.completionPct ?? 0;
+                const proofs = run?.proofs ?? [];
                 return (
                   <Card key={tpl.id} className="p-5 space-y-3">
                     <div className="flex items-start justify-between gap-2">
@@ -639,11 +820,46 @@ export function OpsDeskView({
                       })}
                     </div>
 
-                    {run?.completedByName && (
-                      <p className="text-[11px] text-[var(--muted-foreground)] flex items-center gap-1">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                        Last updated by {run.completedByName}
-                      </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
+                      {run?.completedByName ? (
+                        <p className="text-[11px] text-[var(--muted-foreground)] flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                          Updated by {run.completedByName}
+                        </p>
+                      ) : (
+                        <span className="text-[11px] text-[var(--muted-foreground)]">No checks yet today</span>
+                      )}
+
+                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--border)] hover:bg-[var(--secondary)] text-xs font-medium cursor-pointer">
+                        <Camera className="w-3.5 h-3.5 text-[var(--inzan-gold)]" />
+                        Add Photo Proof
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) void handleUploadChecklistPhoto(tpl, file);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+
+                    {proofs.length > 0 && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {proofs.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => setLightboxProof(p)}
+                            className="relative group w-14 h-14 rounded-lg overflow-hidden border border-[var(--border)] cursor-pointer"
+                          >
+                            <img src={p.dataUrl} alt={p.caption || 'Proof'} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
                     )}
                   </Card>
                 );
@@ -698,68 +914,110 @@ export function OpsDeskView({
           ) : (
             <div className="space-y-2.5">
               {incidents.map((inc) => (
-                <Card key={inc.id} className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={cn(
-                          'text-[10px] font-bold uppercase px-2 py-0.5 rounded-md',
-                          inc.severity === 'critical' || inc.severity === 'high'
-                            ? 'bg-rose-500/15 text-rose-500'
-                            : 'bg-amber-500/15 text-amber-500'
-                        )}
-                      >
-                        {inc.severity}
-                      </span>
-                      <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-[var(--secondary)]">
-                        {inc.zone} · {inc.category}
-                      </span>
-                      <span className="text-[11px] text-[var(--muted-foreground)]">
-                        Status: <strong className="text-[var(--foreground)]">{inc.status}</strong>
-                      </span>
-                    </div>
-                    <p className="text-sm font-bold">{inc.title}</p>
-                    {inc.description && (
-                      <p className="text-xs text-[var(--muted-foreground)]">{inc.description}</p>
-                    )}
-                    {inc.resolutionNote && (
-                      <p className="text-xs text-emerald-500">
-                        Resolution: {inc.resolutionNote}
+                <Card key={inc.id} className="p-4 space-y-3">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={cn(
+                            'text-[10px] font-bold uppercase px-2 py-0.5 rounded-md',
+                            inc.severity === 'critical' || inc.severity === 'high'
+                              ? 'bg-rose-500/15 text-rose-500'
+                              : 'bg-amber-500/15 text-amber-500'
+                          )}
+                        >
+                          {inc.severity}
+                        </span>
+                        <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-[var(--secondary)]">
+                          {inc.zone} · {inc.category}
+                        </span>
+                        <span className="text-[11px] text-[var(--muted-foreground)]">
+                          Status: <strong className="text-[var(--foreground)]">{inc.status}</strong>
+                        </span>
+                      </div>
+                      <p className="text-sm font-bold">{inc.title}</p>
+                      {inc.description && (
+                        <p className="text-xs text-[var(--muted-foreground)]">{inc.description}</p>
+                      )}
+                      {inc.resolutionNote && (
+                        <p className="text-xs text-emerald-500">
+                          Resolution: {inc.resolutionNote}
+                        </p>
+                      )}
+                      <p className="text-[11px] text-[var(--muted-foreground)]">
+                        Reported by {inc.reportedByName} · {new Date(inc.occurredAt).toLocaleString()}
                       </p>
-                    )}
-                    <p className="text-[11px] text-[var(--muted-foreground)]">
-                      Reported by {inc.reportedByName} · {new Date(inc.occurredAt).toLocaleString()}
-                    </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <label className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-[var(--border)] hover:bg-[var(--secondary)] text-xs font-medium cursor-pointer">
+                        <Camera className="w-3.5 h-3.5 text-[var(--inzan-gold)]" />
+                        Photo
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) void handleUploadIncidentPhoto(inc, file);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      {(inc.status === 'open' || inc.status === 'investigating') && (
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={() => void handleEscalateIncident(inc)}
+                        >
+                          <Flame className="w-3.5 h-3.5 text-rose-500" />
+                          Spawn Q1 Task
+                        </Button>
+                      )}
+                      {inc.status === 'open' && (
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={() => void handleUpdateIncidentStatus(inc, 'investigating')}
+                        >
+                          Investigate
+                        </Button>
+                      )}
+                      {(inc.status === 'open' || inc.status === 'investigating') && (
+                        <Button
+                          size="xs"
+                          onClick={() => void handleUpdateIncidentStatus(inc, 'resolved')}
+                        >
+                          Resolve
+                        </Button>
+                      )}
+                      {inc.status === 'resolved' && (
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => void handleUpdateIncidentStatus(inc, 'closed')}
+                        >
+                          Close
+                        </Button>
+                      )}
+                    </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    {inc.status === 'open' && (
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        onClick={() => void handleUpdateIncidentStatus(inc, 'investigating')}
-                      >
-                        Investigate
-                      </Button>
-                    )}
-                    {(inc.status === 'open' || inc.status === 'investigating') && (
-                      <Button
-                        size="xs"
-                        onClick={() => void handleUpdateIncidentStatus(inc, 'resolved')}
-                      >
-                        Resolve
-                      </Button>
-                    )}
-                    {inc.status === 'resolved' && (
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        onClick={() => void handleUpdateIncidentStatus(inc, 'closed')}
-                      >
-                        Close
-                      </Button>
-                    )}
-                  </div>
+                  {Boolean(inc.proofs?.length) && (
+                    <div className="flex flex-wrap gap-2 pt-2 border-t border-[var(--border)]">
+                      {inc.proofs!.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => setLightboxProof(p)}
+                          className="w-16 h-16 rounded-lg overflow-hidden border border-[var(--border)] cursor-pointer"
+                        >
+                          <img src={p.dataUrl} alt={p.caption || 'Incident proof'} className="w-full h-full object-cover" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </Card>
               ))}
             </div>
@@ -1040,6 +1298,14 @@ export function OpsDeskView({
             <span className="text-xs font-medium">Details & Immediate Action</span>
             <Textarea rows={3} value={incDesc} onChange={(e) => setIncDesc(e.target.value)} />
           </label>
+          <label className="flex items-center gap-2 text-xs pt-1 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={incCreateQ1Task}
+              onChange={(e) => setIncCreateQ1Task(e.target.checked)}
+            />
+            <span>Also spawn a Q1 Do-First Task assigned to Operations (2h SLA if urgent)</span>
+          </label>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => setIncModalOpen(false)}>
               Cancel
@@ -1049,13 +1315,59 @@ export function OpsDeskView({
         </form>
       </Modal>
 
-      {/* Open Case Modal */}
+      {/* Open Case Modal with Live CRM Member Autocomplete + Refund Auto-Approval */}
       <Modal
         open={caseModalOpen}
         onClose={() => setCaseModalOpen(false)}
         title="Open Member Case (Complaint / Concern / Refund)"
       >
         <form onSubmit={(e) => void handleCreateCase(e)} className="space-y-3">
+          <div className="space-y-1.5">
+            <span className="text-xs font-medium block">Search CRM Member (Auto-fills Package & Loyalty Tier)</span>
+            <div className="relative">
+              <Search className="w-4 h-4 absolute left-3 top-3 text-[var(--muted-foreground)]" />
+              <Input
+                className="pl-9"
+                placeholder="Type member name, phone, or ID..."
+                value={caseMemberQuery}
+                onChange={(e) => setCaseMemberQuery(e.target.value)}
+              />
+            </div>
+            {caseMemberMatches.length > 0 && (
+              <div className="max-h-32 overflow-y-auto rounded-lg border border-[var(--border)] divide-y divide-[var(--border)]">
+                {caseMemberMatches.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedCrmMember(m);
+                      setCaseMemberName(m.name);
+                      setCaseMemberId(m.memberId);
+                      setCaseMemberPhone(m.phone);
+                      setCaseMemberQuery(`${m.name} (${m.phone})`);
+                      setCaseMemberMatches([]);
+                    }}
+                    className="w-full px-3 py-2 text-left text-xs hover:bg-[var(--secondary)] flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="truncate">
+                      <strong>{m.name}</strong> · {m.phone} · {m.packageName}
+                    </span>
+                    <TierBadge tier={m.loyaltyTier} />
+                  </button>
+                ))}
+              </div>
+            )}
+            {selectedCrmMember && (
+              <div className="p-2.5 rounded-lg border border-[var(--inzan-gold)]/40 bg-[var(--inzan-gold)]/10 text-xs flex items-center justify-between gap-2">
+                <span>
+                  {selectedCrmMember.packageName} · Exp: {selectedCrmMember.expiryDate || '—'} ·{' '}
+                  {selectedCrmMember.points} pts
+                </span>
+                <TierBadge tier={selectedCrmMember.loyaltyTier} />
+              </div>
+            )}
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="block space-y-1">
               <span className="text-xs font-medium">Case Type</span>
@@ -1126,6 +1438,16 @@ export function OpsDeskView({
             <span className="text-xs font-medium">Details</span>
             <Textarea rows={3} value={caseDetails} onChange={(e) => setCaseDetails(e.target.value)} />
           </label>
+          {caseType === 'refund' && (
+            <label className="flex items-center gap-2 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={caseAutoRouteApproval}
+                onChange={(e) => setCaseAutoRouteApproval(e.target.checked)}
+              />
+              <span>Auto-route Refund Request to Finance Approval Queue</span>
+            </label>
+          )}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => setCaseModalOpen(false)}>
               Cancel
@@ -1133,6 +1455,45 @@ export function OpsDeskView({
             <Button type="submit">Open Case</Button>
           </div>
         </form>
+      </Modal>
+
+      <GoogleEmbedModal
+        open={Boolean(previewSop)}
+        onClose={() => setPreviewSop(null)}
+        title={previewSop?.title ?? ''}
+        url={previewSop?.url ?? null}
+      />
+
+      {/* Lightbox Modal for Photo Proofs */}
+      <Modal
+        open={Boolean(lightboxProof)}
+        onClose={() => setLightboxProof(null)}
+        title={lightboxProof?.caption || 'Photo Proof'}
+        subtitle={
+          lightboxProof
+            ? `Uploaded by ${lightboxProof.uploadedByName || 'Staff'} · ${new Date(lightboxProof.createdAt).toLocaleString()}`
+            : ''
+        }
+        maxWidth="max-w-3xl"
+      >
+        {lightboxProof && (
+          <div className="space-y-3">
+            <img
+              src={lightboxProof.dataUrl}
+              alt={lightboxProof.caption || 'Proof'}
+              className="w-full max-h-[65vh] object-contain rounded-xl border border-[var(--border)] bg-black/40"
+            />
+            <div className="flex justify-end">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void handleDeleteProof(lightboxProof)}
+              >
+                <Trash2 className="w-3.5 h-3.5 text-rose-500" /> Remove Photo Proof
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

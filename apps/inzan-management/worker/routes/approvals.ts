@@ -1,7 +1,8 @@
 import type { ApprovalDecisionStatus } from '../../shared/types';
 import { loadAllStaff, mapApprovalRow, mapDocumentRow } from '../db';
-import { ApiError, jsonOk, nowIso, parseJsonBody, type RequestContext } from '../env';
+import { ApiError, jsonOk, nowIso, parseJsonBody, safeJsonParse, type RequestContext } from '../env';
 import { logActivity, notifyAndMaybeEmail } from '../notifications';
+import { invalidateMasterDashboardCache } from './masterDashboard';
 
 export async function handleApprovalRoutes(
   request: Request,
@@ -119,6 +120,26 @@ export async function handleApprovalRoutes(
       )
         .bind(decision, nextCoordStatus, ts, apr.entityId)
         .run();
+
+      const coordRow = await env.DB.prepare('SELECT metadata_json FROM coordination_items WHERE id = ? LIMIT 1')
+        .bind(apr.entityId)
+        .first<{ metadata_json: string }>()
+        .catch(() => null);
+      if (coordRow?.metadata_json) {
+        const meta = safeJsonParse<{ openCaseId?: string }>(coordRow.metadata_json, {});
+        if (meta.openCaseId) {
+          const nextCaseStatus =
+            decision === 'approved' ? 'resolved' : decision === 'rejected' ? 'open' : 'in_progress';
+          const resolvedAt = decision === 'approved' ? ts : null;
+          await env.DB.prepare(
+            `UPDATE open_cases SET status = ?, resolution_note = CASE WHEN ? != '' THEN ? ELSE resolution_note END, resolved_at = COALESCE(?, resolved_at), updated_at = ? WHERE id = ?`
+          )
+            .bind(nextCaseStatus, decisionNote, decisionNote, resolvedAt, ts, meta.openCaseId)
+            .run()
+            .catch(() => {});
+        }
+      }
+      await invalidateMasterDashboardCache(env);
     }
 
     const label =

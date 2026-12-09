@@ -1,6 +1,7 @@
 import { authenticateRequest } from './auth';
 import { ApiError, jsonError, jsonOk, type Env, type RequestContext } from './env';
 import { syncDriveWorkspace } from './driveSync';
+import { generateAndStoreExecutiveBrief } from './executiveBrief';
 import { runDailyDigestSweep, runEscalationSweep, runMonthlyBullySweep } from './notifications';
 import { handleApprovalRoutes } from './routes/approvals';
 import { handleAuthMode, handleBootstrapRoutes } from './routes/bootstrap';
@@ -122,9 +123,14 @@ export default {
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (controller.cron === '0 6 * * *') {
       ctx.waitUntil(
-        Promise.all([runEscalationSweep(env), runDailyDigestSweep(env), runMonthlyBullySweep(env)]).then(
-          ([esc, digest, bully]) => {
-            console.log('[Cron][Daily]', JSON.stringify({ esc, digest, bully }));
+        Promise.all([
+          runEscalationSweep(env),
+          runDailyDigestSweep(env),
+          runMonthlyBullySweep(env),
+          generateAndStoreExecutiveBrief(env, true),
+        ]).then(
+          ([esc, digest, bully, brief]) => {
+            console.log('[Cron][Daily]', JSON.stringify({ esc, digest, bully, briefId: brief.id }));
           },
           (err) => {
             console.error('[Cron][Daily] Failed', err);
