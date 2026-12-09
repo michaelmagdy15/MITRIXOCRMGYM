@@ -1,19 +1,31 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { Toaster } from 'sonner';
 import { AuthScreen } from './components/AuthScreen';
 import { AppShell } from './components/AppShell';
 import { OpsSpotlightModal, type OpsDeskTab } from './components/OpsSpotlightModal';
 import { AuthProvider, type NavSection, useAuth } from './context/AuthContext';
-import { ApprovalsView } from './views/ApprovalsView';
-import { CoordinationView } from './views/CoordinationView';
-import { DocumentationView } from './views/DocumentationView';
-import { ExecutiveDashboard } from './views/ExecutiveDashboard';
-import { LoyaltyProgramView } from './views/LoyaltyProgramView';
-import { MeetingsView } from './views/MeetingsView';
-import { MilestonesView } from './views/MilestonesView';
-import { OpsDeskView } from './views/OpsDeskView';
-import { TasksMatrixView } from './views/TasksMatrixView';
-import { TeamSettingsView } from './views/TeamSettingsView';
+
+// Each screen is loaded on demand so the first visit only downloads the shell + current view.
+const ApprovalsView = lazy(() => import('./views/ApprovalsView').then((m) => ({ default: m.ApprovalsView })));
+const CoordinationView = lazy(() => import('./views/CoordinationView').then((m) => ({ default: m.CoordinationView })));
+const DocumentationView = lazy(() => import('./views/DocumentationView').then((m) => ({ default: m.DocumentationView })));
+const ExecutiveDashboard = lazy(() => import('./views/ExecutiveDashboard').then((m) => ({ default: m.ExecutiveDashboard })));
+const LoyaltyProgramView = lazy(() => import('./views/LoyaltyProgramView').then((m) => ({ default: m.LoyaltyProgramView })));
+const MeetingsView = lazy(() => import('./views/MeetingsView').then((m) => ({ default: m.MeetingsView })));
+const MilestonesView = lazy(() => import('./views/MilestonesView').then((m) => ({ default: m.MilestonesView })));
+const OpsDeskView = lazy(() => import('./views/OpsDeskView').then((m) => ({ default: m.OpsDeskView })));
+const TasksMatrixView = lazy(() => import('./views/TasksMatrixView').then((m) => ({ default: m.TasksMatrixView })));
+const TeamSettingsView = lazy(() => import('./views/TeamSettingsView').then((m) => ({ default: m.TeamSettingsView })));
+
+function ViewLoadingBar() {
+  return (
+    <div className="space-y-3" aria-busy="true" aria-label="Loading view">
+      <div className="h-1.5 w-full rounded-full bg-[var(--secondary)] overflow-hidden">
+        <div className="h-full w-1/2 bg-[var(--inzan-gold)] animate-pulse" />
+      </div>
+    </div>
+  );
+}
 
 function ManagementWorkspace() {
   const { loading, user } = useAuth();
@@ -66,6 +78,7 @@ function ManagementWorkspace() {
         onQuickNewTask={handleQuickNewTask}
         onOpenSpotlight={() => setSpotlightOpen(true)}
       >
+        <Suspense fallback={<ViewLoadingBar />}>
         {section === 'dashboard' && (
           <ExecutiveDashboard
             onNavigate={setSection}
@@ -84,6 +97,7 @@ function ManagementWorkspace() {
         {section === 'meetings' && <MeetingsView />}
         {section === 'coordination' && <CoordinationView />}
         {section === 'settings' && <TeamSettingsView />}
+        </Suspense>
       </AppShell>
       <OpsSpotlightModal
         open={spotlightOpen}
