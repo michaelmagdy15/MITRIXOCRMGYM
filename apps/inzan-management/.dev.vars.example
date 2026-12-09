@@ -1,0 +1,9 @@
+# Copy to .dev.vars for local Wrangler development only.
+# NEVER commit .dev.vars or enable ALLOW_DEV_AUTH in production.
+ALLOW_DEV_AUTH=true
+
+# Optional $0/month email notification providers (Resend free tier: 3,000/mo; Brevo free tier: 300/day)
+# Set via `wrangler secret put RESEND_API_KEY` in production.
+RESEND_API_KEY=
+BREVO_API_KEY=
+EMAIL_FROM=INZAN Management OS <ops@inzanathletics.com>

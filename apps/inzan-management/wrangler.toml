@@ -1,0 +1,33 @@
+name = "inzan-ops"
+main = "worker/index.ts"
+compatibility_date = "2025-04-01"
+
+routes = [
+  { pattern = "ops.inzanathletics.com", custom_domain = true }
+]
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "inzan-management-db"
+database_id = "1d6af5bc-1c3a-4a11-9688-db9a23f76d15"
+migrations_dir = "migrations"
+
+[[d1_databases]]
+binding = "CRM_DB"
+database_name = "inzan-crm-db"
+database_id = "dcbdc110-609a-4d79-a225-f28b88b0fadf"
+
+[triggers]
+crons = ["*/30 * * * *", "0 6 * * *"]
+
+[vars]
+FIREBASE_PROJECT_ID = "inzan-crm-spark-26"
+APP_BASE_URL = "https://ops.inzanathletics.com"
+TIMEZONE = "Africa/Cairo"
+DRIVE_ROOT_FOLDER_ID = "1Iz02lM9nf0-Ir8Q5dDXmEdcNHxBPrLPj"

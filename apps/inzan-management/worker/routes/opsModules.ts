@@ -1,0 +1,586 @@
+import type {
+  ChecklistRun,
+  ChecklistTemplate,
+  ChecklistTemplateItem,
+  IncidentLog,
+  OpenCase,
+  WeeklyPlan,
+  WeeklyPlanGoal,
+} from '../../shared/types';
+import { getCairoDateParts } from '../../shared/masterAnalytics';
+import { loadAllStaff } from '../db';
+import { ApiError, jsonOk, newId, nowIso, parseJsonBody, safeJsonParse, type RequestContext } from '../env';
+import { logActivity } from '../notifications';
+
+function getMondayIso(todayIso: string): string {
+  const dt = new Date(`${todayIso}T00:00:00Z`);
+  const day = dt.getUTCDay();
+  const diffToMonday = day === 0 ? -6 : 1 - day;
+  dt.setUTCDate(dt.getUTCDate() + diffToMonday);
+  return dt.toISOString().slice(0, 10);
+}
+
+function mapWeeklyPlanRow(
+  row: Record<string, unknown>,
+  staffById: Map<string, { fullName: string }>
+): WeeklyPlan {
+  const ownerId = String(row.owner_id);
+  return {
+    id: String(row.id),
+    weekStart: String(row.week_start),
+    department: String(row.department) as WeeklyPlan['department'],
+    title: String(row.title),
+    focusSummary: String(row.focus_summary ?? ''),
+    goals: safeJsonParse<WeeklyPlanGoal[]>(String(row.goals_json ?? '[]'), []),
+    ownerId,
+    ownerName: staffById.get(ownerId)?.fullName ?? 'Unknown',
+    status: String(row.status) as WeeklyPlan['status'],
+    linkedDocUrl: row.linked_doc_url ? String(row.linked_doc_url) : null,
+    progress: Number(row.progress ?? 0),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapIncidentRow(
+  row: Record<string, unknown>,
+  staffById: Map<string, { fullName: string }>
+): IncidentLog {
+  const reportedById = String(row.reported_by_id);
+  const ownerId = row.owner_id ? String(row.owner_id) : null;
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    category: String(row.category) as IncidentLog['category'],
+    severity: String(row.severity) as IncidentLog['severity'],
+    zone: String(row.zone ?? 'Main Floor'),
+    description: String(row.description ?? ''),
+    reportedById,
+    reportedByName: staffById.get(reportedById)?.fullName ?? 'Staff',
+    ownerId,
+    ownerName: ownerId ? staffById.get(ownerId)?.fullName ?? null : null,
+    status: String(row.status) as IncidentLog['status'],
+    resolutionNote: String(row.resolution_note ?? ''),
+    linkedDocUrl: row.linked_doc_url ? String(row.linked_doc_url) : null,
+    occurredAt: String(row.occurred_at),
+    resolvedAt: row.resolved_at ? String(row.resolved_at) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapOpenCaseRow(
+  row: Record<string, unknown>,
+  staffById: Map<string, { fullName: string }>
+): OpenCase {
+  const ownerId = row.owner_id ? String(row.owner_id) : null;
+  return {
+    id: String(row.id),
+    caseType: String(row.case_type) as OpenCase['caseType'],
+    memberName: String(row.member_name ?? ''),
+    memberId: String(row.member_id ?? ''),
+    memberPhone: String(row.member_phone ?? ''),
+    department: String(row.department) as OpenCase['department'],
+    priority: String(row.priority) as OpenCase['priority'],
+    subject: String(row.subject),
+    details: String(row.details ?? ''),
+    amountEgp: Number(row.amount_egp ?? 0),
+    status: String(row.status) as OpenCase['status'],
+    ownerId,
+    ownerName: ownerId ? staffById.get(ownerId)?.fullName ?? null : null,
+    resolutionNote: String(row.resolution_note ?? ''),
+    openedAt: String(row.opened_at),
+    resolvedAt: row.resolved_at ? String(row.resolved_at) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+export async function handleOpsModuleRoutes(
+  request: Request,
+  path: string,
+  ctx: RequestContext
+): Promise<Response | null> {
+  const { env, user } = ctx;
+  const cairo = getCairoDateParts();
+
+  // ================= WEEKLY PLANS =================
+  if (path === '/api/weekly-plans' && request.method === 'GET') {
+    const url = new URL(request.url);
+    const weekStart = (url.searchParams.get('weekStart') || getMondayIso(cairo.todayIso)).trim();
+    const department = (url.searchParams.get('department') || '').trim();
+
+    const [{ byId: staffById }, res] = await Promise.all([
+      loadAllStaff(env),
+      env.DB.prepare('SELECT * FROM weekly_plans WHERE week_start = ? ORDER BY department ASC, created_at DESC')
+        .bind(weekStart)
+        .all<Record<string, unknown>>(),
+    ]);
+    let plans = (res.results ?? []).map((r) => mapWeeklyPlanRow(r, staffById));
+    if (department && department !== 'all') {
+      plans = plans.filter((p) => p.department === department);
+    }
+    return jsonOk({ weekStart, plans });
+  }
+
+  if (path === '/api/weekly-plans' && request.method === 'POST') {
+    const body = await parseJsonBody<Partial<WeeklyPlan>>(request);
+    if (!body.title?.trim()) throw new ApiError(400, 'Weekly plan title is required.');
+    const weekStart = body.weekStart?.trim() || getMondayIso(cairo.todayIso);
+    const department = body.department || user.department;
+    const goals: WeeklyPlanGoal[] = Array.isArray(body.goals)
+      ? body.goals.map((g, idx) => ({
+          id: g.id || `goal-${idx + 1}-${Date.now()}`,
+          text: String(g.text || '').trim(),
+          done: Boolean(g.done),
+          ownerName: g.ownerName,
+        }))
+      : [];
+    const doneCount = goals.filter((g) => g.done).length;
+    const progress =
+      goals.length > 0 ? Math.round((doneCount / goals.length) * 100) : Math.max(0, Math.min(100, Number(body.progress ?? 0)));
+    const id = newId('wp');
+    const now = nowIso();
+
+    await env.DB.prepare(
+      `INSERT INTO weekly_plans (id, week_start, department, title, focus_summary, goals_json, owner_id, status, linked_doc_url, progress, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        id,
+        weekStart,
+        department,
+        body.title.trim(),
+        (body.focusSummary || '').trim(),
+        JSON.stringify(goals),
+        body.ownerId || user.id,
+        progress === 100 ? 'completed' : body.status || 'active',
+        body.linkedDocUrl || null,
+        progress,
+        now,
+        now
+      )
+      .run();
+
+    await logActivity(env, {
+      entityType: 'weekly_plan',
+      entityId: id,
+      actor: user,
+      action: 'created',
+      details: { title: body.title.trim(), weekStart, department },
+    });
+
+    const { byId } = await loadAllStaff(env);
+    const created = await env.DB.prepare('SELECT * FROM weekly_plans WHERE id = ?').bind(id).first<Record<string, unknown>>();
+    return jsonOk({ plan: mapWeeklyPlanRow(created!, byId) }, 201);
+  }
+
+  const wpMatch = path.match(/^\/api\/weekly-plans\/([^/]+)$/);
+  if (wpMatch && request.method === 'PATCH') {
+    const id = decodeURIComponent(wpMatch[1]!);
+    const existing = await env.DB.prepare('SELECT * FROM weekly_plans WHERE id = ?').bind(id).first<Record<string, unknown>>();
+    if (!existing) throw new ApiError(404, 'Weekly plan not found.');
+    const body = await parseJsonBody<Partial<WeeklyPlan>>(request);
+    const nextGoals =
+      Array.isArray(body.goals)
+        ? body.goals
+        : safeJsonParse<WeeklyPlanGoal[]>(String(existing.goals_json ?? '[]'), []);
+    const computedProgress =
+      nextGoals.length > 0
+        ? Math.round((nextGoals.filter((g) => g.done).length / nextGoals.length) * 100)
+        : body.progress !== undefined
+        ? Math.max(0, Math.min(100, Number(body.progress)))
+        : Number(existing.progress ?? 0);
+    const nextStatus =
+      body.status ?? (computedProgress === 100 ? 'completed' : String(existing.status || 'active'));
+    const now = nowIso();
+
+    await env.DB.prepare(
+      `UPDATE weekly_plans SET title = ?, focus_summary = ?, goals_json = ?, status = ?, linked_doc_url = ?, progress = ?, updated_at = ? WHERE id = ?`
+    )
+      .bind(
+        body.title?.trim() ?? String(existing.title),
+        body.focusSummary !== undefined ? body.focusSummary.trim() : String(existing.focus_summary ?? ''),
+        JSON.stringify(nextGoals),
+        nextStatus,
+        body.linkedDocUrl !== undefined ? body.linkedDocUrl : existing.linked_doc_url,
+        computedProgress,
+        now,
+        id
+      )
+      .run();
+
+    const { byId } = await loadAllStaff(env);
+    const updated = await env.DB.prepare('SELECT * FROM weekly_plans WHERE id = ?').bind(id).first<Record<string, unknown>>();
+    return jsonOk({ plan: mapWeeklyPlanRow(updated!, byId) });
+  }
+
+  if (wpMatch && request.method === 'DELETE') {
+    const id = decodeURIComponent(wpMatch[1]!);
+    await env.DB.prepare('DELETE FROM weekly_plans WHERE id = ?').bind(id).run();
+    return jsonOk({ ok: true });
+  }
+
+  // ================= INCIDENT LOG =================
+  if (path === '/api/incidents' && request.method === 'GET') {
+    const url = new URL(request.url);
+    const status = (url.searchParams.get('status') || '').trim();
+    const severity = (url.searchParams.get('severity') || '').trim();
+    const [{ byId: staffById }, res] = await Promise.all([
+      loadAllStaff(env),
+      env.DB.prepare('SELECT * FROM incident_logs ORDER BY occurred_at DESC LIMIT 200').all<Record<string, unknown>>(),
+    ]);
+    let incidents = (res.results ?? []).map((r) => mapIncidentRow(r, staffById));
+    if (status && status !== 'all') incidents = incidents.filter((i) => i.status === status);
+    if (severity && severity !== 'all') incidents = incidents.filter((i) => i.severity === severity);
+    return jsonOk({ incidents });
+  }
+
+  if (path === '/api/incidents' && request.method === 'POST') {
+    const body = await parseJsonBody<Partial<IncidentLog>>(request);
+    if (!body.title?.trim()) throw new ApiError(400, 'Incident title is required.');
+    const id = newId('inc');
+    const now = nowIso();
+    await env.DB.prepare(
+      `INSERT INTO incident_logs (
+         id, title, category, severity, zone, description, reported_by_id, owner_id,
+         status, resolution_note, linked_doc_url, occurred_at, resolved_at, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, NULL, ?, ?)`
+    )
+      .bind(
+        id,
+        body.title.trim(),
+        body.category || 'facility',
+        body.severity || 'medium',
+        (body.zone || 'Main Gym Floor').trim(),
+        (body.description || '').trim(),
+        user.id,
+        body.ownerId || user.id,
+        'open',
+        body.linkedDocUrl || null,
+        body.occurredAt || now,
+        now,
+        now
+      )
+      .run();
+
+    await logActivity(env, {
+      entityType: 'incident',
+      entityId: id,
+      actor: user,
+      action: 'logged',
+      details: { title: body.title.trim(), severity: body.severity || 'medium', zone: body.zone || 'Main Gym Floor' },
+    });
+
+    const { byId } = await loadAllStaff(env);
+    const row = await env.DB.prepare('SELECT * FROM incident_logs WHERE id = ?').bind(id).first<Record<string, unknown>>();
+    return jsonOk({ incident: mapIncidentRow(row!, byId) }, 201);
+  }
+
+  const incMatch = path.match(/^\/api\/incidents\/([^/]+)$/);
+  if (incMatch && request.method === 'PATCH') {
+    const id = decodeURIComponent(incMatch[1]!);
+    const existing = await env.DB.prepare('SELECT * FROM incident_logs WHERE id = ?').bind(id).first<Record<string, unknown>>();
+    if (!existing) throw new ApiError(404, 'Incident not found.');
+    const body = await parseJsonBody<Partial<IncidentLog>>(request);
+    const now = nowIso();
+    const nextStatus = body.status ?? (String(existing.status) as IncidentLog['status']);
+    const resolvedAt =
+      (nextStatus === 'resolved' || nextStatus === 'closed') && !existing.resolved_at
+        ? now
+        : nextStatus === 'open' || nextStatus === 'investigating'
+        ? null
+        : existing.resolved_at
+        ? String(existing.resolved_at)
+        : null;
+
+    await env.DB.prepare(
+      `UPDATE incident_logs SET status = ?, severity = ?, owner_id = ?, resolution_note = ?, resolved_at = ?, updated_at = ? WHERE id = ?`
+    )
+      .bind(
+        nextStatus,
+        body.severity ?? String(existing.severity),
+        body.ownerId !== undefined ? body.ownerId : existing.owner_id,
+        body.resolutionNote !== undefined ? body.resolutionNote.trim() : String(existing.resolution_note ?? ''),
+        resolvedAt,
+        now,
+        id
+      )
+      .run();
+
+    const { byId } = await loadAllStaff(env);
+    const updated = await env.DB.prepare('SELECT * FROM incident_logs WHERE id = ?').bind(id).first<Record<string, unknown>>();
+    return jsonOk({ incident: mapIncidentRow(updated!, byId) });
+  }
+
+  if (incMatch && request.method === 'DELETE') {
+    const id = decodeURIComponent(incMatch[1]!);
+    await env.DB.prepare('DELETE FROM incident_logs WHERE id = ?').bind(id).run();
+    return jsonOk({ ok: true });
+  }
+
+  // ================= OPEN CASES (Complaints, Concerns, Refunds) =================
+  if (path === '/api/cases' && request.method === 'GET') {
+    const url = new URL(request.url);
+    const caseType = (url.searchParams.get('caseType') || '').trim();
+    const status = (url.searchParams.get('status') || '').trim();
+    const [{ byId: staffById }, res] = await Promise.all([
+      loadAllStaff(env),
+      env.DB.prepare('SELECT * FROM open_cases ORDER BY opened_at DESC LIMIT 200').all<Record<string, unknown>>(),
+    ]);
+    let cases = (res.results ?? []).map((r) => mapOpenCaseRow(r, staffById));
+    if (caseType && caseType !== 'all') cases = cases.filter((c) => c.caseType === caseType);
+    if (status && status !== 'all') cases = cases.filter((c) => c.status === status);
+    return jsonOk({ cases });
+  }
+
+  if (path === '/api/cases' && request.method === 'POST') {
+    const body = await parseJsonBody<Partial<OpenCase>>(request);
+    if (!body.subject?.trim()) throw new ApiError(400, 'Case subject is required.');
+    const id = newId('case');
+    const now = nowIso();
+    await env.DB.prepare(
+      `INSERT INTO open_cases (
+         id, case_type, member_name, member_id, member_phone, department, priority,
+         subject, details, amount_egp, status, owner_id, resolution_note, opened_at, resolved_at, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, '', ?, NULL, ?, ?)`
+    )
+      .bind(
+        id,
+        body.caseType || 'concern',
+        (body.memberName || '').trim(),
+        (body.memberId || '').trim(),
+        (body.memberPhone || '').trim(),
+        body.department || 'Experience',
+        body.priority || 'medium',
+        body.subject.trim(),
+        (body.details || '').trim(),
+        Number(body.amountEgp ?? 0),
+        body.ownerId || user.id,
+        now,
+        now,
+        now
+      )
+      .run();
+
+    await logActivity(env, {
+      entityType: 'open_case',
+      entityId: id,
+      actor: user,
+      action: 'opened',
+      details: { caseType: body.caseType || 'concern', subject: body.subject.trim() },
+    });
+
+    const { byId } = await loadAllStaff(env);
+    const row = await env.DB.prepare('SELECT * FROM open_cases WHERE id = ?').bind(id).first<Record<string, unknown>>();
+    return jsonOk({ caseItem: mapOpenCaseRow(row!, byId) }, 201);
+  }
+
+  const caseMatch = path.match(/^\/api\/cases\/([^/]+)$/);
+  if (caseMatch && request.method === 'PATCH') {
+    const id = decodeURIComponent(caseMatch[1]!);
+    const existing = await env.DB.prepare('SELECT * FROM open_cases WHERE id = ?').bind(id).first<Record<string, unknown>>();
+    if (!existing) throw new ApiError(404, 'Case not found.');
+    const body = await parseJsonBody<Partial<OpenCase>>(request);
+    const now = nowIso();
+    const nextStatus = body.status ?? (String(existing.status) as OpenCase['status']);
+    const resolvedAt =
+      (nextStatus === 'resolved' || nextStatus === 'closed') && !existing.resolved_at
+        ? now
+        : nextStatus === 'open' || nextStatus === 'in_progress' || nextStatus === 'awaiting_approval'
+        ? null
+        : existing.resolved_at
+        ? String(existing.resolved_at)
+        : null;
+
+    await env.DB.prepare(
+      `UPDATE open_cases SET status = ?, priority = ?, owner_id = ?, resolution_note = ?, resolved_at = ?, updated_at = ? WHERE id = ?`
+    )
+      .bind(
+        nextStatus,
+        body.priority ?? String(existing.priority),
+        body.ownerId !== undefined ? body.ownerId : existing.owner_id,
+        body.resolutionNote !== undefined ? body.resolutionNote.trim() : String(existing.resolution_note ?? ''),
+        resolvedAt,
+        now,
+        id
+      )
+      .run();
+
+    const { byId } = await loadAllStaff(env);
+    const updated = await env.DB.prepare('SELECT * FROM open_cases WHERE id = ?').bind(id).first<Record<string, unknown>>();
+    return jsonOk({ caseItem: mapOpenCaseRow(updated!, byId) });
+  }
+
+  if (caseMatch && request.method === 'DELETE') {
+    const id = decodeURIComponent(caseMatch[1]!);
+    await env.DB.prepare('DELETE FROM open_cases WHERE id = ?').bind(id).run();
+    return jsonOk({ ok: true });
+  }
+
+  // ================= CHECKLISTS =================
+  if (path === '/api/checklists' && request.method === 'GET') {
+    const url = new URL(request.url);
+    const runDate = (url.searchParams.get('date') || cairo.todayIso).trim();
+    const [{ byId: staffById }, templatesRes, runsRes] = await Promise.all([
+      loadAllStaff(env),
+      env.DB.prepare('SELECT * FROM checklist_templates WHERE active = 1 ORDER BY department ASC, title ASC').all<
+        Record<string, unknown>
+      >(),
+      env.DB.prepare('SELECT * FROM checklist_runs WHERE run_date = ?').bind(runDate).all<Record<string, unknown>>(),
+    ]);
+
+    const templates: ChecklistTemplate[] = (templatesRes.results ?? []).map((r) => ({
+      id: String(r.id),
+      title: String(r.title),
+      department: String(r.department) as ChecklistTemplate['department'],
+      zone: String(r.zone ?? 'General'),
+      frequency: String(r.frequency) as ChecklistTemplate['frequency'],
+      items: safeJsonParse<ChecklistTemplateItem[]>(String(r.items_json ?? '[]'), []),
+      sourceDocUrl: r.source_doc_url ? String(r.source_doc_url) : null,
+      active: Number(r.active ?? 1) === 1,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }));
+
+    const runs: ChecklistRun[] = (runsRes.results ?? []).map((r) => ({
+      id: String(r.id),
+      templateId: String(r.template_id),
+      runDate: String(r.run_date),
+      shift: String(r.shift),
+      completedItemIds: safeJsonParse<string[]>(String(r.completed_items_json ?? '[]'), []),
+      completionPct: Number(r.completion_pct ?? 0),
+      completedById: r.completed_by_id ? String(r.completed_by_id) : null,
+      completedByName: r.completed_by_id ? staffById.get(String(r.completed_by_id))?.fullName ?? null : null,
+      status: String(r.status) as ChecklistRun['status'],
+      notes: String(r.notes ?? ''),
+      updatedAt: String(r.updated_at),
+    }));
+
+    return jsonOk({ runDate, templates, runs });
+  }
+
+  if (path === '/api/checklists/templates' && request.method === 'POST') {
+    const body = await parseJsonBody<Partial<ChecklistTemplate>>(request);
+    if (!body.title?.trim()) throw new ApiError(400, 'Checklist title is required.');
+    const items = Array.isArray(body.items)
+      ? body.items.map((it, idx) => ({
+          id: it.id || `ci-${idx + 1}-${Date.now()}`,
+          label: String(it.label || '').trim(),
+          critical: Boolean(it.critical),
+        })).filter((it) => it.label.length > 0)
+      : [];
+    if (items.length === 0) throw new ApiError(400, 'At least one checklist item is required.');
+    const id = newId('chk');
+    const now = nowIso();
+    await env.DB.prepare(
+      `INSERT INTO checklist_templates (id, title, department, zone, frequency, items_json, source_doc_url, active, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+    )
+      .bind(
+        id,
+        body.title.trim(),
+        body.department || user.department,
+        (body.zone || 'General').trim(),
+        body.frequency || 'daily',
+        JSON.stringify(items),
+        body.sourceDocUrl || null,
+        now,
+        now
+      )
+      .run();
+
+    const row = await env.DB.prepare('SELECT * FROM checklist_templates WHERE id = ?').bind(id).first<Record<string, unknown>>();
+    return jsonOk(
+      {
+        template: {
+          id: String(row!.id),
+          title: String(row!.title),
+          department: String(row!.department) as ChecklistTemplate['department'],
+          zone: String(row!.zone),
+          frequency: String(row!.frequency) as ChecklistTemplate['frequency'],
+          items: safeJsonParse<ChecklistTemplateItem[]>(String(row!.items_json), []),
+          sourceDocUrl: row!.source_doc_url ? String(row!.source_doc_url) : null,
+          active: true,
+          createdAt: String(row!.created_at),
+          updatedAt: String(row!.updated_at),
+        },
+      },
+      201
+    );
+  }
+
+  if (path === '/api/checklists/runs' && request.method === 'POST') {
+    const body = await parseJsonBody<{
+      templateId: string;
+      runDate?: string;
+      shift?: string;
+      completedItemIds: string[];
+      notes?: string;
+    }>(request);
+    if (!body.templateId) throw new ApiError(400, 'templateId is required.');
+    const tpl = await env.DB.prepare('SELECT items_json FROM checklist_templates WHERE id = ?')
+      .bind(body.templateId)
+      .first<{ items_json: string }>();
+    if (!tpl) throw new ApiError(404, 'Checklist template not found.');
+
+    const items = safeJsonParse<ChecklistTemplateItem[]>(tpl.items_json, []);
+    const completedSet = new Set(Array.isArray(body.completedItemIds) ? body.completedItemIds : []);
+    const validCompleted = items.filter((it) => completedSet.has(it.id)).map((it) => it.id);
+    const completionPct = items.length > 0 ? Math.round((validCompleted.length / items.length) * 100) : 100;
+    const status: ChecklistRun['status'] = completionPct === 100 ? 'completed' : 'in_progress';
+    const runDate = (body.runDate || cairo.todayIso).trim();
+    const shift = (body.shift || 'Morning').trim();
+    const now = nowIso();
+    const id = newId('run');
+
+    await env.DB.prepare(
+      `INSERT INTO checklist_runs (id, template_id, run_date, shift, completed_items_json, completion_pct, completed_by_id, status, notes, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(template_id, run_date, shift) DO UPDATE SET
+         completed_items_json = excluded.completed_items_json,
+         completion_pct = excluded.completion_pct,
+         completed_by_id = excluded.completed_by_id,
+         status = excluded.status,
+         notes = excluded.notes,
+         updated_at = excluded.updated_at`
+    )
+      .bind(
+        id,
+        body.templateId,
+        runDate,
+        shift,
+        JSON.stringify(validCompleted),
+        completionPct,
+        user.id,
+        status,
+        (body.notes || '').trim(),
+        now
+      )
+      .run();
+
+    const row = await env.DB.prepare(
+      'SELECT * FROM checklist_runs WHERE template_id = ? AND run_date = ? AND shift = ?'
+    )
+      .bind(body.templateId, runDate, shift)
+      .first<Record<string, unknown>>();
+
+    return jsonOk({
+      run: {
+        id: String(row!.id),
+        templateId: String(row!.template_id),
+        runDate: String(row!.run_date),
+        shift: String(row!.shift),
+        completedItemIds: safeJsonParse<string[]>(String(row!.completed_items_json), []),
+        completionPct: Number(row!.completion_pct),
+        completedById: user.id,
+        completedByName: user.fullName,
+        status: String(row!.status) as ChecklistRun['status'],
+        notes: String(row!.notes ?? ''),
+        updatedAt: String(row!.updated_at),
+      },
+    });
+  }
+
+  return null;
+}
