@@ -14,6 +14,12 @@ import {
   doc, getDoc, setDoc, updateDoc, addDoc, getDocs,
   collection, query, where, orderBy, limit, runTransaction
 } from 'firebase/firestore';
+import {
+  DEFAULT_INZAN_LOYALTY_CONFIG,
+  calculateSpendLoyaltyAward,
+  getCairoMonthKey,
+  type LoyaltyProgramConfig,
+} from '../utils/inzanLoyaltyRules';
 
 export const WALLET_REFUND_WINDOW_DAYS = 14;
 
@@ -31,6 +37,13 @@ export interface PointsWallet {
   cashTotalRefunded?: number;
   cashLastDepositAt?: string;
   cashLastDepositAmount?: number;
+  // Spend-based monthly loyalty & welcome/referral tracking
+  monthlySpendKey?: string;
+  monthlyEligibleSpendEGP?: number;
+  awardedTiersThisMonth?: string[];
+  appWelcomeAwarded?: boolean;
+  appWelcomeAwardedAt?: string;
+  awardedReferralPaymentIds?: string[];
   lastUpdated: string;
 }
 
@@ -56,7 +69,9 @@ export interface PointsTransaction {
     | 'cash_transfer_in'
     | 'service_redemption'
     | 'referral'
-    | 'juice_bar';
+    | 'juice_bar'
+    | 'app_welcome'
+    | 'loyalty_spend_tier';
   description: string;
   referenceId?: string;
   relatedMemberId?: string;
@@ -119,6 +134,12 @@ function normalizeWallet(memberId: string, raw?: Partial<PointsWallet> | null): 
     cashTotalRefunded: Number(raw?.cashTotalRefunded || 0),
     cashLastDepositAt: raw?.cashLastDepositAt,
     cashLastDepositAmount: raw?.cashLastDepositAmount !== undefined ? Number(raw.cashLastDepositAmount) : undefined,
+    monthlySpendKey: raw?.monthlySpendKey,
+    monthlyEligibleSpendEGP: Number(raw?.monthlyEligibleSpendEGP || 0),
+    awardedTiersThisMonth: Array.isArray(raw?.awardedTiersThisMonth) ? raw.awardedTiersThisMonth : [],
+    appWelcomeAwarded: Boolean(raw?.appWelcomeAwarded),
+    appWelcomeAwardedAt: raw?.appWelcomeAwardedAt,
+    awardedReferralPaymentIds: Array.isArray(raw?.awardedReferralPaymentIds) ? raw.awardedReferralPaymentIds : [],
     lastUpdated: raw?.lastUpdated || new Date().toISOString(),
   };
 }
@@ -777,4 +798,282 @@ export async function seedDefaultBundles(): Promise<void> {
   for (const b of defaults) {
     await addDoc(collection(db, 'pointsBundles'), b);
   }
+}
+
+// ─── Spend-Based Loyalty, Paid Referrals & App Welcome Rules ───
+
+export async function getLoyaltyConfig(): Promise<LoyaltyProgramConfig> {
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'loyaltyRules'));
+    if (snap.exists()) {
+      const raw = snap.data() as Partial<LoyaltyProgramConfig>;
+      return {
+        ...DEFAULT_INZAN_LOYALTY_CONFIG,
+        ...raw,
+        spendTiers:
+          Array.isArray(raw.spendTiers) && raw.spendTiers.length > 0
+            ? raw.spendTiers
+            : DEFAULT_INZAN_LOYALTY_CONFIG.spendTiers,
+      };
+    }
+  } catch {
+    // Fallback to default config when rules doc is unreadable or not yet seeded
+  }
+  return DEFAULT_INZAN_LOYALTY_CONFIG;
+}
+
+export async function saveLoyaltyConfig(
+  config: LoyaltyProgramConfig,
+  updatedBy: string
+): Promise<LoyaltyProgramConfig> {
+  const payload: LoyaltyProgramConfig = {
+    ...config,
+    updatedBy,
+    updatedAt: new Date().toISOString(),
+  };
+  await setDoc(doc(db, 'settings', 'loyaltyRules'), payload, { merge: true });
+  return payload;
+}
+
+export async function awardSpendLoyaltyForPayment(params: {
+  memberId: string;
+  memberName?: string;
+  amountPaidEGP: number;
+  category?: string;
+  packageName?: string;
+  referenceId?: string;
+  createdBy: string;
+}): Promise<{ awardedPoints: number; newMonthlySpendEGP: number; tierLabel?: string }> {
+  const config = await getLoyaltyConfig();
+  const monthKey = getCairoMonthKey();
+
+  return runTransaction(db, async (transaction) => {
+    const walletRef = doc(db, 'pointsWallets', params.memberId);
+    const walletSnap = await transaction.get(walletRef);
+    const clientRef = doc(db, 'clients', params.memberId);
+    const clientSnap = await transaction.get(clientRef);
+
+    const existing = walletSnap.exists()
+      ? normalizeWallet(params.memberId, walletSnap.data() as PointsWallet)
+      : normalizeWallet(params.memberId, null);
+
+    const sameMonth = existing.monthlySpendKey === monthKey;
+    const priorSpend = sameMonth ? existing.monthlyEligibleSpendEGP || 0 : 0;
+    const priorAwardedTiers = sameMonth ? existing.awardedTiersThisMonth || [] : [];
+
+    const calc = calculateSpendLoyaltyAward({
+      amountPaidEGP: params.amountPaidEGP,
+      priorMonthlyEligibleSpendEGP: priorSpend,
+      alreadyAwardedTierIds: priorAwardedTiers,
+      category: params.category,
+      packageName: params.packageName,
+      config,
+    });
+
+    if (!calc.eligible) {
+      return {
+        awardedPoints: 0,
+        newMonthlySpendEGP: priorSpend,
+        tierLabel: calc.activeTier?.label,
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const balanceBefore = existing.balance;
+    const balanceAfter = balanceBefore + calc.totalPoints;
+    const updatedTiers = [
+      ...new Set([...priorAwardedTiers, ...calc.newlyCrossedTiers.map((t) => t.id)]),
+    ];
+
+    transaction.set(
+      walletRef,
+      {
+        ...existing,
+        balance: balanceAfter,
+        totalEarned: existing.totalEarned + calc.totalPoints,
+        monthlySpendKey: monthKey,
+        monthlyEligibleSpendEGP: calc.newMonthlySpendEGP,
+        awardedTiersThisMonth: updatedTiers,
+        lastUpdated: nowIso,
+      },
+      { merge: true }
+    );
+
+    if (clientSnap.exists()) {
+      transaction.update(clientRef, {
+        points: balanceAfter,
+        updatedAt: nowIso,
+      });
+    }
+
+    if (calc.totalPoints > 0) {
+      const tierSuffix = calc.newlyCrossedTiers.length
+        ? ` + Tier Milestone (${calc.newlyCrossedTiers.map((t) => t.label).join(', ')})`
+        : calc.activeTier
+        ? ` (${calc.activeTier.label} ${calc.activeTier.multiplier}x)`
+        : '';
+      const txn: PointsTransaction = {
+        memberId: params.memberId,
+        ...(params.memberName ? { memberName: params.memberName } : {}),
+        walletType: 'points',
+        type: 'credit',
+        amount: calc.totalPoints,
+        reason: calc.newlyCrossedTiers.length > 0 ? 'loyalty_spend_tier' : 'purchase',
+        description: `Extra Spend Reward: ${params.amountPaidEGP.toLocaleString()} EGP (${params.packageName || params.category || 'Club Spend'})${tierSuffix}`,
+        ...(params.referenceId ? { referenceId: params.referenceId } : {}),
+        balanceBefore,
+        balanceAfter,
+        createdBy: params.createdBy,
+        createdAt: nowIso,
+      };
+      transaction.set(doc(collection(db, 'pointsTransactions')), txn);
+    }
+
+    return {
+      awardedPoints: calc.totalPoints,
+      newMonthlySpendEGP: calc.newMonthlySpendEGP,
+      tierLabel: calc.activeTier?.label,
+    };
+  });
+}
+
+export async function awardAppDownloadWelcomePoints(
+  memberId: string,
+  memberName?: string
+): Promise<{ awarded: boolean; points: number }> {
+  const config = await getLoyaltyConfig();
+  if (!config.enabled || config.appDownloadWelcomePoints <= 0) {
+    return { awarded: false, points: 0 };
+  }
+
+  return runTransaction(db, async (transaction) => {
+    const walletRef = doc(db, 'pointsWallets', memberId);
+    const walletSnap = await transaction.get(walletRef);
+    const clientRef = doc(db, 'clients', memberId);
+    const clientSnap = await transaction.get(clientRef);
+
+    const wallet = walletSnap.exists()
+      ? normalizeWallet(memberId, walletSnap.data() as PointsWallet)
+      : normalizeWallet(memberId, null);
+
+    if (wallet.appWelcomeAwarded) {
+      return { awarded: false, points: 0 };
+    }
+
+    const bonus = Math.round(config.appDownloadWelcomePoints);
+    const nowIso = new Date().toISOString();
+    const balanceBefore = wallet.balance;
+    const balanceAfter = balanceBefore + bonus;
+
+    transaction.set(
+      walletRef,
+      {
+        ...wallet,
+        balance: balanceAfter,
+        totalEarned: wallet.totalEarned + bonus,
+        appWelcomeAwarded: true,
+        appWelcomeAwardedAt: nowIso,
+        lastUpdated: nowIso,
+      },
+      { merge: true }
+    );
+
+    if (clientSnap.exists()) {
+      transaction.update(clientRef, {
+        points: balanceAfter,
+        updatedAt: nowIso,
+      });
+    }
+
+    const txn: PointsTransaction = {
+      memberId,
+      ...(memberName ? { memberName } : {}),
+      walletType: 'points',
+      type: 'credit',
+      amount: bonus,
+      reason: 'app_welcome',
+      description: 'App-Download Welcome Bonus (First Sign-In)',
+      balanceBefore,
+      balanceAfter,
+      createdBy: 'Inzan Loyalty Automation',
+      createdAt: nowIso,
+    };
+    transaction.set(doc(collection(db, 'pointsTransactions')), txn);
+
+    return { awarded: true, points: bonus };
+  });
+}
+
+export async function awardPaidReferralBonus(params: {
+  referrerMemberId: string;
+  referrerName?: string;
+  referredMemberId: string;
+  referredName?: string;
+  paymentRefId: string;
+  createdBy?: string;
+}): Promise<{ awarded: boolean; points: number }> {
+  const config = await getLoyaltyConfig();
+  if (!config.enabled || config.paidReferralRewardPoints <= 0) {
+    return { awarded: false, points: 0 };
+  }
+
+  return runTransaction(db, async (transaction) => {
+    const walletRef = doc(db, 'pointsWallets', params.referrerMemberId);
+    const walletSnap = await transaction.get(walletRef);
+    const clientRef = doc(db, 'clients', params.referrerMemberId);
+    const clientSnap = await transaction.get(clientRef);
+
+    const wallet = walletSnap.exists()
+      ? normalizeWallet(params.referrerMemberId, walletSnap.data() as PointsWallet)
+      : normalizeWallet(params.referrerMemberId, null);
+
+    const awardedRefs = wallet.awardedReferralPaymentIds || [];
+    if (awardedRefs.includes(params.paymentRefId)) {
+      return { awarded: false, points: 0 };
+    }
+
+    const bonus = Math.round(config.paidReferralRewardPoints);
+    const nowIso = new Date().toISOString();
+    const balanceBefore = wallet.balance;
+    const balanceAfter = balanceBefore + bonus;
+
+    transaction.set(
+      walletRef,
+      {
+        ...wallet,
+        balance: balanceAfter,
+        totalEarned: wallet.totalEarned + bonus,
+        awardedReferralPaymentIds: [...awardedRefs, params.paymentRefId],
+        lastUpdated: nowIso,
+      },
+      { merge: true }
+    );
+
+    if (clientSnap.exists()) {
+      transaction.update(clientRef, {
+        points: balanceAfter,
+        updatedAt: nowIso,
+      });
+    }
+
+    const txn: PointsTransaction = {
+      memberId: params.referrerMemberId,
+      ...(params.referrerName ? { memberName: params.referrerName } : {}),
+      walletType: 'points',
+      type: 'credit',
+      amount: bonus,
+      reason: 'referral',
+      description: `Paid Referral Reward: ${params.referredName || 'Referred Friend'} completed purchase`,
+      referenceId: params.paymentRefId,
+      relatedMemberId: params.referredMemberId,
+      ...(params.referredName ? { relatedMemberName: params.referredName } : {}),
+      balanceBefore,
+      balanceAfter,
+      createdBy: params.createdBy || 'Inzan Referral Program',
+      createdAt: nowIso,
+    };
+    transaction.set(doc(collection(db, 'pointsTransactions')), txn);
+
+    return { awarded: true, points: bonus };
+  });
 }
