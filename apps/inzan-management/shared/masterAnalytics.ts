@@ -1,4 +1,5 @@
 import type {
+  AttendanceDropMemberItem,
   BillingAnomalyItem,
   BillingIntegritySummary,
   DrilldownKind,
@@ -10,7 +11,10 @@ import type {
   LoyaltyActionSpec,
   LoyaltyProgramMetrics,
   LoyaltyRadarMember,
+  PtUtilisationAlertItem,
+  RetentionRadarSummary,
   RevenueBreakdownSlice,
+  WinBackMemberItem,
   ZoneLeaderboardEntry,
 } from './types';
 
@@ -213,6 +217,18 @@ function parseIsoDay(raw: unknown): string {
   const trimmed = raw.trim();
   if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10);
   return '';
+}
+
+export function extractClientExpiry(c: Record<string, unknown>): string {
+  return parseIsoDay(c.membershipExpiry ?? c.expiryDate ?? c.endDate);
+}
+
+export function extractMemberId(c: Record<string, unknown>, fallbackId: string): string {
+  const raw = c.memberId;
+  if ((typeof raw === 'string' || typeof raw === 'number') && String(raw).trim()) {
+    return String(raw).trim();
+  }
+  return fallbackId;
 }
 
 export function extractPaymentAmount(p: Record<string, unknown>): number {
@@ -556,6 +572,7 @@ export interface ComputedCrmAnalytics {
   historicalTrends: HistoricalMonthTrend[];
   loyalty: LoyaltyProgramMetrics;
   billingIntegrity: BillingIntegritySummary;
+  retentionRadar: RetentionRadarSummary;
 }
 
 export function computeMasterCrmMetrics(input: ComputeMasterCrmInput): ComputedCrmAnalytics {
@@ -783,11 +800,11 @@ export function computeMasterCrmMetrics(input: ComputeMasterCrmInput): ComputedC
     const status = String(c.status || '').trim();
     const memberName = String(c.name || c.fullName || 'Member').trim();
     const memberPhone = String(c.phone || c.mobile || '').trim();
-    const memberKey = String(c.memberId || row.id || '').trim();
+    const memberKey = extractMemberId(c, row.id);
 
     if (status === 'Active') {
       activeMembers += 1;
-      const expDay = parseIsoDay(c.expiryDate ?? c.endDate);
+      const expDay = extractClientExpiry(c);
       if (expDay) {
         const expMs = Date.parse(`${expDay}T00:00:00Z`);
         if (Number.isFinite(expMs) && expMs >= todayMs && expMs <= in7DaysMs) {
@@ -858,7 +875,7 @@ export function computeMasterCrmMetrics(input: ComputeMasterCrmInput): ComputedC
     } else if (status === 'Lead') {
       leadsCount += 1;
     } else if (status === 'Expired') {
-      const expDay = parseIsoDay(c.expiryDate ?? c.endDate);
+      const expDay = extractClientExpiry(c);
       if (expDay.startsWith(monthKey)) {
         expiredThisMonth += 1;
       }
@@ -1178,6 +1195,418 @@ export function computeMasterCrmMetrics(input: ComputeMasterCrmInput): ComputedC
       topMembers: topMemberCandidates.sort((a, b) => b.points - a.points).slice(0, 10),
     },
     billingIntegrity: computeBillingIntegrity(payments, monthKey, openCases),
+    retentionRadar: computeRetentionRadar({
+      clients,
+      attendance,
+      payments,
+      pointsWallets,
+      todayIso,
+    }),
+  };
+}
+
+function buildAttendanceLookup(
+  attendance: Array<{ id: string; data: Record<string, unknown> }>
+): {
+  lastVisitByKey: Map<string, string>;
+  lastPtVisitByKey: Map<string, string>;
+  visitDaysByKey: Map<string, Set<string>>;
+} {
+  const lastVisitByKey = new Map<string, string>();
+  const lastPtVisitByKey = new Map<string, string>();
+  const visitDaysByKey = new Map<string, Set<string>>();
+
+  const recordKey = (key: string, day: string, isPt: boolean) => {
+    if (!key) return;
+    const prev = lastVisitByKey.get(key);
+    if (!prev || day > prev) lastVisitByKey.set(key, day);
+    if (isPt) {
+      const prevPt = lastPtVisitByKey.get(key);
+      if (!prevPt || day > prevPt) lastPtVisitByKey.set(key, day);
+    }
+    let set = visitDaysByKey.get(key);
+    if (!set) {
+      set = new Set<string>();
+      visitDaysByKey.set(key, set);
+    }
+    set.add(day);
+  };
+
+  for (const row of attendance) {
+    const a = row.data || {};
+    const day = parseIsoDay(a.sessionDate ?? a.date ?? a.createdAt);
+    if (!day) continue;
+    const hay = `${String(a.packageName || '')} ${String(a.type || '')}`;
+    const isPt = /\b(pt|personal training|private|group pt)\b/i.test(hay);
+    const cid = String(a.clientId || '').trim();
+    const mid =
+      (typeof a.memberId === 'string' || typeof a.memberId === 'number') && String(a.memberId).trim()
+        ? String(a.memberId).trim()
+        : '';
+    recordKey(cid, day, isPt);
+    if (mid && mid !== cid) recordKey(mid, day, isPt);
+  }
+
+  return { lastVisitByKey, lastPtVisitByKey, visitDaysByKey };
+}
+
+function pickMaxDay(keys: string[], map: Map<string, string>): string | null {
+  let best: string | null = null;
+  for (const k of keys) {
+    if (!k) continue;
+    const d = map.get(k);
+    if (d && (!best || d > best)) best = d;
+  }
+  return best;
+}
+
+export function computeWinBackList(
+  clients: Array<{ id: string; data: Record<string, unknown> }>,
+  attendance: Array<{ id: string; data: Record<string, unknown> }>,
+  payments: Array<{ id: string; data: Record<string, unknown> }>,
+  pointsWallets: Array<{ id: string; data: Record<string, unknown> }>,
+  todayIso: string
+): WinBackMemberItem[] {
+  const todayMs = Date.parse(`${todayIso}T00:00:00Z`) || Date.now();
+  const { lastVisitByKey } = buildAttendanceLookup(attendance);
+
+  const latestPaidDayByClient = new Map<string, string>();
+  for (const row of payments) {
+    const p = row.data || {};
+    if (!isValidRevenuePayment(p)) continue;
+    const day = parseIsoDay(p.date) || parseIsoDay(p.created_at);
+    if (!day) continue;
+    const cid = String(p.clientId || '').trim();
+    const mid =
+      (typeof p.memberId === 'string' || typeof p.memberId === 'number') && String(p.memberId).trim()
+        ? String(p.memberId).trim()
+        : '';
+    for (const k of [cid, mid]) {
+      if (!k) continue;
+      const prev = latestPaidDayByClient.get(k);
+      if (!prev || day > prev) latestPaidDayByClient.set(k, day);
+    }
+  }
+
+  const walletPoints = new Map<string, number>();
+  for (const w of pointsWallets) {
+    const d = w.data || {};
+    const earned = Number(d.totalEarned ?? d.balance ?? 0);
+    const mKey = extractMemberId(d, w.id);
+    if (mKey) walletPoints.set(mKey, earned);
+    walletPoints.set(w.id, earned);
+  }
+
+  const out: WinBackMemberItem[] = [];
+  for (const row of clients) {
+    const c = row.data || {};
+    if (c.mergedInto) continue;
+    const status = String(c.status || '').trim();
+    if (status === 'Active' || status === 'Frozen' || status === 'Lead') continue;
+
+    const expiryDate = extractClientExpiry(c);
+    if (!expiryDate) continue;
+    const expMs = Date.parse(`${expiryDate}T00:00:00Z`);
+    if (!Number.isFinite(expMs)) continue;
+
+    const daysSinceExpiry = Math.round((todayMs - expMs) / 86400000);
+    if (daysSinceExpiry < 30 || daysSinceExpiry > 90) continue;
+
+    const memberId = extractMemberId(c, row.id);
+    const latestPaid = pickMaxDay([row.id, memberId], latestPaidDayByClient);
+    if (latestPaid && latestPaid > expiryDate) continue;
+
+    const name = String(c.name || c.fullName || 'Member').trim();
+    const phone = String(c.phone || c.mobile || '').trim();
+    const pkg = String(c.primaryPackageName || c.packageName || c.packageType || 'Membership').trim();
+    const coachName = String(c.coachName || c.trainerName || c.assignedCoach || '—').trim() || '—';
+
+    const startDay = parseIsoDay(c.startDate) || parseIsoDay(c.createdAt) || expiryDate;
+    const startMs = Date.parse(`${startDay}T00:00:00Z`);
+    const tenureDays = Number.isFinite(startMs) ? Math.max(0, Math.round((todayMs - startMs) / 86400000)) : 0;
+    const loyaltyPoints = Math.round(
+      walletPoints.get(row.id) ?? walletPoints.get(memberId) ?? Number(c.loyaltyPoints ?? 0)
+    );
+    const loyaltyTier = classifyLoyaltyTier(tenureDays / 365.25, loyaltyPoints);
+
+    out.push({
+      id: row.id,
+      memberId,
+      name,
+      phone,
+      packageName: pkg,
+      expiryDate,
+      daysSinceExpiry,
+      lastVisitDate: pickMaxDay([row.id, memberId], lastVisitByKey),
+      coachName,
+      loyaltyTier,
+      loyaltyPoints,
+      whatsappUrl: buildWhatsappUrl(
+        phone,
+        `Hi ${name}, we've missed seeing you at INZAN Athletics! We have a returning-member renewal offer ready if you'd like to jump back into your training.`
+      ),
+    });
+  }
+
+  out.sort((a, b) => a.daysSinceExpiry - b.daysSinceExpiry || b.loyaltyPoints - a.loyaltyPoints);
+  return out;
+}
+
+export function computeAttendanceDropAlerts(
+  clients: Array<{ id: string; data: Record<string, unknown> }>,
+  attendance: Array<{ id: string; data: Record<string, unknown> }>,
+  todayIso: string
+): AttendanceDropMemberItem[] {
+  const todayMs = Date.parse(`${todayIso}T00:00:00Z`) || Date.now();
+  const cutoff21dMs = todayMs - 21 * 86400000;
+  const cutoff42dMs = todayMs - 42 * 86400000;
+  const { lastVisitByKey, visitDaysByKey } = buildAttendanceLookup(attendance);
+
+  const out: AttendanceDropMemberItem[] = [];
+  for (const row of clients) {
+    const c = row.data || {};
+    if (c.mergedInto || String(c.status || '').trim() !== 'Active') continue;
+    const memberId = extractMemberId(c, row.id);
+
+    const uniqueDays = new Set<string>();
+    for (const key of [row.id, memberId]) {
+      const days = visitDaysByKey.get(key);
+      if (days) {
+        for (const d of days) uniqueDays.add(d);
+      }
+    }
+
+    let recentVisits = 0;
+    let priorVisits = 0;
+    for (const day of uniqueDays) {
+      const ms = Date.parse(`${day}T00:00:00Z`);
+      if (!Number.isFinite(ms) || ms > todayMs) continue;
+      if (ms > cutoff21dMs) recentVisits += 1;
+      else if (ms > cutoff42dMs) priorVisits += 1;
+    }
+
+    if (priorVisits < 3 || recentVisits > priorVisits * 0.5) continue;
+    const dropPct = Math.round(((priorVisits - recentVisits) / priorVisits) * 100);
+    const name = String(c.name || c.fullName || 'Member').trim();
+    const phone = String(c.phone || c.mobile || '').trim();
+    const pkg = String(c.primaryPackageName || c.packageName || c.packageType || 'Membership').trim();
+    const expiryDate = extractClientExpiry(c);
+    const coachName = String(c.coachName || c.trainerName || c.assignedCoach || '—').trim() || '—';
+    const lastVisitDate = pickMaxDay([row.id, memberId], lastVisitByKey);
+    const lastMs = lastVisitDate ? Date.parse(`${lastVisitDate}T00:00:00Z`) : NaN;
+    const daysSinceLastVisit = Number.isFinite(lastMs)
+      ? Math.max(0, Math.round((todayMs - lastMs) / 86400000))
+      : null;
+
+    out.push({
+      id: row.id,
+      memberId,
+      name,
+      phone,
+      packageName: pkg,
+      expiryDate,
+      coachName,
+      recentVisits,
+      priorVisits,
+      dropPct,
+      lastVisitDate,
+      daysSinceLastVisit,
+      whatsappUrl: buildWhatsappUrl(
+        phone,
+        `Hi ${name}, checking in from INZAN Athletics! We noticed we haven't seen you on the floor as often lately — would you like us to book a quick session or check-in with your coach?`
+      ),
+    });
+  }
+
+  out.sort((a, b) => b.dropPct - a.dropPct || b.priorVisits - a.priorVisits);
+  return out;
+}
+
+export function computePtUtilisationAlerts(
+  clients: Array<{ id: string; data: Record<string, unknown> }>,
+  attendance: Array<{ id: string; data: Record<string, unknown> }>,
+  todayIso: string
+): PtUtilisationAlertItem[] {
+  const todayMs = Date.parse(`${todayIso}T00:00:00Z`) || Date.now();
+  const { lastVisitByKey, lastPtVisitByKey } = buildAttendanceLookup(attendance);
+  const ptRegex = /\b(pt|personal training|private|group pt)\b/i;
+
+  const out: PtUtilisationAlertItem[] = [];
+  for (const row of clients) {
+    const c = row.data || {};
+    if (c.mergedInto || String(c.status || '').trim() !== 'Active') continue;
+
+    const memberId = extractMemberId(c, row.id);
+    const name = String(c.name || c.fullName || 'Member').trim();
+    const phone = String(c.phone || c.mobile || '').trim();
+    const defaultCoach = String(c.coachName || c.trainerName || c.assignedCoach || '—').trim() || '—';
+    const lastSessionDate =
+      pickMaxDay([row.id, memberId], lastPtVisitByKey) ||
+      pickMaxDay([row.id, memberId], lastVisitByKey);
+
+    const rawPackages = Array.isArray(c.packages) ? (c.packages as Array<Record<string, unknown>>) : [];
+    const ptEntries: Array<{
+      entryId: string;
+      packageName: string;
+      coachName: string;
+      totalSessions: number;
+      sessionsUsed: number;
+      sessionsRemaining: number;
+      startDate: string | null;
+      expiryDate: string | null;
+    }> = [];
+
+    for (let idx = 0; idx < rawPackages.length; idx++) {
+      const pkg = rawPackages[idx] || {};
+      if (String(pkg.status || '').trim().toLowerCase() !== 'active') continue;
+      const pkgName = String(pkg.packageName || pkg.packageType || '').trim();
+      const cat = String(pkg.category || pkg.packageCategory || '').trim();
+      const coach = String(pkg.trainerName || pkg.coachName || '').trim();
+      if (!ptRegex.test(`${pkgName} ${cat}`) && !coach) continue;
+
+      const rem = Number(pkg.sessionsRemaining ?? 0);
+      if (!Number.isFinite(rem) || rem <= 0) continue;
+      const totRaw = Number(pkg.totalSessions ?? pkg.sessionsTotal ?? 0);
+      const usedRaw = Number(pkg.sessionsUsed ?? 0);
+      const totalSessions = Number.isFinite(totRaw) && totRaw > 0 ? totRaw : rem + Math.max(0, usedRaw);
+      const sessionsUsed = Number.isFinite(usedRaw) && usedRaw >= 0 ? usedRaw : Math.max(0, totalSessions - rem);
+
+      ptEntries.push({
+        entryId: String(pkg.id || `${row.id}-pt-${idx}`),
+        packageName: pkgName || 'Personal Training',
+        coachName: coach || defaultCoach,
+        totalSessions,
+        sessionsUsed,
+        sessionsRemaining: rem,
+        startDate: parseIsoDay(pkg.startDate) || null,
+        expiryDate: parseIsoDay(pkg.endDate) || extractClientExpiry(c) || null,
+      });
+    }
+
+    if (ptEntries.length === 0) {
+      const remFallback = Number(c.paidPtSessionsRemaining ?? 0);
+      const pkgFallback = String(c.secondaryPackageName || c.packageType || c.packageName || '').trim();
+      if (Number.isFinite(remFallback) && remFallback > 0 && ptRegex.test(pkgFallback)) {
+        const tot = Number(c.paidPtSessionsTotal ?? remFallback) || remFallback;
+        const used = Number(c.paidPtSessionsUsed ?? Math.max(0, tot - remFallback)) || 0;
+        ptEntries.push({
+          entryId: `${row.id}-pt-fallback`,
+          packageName: pkgFallback,
+          coachName: defaultCoach,
+          totalSessions: tot,
+          sessionsUsed: used,
+          sessionsRemaining: remFallback,
+          startDate: parseIsoDay(c.startDate) || null,
+          expiryDate: extractClientExpiry(c) || null,
+        });
+      }
+    }
+
+    for (const entry of ptEntries) {
+      const refLastDate = lastSessionDate || entry.startDate;
+      const lastMs = refLastDate ? Date.parse(`${refLastDate}T00:00:00Z`) : NaN;
+      const daysSinceLastSession = Number.isFinite(lastMs)
+        ? Math.max(0, Math.round((todayMs - lastMs) / 86400000))
+        : 999;
+
+      const expMs = entry.expiryDate ? Date.parse(`${entry.expiryDate}T00:00:00Z`) : NaN;
+      const daysToExpiry = Number.isFinite(expMs) ? Math.round((expMs - todayMs) / 86400000) : null;
+
+      const isUnused14d = daysSinceLastSession >= 14;
+      const isExpiringWithBalance =
+        daysToExpiry !== null && daysToExpiry >= 0 && daysToExpiry <= 14 && entry.sessionsRemaining >= 2;
+      if (!isUnused14d && !isExpiringWithBalance) continue;
+
+      const alertKind: PtUtilisationAlertItem['alertKind'] =
+        isUnused14d && isExpiringWithBalance
+          ? 'both'
+          : isExpiringWithBalance
+            ? 'expiring_with_balance'
+            : 'unused_14d';
+
+      const reasonParts: string[] = [];
+      if (isUnused14d) {
+        reasonParts.push(
+          daysSinceLastSession >= 999
+            ? 'No PT attendance recorded yet'
+            : `${daysSinceLastSession}d since last session`
+        );
+      }
+      if (isExpiringWithBalance) {
+        reasonParts.push(`Expires in ${daysToExpiry}d with ${entry.sessionsRemaining} sessions left`);
+      }
+
+      const utilisationPct =
+        entry.totalSessions > 0
+          ? Math.min(100, Math.round((entry.sessionsUsed / entry.totalSessions) * 100))
+          : 0;
+
+      out.push({
+        id: entry.entryId,
+        clientId: row.id,
+        memberId,
+        name,
+        phone,
+        packageName: entry.packageName,
+        coachName: entry.coachName,
+        totalSessions: entry.totalSessions,
+        sessionsUsed: entry.sessionsUsed,
+        sessionsRemaining: entry.sessionsRemaining,
+        utilisationPct,
+        expiryDate: entry.expiryDate,
+        daysToExpiry,
+        lastSessionDate: refLastDate,
+        daysSinceLastSession,
+        alertKind,
+        reason: reasonParts.join(' · '),
+        whatsappUrl: buildWhatsappUrl(
+          phone,
+          `Hi ${name}, quick reminder from INZAN Athletics: you have ${entry.sessionsRemaining} PT session${entry.sessionsRemaining === 1 ? '' : 's'} remaining on ${entry.packageName}. Shall we lock in your next training slot this week?`
+        ),
+      });
+    }
+  }
+
+  const rank: Record<PtUtilisationAlertItem['alertKind'], number> = {
+    both: 0,
+    expiring_with_balance: 1,
+    unused_14d: 2,
+  };
+  out.sort((a, b) => rank[a.alertKind] - rank[b.alertKind] || b.sessionsRemaining - a.sessionsRemaining);
+  return out;
+}
+
+export function computeRetentionRadar(input: {
+  clients: Array<{ id: string; data: Record<string, unknown> }>;
+  attendance: Array<{ id: string; data: Record<string, unknown> }>;
+  payments: Array<{ id: string; data: Record<string, unknown> }>;
+  pointsWallets: Array<{ id: string; data: Record<string, unknown> }>;
+  todayIso: string;
+}): RetentionRadarSummary {
+  const winBack = computeWinBackList(
+    input.clients,
+    input.attendance,
+    input.payments,
+    input.pointsWallets,
+    input.todayIso
+  );
+  const drops = computeAttendanceDropAlerts(input.clients, input.attendance, input.todayIso);
+  const ptAlerts = computePtUtilisationAlerts(input.clients, input.attendance, input.todayIso);
+
+  const avgDrop =
+    drops.length > 0 ? Math.round(drops.reduce((s, d) => s + d.dropPct, 0) / drops.length) : 0;
+
+  return {
+    winBackCount: winBack.length,
+    winBackVipCount: winBack.filter((w) => w.loyaltyTier !== 'building').length,
+    attendanceDropCount: drops.length,
+    avgAttendanceDropPct: avgDrop,
+    ptAlertsCount: ptAlerts.length,
+    ptUnused14dCount: ptAlerts.filter((p) => p.alertKind === 'unused_14d' || p.alertKind === 'both').length,
+    ptExpiringBalanceCount: ptAlerts.filter(
+      (p) => p.alertKind === 'expiring_with_balance' || p.alertKind === 'both'
+    ).length,
+    ptUnusedSessionsAtRisk: ptAlerts.reduce((s, p) => s + p.sessionsRemaining, 0),
   };
 }
 
@@ -1190,7 +1619,7 @@ export function buildDrilldownPayload(
   kind: DrilldownKind,
   key?: string
 ): DrilldownResponse {
-  const { payments, clients, lockers, monthKey, todayIso } = input;
+  const { payments, clients, attendance, lockers, pointsWallets, monthKey, todayIso } = input;
   const todayMs = Date.parse(`${todayIso}T00:00:00Z`) || Date.now();
   const in7DaysMs = todayMs + 7 * 24 * 60 * 60 * 1000;
   const filterKey = (key || '').trim().toLowerCase();
@@ -1200,7 +1629,7 @@ export function buildDrilldownPayload(
     for (const row of clients) {
       const c = row.data || {};
       if (c.mergedInto || String(c.status || '').trim() !== 'Active') continue;
-      const expDay = parseIsoDay(c.expiryDate ?? c.endDate);
+      const expDay = extractClientExpiry(c);
       if (!expDay) continue;
       const expMs = Date.parse(`${expDay}T00:00:00Z`);
       if (!Number.isFinite(expMs) || expMs < todayMs || expMs > in7DaysMs) continue;
@@ -1210,7 +1639,7 @@ export function buildDrilldownPayload(
       const daysLeft = Math.max(0, Math.round((expMs - todayMs) / (24 * 60 * 60 * 1000)));
       rows.push({
         id: row.id,
-        memberId: String(c.memberId || row.id),
+        memberId: extractMemberId(c, row.id),
         name,
         phone,
         packageName: pkg,
@@ -1290,6 +1719,40 @@ export function buildDrilldownPayload(
     };
   }
 
+  if (kind === 'win_back') {
+    const list = computeWinBackList(clients, attendance, payments, pointsWallets, todayIso);
+    return {
+      kind,
+      title: 'Lost-Member Win-Back Call List (30–90 Days Expired)',
+      subtitle: `${list.length} lapsed members eligible for returning-member outreach`,
+      totalCount: list.length,
+      rows: list.slice(0, 120).map((item) => ({ ...item })),
+    };
+  }
+
+  if (kind === 'attendance_drop') {
+    const list = computeAttendanceDropAlerts(clients, attendance, todayIso);
+    return {
+      kind,
+      title: 'Attendance-Drop Early Warning (50%+ / 3 Weeks)',
+      subtitle: `${list.length} active members with a 50%+ visit drop over the last 3 weeks`,
+      totalCount: list.length,
+      rows: list.slice(0, 120).map((item) => ({ ...item })),
+    };
+  }
+
+  if (kind === 'pt_utilisation') {
+    const list = computePtUtilisationAlerts(clients, attendance, todayIso);
+    const totalSessions = list.reduce((s, item) => s + item.sessionsRemaining, 0);
+    return {
+      kind,
+      title: 'PT Package Utilisation & Stalled Balance Alerts',
+      subtitle: `${list.length} PT packages stalled 14+ days or expiring soon (${totalSessions} sessions remaining)`,
+      totalCount: list.length,
+      rows: list.slice(0, 120).map((item) => ({ ...item })),
+    };
+  }
+
   // Payment-backed drilldowns (sales_slice, fitness_slice, sales_rep, fitness_coach, acquisitions, renewals)
   const rows: Array<Record<string, unknown>> = [];
   let totalAmount = 0;
@@ -1348,6 +1811,9 @@ export function buildDrilldownPayload(
     acquisitions: `MTD Acquisitions (${monthKey})`,
     renewals: `MTD Renewals (${monthKey})`,
     billing_anomalies: `Billing & Discount Integrity Anomalies (${monthKey})`,
+    win_back: 'Lost-Member Win-Back Call List',
+    attendance_drop: 'Attendance-Drop Early Warning',
+    pt_utilisation: 'PT Package Utilisation & Stalled Balance',
   };
 
   return {

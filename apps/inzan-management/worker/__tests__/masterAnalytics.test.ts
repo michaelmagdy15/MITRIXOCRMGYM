@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDrilldownPayload,
   classifyPaymentStream,
+  computeAttendanceDropAlerts,
   computeBillingIntegrity,
   computeMasterCrmMetrics,
+  computePtUtilisationAlerts,
+  computeWinBackList,
 } from '../../shared/masterAnalytics';
 
 describe('masterAnalytics', () => {
@@ -288,5 +291,140 @@ describe('masterAnalytics', () => {
     );
     expect(dd.totalCount).toBe(3);
     expect(dd.rows).toHaveLength(3);
+  });
+
+  it('computes Win-Back (30-90d), Attendance-Drop (50%+ / 3w), PT Utilisation alerts, and drilldowns', () => {
+    const todayIso = '2026-12-10';
+    const clients = [
+      {
+        id: 'wb-eligible',
+        data: {
+          name: 'Tarek Expired',
+          phone: '01001112233',
+          status: 'Expired',
+          membershipExpiry: '2026-10-25', // 46d ago
+          startDate: '2025-01-01',
+          primaryPackageName: '6 Months Membership',
+          memberId: {},
+        },
+      },
+      {
+        id: 'wb-renewed',
+        data: {
+          name: 'Nadia Renewed',
+          phone: '01004445566',
+          status: 'Expired',
+          membershipExpiry: '2026-10-20',
+          memberId: '502',
+        },
+      },
+      {
+        id: 'wb-too-recent',
+        data: {
+          name: 'Recent Exp',
+          status: 'Expired',
+          membershipExpiry: '2026-12-01', // 9d ago
+        },
+      },
+      {
+        id: 'drop-member',
+        data: {
+          name: 'Youssef Drop',
+          phone: '01007778899',
+          status: 'Active',
+          membershipExpiry: '2027-02-01',
+          coachName: 'Ahmed Tarek',
+          packageName: '12 Months Membership',
+          memberId: '601',
+        },
+      },
+      {
+        id: 'pt-stalled',
+        data: {
+          name: 'Salma PT',
+          phone: '01009990011',
+          status: 'Active',
+          membershipExpiry: '2026-12-20', // 10d left
+          packages: [
+            {
+              id: 'pkg-pt-1',
+              packageName: '16 Sessions PT',
+              category: 'Personal Training',
+              status: 'Active',
+              trainerName: 'Ahmed Tarek',
+              totalSessions: 16,
+              sessionsUsed: 6,
+              sessionsRemaining: 10,
+              startDate: '2026-11-01',
+              endDate: '2026-12-18', // 8d left
+            },
+            {
+              id: 'pkg-class-ignored',
+              packageName: '8 Sessions Group Class',
+              category: 'Classes',
+              status: 'Active',
+              totalSessions: 8,
+              sessionsUsed: 0,
+              sessionsRemaining: 8,
+            },
+          ],
+        },
+      },
+    ];
+
+    const attendance = [
+      // Win-back last visit
+      { id: 'a-wb', data: { clientId: 'wb-eligible', date: '2026-10-22T12:00:00Z' } },
+      // Drop member: 4 unique days in prior 21d (Nov 10, 12, 14, 16) + duplicate same-day check-in; 1 visit in recent 21d (Dec 02) -> 75% drop
+      { id: 'a-d1', data: { clientId: 'drop-member', date: '2026-11-10T10:00:00Z' } },
+      { id: 'a-d2', data: { clientId: 'drop-member', date: '2026-11-12T10:00:00Z' } },
+      { id: 'a-d2-dup', data: { clientId: 'drop-member', date: '2026-11-12T10:05:00Z' } },
+      { id: 'a-d3', data: { clientId: 'drop-member', date: '2026-11-14T10:00:00Z' } },
+      { id: 'a-d4', data: { clientId: 'drop-member', date: '2026-11-16T10:00:00Z' } },
+      { id: 'a-d5', data: { clientId: 'drop-member', date: '2026-12-02T10:00:00Z' } },
+      // PT stalled member last PT session 20d ago
+      { id: 'a-pt', data: { clientId: 'pt-stalled', packageName: '16 Sessions PT', sessionDate: '2026-11-20' } },
+    ];
+
+    const payments = [
+      { id: 'pay-ren', data: { clientId: 'wb-renewed', date: '2026-11-05', amount_paid: 9000, status: 'paid' } },
+    ];
+    const pointsWallets = [{ id: 'wb-eligible', data: { totalEarned: 1500, balance: 1200 } }];
+
+    const winBack = computeWinBackList(clients, attendance, payments, pointsWallets, todayIso);
+    expect(winBack).toHaveLength(1);
+    expect(winBack[0]!.name).toBe('Tarek Expired');
+    expect(winBack[0]!.daysSinceExpiry).toBe(46);
+    expect(winBack[0]!.lastVisitDate).toBe('2026-10-22');
+    expect(winBack[0]!.loyaltyTier).toBe('regular');
+    expect(winBack[0]!.whatsappUrl).toContain('https://wa.me/201001112233');
+
+    const drops = computeAttendanceDropAlerts(clients, attendance, todayIso);
+    expect(drops).toHaveLength(1);
+    expect(drops[0]!.name).toBe('Youssef Drop');
+    expect(drops[0]!.priorVisits).toBe(4);
+    expect(drops[0]!.recentVisits).toBe(1);
+    expect(drops[0]!.dropPct).toBe(75);
+
+    const ptAlerts = computePtUtilisationAlerts(clients, attendance, todayIso);
+    expect(ptAlerts).toHaveLength(1);
+    expect(ptAlerts[0]!.name).toBe('Salma PT');
+    expect(ptAlerts[0]!.alertKind).toBe('both');
+    expect(ptAlerts[0]!.sessionsRemaining).toBe(10);
+
+    const input = {
+      monthKey: '2026-12',
+      todayIso,
+      payments,
+      clients,
+      attendance,
+      classSchedules: [],
+      coaches: [],
+      lockers: [],
+      pointsWallets,
+    };
+    expect(buildDrilldownPayload(input, 'win_back').totalCount).toBe(1);
+    expect(buildDrilldownPayload(input, 'attendance_drop').totalCount).toBe(1);
+    expect(buildDrilldownPayload(input, 'pt_utilisation').totalCount).toBe(1);
   });
 });

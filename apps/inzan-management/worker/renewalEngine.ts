@@ -122,7 +122,7 @@ export async function runRenewalFollowupSweep(
     if (c.mergedInto || String(c.status || '').trim() !== 'Active') continue;
     result.scannedActive += 1;
 
-    const expiryDate = parseIsoDay(c.expiryDate ?? c.endDate);
+    const expiryDate = parseIsoDay(c.membershipExpiry ?? c.expiryDate ?? c.endDate);
     if (!expiryDate) continue;
     const expMs = Date.parse(`${expiryDate}T00:00:00Z`);
     if (!Number.isFinite(expMs)) continue;
@@ -132,7 +132,11 @@ export async function runRenewalFollowupSweep(
     if (!spec) continue;
 
     result.candidatesFound += 1;
-    const memberId = String(c.memberId || row.doc_id || '').trim();
+    const rawMemberId = c.memberId;
+    const memberId =
+      (typeof rawMemberId === 'string' || typeof rawMemberId === 'number') && String(rawMemberId).trim()
+        ? String(rawMemberId).trim()
+        : row.doc_id;
     const marker = buildRenewalTaskMarker(memberId, expiryDate, spec.bucket);
     if (existingMarkers.has(marker)) {
       result.skippedExisting += 1;

@@ -87,6 +87,7 @@ describe('executiveBrief', () => {
 
     expect(brief.subject).toContain('25,000 EGP');
     expect(brief.markdownText).toContain('Total MTD Revenue: *25,000 EGP*');
+    expect(brief.markdownText).toContain('Retention & PT Radar:');
     expect(brief.markdownText).toContain('Billing & Discount Integrity:');
     expect(brief.markdownText).toContain('Pending Monthly Drive Plans: Fitness');
     expect(brief.htmlText).toContain('[ INZAN MORNING EXECUTIVE BRIEF ]');

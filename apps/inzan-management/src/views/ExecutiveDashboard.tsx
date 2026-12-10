@@ -402,7 +402,7 @@ export function ExecutiveDashboard({
     );
   }
 
-  const { financials, memberships, fitnessPerformance, leaderboards, checkIns, lockers, workflows, loyalty, billingIntegrity, targets, historicalTrends } = master;
+  const { financials, memberships, fitnessPerformance, leaderboards, checkIns, lockers, workflows, loyalty, billingIntegrity, retentionRadar, targets, historicalTrends } = master;
   const { kpis, productivityBalance, departmentHealth } = summary;
   const salesSharePct =
     financials.totalMtdRevenue > 0
@@ -925,6 +925,94 @@ export function ExecutiveDashboard({
           <p className="text-[11px] text-[var(--muted-foreground)]">
             Peak window: <span className="font-semibold text-[var(--foreground)]">{checkIns.peakHourLabel}</span>
           </p>
+        </Card>
+      </div>
+
+      {/* BAND 2B: RETENTION & PT INTELLIGENCE (WAVES 1.2, 1.3, 1.5) */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+        <Card className="p-4 flex flex-col justify-between gap-2.5">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+              <span>Attendance-Drop Early Warning</span>
+              <TrendingDown className="w-4 h-4 text-amber-500" />
+            </div>
+            <div className="flex items-baseline gap-2">
+              <p className="text-2xl font-bold tabular-nums">{retentionRadar.attendanceDropCount}</p>
+              <span className="text-[11px] text-amber-500 font-medium">
+                {retentionRadar.attendanceDropCount > 0
+                  ? `Avg -${retentionRadar.avgAttendanceDropPct}% visits (3w)`
+                  : 'All active steady'}
+              </span>
+            </div>
+            <p className="text-[11px] text-[var(--muted-foreground)]">
+              Active members down 50%+ visits vs prior 3 weeks
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => setDrilldown({ kind: 'attendance_drop' })}
+            className="w-full justify-between"
+          >
+            <span>Assign Coach / Experience Check-In</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Button>
+        </Card>
+
+        <Card className="p-4 flex flex-col justify-between gap-2.5">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+              <span>Win-Back Call List (30–90d)</span>
+              <UserCheck className="w-4 h-4 text-[var(--inzan-gold)]" />
+            </div>
+            <div className="flex items-baseline gap-2">
+              <p className="text-2xl font-bold tabular-nums">{retentionRadar.winBackCount}</p>
+              {retentionRadar.winBackVipCount > 0 && (
+                <span className="text-[11px] text-[var(--inzan-gold)] font-medium">
+                  {retentionRadar.winBackVipCount} Regular+ tier
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-[var(--muted-foreground)]">
+              Recently expired members without a renewal payment
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => setDrilldown({ kind: 'win_back' })}
+            className="w-full justify-between"
+          >
+            <span>Open Win-Back List</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Button>
+        </Card>
+
+        <Card className="p-4 flex flex-col justify-between gap-2.5">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+              <span>PT Package Utilisation</span>
+              <Dumbbell className="w-4 h-4 text-sky-400" />
+            </div>
+            <div className="flex items-baseline gap-2">
+              <p className="text-2xl font-bold tabular-nums">{retentionRadar.ptAlertsCount}</p>
+              <span className="text-[11px] text-sky-400 font-medium tabular-nums">
+                {retentionRadar.ptUnusedSessionsAtRisk} sessions at risk
+              </span>
+            </div>
+            <p className="text-[11px] text-[var(--muted-foreground)]">
+              {retentionRadar.ptUnused14dCount} idle 14d+ · {retentionRadar.ptExpiringBalanceCount} expiring w/ balance
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => setDrilldown({ kind: 'pt_utilisation' })}
+            className="w-full justify-between"
+          >
+            <span>Inspect Stalled PT Packs</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Button>
         </Card>
       </div>
 

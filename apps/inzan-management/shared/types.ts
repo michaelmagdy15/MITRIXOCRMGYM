@@ -621,7 +621,73 @@ export type DrilldownKind =
   | 'acquisitions'
   | 'renewals'
   | 'lockers_issues'
-  | 'billing_anomalies';
+  | 'billing_anomalies'
+  | 'win_back'
+  | 'attendance_drop'
+  | 'pt_utilisation';
+
+export interface WinBackMemberItem {
+  id: string;
+  memberId: string;
+  name: string;
+  phone: string;
+  packageName: string;
+  expiryDate: string;
+  daysSinceExpiry: number;
+  lastVisitDate: string | null;
+  coachName: string;
+  loyaltyTier: 'resident' | 'resilient' | 'regular' | 'building';
+  loyaltyPoints: number;
+  whatsappUrl: string | null;
+}
+
+export interface AttendanceDropMemberItem {
+  id: string;
+  memberId: string;
+  name: string;
+  phone: string;
+  packageName: string;
+  expiryDate: string;
+  coachName: string;
+  recentVisits: number;
+  priorVisits: number;
+  dropPct: number;
+  lastVisitDate: string | null;
+  daysSinceLastVisit: number | null;
+  whatsappUrl: string | null;
+}
+
+export interface PtUtilisationAlertItem {
+  id: string;
+  clientId: string;
+  memberId: string;
+  name: string;
+  phone: string;
+  packageName: string;
+  coachName: string;
+  totalSessions: number;
+  sessionsUsed: number;
+  sessionsRemaining: number;
+  utilisationPct: number;
+  expiryDate: string | null;
+  daysToExpiry: number | null;
+  lastSessionDate: string | null;
+  daysSinceLastSession: number;
+  alertKind: 'unused_14d' | 'expiring_with_balance' | 'both';
+  reason: string;
+  whatsappUrl: string | null;
+}
+
+export interface RetentionRadarSummary {
+  winBackCount: number;
+  winBackVipCount: number;
+  attendanceDropCount: number;
+  avgAttendanceDropPct: number;
+  ptAlertsCount: number;
+  ptUnused14dCount: number;
+  ptExpiringBalanceCount: number;
+  ptUnusedSessionsAtRisk: number;
+}
 
 export type BillingAnomalyType = 'high_discount' | 'upgrade_full_charge' | 'unapproved_refund';
 
@@ -782,6 +848,7 @@ export interface MasterDashboardPayload {
   };
   loyalty: LoyaltyProgramMetrics;
   billingIntegrity: BillingIntegritySummary;
+  retentionRadar: RetentionRadarSummary;
   driveStatus: DriveSyncStatus;
 }
 

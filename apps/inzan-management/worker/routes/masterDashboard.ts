@@ -418,10 +418,20 @@ export async function handleMasterDashboardRoutes(
     const key = (url.searchParams.get('key') || '').trim();
     if (!kind) throw new ApiError(400, 'Drilldown kind is required.');
 
-    const [payments, clients, lockers, casesRows] = await Promise.all([
+    const needAttendance =
+      kind === 'win_back' || kind === 'attendance_drop' || kind === 'pt_utilisation';
+    const needWallets = kind === 'win_back';
+
+    const [payments, clients, lockers, attendance, pointsWallets, casesRows] = await Promise.all([
       readCrmCollection(env.CRM_DB, 'payments'),
       readCrmCollection(env.CRM_DB, 'clients'),
       readCrmCollection(env.CRM_DB, 'lockers'),
+      needAttendance
+        ? readCrmCollection(env.CRM_DB, 'attendance')
+        : Promise.resolve([] as RawCrmDoc[]),
+      needWallets
+        ? readCrmCollection(env.CRM_DB, 'pointsWallets')
+        : Promise.resolve([] as RawCrmDoc[]),
       kind === 'billing_anomalies'
         ? env.DB.prepare('SELECT case_type, status, member_name, member_id, amount_egp FROM open_cases')
             .all<Record<string, unknown>>()
@@ -433,11 +443,11 @@ export async function handleMasterDashboardRoutes(
       {
         payments,
         clients,
-        attendance: [],
+        attendance,
         classSchedules: [],
         coaches: [],
         lockers,
-        pointsWallets: [],
+        pointsWallets,
         openCases: (casesRows.results ?? []).map((r) => ({
           caseType: String(r.case_type),
           status: String(r.status),

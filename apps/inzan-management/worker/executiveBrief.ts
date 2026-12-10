@@ -15,7 +15,7 @@ export function buildExecutiveBrief(
     planFileName: string | null;
   }>
 ): { subject: string; markdownText: string; htmlText: string } {
-  const { financials, memberships, checkIns, lockers, workflows, targets, loyalty, billingIntegrity } = payload;
+  const { financials, memberships, checkIns, lockers, workflows, targets, loyalty, billingIntegrity, retentionRadar } = payload;
   const revPct =
     targets.totalRevenueTarget > 0
       ? Math.round((financials.totalMtdRevenue / targets.totalRevenueTarget) * 100)
@@ -36,6 +36,7 @@ export function buildExecutiveBrief(
     `• Active Members: ${memberships.activeMembers.toLocaleString()} (${memberships.expiringIn7Days} expiring within 7 days)`,
     `• Acquisitions: ${memberships.acquisitionsCount} | Renewals: ${memberships.renewalsCount} | Churn Est: ${memberships.churnRatePct}%`,
     `• Check-ins: ${checkIns.dailyCount} today (Peak: ${checkIns.peakHourLabel}) | ${checkIns.monthlyCount.toLocaleString()} MTD`,
+    `• Retention & PT Radar: Attendance-Drop (50%+ / 3w): ${retentionRadar.attendanceDropCount} · Win-Back (30–90d): ${retentionRadar.winBackCount} · Stalled PT Packages: ${retentionRadar.ptAlertsCount} (${retentionRadar.ptUnusedSessionsAtRisk} sessions at risk)`,
     ``,
     `*Operations & Risk*`,
     `• Lockers: ${lockers.assigned}/${lockers.total} assigned | ${lockers.issuesCount} hardware/fault issues`,
@@ -67,6 +68,7 @@ export function buildExecutiveBrief(
         <tr><td style="padding:6px 0;color:#9ca3af;">Active Members</td><td style="text-align:right;font-weight:600;">${memberships.activeMembers.toLocaleString()} (${memberships.expiringIn7Days} exp 7d)</td></tr>
         <tr><td style="padding:6px 0;color:#9ca3af;">Acquisitions / Renewals</td><td style="text-align:right;font-weight:600;">${memberships.acquisitionsCount} / ${memberships.renewalsCount}</td></tr>
         <tr><td style="padding:6px 0;color:#9ca3af;">Check-ins (Today / MTD)</td><td style="text-align:right;font-weight:600;">${checkIns.dailyCount} (${checkIns.peakHourLabel}) / ${checkIns.monthlyCount.toLocaleString()}</td></tr>
+        <tr><td style="padding:6px 0;color:#9ca3af;">Retention &amp; PT Radar</td><td style="text-align:right;font-weight:600;">${retentionRadar.attendanceDropCount} drop · ${retentionRadar.winBackCount} win-back · ${retentionRadar.ptAlertsCount} PT (${retentionRadar.ptUnusedSessionsAtRisk} sess)</td></tr>
         <tr><td style="padding:6px 0;color:#9ca3af;">Lockers Issues</td><td style="text-align:right;font-weight:600;">${lockers.issuesCount} flagged (${lockers.occupancyPct}% occupied)</td></tr>
         <tr><td style="padding:6px 0;color:#9ca3af;">Checklist Readiness</td><td style="text-align:right;font-weight:600;">${workflows.todayChecklistCompletionPct}%</td></tr>
         <tr><td style="padding:6px 0;color:#9ca3af;">Open Cases &amp; Incidents</td><td style="text-align:right;font-weight:600;">${workflows.openCasesTotal} cases · ${workflows.openIncidentsCount} incidents</td></tr>
@@ -209,6 +211,7 @@ export async function generateAndStoreExecutiveBrief(
     lockers: crmMetrics.lockers,
     loyalty: crmMetrics.loyalty,
     billingIntegrity: crmMetrics.billingIntegrity,
+    retentionRadar: crmMetrics.retentionRadar,
     workflows: {
       weeklyPlansCount: 0,
       weeklyPlanAvgProgressPct: 0,
