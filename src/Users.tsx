@@ -769,7 +769,7 @@ export default function Users() {
                                   <div className="flex items-center justify-between text-xs px-1 text-muted-foreground">
                                     <span className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400 font-medium">
                                       <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                                      Custom overrides are active. Adjust any of the 88 checkboxes below.
+                                      Custom overrides are active. Adjust any of the {PERMISSION_DEFINITIONS.length} checkboxes below.
                                     </span>
                                     <Button
                                       type="button"
@@ -824,7 +824,7 @@ export default function Users() {
                                   <Badge variant="outline" className="text-xs font-mono uppercase">{inviteRole}</Badge>
                                 </div>
                                 <p className="text-xs text-muted-foreground">
-                                  Standard role-based access is active. Enable the 88-Permission Matrix in Platform Admin Hub if you need granular checkbox overrides.
+                                  Standard role-based access is active. Enable the {PERMISSION_DEFINITIONS.length}-Permission Matrix in Platform Admin Hub if you need granular checkbox overrides.
                                 </p>
                               </div>
                             </div>
@@ -1735,7 +1735,7 @@ export default function Users() {
                           <h4 className="font-bold text-sm text-foreground">Basic Role Permissions (Classic Mode)</h4>
                         </div>
                         <p className="text-xs text-muted-foreground">
-                          Toggle essential permissions for this staff member. You can switch to the 88-Permission Matrix anytime in the Platform Admin Hub.
+                          Toggle essential permissions for this staff member. You can switch to the {PERMISSION_DEFINITIONS.length}-Permission Matrix anytime in the Platform Admin Hub.
                         </p>
                       </div>
 

@@ -367,6 +367,16 @@ export const api = {
   getExecutiveBrief: () => apiFetch<{ brief: ExecutiveBriefRecord }>('/api/executive-brief/latest'),
   sendExecutiveBrief: () =>
     apiFetch<{ brief: ExecutiveBriefRecord }>('/api/executive-brief/send', { method: 'POST' }),
+  runRenewalSweep: () =>
+    apiFetch<{
+      sweep: {
+        scannedActive: number;
+        candidatesFound: number;
+        tasksCreated: number;
+        skippedExisting: number;
+        buckets: { d1: number; d7: number; d14: number; d30: number };
+      };
+    }>('/api/renewals/run-sweep', { method: 'POST' }),
   updateMonthlyTargets: (data: Partial<MonthlyTargets> & { monthKey?: string }) =>
     apiFetch<{ targets: MonthlyTargets }>('/api/master-dashboard/targets', {
       method: 'PUT',

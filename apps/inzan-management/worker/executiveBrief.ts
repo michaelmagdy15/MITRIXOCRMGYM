@@ -15,7 +15,7 @@ export function buildExecutiveBrief(
     planFileName: string | null;
   }>
 ): { subject: string; markdownText: string; htmlText: string } {
-  const { financials, memberships, checkIns, lockers, workflows, targets, loyalty } = payload;
+  const { financials, memberships, checkIns, lockers, workflows, targets, loyalty, billingIntegrity } = payload;
   const revPct =
     targets.totalRevenueTarget > 0
       ? Math.round((financials.totalMtdRevenue / targets.totalRevenueTarget) * 100)
@@ -42,6 +42,7 @@ export function buildExecutiveBrief(
     `• Shift Checklists Today: ${workflows.todayChecklistCompletionPct}% (${workflows.todayChecklistCompletedCount}/${workflows.todayChecklistTotalCount})`,
     `• Open Incidents: ${workflows.openIncidentsCount} (${workflows.criticalIncidentsCount} high/critical)`,
     `• Open Cases: ${workflows.openCasesTotal} (${workflows.casesByType.complaints} complaints, ${workflows.casesByType.concerns} concerns, ${workflows.casesByType.refunds} refunds)`,
+    `• Billing & Discount Integrity: ${billingIntegrity.totalFlagged} flagged anomal${billingIntegrity.totalFlagged === 1 ? 'y' : 'ies'} (${billingIntegrity.totalAtRiskEgp.toLocaleString()} EGP at risk)`,
     `• Pending Approvals: ${workflows.pendingApprovalsCount} | Overdue Tasks: ${workflows.overdueTasksCount}`,
     ``,
     `*Loyalty & Drive Alignment*`,
@@ -69,6 +70,7 @@ export function buildExecutiveBrief(
         <tr><td style="padding:6px 0;color:#9ca3af;">Lockers Issues</td><td style="text-align:right;font-weight:600;">${lockers.issuesCount} flagged (${lockers.occupancyPct}% occupied)</td></tr>
         <tr><td style="padding:6px 0;color:#9ca3af;">Checklist Readiness</td><td style="text-align:right;font-weight:600;">${workflows.todayChecklistCompletionPct}%</td></tr>
         <tr><td style="padding:6px 0;color:#9ca3af;">Open Cases &amp; Incidents</td><td style="text-align:right;font-weight:600;">${workflows.openCasesTotal} cases · ${workflows.openIncidentsCount} incidents</td></tr>
+        <tr><td style="padding:6px 0;color:#9ca3af;">Billing &amp; Discount Integrity</td><td style="text-align:right;font-weight:600;">${billingIntegrity.totalFlagged} flagged (${billingIntegrity.totalAtRiskEgp.toLocaleString()} EGP)</td></tr>
         <tr><td style="padding:6px 0;color:#9ca3af;">Pending Approvals</td><td style="text-align:right;font-weight:600;">${workflows.pendingApprovalsCount}</td></tr>
       </table>
       <div style="margin-top:14px;padding-top:12px;border-top:1px solid #1e1e24;font-size:12px;color:#9ca3af;">
@@ -137,7 +139,7 @@ export async function generateAndStoreExecutiveBrief(
       .bind(monthKey)
       .first<Record<string, unknown>>()
       .catch(() => null),
-    env.DB.prepare('SELECT case_type, status FROM open_cases').all<Record<string, unknown>>().catch(() => ({ results: [] })),
+    env.DB.prepare('SELECT case_type, status, member_name, member_id, amount_egp FROM open_cases').all<Record<string, unknown>>().catch(() => ({ results: [] })),
     env.DB.prepare('SELECT severity, status FROM incident_logs').all<Record<string, unknown>>().catch(() => ({ results: [] })),
     env.DB.prepare('SELECT COUNT(*) AS cnt FROM checklist_templates WHERE active = 1').first<{ cnt: number }>().catch(() => ({ cnt: 0 })),
     env.DB.prepare('SELECT completion_pct FROM checklist_runs WHERE run_date = ?').bind(cairo.todayIso).all<Record<string, unknown>>().catch(() => ({ results: [] })),
@@ -154,6 +156,13 @@ export async function generateAndStoreExecutiveBrief(
     coaches,
     lockers,
     pointsWallets,
+    openCases: (casesRes.results ?? []).map((r) => ({
+      caseType: String(r.case_type),
+      status: String(r.status),
+      memberName: String(r.member_name ?? ''),
+      memberId: String(r.member_id ?? ''),
+      amountEgp: Number(r.amount_egp ?? 0),
+    })),
     monthKey,
     todayIso: cairo.todayIso,
   });
@@ -199,6 +208,7 @@ export async function generateAndStoreExecutiveBrief(
     checkIns: crmMetrics.checkIns,
     lockers: crmMetrics.lockers,
     loyalty: crmMetrics.loyalty,
+    billingIntegrity: crmMetrics.billingIntegrity,
     workflows: {
       weeklyPlansCount: 0,
       weeklyPlanAvgProgressPct: 0,

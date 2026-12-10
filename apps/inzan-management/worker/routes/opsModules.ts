@@ -460,7 +460,12 @@ export async function handleOpsModuleRoutes(
       loadAllStaff(env),
       env.DB.prepare('SELECT * FROM open_cases ORDER BY opened_at DESC LIMIT 200').all<Record<string, unknown>>(),
     ]);
-    let cases = (res.results ?? []).map((r) => mapOpenCaseRow(r, staffById));
+    const proofsMap = await loadProofsByEntity(env.DB, 'open_case', staffById);
+    let cases = (res.results ?? []).map((r) => {
+      const c = mapOpenCaseRow(r, staffById);
+      c.proofs = proofsMap.get(c.id) ?? [];
+      return c;
+    });
     if (caseType && caseType !== 'all') cases = cases.filter((c) => c.caseType === caseType);
     if (status && status !== 'all') cases = cases.filter((c) => c.status === status);
     return jsonOk({ cases });
@@ -582,7 +587,9 @@ export async function handleOpsModuleRoutes(
 
     const { byId } = await loadAllStaff(env);
     const row = await env.DB.prepare('SELECT * FROM open_cases WHERE id = ?').bind(id).first<Record<string, unknown>>();
-    return jsonOk({ caseItem: mapOpenCaseRow(row!, byId), approvalId }, 201);
+    const caseItem = mapOpenCaseRow(row!, byId);
+    caseItem.proofs = [];
+    return jsonOk({ caseItem, approvalId }, 201);
   }
 
   const caseMatch = path.match(/^\/api\/cases\/([^/]+)$/);

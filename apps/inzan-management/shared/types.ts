@@ -477,6 +477,7 @@ export interface OpenCase {
   resolvedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  proofs?: PhotoProof[];
 }
 
 export interface ChecklistTemplateItem {
@@ -619,7 +620,34 @@ export type DrilldownKind =
   | 'fitness_coach'
   | 'acquisitions'
   | 'renewals'
-  | 'lockers_issues';
+  | 'lockers_issues'
+  | 'billing_anomalies';
+
+export type BillingAnomalyType = 'high_discount' | 'upgrade_full_charge' | 'unapproved_refund';
+
+export interface BillingAnomalyItem {
+  id: string;
+  paymentId: string;
+  type: BillingAnomalyType;
+  severity: 'high' | 'medium';
+  date: string;
+  clientName: string;
+  packageName: string;
+  amountPaid: number;
+  expectedOrOriginalAmount: number;
+  discountPct?: number;
+  staffName: string;
+  reason: string;
+}
+
+export interface BillingIntegritySummary {
+  totalFlagged: number;
+  highDiscountCount: number;
+  upgradeFullChargeCount: number;
+  unapprovedRefundCount: number;
+  totalAtRiskEgp: number;
+  items: BillingAnomalyItem[];
+}
 
 export interface DrilldownResponse {
   kind: DrilldownKind;
@@ -753,6 +781,7 @@ export interface MasterDashboardPayload {
     todayChecklistTotalCount: number;
   };
   loyalty: LoyaltyProgramMetrics;
+  billingIntegrity: BillingIntegritySummary;
   driveStatus: DriveSyncStatus;
 }
 

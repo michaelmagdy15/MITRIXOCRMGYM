@@ -1,4 +1,6 @@
 import type {
+  BillingAnomalyItem,
+  BillingIntegritySummary,
   DrilldownKind,
   DrilldownResponse,
   FitnessMonthlyPerformance,
@@ -348,6 +350,150 @@ function formatHourLabel(hour24: number): string {
   return `${h - 12} PM`;
 }
 
+export interface OpenCaseIntegrityInput {
+  caseType: string;
+  status: string;
+  memberName?: string;
+  memberId?: string;
+  amountEgp?: number;
+}
+
+export function computeBillingIntegrity(
+  payments: Array<{ id: string; data: Record<string, unknown> }>,
+  monthKey: string,
+  openCases?: OpenCaseIntegrityInput[]
+): BillingIntegritySummary {
+  const approvedRefunds = (openCases ?? []).filter(
+    (c) =>
+      String(c.caseType).toLowerCase() === 'refund' &&
+      (String(c.status).toLowerCase() === 'resolved' ||
+        String(c.status).toLowerCase() === 'closed')
+  );
+
+  const items: BillingAnomalyItem[] = [];
+  let highDiscountCount = 0;
+  let upgradeFullChargeCount = 0;
+  let unapprovedRefundCount = 0;
+  let totalAtRiskEgp = 0;
+
+  for (const row of payments) {
+    const p = row.data || {};
+    if (p.deleted_at || p.deletedAt) continue;
+
+    const payDay = parseIsoDay(p.date) || parseIsoDay(p.created_at);
+    if (payDay.slice(0, 7) !== monthKey) continue;
+
+    const status = String(p.status || 'paid').trim().toLowerCase();
+    const clientName = String(p.clientName || p.memberName || 'Member').trim();
+    const memberId = String(p.clientId || p.memberId || '').trim();
+    const pkgName = String(p.packageName ?? p.packageType ?? 'Membership').trim();
+    const staffName = String(p.salesName || p.recordedBy || p.coachName || 'Staff').trim();
+
+    if (status === 'refunded') {
+      const amount = extractPaymentAmount(p);
+      const normName = clientName.toLowerCase();
+      const hasApprovedCase = approvedRefunds.some((c) => {
+        const cid = String(c.memberId || '').trim();
+        const cname = String(c.memberName || '').trim().toLowerCase();
+        return (memberId && cid && cid === memberId) || (normName && cname && cname === normName);
+      });
+      if (!hasApprovedCase) {
+        unapprovedRefundCount += 1;
+        totalAtRiskEgp += amount;
+        items.push({
+          id: `anom-refund-${row.id}`,
+          paymentId: row.id,
+          type: 'unapproved_refund',
+          severity: 'high',
+          date: payDay,
+          clientName,
+          packageName: pkgName,
+          amountPaid: amount,
+          expectedOrOriginalAmount: amount,
+          staffName,
+          reason: 'CRM refund lacks a resolved/approved Finance Refund Case in Ops',
+        });
+      }
+      continue;
+    }
+
+    if (!isValidRevenuePayment(p)) continue;
+
+    const amount = extractPaymentAmount(p);
+    const original = Number(p.originalAmount ?? p.originalPrice ?? p.packagePrice ?? p.basePrice ?? 0);
+    const discountAmtRaw = Number(p.discountAmount ?? p.discount ?? 0);
+    const discountPctExplicit = Number(p.discountPercent ?? p.discountPercentage ?? 0);
+    const derivedPct =
+      original > 0 && amount < original
+        ? Math.round(((original - amount) / original) * 100)
+        : 0;
+    const discountPct = discountPctExplicit > 0 ? Math.round(discountPctExplicit) : derivedPct;
+    const discountReason = String(p.discountReason || '').trim();
+
+    const isUpgrade =
+      Boolean(p.isUpgradePayment) || String(p.type || '').toLowerCase() === 'upgrade';
+    const prevCredit = Number(p.previousPaidAmount ?? p.proratedCredit ?? 0);
+
+    if (isUpgrade && original > 0 && amount >= original && prevCredit >= 0) {
+      upgradeFullChargeCount += 1;
+      totalAtRiskEgp += prevCredit > 0 ? prevCredit : amount;
+      items.push({
+        id: `anom-upg-${row.id}`,
+        paymentId: row.id,
+        type: 'upgrade_full_charge',
+        severity: 'high',
+        date: payDay,
+        clientName,
+        packageName: pkgName,
+        amountPaid: amount,
+        expectedOrOriginalAmount: Math.max(0, original - Math.max(0, prevCredit)),
+        staffName,
+        reason: 'Upgrade billed at full package price instead of difference',
+      });
+    } else if (
+      discountPct > 25 ||
+      ((discountAmtRaw > 0 || discountPct > 0) && discountReason.length < 5)
+    ) {
+      highDiscountCount += 1;
+      const expectedOrig =
+        original > 0 ? original : amount + Math.max(0, discountAmtRaw);
+      const diff = Math.max(0, expectedOrig - amount);
+      totalAtRiskEgp += diff;
+      const overThreshold = discountPct > 25;
+      items.push({
+        id: `anom-disc-${row.id}`,
+        paymentId: row.id,
+        type: 'high_discount',
+        severity: overThreshold ? 'high' : 'medium',
+        date: payDay,
+        clientName,
+        packageName: pkgName,
+        amountPaid: amount,
+        expectedOrOriginalAmount: expectedOrig,
+        discountPct: discountPct > 0 ? discountPct : undefined,
+        staffName,
+        reason: overThreshold
+          ? `High discount (${discountPct}%) exceeds 25% threshold${discountReason ? ` (${discountReason})` : ''}`
+          : 'Discount applied without a sufficient discount reason',
+      });
+    }
+  }
+
+  items.sort((a, b) => {
+    if (a.severity !== b.severity) return a.severity === 'high' ? -1 : 1;
+    return b.date.localeCompare(a.date);
+  });
+
+  return {
+    totalFlagged: items.length,
+    highDiscountCount,
+    upgradeFullChargeCount,
+    unapprovedRefundCount,
+    totalAtRiskEgp: Math.round(totalAtRiskEgp),
+    items: items.slice(0, 50),
+  };
+}
+
 export interface ComputeMasterCrmInput {
   payments: Array<{ id: string; data: Record<string, unknown> }>;
   clients: Array<{ id: string; data: Record<string, unknown> }>;
@@ -356,6 +502,7 @@ export interface ComputeMasterCrmInput {
   coaches: Array<{ id: string; data: Record<string, unknown> }>;
   lockers: Array<{ id: string; data: Record<string, unknown> }>;
   pointsWallets: Array<{ id: string; data: Record<string, unknown> }>;
+  openCases?: OpenCaseIntegrityInput[];
   monthKey: string;
   todayIso: string;
 }
@@ -408,10 +555,11 @@ export interface ComputedCrmAnalytics {
   };
   historicalTrends: HistoricalMonthTrend[];
   loyalty: LoyaltyProgramMetrics;
+  billingIntegrity: BillingIntegritySummary;
 }
 
 export function computeMasterCrmMetrics(input: ComputeMasterCrmInput): ComputedCrmAnalytics {
-  const { payments, clients, attendance, classSchedules, coaches, lockers, pointsWallets, monthKey, todayIso } =
+  const { payments, clients, attendance, classSchedules, coaches, lockers, pointsWallets, openCases, monthKey, todayIso } =
     input;
   const prevMonthKey = getPrevMonthKey(monthKey);
 
@@ -429,7 +577,10 @@ export function computeMasterCrmMetrics(input: ComputeMasterCrmInput): ComputedC
 
   const salesBuckets = new Map<string, { label: string; amount: number; count: number; color: string }>();
   const fitnessBuckets = new Map<string, { label: string; amount: number; count: number; color: string }>();
-  const salesRepMap = new Map<string, { name: string; revenue: number; deals: number }>();
+  const salesRepMap = new Map<
+    string,
+    { name: string; revenue: number; deals: number; renewals: number; acquisitions: number }
+  >();
   const fitnessCoachRevMap = new Map<string, { name: string; revenue: number; sessions: number }>();
   const zoneMap = new Map<string, { utilizationCount: number; revenue: number }>();
   const ptClientSet = new Set<string>();
@@ -524,9 +675,20 @@ export function computeMasterCrmMetrics(input: ComputeMasterCrmInput): ComputedC
     const repName = String(p.salesName || p.recordedBy || '').trim();
     if (repName && !/^system|admin$/i.test(repName) && cls.stream === 'sales') {
       const repKey = repName.toLowerCase();
-      const entry = salesRepMap.get(repKey) ?? { name: repName, revenue: 0, deals: 0 };
+      const entry = salesRepMap.get(repKey) ?? {
+        name: repName,
+        revenue: 0,
+        deals: 0,
+        renewals: 0,
+        acquisitions: 0,
+      };
       entry.revenue += amount;
       entry.deals += 1;
+      if (isRenewal) {
+        entry.renewals += 1;
+      } else if (!isUpgrade && (cls.bucketKey === 'memberships' || pType === 'new' || pType === 'enrollment')) {
+        entry.acquisitions += 1;
+      }
       salesRepMap.set(repKey, entry);
     }
 
@@ -842,14 +1004,18 @@ export function computeMasterCrmMetrics(input: ComputeMasterCrmInput): ComputedC
     totalClassCapacity > 0 ? Math.round((classAttendance / totalClassCapacity) * 100) : 0;
 
   const salesLeaderboard: LeaderboardEntry[] = Array.from(salesRepMap.values())
-    .map((r, i) => ({
-      id: `sales-${i}`,
-      name: r.name,
-      subtitle: `${r.deals} deal${r.deals === 1 ? '' : 's'} MTD`,
-      revenue: Math.round(r.revenue),
-      dealsOrSessions: r.deals,
-      score: Math.round(r.revenue),
-    }))
+    .map((r, i) => {
+      const renewalRatePct = r.deals > 0 ? Math.round((r.renewals / r.deals) * 100) : 0;
+      return {
+        id: `sales-${i}`,
+        name: r.name,
+        subtitle: `${r.deals} deal${r.deals === 1 ? '' : 's'} MTD · ${r.renewals} ren (${renewalRatePct}%)`,
+        revenue: Math.round(r.revenue),
+        dealsOrSessions: r.deals,
+        secondaryMetric: renewalRatePct,
+        score: Math.round(r.revenue),
+      };
+    })
     .sort((a, b) => b.revenue - a.revenue)
     .slice(0, 8);
 
@@ -1011,6 +1177,7 @@ export function computeMasterCrmMetrics(input: ComputeMasterCrmInput): ComputedC
         .slice(0, 15),
       topMembers: topMemberCandidates.sort((a, b) => b.points - a.points).slice(0, 10),
     },
+    billingIntegrity: computeBillingIntegrity(payments, monthKey, openCases),
   };
 }
 
@@ -1097,6 +1264,32 @@ export function buildDrilldownPayload(
     };
   }
 
+  if (kind === 'billing_anomalies') {
+    const summary = computeBillingIntegrity(payments, monthKey, input.openCases);
+    const rows = summary.items.map((item) => ({
+      id: item.id,
+      paymentId: item.paymentId,
+      anomalyType: item.type,
+      severity: item.severity,
+      date: item.date,
+      clientName: item.clientName,
+      packageName: item.packageName,
+      amountPaid: item.amountPaid,
+      expectedOrOriginalAmount: item.expectedOrOriginalAmount,
+      discountPct: item.discountPct,
+      staffName: item.staffName,
+      reason: item.reason,
+    }));
+    return {
+      kind,
+      title: `Billing & Discount Integrity Anomalies (${monthKey})`,
+      subtitle: `${summary.totalFlagged} flagged transactions (${summary.highDiscountCount} discount · ${summary.upgradeFullChargeCount} upgrade · ${summary.unapprovedRefundCount} refund)`,
+      totalCount: summary.totalFlagged,
+      totalAmountEgp: summary.totalAtRiskEgp,
+      rows,
+    };
+  }
+
   // Payment-backed drilldowns (sales_slice, fitness_slice, sales_rep, fitness_coach, acquisitions, renewals)
   const rows: Array<Record<string, unknown>> = [];
   let totalAmount = 0;
@@ -1154,6 +1347,7 @@ export function buildDrilldownPayload(
     fitness_coach: `Fitness Attribution · ${key || 'Coach'}`,
     acquisitions: `MTD Acquisitions (${monthKey})`,
     renewals: `MTD Renewals (${monthKey})`,
+    billing_anomalies: `Billing & Discount Integrity Anomalies (${monthKey})`,
   };
 
   return {

@@ -422,6 +422,27 @@ export function OpsDeskView({
     }
   };
 
+  const handleUploadCasePhoto = async (c: OpenCase, file: File) => {
+    try {
+      const { dataUrl, mimeType } = await compressImageToDataUrl(file);
+      const res = await api.uploadPhotoProof({
+        entityType: 'open_case',
+        entityId: c.id,
+        caption: `[${c.caseType.toUpperCase()}] ${c.subject}`,
+        mimeType,
+        dataUrl,
+      });
+      setCases((prev) =>
+        prev.map((x) =>
+          x.id === c.id ? { ...x, proofs: [res.proof, ...(x.proofs ?? [])] } : x
+        )
+      );
+      toast.success('Photo proof attached to case');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Photo upload failed');
+    }
+  };
+
   const handleDeleteProof = async (proof: PhotoProof) => {
     if (!window.confirm('Remove this photo proof?')) return;
     try {
@@ -429,6 +450,14 @@ export function OpsDeskView({
       setLightboxProof(null);
       if (proof.entityType === 'incident') {
         setIncidents((prev) =>
+          prev.map((x) =>
+            x.id === proof.entityId
+              ? { ...x, proofs: (x.proofs ?? []).filter((p) => p.id !== proof.id) }
+              : x
+          )
+        );
+      } else if (proof.entityType === 'open_case') {
+        setCases((prev) =>
           prev.map((x) =>
             x.id === proof.entityId
               ? { ...x, proofs: (x.proofs ?? []).filter((p) => p.id !== proof.id) }
@@ -510,7 +539,9 @@ export function OpsDeskView({
     }
     try {
       const res = await api.updateCase(c.id, { status, resolutionNote });
-      setCases((prev) => prev.map((x) => (x.id === c.id ? res.caseItem : x)));
+      setCases((prev) =>
+        prev.map((x) => (x.id === c.id ? { ...res.caseItem, proofs: x.proofs } : x))
+      );
       toast.success(`Case updated to ${status.replace('_', ' ')}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Update failed');
@@ -1069,55 +1100,91 @@ export function OpsDeskView({
           ) : (
             <div className="space-y-2.5">
               {cases.map((c) => (
-                <Card key={c.id} className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={cn(
-                          'text-[10px] font-bold uppercase px-2 py-0.5 rounded-md',
-                          c.caseType === 'refund'
-                            ? 'bg-rose-500/15 text-rose-500'
-                            : c.caseType === 'complaint'
-                              ? 'bg-orange-500/15 text-orange-400'
-                              : 'bg-blue-500/15 text-blue-400'
-                        )}
-                      >
-                        {c.caseType}
-                      </span>
-                      <DepartmentBadge department={c.department} />
-                      <span className="text-[11px] px-2 py-0.5 rounded bg-[var(--secondary)]">
-                        {c.status.replace('_', ' ')}
-                      </span>
-                      {c.amountEgp > 0 && (
-                        <span className="text-[11px] font-bold text-rose-500">
-                          {c.amountEgp.toLocaleString()} EGP
+                <Card key={c.id} className="p-4 space-y-3">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={cn(
+                            'text-[10px] font-bold uppercase px-2 py-0.5 rounded-md',
+                            c.caseType === 'refund'
+                              ? 'bg-rose-500/15 text-rose-500'
+                              : c.caseType === 'complaint'
+                                ? 'bg-orange-500/15 text-orange-400'
+                                : 'bg-blue-500/15 text-blue-400'
+                          )}
+                        >
+                          {c.caseType}
                         </span>
+                        <DepartmentBadge department={c.department} />
+                        <span className="text-[11px] px-2 py-0.5 rounded bg-[var(--secondary)]">
+                          {c.status.replace('_', ' ')}
+                        </span>
+                        {c.amountEgp > 0 && (
+                          <span className="text-[11px] font-bold text-rose-500">
+                            {c.amountEgp.toLocaleString()} EGP
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-sm font-bold">{c.subject}</p>
+                      {c.details && <p className="text-xs text-[var(--muted-foreground)]">{c.details}</p>}
+                      <p className="text-[11px] text-[var(--muted-foreground)]">
+                        Member: {c.memberName || 'N/A'} {c.memberPhone ? `· ${c.memberPhone}` : ''} ·
+                        Owner: {c.ownerName || `${staff.length} team`}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <label className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-[var(--border)] hover:bg-[var(--secondary)] text-xs font-medium cursor-pointer">
+                        <Camera className="w-3.5 h-3.5 text-[var(--inzan-gold)]" />
+                        Photo
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) void handleUploadCasePhoto(c, file);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      {c.status === 'open' && (
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={() => void handleUpdateCaseStatus(c, 'in_progress')}
+                        >
+                          Start
+                        </Button>
+                      )}
+                      {c.status !== 'resolved' && c.status !== 'closed' && (
+                        <Button size="xs" onClick={() => void handleUpdateCaseStatus(c, 'resolved')}>
+                          Resolve
+                        </Button>
                       )}
                     </div>
-                    <p className="text-sm font-bold">{c.subject}</p>
-                    {c.details && <p className="text-xs text-[var(--muted-foreground)]">{c.details}</p>}
-                    <p className="text-[11px] text-[var(--muted-foreground)]">
-                      Member: {c.memberName || 'N/A'} {c.memberPhone ? `· ${c.memberPhone}` : ''} ·
-                      Owner: {c.ownerName || `${staff.length} team`}
-                    </p>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    {c.status === 'open' && (
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        onClick={() => void handleUpdateCaseStatus(c, 'in_progress')}
-                      >
-                        Start
-                      </Button>
-                    )}
-                    {c.status !== 'resolved' && c.status !== 'closed' && (
-                      <Button size="xs" onClick={() => void handleUpdateCaseStatus(c, 'resolved')}>
-                        Resolve
-                      </Button>
-                    )}
-                  </div>
+                  {Boolean(c.proofs?.length) && (
+                    <div className="flex flex-wrap gap-2 pt-2 border-t border-[var(--border)]">
+                      {c.proofs!.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => setLightboxProof(p)}
+                          className="w-16 h-16 rounded-lg overflow-hidden border border-[var(--border)] cursor-pointer"
+                        >
+                          <img
+                            src={p.dataUrl}
+                            alt={p.caption || 'Case proof'}
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </Card>
               ))}
             </div>

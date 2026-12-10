@@ -229,6 +229,7 @@ export function ExecutiveDashboard({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [runningScan, setRunningScan] = useState(false);
+  const [runningRenewalSweep, setRunningRenewalSweep] = useState(false);
   const [activeStaff, setActiveStaff] = useState<PresenceRecord[]>([]);
   const [liveFeed, setLiveFeed] = useState<LiveActivityItem[]>([]);
   const [leaderboardTab, setLeaderboardTab] = useState<'sales' | 'fitness' | 'zones'>('sales');
@@ -349,6 +350,23 @@ export function ExecutiveDashboard({
     }
   };
 
+  const handleRunRenewalSweep = async () => {
+    setRunningRenewalSweep(true);
+    try {
+      const { sweep } = await api.runRenewalSweep();
+      toast.success(
+        sweep.tasksCreated > 0
+          ? `Assigned ${sweep.tasksCreated} renewal follow-up task(s) (${sweep.candidatesFound} expiring within 30d)`
+          : `Renewal queue clean (${sweep.candidatesFound} expiring, ${sweep.skippedExisting} already tracked)`
+      );
+      await Promise.all([load(undefined, true), refreshSession()]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Renewal sweep failed');
+    } finally {
+      setRunningRenewalSweep(false);
+    }
+  };
+
   const handleSaveTargets = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingTargets(true);
@@ -384,7 +402,7 @@ export function ExecutiveDashboard({
     );
   }
 
-  const { financials, memberships, fitnessPerformance, leaderboards, checkIns, lockers, workflows, loyalty, targets, historicalTrends } = master;
+  const { financials, memberships, fitnessPerformance, leaderboards, checkIns, lockers, workflows, loyalty, billingIntegrity, targets, historicalTrends } = master;
   const { kpis, productivityBalance, departmentHealth } = summary;
   const salesSharePct =
     financials.totalMtdRevenue > 0
@@ -636,7 +654,65 @@ export function ExecutiveDashboard({
         </div>
       )}
 
-      {/* BAND 1B: 6-MONTH EXECUTIVE TREND CHART */}
+      {/* BAND 1B: BILLING & DISCOUNT INTEGRITY RADAR */}
+      {(lens === 'all' || lens === 'sales') && (
+        <Card
+          className={cn(
+            'p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3',
+            billingIntegrity.totalFlagged > 0
+              ? 'border-amber-500/40 bg-amber-500/5'
+              : 'border-emerald-500/30 bg-emerald-500/5'
+          )}
+        >
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div
+              className={cn(
+                'w-9 h-9 rounded-xl flex items-center justify-center shrink-0',
+                billingIntegrity.totalFlagged > 0
+                  ? 'bg-amber-500/15 text-amber-500'
+                  : 'bg-emerald-500/15 text-emerald-500'
+              )}
+            >
+              {billingIntegrity.totalFlagged > 0 ? (
+                <ShieldAlert className="w-5 h-5" />
+              ) : (
+                <CheckCircle2 className="w-5 h-5" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <SectionEyebrow accent="gold">Billing &amp; Discount Integrity</SectionEyebrow>
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-[var(--secondary)]">
+                  {billingIntegrity.totalFlagged} flagged
+                </span>
+                {billingIntegrity.totalAtRiskEgp > 0 && (
+                  <span className="text-[11px] font-semibold text-amber-500 tabular-nums">
+                    {formatEgp(billingIntegrity.totalAtRiskEgp)} at risk
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted-foreground)] mt-1">
+                <span>Discounts ({billingIntegrity.highDiscountCount})</span>
+                <span>·</span>
+                <span>Upgrade Pricing ({billingIntegrity.upgradeFullChargeCount})</span>
+                <span>·</span>
+                <span>Unapproved Refunds ({billingIntegrity.unapprovedRefundCount})</span>
+              </div>
+            </div>
+          </div>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setDrilldown({ kind: 'billing_anomalies' })}
+            className="shrink-0"
+          >
+            Review Anomalies <ArrowRight className="w-3.5 h-3.5" />
+          </Button>
+        </Card>
+      )}
+
+      {/* BAND 1C: 6-MONTH EXECUTIVE TREND CHART */}
       {lens === 'all' && historicalTrends.length > 0 && (
         <Card className="p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -797,9 +873,21 @@ export function ExecutiveDashboard({
             accent="blue"
             compact
           />
-          <p className="text-[11px] text-[var(--muted-foreground)]">
-            {formatEgp(memberships.renewalsRevenue)} · Churn est {memberships.churnRatePct}%
-          </p>
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
+            <span className="truncate">
+              {formatEgp(memberships.renewalsRevenue)} · Churn {memberships.churnRatePct}%
+            </span>
+            {canEditTargets && (
+              <button
+                type="button"
+                disabled={runningRenewalSweep}
+                onClick={() => void handleRunRenewalSweep()}
+                className="text-[11px] font-medium text-[var(--inzan-gold)] hover:underline disabled:opacity-50 shrink-0 cursor-pointer"
+              >
+                {runningRenewalSweep ? 'Assigning...' : 'Auto-Assign Tasks'}
+              </button>
+            )}
+          </div>
         </Card>
 
         <Card className="p-4 space-y-2.5">
@@ -1066,9 +1154,9 @@ export function ExecutiveDashboard({
                           <div className="min-w-0">
                             <p className="text-xs sm:text-sm font-semibold truncate">{row.name}</p>
                             <p className="text-[11px] text-[var(--muted-foreground)] truncate">
-                              {row.subtitle || (leaderboardTab === 'sales' ? 'Sales Specialist' : 'Fitness Lead')} ·{' '}
-                              {row.dealsOrSessions}{' '}
-                              {leaderboardTab === 'sales' ? 'deals' : 'sessions/packages'}
+                              {row.subtitle
+                                ? row.subtitle
+                                : `${leaderboardTab === 'sales' ? 'Sales Specialist' : 'Fitness Lead'} · ${row.dealsOrSessions} ${leaderboardTab === 'sales' ? 'deals' : 'sessions/packages'}`}
                             </p>
                           </div>
                         </div>

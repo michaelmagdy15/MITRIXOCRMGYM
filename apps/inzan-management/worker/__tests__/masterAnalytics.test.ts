@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDrilldownPayload,
   classifyPaymentStream,
+  computeBillingIntegrity,
   computeMasterCrmMetrics,
 } from '../../shared/masterAnalytics';
 
@@ -165,6 +166,8 @@ describe('masterAnalytics', () => {
     expect(res.historicalTrends[5]!.totalRevenue).toBe(35650);
     expect(res.loyalty.radar.length).toBeGreaterThanOrEqual(1);
     expect(res.leaderboards.sales[0]!.name).toBe('Abdelrahman Simary');
+    expect(res.leaderboards.sales[0]!.secondaryMetric).toBe(50);
+    expect(res.leaderboards.sales[0]!.subtitle).toContain('2 deals MTD · 1 ren (50%)');
     expect(res.leaderboards.fitness[0]!.name).toBe('Ahmed Tarek');
   });
 
@@ -198,5 +201,92 @@ describe('masterAnalytics', () => {
     const lockerIssues = buildDrilldownPayload(input, 'lockers_issues');
     expect(lockerIssues.totalCount).toBe(1);
     expect(lockerIssues.rows[0]!.lockerNumber).toBe('M2');
+  });
+
+  it('detects high_discount, upgrade_full_charge, and unapproved_refund anomalies and builds drilldown', () => {
+    const payments = [
+      {
+        id: 'p-disc',
+        data: {
+          amount_paid: 6000,
+          originalAmount: 10000,
+          discountReason: '',
+          date: '2026-12-06',
+          status: 'paid',
+          clientName: 'Sara',
+          packageName: '6 Months Membership',
+          salesName: 'Nour',
+        },
+      },
+      {
+        id: 'p-upg',
+        data: {
+          amount_paid: 20000,
+          originalAmount: 20000,
+          previousPaidAmount: 8000,
+          type: 'upgrade',
+          isUpgradePayment: true,
+          date: '2026-12-07',
+          status: 'paid',
+          clientName: 'Omar',
+          packageName: '12 Months Membership',
+          salesName: 'Nour',
+        },
+      },
+      {
+        id: 'p-ref-unapproved',
+        data: {
+          amount_paid: 5000,
+          date: '2026-12-08',
+          status: 'refunded',
+          clientId: 'm-99',
+          clientName: 'Kareem',
+          packageName: '3 Months Membership',
+        },
+      },
+      {
+        id: 'p-ref-approved',
+        data: {
+          amount_paid: 4000,
+          date: '2026-12-08',
+          status: 'refunded',
+          clientId: 'm-100',
+          clientName: 'Laila',
+          packageName: '3 Months Membership',
+        },
+      },
+    ];
+    const openCases = [
+      { caseType: 'refund', status: 'resolved', memberId: 'm-100', memberName: 'Laila', amountEgp: 4000 },
+    ];
+
+    const integrity = computeBillingIntegrity(payments, '2026-12', openCases);
+    expect(integrity.totalFlagged).toBe(3);
+    expect(integrity.highDiscountCount).toBe(1);
+    expect(integrity.upgradeFullChargeCount).toBe(1);
+    expect(integrity.unapprovedRefundCount).toBe(1);
+    expect(integrity.items.map((i) => i.type).sort()).toEqual([
+      'high_discount',
+      'unapproved_refund',
+      'upgrade_full_charge',
+    ]);
+
+    const dd = buildDrilldownPayload(
+      {
+        monthKey: '2026-12',
+        todayIso: '2026-12-09',
+        payments,
+        clients: [],
+        attendance: [],
+        classSchedules: [],
+        coaches: [],
+        lockers: [],
+        pointsWallets: [],
+        openCases,
+      },
+      'billing_anomalies'
+    );
+    expect(dd.totalCount).toBe(3);
+    expect(dd.rows).toHaveLength(3);
   });
 });

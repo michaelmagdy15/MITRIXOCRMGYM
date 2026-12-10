@@ -102,6 +102,35 @@ export function MasterDrilldownDrawer({
     }
   };
 
+  const handleOpenBillingAuditCase = async (row: Record<string, unknown>) => {
+    const id = String(row.id);
+    setBusyRowId(id);
+    try {
+      const anomalyLabel =
+        row.anomalyType === 'upgrade_full_charge'
+          ? 'Upgrade Pricing Audit'
+          : row.anomalyType === 'unapproved_refund'
+            ? 'Unapproved Refund Audit'
+            : 'High Discount Audit';
+      await api.createCase({
+        caseType: 'concern',
+        department: 'Finance',
+        priority: 'high',
+        memberName: String(row.clientName || ''),
+        subject: `${anomalyLabel}: ${String(row.clientName)} (${String(row.packageName)})`,
+        details: `${String(row.reason)} · CRM Staff: ${String(row.staffName)} · Date: ${String(row.date)} · Payment ID: ${String(row.paymentId)}`,
+        amountEgp: Number(row.amountPaid ?? 0),
+        autoRouteApproval: false,
+      });
+      toast.success(`Opened Finance Audit Case for ${String(row.clientName)}`);
+      onCreatedAction?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not open audit case');
+    } finally {
+      setBusyRowId(null);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex justify-end"
@@ -197,6 +226,47 @@ export function MasterDrilldownDrawer({
                     Assign Task
                   </Button>
                 </div>
+              </div>
+            ))
+          ) : kind === 'billing_anomalies' ? (
+            filteredRows.map((row) => (
+              <div
+                key={String(row.id)}
+                className="p-3.5 rounded-xl border border-amber-500/35 bg-amber-500/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={
+                        row.severity === 'high'
+                          ? 'text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-rose-500/15 text-rose-500'
+                          : 'text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-amber-500/15 text-amber-500'
+                      }
+                    >
+                      {String(row.anomalyType).replace(/_/g, ' ')}
+                    </span>
+                    <span className="text-[11px] font-medium text-[var(--muted-foreground)]">
+                      {String(row.date)} · Staff: {String(row.staffName)}
+                    </span>
+                  </div>
+                  <p className="text-sm font-semibold truncate">
+                    {String(row.clientName)} — {String(row.packageName)}
+                  </p>
+                  <p className="text-xs text-[var(--muted-foreground)]">{String(row.reason)}</p>
+                  <p className="text-[11px] tabular-nums text-[var(--foreground)]">
+                    Paid: <strong>{Number(row.amountPaid ?? 0).toLocaleString()} EGP</strong> · Expected/Orig:{' '}
+                    {Number(row.expectedOrOriginalAmount ?? 0).toLocaleString()} EGP
+                  </p>
+                </div>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busyRowId === String(row.id)}
+                  onClick={() => void handleOpenBillingAuditCase(row)}
+                  className="shrink-0"
+                >
+                  Open Audit Case
+                </Button>
               </div>
             ))
           ) : kind === 'lockers_issues' ? (

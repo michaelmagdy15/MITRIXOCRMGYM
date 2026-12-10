@@ -22,6 +22,7 @@ import { ApiError, jsonOk, newId, nowIso, parseJsonBody, safeJsonParse, type Env
 import { loadAllStaff } from '../db';
 import { generateAndStoreExecutiveBrief } from '../executiveBrief';
 import { logActivity } from '../notifications';
+import { runRenewalFollowupSweep } from '../renewalEngine';
 
 export async function invalidateMasterDashboardCache(env: Env): Promise<void> {
   await env.DB.prepare('DELETE FROM master_dashboard_cache').run().catch(() => {});
@@ -237,6 +238,13 @@ export async function handleMasterDashboardRoutes(
       coaches,
       lockers,
       pointsWallets,
+      openCases: (casesRes.results ?? []).map((r) => ({
+        caseType: String(r.case_type),
+        status: String(r.status),
+        memberName: String(r.member_name ?? ''),
+        memberId: String(r.member_id ?? ''),
+        amountEgp: Number(r.amount_egp ?? 0),
+      })),
       monthKey,
       todayIso: cairo.todayIso,
     });
@@ -410,10 +418,15 @@ export async function handleMasterDashboardRoutes(
     const key = (url.searchParams.get('key') || '').trim();
     if (!kind) throw new ApiError(400, 'Drilldown kind is required.');
 
-    const [payments, clients, lockers] = await Promise.all([
+    const [payments, clients, lockers, casesRows] = await Promise.all([
       readCrmCollection(env.CRM_DB, 'payments'),
       readCrmCollection(env.CRM_DB, 'clients'),
       readCrmCollection(env.CRM_DB, 'lockers'),
+      kind === 'billing_anomalies'
+        ? env.DB.prepare('SELECT case_type, status, member_name, member_id, amount_egp FROM open_cases')
+            .all<Record<string, unknown>>()
+            .catch(() => ({ results: [] }))
+        : Promise.resolve({ results: [] as Record<string, unknown>[] }),
     ]);
 
     const res = buildDrilldownPayload(
@@ -425,6 +438,13 @@ export async function handleMasterDashboardRoutes(
         coaches: [],
         lockers,
         pointsWallets: [],
+        openCases: (casesRows.results ?? []).map((r) => ({
+          caseType: String(r.case_type),
+          status: String(r.status),
+          memberName: String(r.member_name ?? ''),
+          memberId: String(r.member_id ?? ''),
+          amountEgp: Number(r.amount_egp ?? 0),
+        })),
         monthKey,
         todayIso: cairo.todayIso,
       },
@@ -755,6 +775,22 @@ export async function handleMasterDashboardRoutes(
     return jsonOk({ brief });
   }
 
+  if (path === '/api/renewals/run-sweep' && request.method === 'POST') {
+    if (user.roleLevel === 'staff') {
+      throw new ApiError(403, 'Only executives or managers can trigger the Renewal Follow-Up Sweep.');
+    }
+    const sweep = await runRenewalFollowupSweep(env, user);
+    await invalidateMasterDashboardCache(env);
+    await logActivity(env, {
+      entityType: 'renewal_sweep',
+      entityId: getCairoDateParts().todayIso,
+      actor: user,
+      action: 'executed',
+      details: { ...sweep },
+    });
+    return jsonOk({ sweep });
+  }
+
   if (path === '/api/master-dashboard/targets' && request.method === 'PUT') {
     if (user.roleLevel === 'staff') {
       throw new ApiError(403, 'Only executives or department managers can update monthly KPI targets.');
@@ -847,6 +883,8 @@ export async function handleMasterDashboardRoutes(
     const [
       driveRows,
       taskRows,
+      approvalRows,
+      coordinationRows,
       planRows,
       incidentRows,
       caseRows,
@@ -862,6 +900,18 @@ export async function handleMasterDashboardRoutes(
       env.DB.prepare(`SELECT id, title, department, quadrant, status FROM tasks WHERE title LIKE ? LIMIT 8`)
         .bind(like)
         .all<Record<string, unknown>>(),
+      env.DB.prepare(
+        `SELECT id, entity_title, department, status, priority FROM approval_requests WHERE entity_title LIKE ? OR submission_note LIKE ? LIMIT 6`
+      )
+        .bind(like, like)
+        .all<Record<string, unknown>>()
+        .catch(() => ({ results: [] })),
+      env.DB.prepare(
+        `SELECT id, title, track, status, target_department FROM coordination_items WHERE title LIKE ? OR description LIKE ? LIMIT 6`
+      )
+        .bind(like, like)
+        .all<Record<string, unknown>>()
+        .catch(() => ({ results: [] })),
       env.DB.prepare(`SELECT id, title, department, week_start, progress FROM weekly_plans WHERE title LIKE ? OR focus_summary LIKE ? LIMIT 6`)
         .bind(like, like)
         .all<Record<string, unknown>>()
@@ -911,6 +961,28 @@ export async function handleMasterDashboardRoutes(
         subtitle: `${String(r.quadrant)} • ${String(r.status)}`,
         department: String(r.department) as UnifiedSearchResult['department'],
         badge: 'Task',
+      });
+    }
+
+    for (const r of approvalRows.results ?? []) {
+      results.push({
+        kind: 'approval',
+        id: String(r.id),
+        title: String(r.entity_title),
+        subtitle: `${String(r.status).toUpperCase()} • ${String(r.priority)} priority`,
+        department: String(r.department) as UnifiedSearchResult['department'],
+        badge: 'Approval',
+      });
+    }
+
+    for (const r of coordinationRows.results ?? []) {
+      results.push({
+        kind: 'request',
+        id: String(r.id),
+        title: String(r.title),
+        subtitle: `${String(r.track)} • ${String(r.status)}`,
+        department: String(r.target_department) as UnifiedSearchResult['department'],
+        badge: 'Request',
       });
     }
 
