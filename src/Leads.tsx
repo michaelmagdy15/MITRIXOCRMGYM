@@ -81,11 +81,11 @@ function Leads() {
   const [showHeaderTools, setShowHeaderTools] = useState(false);
   const sidebarControlledHub = Boolean(
     isInzan &&
-      !isPlatformDeveloper(currentUser) &&
+      (!isPlatformDeveloper(currentUser) || Boolean(previewRole)) &&
       isDedicatedSalesWorkspaceUser(currentUser, previewRole)
   );
   const isRepOnlySimpleHeader = Boolean(
-    sidebarControlledHub && !can('leads.transfer') && !canDeleteRecords
+    sidebarControlledHub && (previewRole === 'rep' || (!can('leads.transfer') && !canDeleteRecords))
   );
   const [hideQuickStart, setHideQuickStart] = useState<boolean>(() => {
     try {

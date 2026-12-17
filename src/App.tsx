@@ -952,7 +952,6 @@ function AppContent() {
     return () => window.removeEventListener('resize', handleViewportResize);
   }, []);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = React.useState(false);
-  const [isSalesMoreOpen, setIsSalesMoreOpen] = React.useState(false);
   const [showPortalOverride, setShowPortalOverride] = React.useState<'crm' | 'store' | 'member' | null>(null);
   const [clientViewMode, setClientViewMode] = React.useState<'portal' | 'store'>('portal');
   const [memberPortalInitialTab, setMemberPortalInitialTab] = React.useState<string>('home');
@@ -1806,7 +1805,7 @@ function AppContent() {
   }, [activeTab, readyTabs, mountedHotTabs, HOT_KEEP_ALIVE_TABS]);
   const isSgfOwnerScoped = Boolean(
     isInzan &&
-      !isDevArchitect &&
+      (!isDevArchitect || Boolean(previewRole)) &&
       (previewRole === 'sgf_owner' ||
         (!previewRole &&
           isSgfAcademyOwnerUser(currentUser) &&
@@ -1814,7 +1813,7 @@ function AppContent() {
   );
   const isDedicatedSalesMode = Boolean(
     isInzan &&
-      !isDevArchitect &&
+      (!isDevArchitect || Boolean(previewRole)) &&
       !isSgfOwnerScoped &&
       isDedicatedSalesWorkspaceUser(currentUser, previewRole)
   );
@@ -2765,42 +2764,70 @@ function AppContent() {
     section?: SalesHubSection;
     tab?: string;
   };
-  const SALES_PRIMARY_ITEMS: SalesSidebarItem[] = [
-    { id: 'sales-queue', label: "Today's Calls", icon: Phone, kind: 'sales', section: 'queue' },
-    { id: 'sales-kanban', label: 'Leads Board', icon: Columns3, kind: 'sales', section: 'kanban' },
-    { id: 'sales-agenda', label: 'Follow-Ups', icon: CalendarClock, kind: 'sales', section: 'agenda' },
-    { id: 'sales-members', label: 'Members & Renewals', icon: Users, kind: 'sales', section: 'members' },
-    { id: 'sales-quotes', label: 'Prices & Quotes', icon: FileText, kind: 'sales', section: 'quotes' },
+  const SALES_SIDEBAR_GROUPS: Array<{
+    id: string;
+    label: string;
+    items: SalesSidebarItem[];
+  }> = [
     {
-      id: 'sales-arena',
-      label: isSalesManagerScope ? 'Team Numbers' : 'My Numbers',
-      icon: Trophy,
-      kind: 'sales',
-      section: 'arena',
+      id: 'daily',
+      label: 'Daily Work',
+      items: [
+        { id: 'sales-queue', label: "Today's Calls", icon: Phone, kind: 'sales', section: 'queue' },
+        { id: 'sales-kanban', label: 'Leads Board', icon: Columns3, kind: 'sales', section: 'kanban' },
+        { id: 'sales-agenda', label: 'Follow-Ups', icon: CalendarClock, kind: 'sales', section: 'agenda' },
+        { id: 'sales-tasks', label: 'Action Tasks', icon: CalendarCheck2, kind: 'sales', section: 'tasks' },
+        { id: 'sales-calls', label: 'Call Logs', icon: History, kind: 'sales', section: 'calls' },
+        { id: 'sales-members', label: 'Members & Renewals', icon: Users, kind: 'sales', section: 'members' },
+      ],
+    },
+    {
+      id: 'closing',
+      label: 'Closing & Quotes',
+      items: [
+        { id: 'sales-quotes', label: 'Quotes', icon: FileText, kind: 'sales', section: 'quotes' },
+        { id: 'sales-rates', label: 'Packages & Rates', icon: Tag, kind: 'sales', section: 'rates' },
+        { id: 'sales-corporate', label: 'Corporate B2B', icon: Building2, kind: 'sales', section: 'corporate' },
+        { id: 'sales-scripts', label: 'Scripts & Playbook', icon: ShieldQuestion, kind: 'sales', section: 'scripts' },
+      ],
+    },
+    {
+      id: 'numbers',
+      label: isSalesManagerScope ? 'Team & Settings' : 'My Numbers',
+      items: [
+        {
+          id: 'sales-arena',
+          label: isSalesManagerScope ? 'Team Performance' : 'My Commission & Rank',
+          icon: Trophy,
+          kind: 'sales',
+          section: 'arena',
+        },
+        {
+          id: 'sales-analytics',
+          label: isSalesManagerScope ? 'Team Analytics' : 'My Analytics',
+          icon: BarChart3,
+          kind: 'sales',
+          section: 'analytics',
+        },
+        { id: 'sales-cockpit', label: 'Shift Cockpit', icon: Activity, kind: 'sales', section: 'cockpit' },
+        ...(isSalesManagerScope
+          ? ([
+              { id: 'sales-templates', label: 'Templates & Rules', icon: ClipboardList, kind: 'sales', section: 'templates' },
+              { id: 'sales-blacklist', label: 'Blacklist', icon: Ban, kind: 'sales', section: 'blacklist' },
+            ] satisfies SalesSidebarItem[])
+          : []),
+      ],
+    },
+    {
+      id: 'directory',
+      label: 'Directory',
+      items: [
+        { id: 'tab-guests', label: 'Guests & Referrals', icon: UserPlus, kind: 'tab', tab: 'guests-hub' },
+        { id: 'tab-clients', label: 'Member Profiles', icon: Users, kind: 'tab', tab: 'clients' },
+        { id: 'tab-notifications', label: 'Notifications', icon: Bell, kind: 'tab', tab: 'notifications' },
+      ],
     },
   ];
-  const SALES_MORE_ITEMS: SalesSidebarItem[] = [
-    { id: 'sales-tasks', label: 'Action Tasks', icon: CalendarCheck2, kind: 'sales', section: 'tasks' },
-    { id: 'sales-calls', label: 'Call Logs', icon: History, kind: 'sales', section: 'calls' },
-    { id: 'sales-rates', label: 'Packages & Rates', icon: Tag, kind: 'sales', section: 'rates' },
-    { id: 'sales-scripts', label: 'Scripts & Playbook', icon: ShieldQuestion, kind: 'sales', section: 'scripts' },
-    { id: 'sales-corporate', label: 'Corporate B2B', icon: Building2, kind: 'sales', section: 'corporate' },
-    { id: 'tab-guests', label: 'Guests & Referrals', icon: UserPlus, kind: 'tab', tab: 'guests-hub' },
-    { id: 'tab-clients', label: 'Member Profiles', icon: Users, kind: 'tab', tab: 'clients' },
-    { id: 'tab-notifications', label: 'Notifications', icon: Bell, kind: 'tab', tab: 'notifications' },
-    ...(isSalesManagerScope
-      ? ([
-          { id: 'sales-analytics', label: 'Team Analytics', icon: BarChart3, kind: 'sales', section: 'analytics' },
-          { id: 'sales-cockpit', label: 'Shift Cockpit', icon: Activity, kind: 'sales', section: 'cockpit' },
-          { id: 'sales-templates', label: 'Templates & Rules', icon: ClipboardList, kind: 'sales', section: 'templates' },
-          { id: 'sales-blacklist', label: 'Blacklist', icon: Ban, kind: 'sales', section: 'blacklist' },
-        ] satisfies SalesSidebarItem[])
-      : []),
-  ];
-  const isSalesMoreActive = SALES_MORE_ITEMS.some((item) =>
-    item.kind === 'sales' ? activeTab === 'leads' && salesHubSection === item.section : activeTab === item.tab
-  );
-  const hasSalesMoreAlerts = (notificationTabCounts['notifications'] || 0) > 0;
   const uiMode: UiDisplayMode = isInzan
     ? resolveEffectiveUiMode(currentUser, localUiMode)
     : (canToggleAdvanced
@@ -2973,130 +3000,60 @@ function AppContent() {
                 </button>
               </div>
             ) : isDedicatedSalesMode ? (
-              <div className="space-y-3">
-                {!isSidebarCollapsed && (
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70 px-3 pt-1 pb-0.5">
-                    Sales Workspace
-                  </div>
-                )}
-                <div className="space-y-1">
-                  {SALES_PRIMARY_ITEMS.map((item) => {
-                    const Icon = item.icon;
-                    const isActive =
-                      item.kind === 'sales'
-                        ? activeTab === 'leads' && salesHubSection === item.section
-                        : activeTab === item.tab;
-                    const badgeCount = item.kind === 'tab' && item.tab ? notificationTabCounts[item.tab] || 0 : 0;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          if (item.kind === 'sales' && item.section) {
-                            preloadTab('leads');
-                            openSalesHubSection(item.section);
-                          } else if (item.tab) {
-                            navigateToTab(item.tab);
-                          }
-                        }}
-                        title={isSidebarCollapsed ? item.label : undefined}
-                        className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-10 px-3 relative overflow-hidden border active:scale-[0.98] ${
-                          isActive
-                            ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent'
-                            : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-300 dark:hover:bg-zinc-800/70'
-                        } ${isSidebarCollapsed ? 'justify-center' : ''}`}
-                      >
-                        <Icon className="relative z-10 h-4 w-4 flex-shrink-0" />
-                        {badgeCount > 0 && (
-                          <span className="absolute z-10 right-2 top-2 h-4 min-w-4 px-1 flex items-center justify-center rounded-full bg-destructive text-[9px] font-bold text-destructive-foreground">
-                            {badgeCount > 9 ? '9+' : badgeCount}
-                          </span>
-                        )}
-                        <span
-                          className={`relative z-10 text-xs sm:text-[13px] font-semibold transition-all duration-300 overflow-hidden whitespace-nowrap ${
-                            isSidebarCollapsed ? 'opacity-0 max-w-0 ms-0 pointer-events-none' : 'opacity-100 max-w-[175px] ms-2.5'
-                          }`}
-                        >
-                          {item.label}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="pt-2 border-t border-border/50 space-y-1">
-                  <button
-                    type="button"
-                    onClick={() => setIsSalesMoreOpen((prev) => !prev)}
-                    title={isSidebarCollapsed ? 'More Tools' : undefined}
-                    className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-9 px-3 relative border ${
-                      isSalesMoreActive && !isSalesMoreOpen
-                        ? 'bg-muted/80 text-foreground font-semibold border-border/60'
-                        : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/50 hover:text-foreground'
-                    } ${isSidebarCollapsed ? 'justify-center' : ''}`}
-                  >
-                    <MoreHorizontal className="h-4 w-4 flex-shrink-0" />
-                    <span
-                      className={`text-xs font-semibold transition-all duration-300 overflow-hidden whitespace-nowrap flex-1 ${
-                        isSidebarCollapsed ? 'opacity-0 max-w-0 ms-0 pointer-events-none' : 'opacity-100 max-w-[140px] ms-2.5'
-                      }`}
-                    >
-                      More Tools
-                    </span>
-                    {!isSidebarCollapsed && (
-                      <span className="flex items-center gap-1.5">
-                        {hasSalesMoreAlerts && (
-                          <span className="h-2 w-2 rounded-full bg-destructive" />
-                        )}
-                        {isSalesMoreOpen ? (
-                          <ChevronDown className="h-3.5 w-3.5 opacity-70" />
-                        ) : (
-                          <ChevronRight className="h-3.5 w-3.5 opacity-70" />
-                        )}
-                      </span>
+              <div className="space-y-4">
+                {SALES_SIDEBAR_GROUPS.map((group, groupIdx) => (
+                  <div key={group.id} className="space-y-1">
+                    {!isSidebarCollapsed ? (
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70 px-3 pt-1 pb-0.5">
+                        {group.label}
+                      </div>
+                    ) : (
+                      groupIdx > 0 && <div className="my-1.5 border-t border-border/40" />
                     )}
-                  </button>
-
-                  {isSalesMoreOpen && !isSidebarCollapsed && (
-                    <div className="space-y-0.5 ps-2">
-                      {SALES_MORE_ITEMS.map((item) => {
-                        const Icon = item.icon;
-                        const isActive =
-                          item.kind === 'sales'
-                            ? activeTab === 'leads' && salesHubSection === item.section
-                            : activeTab === item.tab;
-                        const badgeCount = item.kind === 'tab' && item.tab ? notificationTabCounts[item.tab] || 0 : 0;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => {
-                              if (item.kind === 'sales' && item.section) {
-                                preloadTab('leads');
-                                openSalesHubSection(item.section);
-                              } else if (item.tab) {
-                                navigateToTab(item.tab);
-                              }
-                            }}
-                            className={`flex items-center gap-2.5 rounded-lg text-left w-full h-9 px-2.5 relative transition-colors border ${
-                              isActive
-                                ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent'
-                                : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-300 dark:hover:bg-zinc-800/70'
+                    {group.items.map((item) => {
+                      const Icon = item.icon;
+                      const isActive =
+                        item.kind === 'sales'
+                          ? activeTab === 'leads' && salesHubSection === item.section
+                          : activeTab === item.tab;
+                      const badgeCount = item.kind === 'tab' && item.tab ? notificationTabCounts[item.tab] || 0 : 0;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            if (item.kind === 'sales' && item.section) {
+                              preloadTab('leads');
+                              openSalesHubSection(item.section);
+                            } else if (item.tab) {
+                              navigateToTab(item.tab);
+                            }
+                          }}
+                          title={isSidebarCollapsed ? item.label : undefined}
+                          className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-9 px-3 relative overflow-hidden border active:scale-[0.98] ${
+                            isActive
+                              ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent'
+                              : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-300 dark:hover:bg-zinc-800/70'
+                          } ${isSidebarCollapsed ? 'justify-center' : ''}`}
+                        >
+                          <Icon className="relative z-10 h-4 w-4 flex-shrink-0" />
+                          {badgeCount > 0 && (
+                            <span className="absolute z-10 right-2 top-1.5 h-4 min-w-4 px-1 flex items-center justify-center rounded-full bg-destructive text-[9px] font-bold text-destructive-foreground">
+                              {badgeCount > 9 ? '9+' : badgeCount}
+                            </span>
+                          )}
+                          <span
+                            className={`relative z-10 text-xs sm:text-[13px] font-semibold transition-all duration-300 overflow-hidden whitespace-nowrap ${
+                              isSidebarCollapsed ? 'opacity-0 max-w-0 ms-0 pointer-events-none' : 'opacity-100 max-w-[175px] ms-2.5'
                             }`}
                           >
-                            <Icon className="h-3.5 w-3.5 flex-shrink-0" />
-                            <span className="text-xs font-medium truncate flex-1">{item.label}</span>
-                            {badgeCount > 0 && (
-                              <span className="h-4 min-w-4 px-1 flex items-center justify-center rounded-full bg-destructive text-[9px] font-bold text-destructive-foreground">
-                                {badgeCount > 9 ? '9+' : badgeCount}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
+                            {item.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
               </div>
             ) : isSimpleUi ? (
               <div className="space-y-1.5">
@@ -3437,112 +3394,50 @@ function AppContent() {
                 </button>
               </div>
             ) : isDedicatedSalesMode ? (
-              <div className="space-y-3">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70 px-3 pt-1 pb-0.5">
-                  Sales Workspace
-                </div>
-                <div className="space-y-1">
-                  {SALES_PRIMARY_ITEMS.map((item) => {
-                    const Icon = item.icon;
-                    const isActive =
-                      item.kind === 'sales'
-                        ? activeTab === 'leads' && salesHubSection === item.section
-                        : activeTab === item.tab;
-                    const badgeCount = item.kind === 'tab' && item.tab ? notificationTabCounts[item.tab] || 0 : 0;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          if (item.kind === 'sales' && item.section) {
-                            preloadTab('leads');
-                            openSalesHubSection(item.section);
-                          } else if (item.tab) {
-                            navigateToTab(item.tab);
-                          }
-                          setIsMobileSidebarOpen(false);
-                        }}
-                        className={`flex items-center gap-3 rounded-xl text-left w-full h-10 px-3 border ${
-                          isActive
-                            ? 'bg-primary text-primary-foreground font-semibold border-transparent'
-                            : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground'
-                        }`}
-                      >
-                        <Icon className="h-4 w-4 shrink-0" />
-                        <span className="text-xs font-semibold truncate flex-1">{item.label}</span>
-                        {badgeCount > 0 && (
-                          <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-destructive px-1.5 text-[10px] font-bold text-destructive-foreground">
-                            {badgeCount > 9 ? '9+' : badgeCount}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="pt-2 border-t border-border/50 space-y-1">
-                  <button
-                    type="button"
-                    onClick={() => setIsSalesMoreOpen((prev) => !prev)}
-                    className={`flex items-center gap-3 rounded-xl text-left w-full h-9 px-3 border ${
-                      isSalesMoreActive && !isSalesMoreOpen
-                        ? 'bg-muted/80 text-foreground font-semibold border-border/60'
-                        : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/50 hover:text-foreground'
-                    }`}
-                  >
-                    <MoreHorizontal className="h-4 w-4 shrink-0" />
-                    <span className="text-xs font-semibold flex-1">More Tools</span>
-                    {hasSalesMoreAlerts && (
-                      <span className="h-2 w-2 rounded-full bg-destructive" />
-                    )}
-                    {isSalesMoreOpen ? (
-                      <ChevronDown className="h-3.5 w-3.5 opacity-70" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5 opacity-70" />
-                    )}
-                  </button>
-
-                  {isSalesMoreOpen && (
-                    <div className="space-y-0.5 ps-2">
-                      {SALES_MORE_ITEMS.map((item) => {
-                        const Icon = item.icon;
-                        const isActive =
-                          item.kind === 'sales'
-                            ? activeTab === 'leads' && salesHubSection === item.section
-                            : activeTab === item.tab;
-                        const badgeCount = item.kind === 'tab' && item.tab ? notificationTabCounts[item.tab] || 0 : 0;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => {
-                              if (item.kind === 'sales' && item.section) {
-                                preloadTab('leads');
-                                openSalesHubSection(item.section);
-                              } else if (item.tab) {
-                                navigateToTab(item.tab);
-                              }
-                              setIsMobileSidebarOpen(false);
-                            }}
-                            className={`flex items-center gap-2.5 rounded-lg text-left w-full h-9 px-2.5 border ${
-                              isActive
-                                ? 'bg-primary text-primary-foreground font-semibold border-transparent'
-                                : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground'
-                            }`}
-                          >
-                            <Icon className="h-3.5 w-3.5 shrink-0" />
-                            <span className="text-xs font-medium truncate flex-1">{item.label}</span>
-                            {badgeCount > 0 && (
-                              <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[9px] font-bold text-destructive-foreground">
-                                {badgeCount > 9 ? '9+' : badgeCount}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
+              <div className="space-y-4">
+                {SALES_SIDEBAR_GROUPS.map((group) => (
+                  <div key={group.id} className="space-y-1">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70 px-3 pt-1 pb-0.5">
+                      {group.label}
                     </div>
-                  )}
-                </div>
+                    {group.items.map((item) => {
+                      const Icon = item.icon;
+                      const isActive =
+                        item.kind === 'sales'
+                          ? activeTab === 'leads' && salesHubSection === item.section
+                          : activeTab === item.tab;
+                      const badgeCount = item.kind === 'tab' && item.tab ? notificationTabCounts[item.tab] || 0 : 0;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            if (item.kind === 'sales' && item.section) {
+                              preloadTab('leads');
+                              openSalesHubSection(item.section);
+                            } else if (item.tab) {
+                              navigateToTab(item.tab);
+                            }
+                            setIsMobileSidebarOpen(false);
+                          }}
+                          className={`flex items-center gap-3 rounded-xl text-left w-full h-9 px-3 border ${
+                            isActive
+                              ? 'bg-primary text-primary-foreground font-semibold border-transparent'
+                              : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground'
+                          }`}
+                        >
+                          <Icon className="h-4 w-4 shrink-0" />
+                          <span className="text-xs font-semibold truncate flex-1">{item.label}</span>
+                          {badgeCount > 0 && (
+                            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-destructive px-1.5 text-[10px] font-bold text-destructive-foreground">
+                              {badgeCount > 9 ? '9+' : badgeCount}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
               </div>
             ) : isSimpleUi ? (
               <div className="space-y-3">
