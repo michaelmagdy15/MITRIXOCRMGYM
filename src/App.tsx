@@ -7,79 +7,123 @@ import { isShortMemberIdSearchTerm } from './constants';
  */
 
 import React from 'react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { AppProvider, useAppContext } from './context';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { SettingsProvider } from './contexts/SettingsContext';
+import { HeaderSearchProvider } from './contexts/HeaderSearchContext';
+import { AppNavigationProvider, useAppNavigation, useAppNavigationActions, type SalesHubSection } from './contexts/AppNavigationContext';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext';
 import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { getTenantId, auth, db } from './firebase';
 import { collection, query, where, getDocs, orderBy, startAt, endAt, limit, doc, getDoc } from 'firebase/firestore';
-import { searchMembersLocal, searchMembersLocalBroad } from './services/localDb/gymLocalDb';
 import {
   HeaderSearchScope,
   matchMemberIdOnly,
   matchMemberAccountInfo,
   MemberMatchResult,
 } from './utils/memberSearch';
-import { startBackgroundSync } from './services/syncManager';
+import { resolveExactSearchClient } from './utils/memberLookup';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { BrowserRouter } from 'react-router-dom';
 import { Toaster } from 'sonner';
-import Login from './Login';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
-import { Activity, Users, UserPlus, CreditCard, LogOut, Calendar as CalendarIcon, Shield, ShieldAlert, Settings as SettingsIcon, Eye, EyeOff, CheckSquare, Package, Search, Scan, History, BarChart3, LayoutDashboard, MoreHorizontal, X, Sun, Moon, Smartphone, FileText, Coffee, Menu, ChevronLeft, ChevronRight, AlertCircle, Clock, ShoppingCart, Phone, MessageSquare, Star, Target, ClipboardList, Bell, Dumbbell, Building2, Hash } from 'lucide-react';
+import { Activity, Users, UserPlus, CreditCard, LogOut, Calendar as CalendarIcon, Shield, ShieldAlert, Settings as SettingsIcon, Eye, EyeOff, CheckSquare, Package, Search, Scan, History, BarChart3, LayoutDashboard, MoreHorizontal, X, Sun, Moon, Smartphone, FileText, Coffee, Menu, ChevronLeft, ChevronRight, AlertCircle, Clock, ShoppingCart, Phone, MessageSquare, Star, Target, ClipboardList, Bell, Dumbbell, Building2, Hash, Award, ChevronDown, Lock, Briefcase, Zap, Download, Copy, Check, Calculator, Receipt, Globe, Trophy, Tag, Ban, Columns3, ShieldQuestion, CalendarCheck2, CalendarClock } from 'lucide-react';
+import { InzanLogo } from './components/InzanLogo';
+import { isPlatformDeveloper, getScopedManagementHubCapabilities } from './utils/inzanOrg';
+import { formatNavEntryLabel } from './utils/navHistoryStack';
+import { buildDashboardHref, handleSpaAnchorClick } from './utils/memberLink';
+import {
+  detectHardwareProfile,
+  emitLitePerfChanged,
+  resolveLitePerfMode,
+} from './utils/lowSpecPerf';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { NotificationCenter, NotificationsProvider, NotificationsPage } from './components/NotificationCenter';
+import { NotificationsProvider } from './components/NotificationCenter';
 import BuildVersionFooter from './components/BuildVersionFooter';
 import { CartProvider, useCart } from './member/CartContext';
 import { OfflineBanner } from './components/OfflineBanner';
-import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { GlobalLoadingBar, InlineSearchLoadingBar } from './components/ui/GlobalLoadingBar';
 import { isD1AdapterActive, searchClientsFastD1 } from './lib/d1FirestoreAdapter';
 import { initGlobalErrorTelemetry } from './services/errorTelemetry';
 import { TenantInitScreen } from './components/TenantInitScreen';
-import { NotificationEnforcementGate } from './components/NotificationEnforcementGate';
-import { SmartPWAInstallGate } from './components/SmartPWAInstallGate';
-import { isKitchenUser, isNutritionistUser, isFitnessManagerUser, isSalesManagerUser, isSgfAcademyOwnerUser, isGeneralManagerOrCEO } from './utils/permissions';
+import { isKitchenUser, isNutritionistUser, isFitnessManagerUser, isSalesManagerUser, isSgfAcademyOwnerUser, isGeneralManagerOrCEO, isDedicatedSalesWorkspaceUser, SALES_WORKSPACE_ALLOWED_TABS } from './utils/permissions';
+import { canUserAccessAdvancedMode, resolveEffectiveUiMode } from './utils/uiMode';
+import { applyAppUpdateNow, isChunkLoadErrorMessage } from './utils/appUpdateManager';
+import type { UiDisplayMode } from './types';
 
+
+type PreloadableLazy<T extends React.ComponentType<any>> = React.LazyExoticComponent<T> & {
+  preload: () => Promise<{ default: T }>;
+};
 
 function lazyRetry<T extends React.ComponentType<any>>(
   factory: () => Promise<{ default: T } | any>
-): React.LazyExoticComponent<T> {
-  return React.lazy(async () => {
+): PreloadableLazy<T> {
+  const resolveModule = (module: any): { default: T } => {
+    if (!module) throw new Error('Module export is undefined');
+    if (module.default) return module;
+    const keys = Object.keys(module || {});
+    const fallback = keys.length > 0 ? (module as any)[keys[0] as string] : module;
+    return { default: fallback };
+  };
+
+  let pendingLoad: Promise<{ default: T }> | null = null;
+  const load = async (): Promise<{ default: T }> => {
     try {
-      const module = await factory();
-      if (!module) throw new Error('Module export is undefined');
-      if (module.default) return module;
-      const keys = Object.keys(module || {});
-      const fallback = keys.length > 0 ? (module as any)[keys[0] as string] : module;
-      return { default: fallback };
-    } catch (err: any) {
-      console.warn('[lazyRetry] Chunk load failed, clearing stale caches:', err);
+      return resolveModule(await factory());
+    } catch (firstErr: any) {
+      console.warn('[lazyRetry] Chunk load failed, clearing stale caches and retrying once:', firstErr);
       if (typeof window !== 'undefined' && 'caches' in window) {
         try {
           const keys = await caches.keys();
           await Promise.all(keys.map((k) => caches.delete(k)));
         } catch (_) {}
       }
-      const reloadKey = 'mitrixo_lazy_retry_' + window.location.pathname;
-      const last = Number(sessionStorage.getItem(reloadKey) || '0');
-      if (Date.now() - last > 8000) {
-        sessionStorage.setItem(reloadKey, String(Date.now()));
-        window.location.reload();
+      await new Promise((r) => setTimeout(r, 350));
+      try {
+        return resolveModule(await factory());
+      } catch (err: any) {
+        const msg = String(err?.message || err || '');
+        if (isChunkLoadErrorMessage(msg)) {
+          const reloadKey = 'mitrixo_lazy_retry_at';
+          const last = Number(sessionStorage.getItem(reloadKey) || '0');
+          if (Date.now() - last > 8000) {
+            sessionStorage.setItem(reloadKey, String(Date.now()));
+            void applyAppUpdateNow();
+            // Keep Suspense in its loading state while the fresh build loads instead of flashing an error card.
+            await new Promise((r) => setTimeout(r, 4000));
+          }
+        }
+        throw err;
       }
-      throw err;
     }
-  });
+  };
+
+  const ensureLoaded = (): Promise<{ default: T }> => {
+    if (!pendingLoad) {
+      pendingLoad = load().catch((err) => {
+        pendingLoad = null;
+        throw err;
+      });
+    }
+    return pendingLoad;
+  };
+
+  const Component = React.lazy(ensureLoaded) as PreloadableLazy<T>;
+  Component.preload = ensureLoaded;
+  return Component;
 }
 
 // Route & Tab Level Code-Splitting (Lazy-loaded modules with auto stale-chunk recovery)
+const NotificationCenter = lazyRetry(() => import('./components/NotificationCenterPopover'));
 const Dashboard = lazyRetry(() => import('./Dashboard'));
+const Login = lazyRetry(() => import('./Login'));
 const Attendance = lazyRetry(() => import('./Attendance'));
 const MemberCheckin = lazyRetry(() => import('./MemberCheckin'));
 const KitchenKioskView = lazyRetry(() => import('./components/KitchenKioskView'));
@@ -125,16 +169,113 @@ const CoachPortal = lazyRetry(() => import('./coach/CoachPortal'));
 const MemberPortal = lazyRetry(() => import('./member/MemberPortal'));
 const GuestPortal = lazyRetry(() => import('./member/GuestPortal'));
 const CorporateAccountManager = lazyRetry(() => import('./components/CorporateAccountManager'));
+const InzanLoyaltyHub = lazyRetry(() => import('./components/InzanLoyaltyHub'));
+const InzanLockerConsole = lazyRetry(() => import('./components/InzanLockerConsole'));
+const InzanGuestsReferralsHub = lazyRetry(() => import('./components/simple/InzanGuestsReferralsHub'));
+const InzanMasterDashboardView = lazyRetry(() => import('./components/simple/InzanMasterDashboardView'));
+const InzanUnifiedOmnibox = lazyRetry(() => import('./components/simple/InzanUnifiedOmnibox'));
+const SimpleSaleWizardModal = lazyRetry(() => import('./components/simple/SimpleSaleWizardModal'));
+const InzanManagementHub = lazyRetry(() => import('./components/InzanManagementHub'));
+const InzanEntranceKiosk = lazyRetry(() => import('./components/InzanEntranceKiosk'));
+const AccountingHub = lazyRetry(() => import('./components/accounting/AccountingHub'));
+const AdminSubdomainsManager = lazyRetry(() => import('./components/AdminSubdomainsManager'));
+const SgfOwnerDashboard = lazyRetry(() => import('./components/SgfOwnerDashboard'));
+const PostPaymentContractModal = lazyRetry(() => import('./components/PostPaymentContractModal'));
+const NotificationsPage = lazyRetry(() => import('./components/NotificationsPage'));
+const AppUpdateBanner = lazyRetry(() => import('./components/AppUpdateBanner').then(m => ({ default: m.AppUpdateBanner })));
+const NotificationEnforcementGate = lazyRetry(() => import('./components/NotificationEnforcementGate').then(m => ({ default: m.NotificationEnforcementGate })));
+const SmartPWAInstallGate = lazyRetry(() => import('./components/SmartPWAInstallGate').then(m => ({ default: m.SmartPWAInstallGate })));
+
+const TAB_PRELOADERS: Record<string, Array<PreloadableLazy<any>>> = {
+  dashboard: [InzanMasterDashboardView, Dashboard, SgfOwnerDashboard],
+  notifications: [NotificationsPage],
+  attendance: [Attendance],
+  lockers: [InzanLockerConsole],
+  clients: [Clients],
+  leads: [Leads],
+  payments: [Payments],
+  accounting: [AccountingHub],
+  debtors: [Debtors],
+  'guests-hub': [InzanGuestsReferralsHub],
+  calendar: [Calendar],
+  bookings: [Bookings],
+  'class-manager': [ClassManager],
+  packages: [Packages],
+  'pt-packages': [PTPackages],
+  tasks: [Tasks],
+  settings: [Settings],
+  reports: [Reports],
+  'advanced-reports': [AdvancedReports],
+  audit: [AuditLogs],
+  'unconfirmed-memberships': [UnconfirmedMemberships],
+  unconfirmed: [UnconfirmedMemberships],
+  nutrition: [NutritionModule],
+  'workout-library': [ExerciseLibraryHub],
+  quotes: [QuoteGenerator],
+  operations: [ClubOperations],
+  'admin-hub': [AdminHub],
+  'super-admin-hub': [SuperAdminHub],
+  'inzan-ops': [InzanOpsEmbeddedView],
+  'management-hub': [InzanManagementHub],
+  'sgf-academy': [SgfOwnerDashboard],
+  subdomains: [AdminSubdomainsManager],
+  requests: [AdminRequests],
+  'pending-approvals': [PendingApprovals],
+  'call-center': [CallCenter],
+  'lost-and-found': [LostAndFound],
+  complaints: [Complaints],
+  'corporate-accounts': [CorporateAccountManager],
+  loyalty: [InzanLoyaltyHub],
+  qrcode: [QRCodePage],
+  help: [HelpPage],
+};
+
+const preloadedTabSet = new Set<string>();
+
+function preloadTab(tabId?: string | null): void {
+  if (!tabId || preloadedTabSet.has(tabId)) return;
+  const loaders = TAB_PRELOADERS[tabId];
+  if (!loaders || loaders.length === 0) return;
+  preloadedTabSet.add(tabId);
+  for (const mod of loaders) {
+    void mod.preload().catch(() => {
+      preloadedTabSet.delete(tabId);
+    });
+  }
+}
+
+function preloadTabList(tabIds: Array<string | undefined>): void {
+  for (const id of tabIds) {
+    if (id) preloadTab(id);
+  }
+}
 
 const ModuleLoadingFallback: React.FC = () => {
-  const isInzan = typeof window !== 'undefined' && (
-    window.location.hostname.includes('inzan') ||
-    document.documentElement.dataset.tenantTheme === 'inzanathletics'
-  );
+  const [visible, setVisible] = React.useState(false);
+  React.useEffect(() => {
+    const t = window.setTimeout(() => setVisible(true), 140);
+    return () => window.clearTimeout(t);
+  }, []);
   return (
-    <div className="flex h-[400px] w-full flex-col items-center justify-center gap-3">
-      <div className={`h-8 w-8 animate-spin rounded-full border-2 border-t-transparent ${isInzan ? 'border-emerald-500' : 'border-rose-600'}`} />
-      <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground animate-pulse">Loading module...</p>
+    <div
+      aria-busy="true"
+      aria-label="Preparing view"
+      className={`space-y-4 py-1 transition-opacity duration-200 ${visible ? 'opacity-100' : 'opacity-0'}`}
+    >
+      <div className="flex items-center justify-between gap-4">
+        <div className="h-7 w-48 rounded-lg bg-muted/65 animate-pulse" />
+        <div className="h-9 w-28 rounded-xl bg-muted/65 animate-pulse" />
+      </div>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="h-24 rounded-2xl border border-border/40 bg-muted/45 animate-pulse" />
+        ))}
+      </div>
+      <div className="rounded-2xl border border-border/40 bg-card/50 p-4 space-y-3">
+        {[0, 1, 2, 3, 4].map((i) => (
+          <div key={i} className="h-10 w-full rounded-xl bg-muted/50 animate-pulse" />
+        ))}
+      </div>
     </div>
   );
 };
@@ -144,12 +285,25 @@ const PortalLoadingFallback: React.FC = () => {
     window.location.hostname.includes('inzan') ||
     document.documentElement.dataset.tenantTheme === 'inzanathletics'
   );
-  const logo = isInzan ? '/inzanlogo_white.png' : '/strikelogo_white.png';
-  const label = isInzan ? 'INZAN ATHLETICS' : 'STRIKE BOXING CLUB';
-  const barColor = isInzan ? 'from-emerald-500 via-white to-emerald-500' : 'from-rose-600 via-white to-rose-600';
+  if (isInzan) {
+    return (
+      <div className="flex min-h-[100dvh] w-full flex-col items-center justify-center bg-background text-foreground px-6">
+        <div className="flex flex-col items-center gap-6">
+          <InzanLogo variant="primary" tone="auto" className="h-8 sm:h-10 w-auto max-w-[260px]" />
+          <div className="h-[3px] w-32 overflow-hidden rounded-full bg-border relative">
+            <div className="absolute inset-y-0 left-0 w-1/2 bg-foreground animate-pulse rounded-full" />
+          </div>
+          <p className="inzan-eyebrow text-muted-foreground">INZAN ATHLETICS</p>
+        </div>
+      </div>
+    );
+  }
+  const logo = '/strikelogo_white.png';
+  const label = 'STRIKE BOXING CLUB';
+  const barColor = 'from-rose-600 via-white to-rose-600';
 
   return (
-    <div className="flex min-h-screen w-full flex-col items-center justify-center bg-[#050507] text-white">
+    <div className="flex min-h-[100dvh] w-full flex-col items-center justify-center bg-[#050507] text-white">
       <div className="flex flex-col items-center gap-5">
         <img src={logo} alt={label} className="h-12 w-auto object-contain drop-shadow-md animate-pulse" />
         <div className="h-1 w-32 overflow-hidden rounded-full bg-white/10 relative">
@@ -170,6 +324,7 @@ interface HeaderSearchInputProps {
   onSubmitSearch: (q: string) => void;
   placeholder: string;
   onOpenCommandPalette?: () => void;
+  resetNonce?: number;
 }
 
 const HeaderSearchInput: React.FC<HeaderSearchInputProps> = React.memo(({
@@ -178,6 +333,7 @@ const HeaderSearchInput: React.FC<HeaderSearchInputProps> = React.memo(({
   onSubmitSearch,
   placeholder,
   onOpenCommandPalette,
+  resetNonce = 0,
 }) => {
   const [localInput, setLocalInput] = React.useState(searchQuery);
   const isDirtyRef = React.useRef(false);
@@ -189,6 +345,13 @@ const HeaderSearchInput: React.FC<HeaderSearchInputProps> = React.memo(({
     // Only sync on external searchQuery changes; avoid racing against live local typing
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchQuery]);
+
+  React.useEffect(() => {
+    if (resetNonce > 0) {
+      isDirtyRef.current = false;
+      setLocalInput('');
+    }
+  }, [resetNonce]);
 
   React.useEffect(() => {
     if (!isDirtyRef.current) return;
@@ -214,8 +377,10 @@ const HeaderSearchInput: React.FC<HeaderSearchInputProps> = React.memo(({
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
             e.preventDefault();
+            const q = localInput;
             isDirtyRef.current = false;
-            onSubmitSearch(localInput);
+            setLocalInput('');
+            onSubmitSearch(q);
           }
         }}
       />
@@ -246,6 +411,7 @@ interface InzanDualHeaderSearchProps {
   onSubmitAccountSearch: (q: string) => void;
   onOpenCommandPalette: () => void;
   compact?: boolean;
+  resetNonce?: number;
 }
 
 const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo(({
@@ -259,6 +425,7 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
   onSubmitAccountSearch,
   onOpenCommandPalette,
   compact = false,
+  resetNonce = 0,
 }) => {
   const [idInput, setIdInput] = React.useState(() => (searchScope === 'id' ? searchQuery : ''));
   const [accountInput, setAccountInput] = React.useState(() => (searchScope === 'account' ? searchQuery : ''));
@@ -268,6 +435,16 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
   const containerRef = React.useRef<HTMLDivElement>(null);
   const idDirtyRef = React.useRef(false);
   const accountDirtyRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (resetNonce > 0) {
+      idDirtyRef.current = false;
+      accountDirtyRef.current = false;
+      setIdInput('');
+      setAccountInput('');
+      setOpenDropdown(null);
+    }
+  }, [resetNonce]);
 
   React.useEffect(() => {
     if (searchScope === 'id') {
@@ -285,23 +462,35 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
 
   React.useEffect(() => {
     if (!idDirtyRef.current) return;
+    if (idInput.trim()) {
+      idDirtyRef.current = false;
+      return;
+    }
     const timer = window.setTimeout(() => {
       idDirtyRef.current = false;
-      setSearchScope(idInput.trim() ? 'id' : 'default');
-      setSearchQuery(idInput);
-    }, 180);
+      if (searchQuery) {
+        setSearchScope('default');
+        setSearchQuery('');
+      }
+    }, 150);
     return () => window.clearTimeout(timer);
-  }, [idInput, setSearchQuery, setSearchScope]);
+  }, [idInput, searchQuery, setSearchQuery, setSearchScope]);
 
   React.useEffect(() => {
     if (!accountDirtyRef.current) return;
+    if (accountInput.trim()) {
+      accountDirtyRef.current = false;
+      return;
+    }
     const timer = window.setTimeout(() => {
       accountDirtyRef.current = false;
-      setSearchScope(accountInput.trim() ? 'account' : 'default');
-      setSearchQuery(accountInput);
-    }, 180);
+      if (searchQuery) {
+        setSearchScope('default');
+        setSearchQuery('');
+      }
+    }, 150);
     return () => window.clearTimeout(timer);
-  }, [accountInput, setSearchQuery, setSearchScope]);
+  }, [accountInput, searchQuery, setSearchQuery, setSearchScope]);
 
   React.useEffect(() => {
     const handlePointerDown = (e: MouseEvent) => {
@@ -329,8 +518,9 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
       try {
         const mergedMap = new Map<string, any>();
         const tid = getTenantId();
-        if (tid) {
+        if (tid && !isD1AdapterActive()) {
           try {
+            const { searchMembersLocal, searchMembersLocalBroad } = await import('./services/localDb/gymLocalDb');
             const rows =
               openDropdown === 'account'
                 ? await searchMembersLocalBroad(tid, activeQuery)
@@ -415,17 +605,21 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
   const viewAllInMembers = () => {
     if (!openDropdown) return;
     if (openDropdown === 'id') {
+      const q = idInput;
       idDirtyRef.current = false;
+      setIdInput('');
+      setOpenDropdown(null);
       setSearchScope('id');
-      setSearchQuery(idInput);
-      setOpenDropdown(null);
-      onSubmitIdSearch(idInput);
+      setSearchQuery(q);
+      onSubmitIdSearch(q);
     } else {
+      const q = accountInput;
       accountDirtyRef.current = false;
-      setSearchScope('account');
-      setSearchQuery(accountInput);
+      setAccountInput('');
       setOpenDropdown(null);
-      setActiveTabJump('account', accountInput);
+      setSearchScope('account');
+      setSearchQuery(q);
+      setActiveTabJump('account', q);
     }
   };
 
@@ -465,9 +659,11 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
+                const q = idInput;
                 idDirtyRef.current = false;
+                setIdInput('');
                 setOpenDropdown(null);
-                onSubmitIdSearch(idInput);
+                onSubmitIdSearch(q);
               } else if (e.key === 'Escape') {
                 setOpenDropdown(null);
               }
@@ -516,9 +712,11 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
+                const q = accountInput;
                 accountDirtyRef.current = false;
+                setAccountInput('');
                 setOpenDropdown(null);
-                onSubmitAccountSearch(accountInput);
+                onSubmitAccountSearch(q);
               } else if (e.key === 'Escape') {
                 setOpenDropdown(null);
               }
@@ -586,6 +784,10 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
                     type="button"
                     data-compact="true"
                     onClick={() => {
+                      idDirtyRef.current = false;
+                      accountDirtyRef.current = false;
+                      setIdInput('');
+                      setAccountInput('');
                       setOpenDropdown(null);
                       onSelectClient(targetId);
                     }}
@@ -648,7 +850,10 @@ InzanDualHeaderSearch.displayName = 'InzanDualHeaderSearch';
 
 function AppContent() {
   const { currentUser: authUser } = useAuth();
-  const { currentUser, logout, isAuthReady, previewRole, setPreviewRole, effectiveRole, searchQuery, setSearchQuery, searchScope, setSearchScope, branding, canAccessSettings, canViewGlobalDashboard, canDeletePayments, isManagerOrSama, features, clients, activeTab, setActiveTab, activeClientId, setActiveClientId, setPrefilledLeadData, loadingClients, loadingPayments, loadingPackages, can, canAny } = useAppContext();
+  const { currentUser, logout, isAuthReady, previewRole, setPreviewRole, effectiveRole, searchQuery, setSearchQuery, searchScope, setSearchScope, headerSearchResetNonce, clearHeaderSearch, branding, canAccessSettings, canViewGlobalDashboard, canDeletePayments, isManagerOrSama, features, clients, activeTab, setActiveTab, activeClientId, setActiveClientId, setPrefilledLeadData, canGoBack, canGoForward, previousNavEntry, nextNavEntry, goBack, goForward, registerScrollContainer, loadingClients, loadingPayments, loadingPackages, can, canAny } = useAppContext();
+  const { salesHubSection } = useAppNavigation();
+  const { openSalesHubSection } = useAppNavigationActions();
+  const [isTabPending, startTabTransition] = React.useTransition();
   const hasExplicitTemplate = Boolean(currentUser?.permissionTemplateId);
   const canUseQuoteGenerator =
     effectiveRole === 'admin' ||
@@ -678,12 +883,64 @@ function AppContent() {
   const [pinInput, setPinInput] = React.useState('');
   const [pinError, setPinError] = React.useState(false);
   const [searchFallbackOpen, setSearchFallbackOpen] = React.useState(false);
+  const [searchFallbackQuery, setSearchFallbackQuery] = React.useState('');
+  const [macBoostOpen, setMacBoostOpen] = React.useState(false);
+  const [macCmdCopied, setMacCmdCopied] = React.useState(false);
+  const [winCmdCopied, setWinCmdCopied] = React.useState(false);
+  const [hardwareProfile] = React.useState(() => detectHardwareProfile());
+  const [liteModeActive, setLiteModeActive] = React.useState(() =>
+    typeof document !== 'undefined' && document.documentElement.classList.contains('inzan-lite-perf')
+  );
   const [isSidebarCollapsed, setIsSidebarCollapsed] = React.useState(() => {
     if (typeof window !== 'undefined' && window.innerWidth >= 768 && window.innerWidth < 1240) {
       return true;
     }
     return localStorage.getItem('sidebar_collapsed') === 'true';
   });
+
+  React.useEffect(() => {
+    const tid = getTenantId();
+    if (typeof window === 'undefined') {
+      document.documentElement.classList.remove('inzan-lite-perf');
+      setLiteModeActive(false);
+      emitLitePerfChanged(false);
+      return;
+    }
+    try {
+      document.documentElement.dataset.tenantTheme = tid;
+      const params = new URLSearchParams(window.location.search);
+      const liteParam = params.get('lite');
+      if (liteParam === '1') {
+        localStorage.setItem('inzan_lite_perf', '1');
+      } else if (liteParam === '0') {
+        localStorage.setItem('inzan_lite_perf', '0');
+      }
+      const savedLiteVal = localStorage.getItem('inzan_lite_perf');
+      const { enabled } = resolveLitePerfMode({
+        urlParam: liteParam,
+        savedPref: savedLiteVal,
+        hardware: hardwareProfile,
+      });
+      document.documentElement.classList.toggle('inzan-lite-perf', enabled);
+      setLiteModeActive(enabled);
+      emitLitePerfChanged(enabled);
+    } catch {
+      document.documentElement.classList.remove('inzan-lite-perf');
+      setLiteModeActive(false);
+      emitLitePerfChanged(false);
+    }
+  }, [hardwareProfile]);
+
+  const toggleInzanLitePerf = () => {
+    if (typeof document === 'undefined') return;
+    const next = !liteModeActive;
+    try {
+      localStorage.setItem('inzan_lite_perf', next ? '1' : '0');
+    } catch {}
+    document.documentElement.classList.toggle('inzan-lite-perf', next);
+    setLiteModeActive(next);
+    emitLitePerfChanged(next);
+  };
 
   React.useEffect(() => {
     const handleViewportResize = () => {
@@ -695,6 +952,7 @@ function AppContent() {
     return () => window.removeEventListener('resize', handleViewportResize);
   }, []);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = React.useState(false);
+  const [isSalesMoreOpen, setIsSalesMoreOpen] = React.useState(false);
   const [showPortalOverride, setShowPortalOverride] = React.useState<'crm' | 'store' | 'member' | null>(null);
   const [clientViewMode, setClientViewMode] = React.useState<'portal' | 'store'>('portal');
   const [memberPortalInitialTab, setMemberPortalInitialTab] = React.useState<string>('home');
@@ -714,23 +972,58 @@ function AppContent() {
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = React.useState(false);
   const [inzanOpsInitialTab, setInzanOpsInitialTab] = React.useState<'priority' | 'monthly' | 'manuals' | 'insights' | 'support' | undefined>(undefined);
   const [dashboardResetNonce, setDashboardResetNonce] = React.useState(0);
+  const [localUiMode, setLocalUiMode] = React.useState<string | null>(null);
+  const [isHeaderFastSaleOpen, setIsHeaderFastSaleOpen] = React.useState(false);
+  const [advancedDashSubMode, setAdvancedDashSubMode] = React.useState<'master' | 'classic'>('master');
+  const [loyaltyMemberPreselectId, setLoyaltyMemberPreselectId] = React.useState<string | null>(null);
+  const [lockerPreselectClientId, setLockerPreselectClientId] = React.useState<string | null>(null);
+  const [pendingCheckInClientId, setPendingCheckInClientId] = React.useState<string | null>(null);
+  const consumeQuickCheckIn = React.useCallback(() => setPendingCheckInClientId(null), []);
+  const [showAllSimpleTools, setShowAllSimpleTools] = React.useState(false);
+  const [lockerWatchdog, setLockerWatchdog] = React.useState<{
+    state: 'idle' | 'bridge' | 'rescue' | 'offline';
+    label: string;
+  }>({ state: 'idle', label: 'Lockers' });
+
+  React.useEffect(() => {
+    if (!currentUser?.id) return;
+    try {
+      const saved = localStorage.getItem(`inzan_ui_mode_${currentUser.id}`);
+      if (saved === 'simple' || saved === 'advanced') {
+        setLocalUiMode(saved);
+      } else {
+        setLocalUiMode(null);
+      }
+    } catch {}
+  }, [currentUser?.id]);
+
   const navigateToTab = React.useCallback((tabId: string) => {
+    preloadTab(tabId);
+    clearHeaderSearch();
     setActiveTab(tabId);
     if (tabId === 'dashboard') {
       setDashboardResetNonce((n) => n + 1);
     }
-  }, [setActiveTab]);
-  const [visitedCoreTabs, setVisitedCoreTabs] = React.useState<Set<string>>(() => new Set([activeTab]));
-  React.useEffect(() => {
-    if (['dashboard', 'clients', 'attendance', 'payments', 'leads'].includes(activeTab)) {
-      setVisitedCoreTabs(prev => {
-        if (prev.has(activeTab)) return prev;
-        const next = new Set(prev);
-        next.add(activeTab);
-        return next;
-      });
-    }
-  }, [activeTab]);
+  }, [setActiveTab, clearHeaderSearch]);
+
+  const openLockersForMember = React.useCallback((cid?: string) => {
+    if (cid) setLockerPreselectClientId(cid);
+    navigateToTab('lockers');
+  }, [navigateToTab]);
+
+  const clearLockerInitialClient = React.useCallback(() => {
+    setLockerPreselectClientId(null);
+  }, []);
+
+  const handleSelectDashboardClient = React.useCallback((cid: string) => {
+    setActiveTab('clients');
+    setActiveClientId(cid);
+  }, [setActiveTab, setActiveClientId]);
+
+  const handleOpenLoyaltyForMember = React.useCallback((cid?: string) => {
+    if (cid) setLoyaltyMemberPreselectId(cid);
+    navigateToTab('loyalty');
+  }, [navigateToTab]);
 
   React.useEffect(() => {
     setLogoLoadFailed(false);
@@ -843,14 +1136,26 @@ function AppContent() {
     };
   }, [currentUser?.id, effectiveRole]);
 
-  // Autonomous 60-second background delta-sync heartbeat for front-desk offline resilience
+  // Autonomous 60-second background delta-sync heartbeat for front-desk offline resilience (Firestore only; D1 manages its own delta cache)
   React.useEffect(() => {
-    if (!currentUser || effectiveRole === 'client') return;
+    if (!currentUser || effectiveRole === 'client' || isD1AdapterActive()) return;
+    let cancelled = false;
+    let stopSync: (() => void) | null = null;
     const tenantId = getTenantId();
-    const stopSync = startBackgroundSync(tenantId, async () => {
-      return auth.currentUser?.getIdToken() || null;
-    }, 60000);
-    return () => stopSync();
+    void import('./services/syncManager')
+      .then(({ startBackgroundSync }) => {
+        if (cancelled) return;
+        stopSync = startBackgroundSync(
+          tenantId,
+          async () => auth.currentUser?.getIdToken() || null,
+          60000
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      stopSync?.();
+    };
   }, [currentUser?.id, effectiveRole]);
 
   const isStrike = React.useMemo(() => {
@@ -880,7 +1185,16 @@ function AppContent() {
     const q = activeQ.toLowerCase().trim();
     const cleanId = q.replace(/^#/, '');
 
-    // Check for exact Member ID / Account # / Lead ID / Barcode / Package Barcode match first
+    // Strict tiered exact ID resolution: primary memberId strictly beats legacy redgitsId/leadId/secondaryBarcodes
+    const exactPrimaryClient = resolveExactSearchClient(clients, activeQ);
+    if (exactPrimaryClient) {
+      clearHeaderSearch();
+      setActiveTab('clients');
+      setActiveClientId((exactPrimaryClient as any).mergedInto || exactPrimaryClient.id);
+      return;
+    }
+
+    // Check for exact Member ID / Account # / Lead ID / Barcode / Package Barcode match next (multi-match table fallback)
     const compactId = cleanId.replace(/\s|-/g, '');
     const exactIdMatches = clients.filter(c => {
       if ((c.status || '').toLowerCase().trim() === 'merged' || (c as any).mergedInto || (c as any).isDeleted) return false;
@@ -898,10 +1212,12 @@ function AppContent() {
     if (exactIdMatches.length > 0) {
       // Deduplicate merged records to their canonical primary profile ID
       const canonicalIds = Array.from(new Set(exactIdMatches.map(c => (c as any).mergedInto || c.id)));
-      setActiveTab('clients');
       if (canonicalIds.length === 1 && canonicalIds[0]) {
+        clearHeaderSearch();
+        setActiveTab('clients');
         setActiveClientId(canonicalIds[0]);
       } else {
+        setActiveTab('clients');
         setActiveClientId(null);
       }
       return;
@@ -951,6 +1267,7 @@ function AppContent() {
     if (matches.length === 1) {
       const match = matches[0];
       if (match) {
+        clearHeaderSearch();
         setActiveTab('clients');
         setActiveClientId((match as any).mergedInto || match.id);
       }
@@ -968,6 +1285,7 @@ function AppContent() {
     try {
       const tid = getTenantId();
       if (tid) {
+        const { searchMembersLocal } = await import('./services/localDb/gymLocalDb');
         const localMatches = await searchMembersLocal(tid, activeQ.trim());
         localMatches.forEach((m: any) => {
           if (m?.id && !m.isDeleted) asyncMap.set(m.id, m);
@@ -1054,8 +1372,20 @@ function AppContent() {
       }
     }
 
+    const exactResolvedClient = resolveExactSearchClient(
+      resolvedEntries.map(([, data]) => data),
+      activeQ
+    );
+    if (exactResolvedClient) {
+      clearHeaderSearch();
+      setActiveTab('clients');
+      setActiveClientId((exactResolvedClient as any).mergedInto || exactResolvedClient.id);
+      return;
+    }
+
     const canonicalIds = Array.from(new Set(resolvedEntries.map(([id]) => id).filter(Boolean)));
     if (canonicalIds.length === 1 && canonicalIds[0]) {
+      clearHeaderSearch();
       setActiveTab('clients');
       setActiveClientId(canonicalIds[0]);
       return;
@@ -1066,6 +1396,8 @@ function AppContent() {
       return;
     }
 
+    setSearchFallbackQuery(activeQ.trim());
+    clearHeaderSearch();
     setSearchFallbackOpen(true);
   };
 
@@ -1083,17 +1415,37 @@ function AppContent() {
     }
     if (!activeQ) return;
 
+    const exactPrimaryClient = resolveExactSearchClient(clients, activeQ);
+    if (exactPrimaryClient) {
+      clearHeaderSearch();
+      setActiveTab('clients');
+      setActiveClientId((exactPrimaryClient as any).mergedInto || exactPrimaryClient.id);
+      return;
+    }
+
     const scoredMatches = clients
       .map((c) => ({ client: c, match: matchMemberIdOnly(c, activeQ) }))
       .filter((entry) => entry.match.matched)
       .sort((a, b) => b.match.score - a.match.score);
 
     const exactMatches = scoredMatches.filter((e) => e.match.exact);
-    const matchesToCheck = exactMatches.length > 0 ? exactMatches : scoredMatches;
+    const primaryExactMatches = exactMatches.filter((e) => e.match.score >= 1050);
+    const matchesToCheck =
+      primaryExactMatches.length > 0
+        ? primaryExactMatches
+        : exactMatches.length > 0
+          ? exactMatches
+          : scoredMatches;
     if (matchesToCheck.length > 0) {
       const canonicalIds = Array.from(new Set(matchesToCheck.map((e) => (e.client as any).mergedInto || e.client.id)));
-      setActiveTab('clients');
-      setActiveClientId(canonicalIds.length === 1 && canonicalIds[0] ? canonicalIds[0] : null);
+      if (canonicalIds.length === 1 && canonicalIds[0]) {
+        clearHeaderSearch();
+        setActiveTab('clients');
+        setActiveClientId(canonicalIds[0]);
+      } else {
+        setActiveTab('clients');
+        setActiveClientId(null);
+      }
       return;
     }
 
@@ -1102,6 +1454,7 @@ function AppContent() {
     try {
       const tid = getTenantId();
       if (tid) {
+        const { searchMembersLocal } = await import('./services/localDb/gymLocalDb');
         const localMatches = await searchMembersLocal(tid, activeQ);
         localMatches.forEach((m: any) => {
           if (matchMemberIdOnly(m, activeQ).matched) asyncMap.set(m.id, m);
@@ -1134,20 +1487,38 @@ function AppContent() {
       }
     }
 
+    const eligibleAsync = Array.from(asyncMap.values()).filter(
+      (d) => d && !d.isDeleted && String(d.status || '').toLowerCase().trim() !== 'merged'
+    );
+    const exactAsyncClient = resolveExactSearchClient(eligibleAsync, activeQ);
+    if (exactAsyncClient) {
+      clearHeaderSearch();
+      setActiveTab('clients');
+      setActiveClientId((exactAsyncClient as any).mergedInto || exactAsyncClient.id);
+      return;
+    }
+
     const canonicalIds = Array.from(
       new Set(
-        Array.from(asyncMap.values())
-          .filter((d) => d && !d.isDeleted && String(d.status || '').toLowerCase().trim() !== 'merged')
+        eligibleAsync
           .map((d) => d.mergedInto || d.id)
           .filter(Boolean)
       )
     );
     if (canonicalIds.length > 0) {
-      setActiveTab('clients');
-      setActiveClientId(canonicalIds.length === 1 && canonicalIds[0] ? canonicalIds[0] : null);
+      if (canonicalIds.length === 1 && canonicalIds[0]) {
+        clearHeaderSearch();
+        setActiveTab('clients');
+        setActiveClientId(canonicalIds[0]);
+      } else {
+        setActiveTab('clients');
+        setActiveClientId(null);
+      }
       return;
     }
 
+    setSearchFallbackQuery(activeQ);
+    clearHeaderSearch();
     setSearchFallbackOpen(true);
   };
 
@@ -1159,6 +1530,14 @@ function AppContent() {
     }
     if (!activeQ) return;
 
+    const exactPrimaryClient = resolveExactSearchClient(clients, activeQ);
+    if (exactPrimaryClient) {
+      clearHeaderSearch();
+      setActiveTab('clients');
+      setActiveClientId((exactPrimaryClient as any).mergedInto || exactPrimaryClient.id);
+      return;
+    }
+
     const scoredMatches = clients
       .map((c) => ({ client: c, match: matchMemberAccountInfo(c, activeQ) }))
       .filter((entry) => entry.match.matched)
@@ -1166,6 +1545,7 @@ function AppContent() {
 
     const canonicalIds = Array.from(new Set(scoredMatches.map((e) => (e.client as any).mergedInto || e.client.id)));
     if (canonicalIds.length === 1 && canonicalIds[0]) {
+      clearHeaderSearch();
       setActiveTab('clients');
       setActiveClientId(canonicalIds[0]);
       return;
@@ -1181,6 +1561,7 @@ function AppContent() {
     try {
       const tid = getTenantId();
       if (tid) {
+        const { searchMembersLocalBroad } = await import('./services/localDb/gymLocalDb');
         const localMatches = await searchMembersLocalBroad(tid, activeQ);
         localMatches.forEach((m: any) => {
           if (m?.id && !m.isDeleted) asyncMap.set(m.id, m);
@@ -1237,20 +1618,38 @@ function AppContent() {
       }
     }
 
+    const eligibleAccountAsync = Array.from(asyncMap.values()).filter(
+      (d) => d && !d.isDeleted && String(d.status || '').toLowerCase().trim() !== 'merged'
+    );
+    const exactAccountAsync = resolveExactSearchClient(eligibleAccountAsync, activeQ);
+    if (exactAccountAsync) {
+      clearHeaderSearch();
+      setActiveTab('clients');
+      setActiveClientId((exactAccountAsync as any).mergedInto || exactAccountAsync.id);
+      return;
+    }
+
     const resolvedIds = Array.from(
       new Set(
-        Array.from(asyncMap.values())
-          .filter((d) => d && !d.isDeleted && String(d.status || '').toLowerCase().trim() !== 'merged')
+        eligibleAccountAsync
           .map((d) => d.mergedInto || d.id)
           .filter(Boolean)
       )
     );
     if (resolvedIds.length > 0) {
-      setActiveTab('clients');
-      setActiveClientId(resolvedIds.length === 1 && resolvedIds[0] ? resolvedIds[0] : null);
+      if (resolvedIds.length === 1 && resolvedIds[0]) {
+        clearHeaderSearch();
+        setActiveTab('clients');
+        setActiveClientId(resolvedIds[0]);
+      } else {
+        setActiveTab('clients');
+        setActiveClientId(null);
+      }
       return;
     }
 
+    setSearchFallbackQuery(activeQ);
+    clearHeaderSearch();
     setSearchFallbackOpen(true);
   };
 
@@ -1266,10 +1665,13 @@ function AppContent() {
     void handleAccountSearchSubmitRef.current(q);
   }, []);
 
+  const dashboardHref = buildDashboardHref();
+
   const handleSelectClientFromSearch = React.useCallback((clientId: string) => {
+    clearHeaderSearch();
     setActiveTab('clients');
     setActiveClientId(clientId);
-  }, [setActiveTab, setActiveClientId]);
+  }, [clearHeaderSearch, setActiveTab, setActiveClientId]);
 
   // Monitor URL changes for kiosk mode
   React.useEffect(() => {
@@ -1309,6 +1711,59 @@ function AppContent() {
     return () => window.removeEventListener('expoPushTokenLoaded', handlePushTokenLoaded);
   }, [currentUser?.id]);
 
+  // 2b. Auto-sync standard VAPID Web Push for Android & iOS Home Screen PWAs when Notification permission is already granted
+  React.useEffect(() => {
+    if (!currentUser?.id) return;
+    const uid = currentUser.id;
+    const clientRecId = currentUser.clientDocId || currentUser.clientRecordId || undefined;
+    let cancelled = false;
+
+    const syncGrantedWebPush = () => {
+      if (typeof window === 'undefined' || !('Notification' in window)) return;
+      if (Notification.permission !== 'granted') return;
+      import('./services/webPushService')
+        .then(({ isWebPushSupported, subscribeAndSaveWebPush }) => {
+          if (cancelled || !isWebPushSupported()) return;
+          return subscribeAndSaveWebPush({
+            userId: uid,
+            clientRecordId: clientRecId,
+            requestPermission: false,
+          });
+        })
+        .catch(() => {});
+    };
+
+    const timer = window.setTimeout(syncGrantedWebPush, 1200);
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const msg = event?.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'SW_PUSH_SUBSCRIPTION_CHANGED' && msg.subscription) {
+        import('./services/webPushService')
+          .then(({ saveWebPushSubscriptionRecord }) =>
+            saveWebPushSubscriptionRecord({
+              userId: uid,
+              clientRecordId: clientRecId,
+              subscription: msg.subscription,
+            })
+          )
+          .catch(() => {});
+      }
+    };
+
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+    };
+  }, [currentUser?.id, currentUser?.clientDocId, currentUser?.clientRecordId]);
+
   // 3. Expose native bridge globally so any component/service can call sendToNative()
   React.useEffect(() => {
     import('./utils/nativeBridge').then(({ sendToNative, isRunningInNativeApp }) => {
@@ -1325,6 +1780,204 @@ function AppContent() {
     });
     return () => cancelAnimationFrame(rafId);
   }, [isAuthReady]);
+
+  const isDevArchitect = isPlatformDeveloper(currentUser);
+  const HOT_KEEP_ALIVE_TABS = React.useMemo(
+    () => new Set(['dashboard', 'clients', 'attendance', 'lockers', 'payments', 'leads']),
+    []
+  );
+  const [mountedHotTabs, setMountedHotTabs] = React.useState<Set<string>>(() => new Set([activeTab]));
+  const [readyTabs, setReadyTabs] = React.useState<Set<string>>(() => new Set([activeTab]));
+  React.useEffect(() => {
+    if (readyTabs.has(activeTab)) {
+      if (HOT_KEEP_ALIVE_TABS.has(activeTab) && !mountedHotTabs.has(activeTab)) {
+        setMountedHotTabs((prev) => (prev.has(activeTab) ? prev : new Set([...prev, activeTab])));
+      }
+      return;
+    }
+    // Paint active sidebar highlight & tab switch on frame 0 (<16ms), then mount heavy first-time tab on frame 1
+    const raf = window.requestAnimationFrame(() => {
+      setReadyTabs((prev) => (prev.has(activeTab) ? prev : new Set([...prev, activeTab])));
+      if (HOT_KEEP_ALIVE_TABS.has(activeTab)) {
+        setMountedHotTabs((prev) => (prev.has(activeTab) ? prev : new Set([...prev, activeTab])));
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [activeTab, readyTabs, mountedHotTabs, HOT_KEEP_ALIVE_TABS]);
+  const isSgfOwnerScoped = Boolean(
+    isInzan &&
+      !isDevArchitect &&
+      (previewRole === 'sgf_owner' ||
+        (!previewRole &&
+          isSgfAcademyOwnerUser(currentUser) &&
+          !isGeneralManagerOrCEO(currentUser)))
+  );
+  const isDedicatedSalesMode = Boolean(
+    isInzan &&
+      !isDevArchitect &&
+      !isSgfOwnerScoped &&
+      isDedicatedSalesWorkspaceUser(currentUser, previewRole)
+  );
+  const isSalesManagerScope = Boolean(
+    previewRole === 'sales_manager' || (!previewRole && isSalesManagerUser(currentUser))
+  );
+  const brandHomeTab = isSgfOwnerScoped ? 'sgf-academy' : isDedicatedSalesMode ? 'leads' : 'dashboard';
+
+  React.useEffect(() => {
+    if (!currentUser || !isInzan) return;
+    if (isSgfOwnerScoped) {
+      if (activeTab !== 'sgf-academy') {
+        setActiveTab('sgf-academy');
+      }
+      return;
+    }
+    if (isDedicatedSalesMode && !SALES_WORKSPACE_ALLOWED_TABS.has(activeTab)) {
+      setActiveTab('leads');
+    }
+  }, [currentUser?.id, isInzan, isSgfOwnerScoped, isDedicatedSalesMode, activeTab, setActiveTab]);
+
+  const mgmtCapabilities = React.useMemo(() => getScopedManagementHubCapabilities(currentUser as any), [currentUser]);
+  const canAccessManagementHub = mgmtCapabilities.hasAnyAccess && !isDedicatedSalesMode && !isSgfOwnerScoped;
+  const canAccessLockers = Boolean(
+    currentUser &&
+      currentUser.role !== 'client' &&
+      isInzan &&
+      !isDedicatedSalesMode &&
+      !isSgfOwnerScoped &&
+      features.operations !== false &&
+      (isManagerOrSama || can('operations.lockers') || !currentUser?.permissionTemplateId)
+  );
+  const canAccessGuestsHub = Boolean(
+    currentUser &&
+      currentUser.role !== 'client' &&
+      isInzan &&
+      !isSgfOwnerScoped &&
+      (isManagerOrSama ||
+        canAny(['members.view', 'leads.view_all', 'leads.view_assigned_only', 'operations.guest_invites', 'attendance.view']) ||
+        !currentUser?.permissionTemplateId)
+  );
+
+  React.useEffect(() => {
+    if (!isInzan || !canAccessLockers || !currentUser?.id) return;
+    let cancelled = false;
+    const pollBridge = async () => {
+      try {
+        const { fetchInzanLockerOverview } = await import('./utils/inzanLockerClient');
+        const ov = await fetchInzanLockerOverview();
+        if (cancelled) return;
+        const st: any = ov?.status || {};
+        if (st.bridgeConnected && !st.hardwareOffline) {
+          setLockerWatchdog({ state: 'bridge', label: 'Bridge Live' });
+        } else if ((ov?.lockers?.length || 0) > 0) {
+          setLockerWatchdog({ state: 'rescue', label: 'Cloud Lockers' });
+        } else {
+          setLockerWatchdog({ state: 'offline', label: 'Lockers Offline' });
+        }
+      } catch {
+        if (!cancelled) {
+          setLockerWatchdog({ state: 'offline', label: 'Lockers Check' });
+        }
+      }
+    };
+    const t0 = window.setTimeout(() => void pollBridge(), 1800);
+    const interval = window.setInterval(() => void pollBridge(), 120000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t0);
+      window.clearInterval(interval);
+    };
+  }, [isInzan, canAccessLockers, currentUser?.id]);
+
+  // Idle background prewarm for high-frequency CRM modules (skipped on saveData)
+  React.useEffect(() => {
+    if (!isAuthReady || !currentUser || currentUser.role === 'client' || currentUser.role === 'coach') return;
+    if (typeof navigator !== 'undefined' && (navigator as any)?.connection?.saveData) return;
+
+    const priorityOrder = [
+      'clients',
+      'leads',
+      'payments',
+      'attendance',
+      'lockers',
+      'accounting',
+      'guests-hub',
+      'calendar',
+      'reports',
+      'settings',
+      'packages',
+      'tasks',
+      'debtors',
+      'notifications',
+      'loyalty',
+      'management-hub',
+      'inzan-ops',
+    ].filter((id) => Boolean(TAB_PRELOADERS[id]));
+
+    let cancelled = false;
+    let stepTimer: number | null = null;
+    let cursor = 0;
+
+    const pump = () => {
+      if (cancelled || cursor >= priorityOrder.length) return;
+      preloadTab(priorityOrder[cursor++]);
+      if (cursor < priorityOrder.length) {
+        preloadTab(priorityOrder[cursor++]);
+      }
+      if (cursor < priorityOrder.length) {
+        stepTimer = window.setTimeout(pump, 350);
+      }
+    };
+
+    const startTimer = window.setTimeout(() => {
+      const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+      if (typeof ric === 'function') {
+        ric(() => {
+          if (!cancelled) pump();
+        }, { timeout: 1500 });
+      } else {
+        pump();
+      }
+    }, 900);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(startTimer);
+      if (stepTimer !== null) window.clearTimeout(stepTimer);
+    };
+  }, [isAuthReady, currentUser]);
+
+  // Quietly pre-mount core keep-alive tabs one-by-one during browser idle gaps (non-lite desktop) so first click is <3ms
+  React.useEffect(() => {
+    if (!isInzan || liteModeActive || !isAuthReady || !currentUser || currentUser.role === 'client' || currentUser.role === 'coach') {
+      return;
+    }
+    if (typeof navigator !== 'undefined' && (navigator as any)?.connection?.saveData) return;
+    const warmQueue = ['clients', 'leads', 'payments', 'attendance'];
+    let cancelled = false;
+    const timers: number[] = [];
+    warmQueue.forEach((tid, idx) => {
+      const t = window.setTimeout(() => {
+        if (cancelled) return;
+        const loaders = TAB_PRELOADERS[tid] || [];
+        Promise.all(loaders.map((m) => m.preload())).then(() => {
+          if (cancelled) return;
+          const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+          const mountNow = () => {
+            if (cancelled) return;
+            setReadyTabs((prev) => (prev.has(tid) ? prev : new Set([...prev, tid])));
+            setMountedHotTabs((prev) => (prev.has(tid) ? prev : new Set([...prev, tid])));
+          };
+          if (typeof ric === 'function') ric(mountNow, { timeout: 1200 });
+          else mountNow();
+        }).catch(() => {});
+      }, 1900 + idx * 1100);
+      timers.push(t);
+    });
+    return () => {
+      cancelled = true;
+      timers.forEach((id) => window.clearTimeout(id));
+    };
+  }, [isInzan, liteModeActive, isAuthReady, currentUser]);
 
   const handlePinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1352,7 +2005,11 @@ function AppContent() {
 
   if (isSuperAdminMode) {
     if (!currentUser) {
-      return <Login isSuperAdmin={true} />;
+      return (
+        <React.Suspense fallback={<PortalLoadingFallback />}>
+          <Login isSuperAdmin={true} />
+        </React.Suspense>
+      );
     }
     const isPlatformAdmin = PLATFORM_ADMIN_EMAILS.includes(currentUser?.email?.toLowerCase());
     if (!isPlatformAdmin) {
@@ -1363,7 +2020,7 @@ function AppContent() {
           <p className="text-zinc-400 text-sm max-w-md mb-6">
             Your account ({currentUser.email}) does not have permission to access the Platform Super Admin Portal.
           </p>
-          <Button onClick={logout} variant="outline" className="rounded-xl border-zinc-800 hover:bg-zinc-900 text-white">
+          <Button onClick={logout} variant="outline" className="rounded-xl border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-white">
             Log Out & Switch Accounts
           </Button>
         </div>
@@ -1587,6 +2244,23 @@ function AppContent() {
     );
   }
 
+  const isInzanKiosk = isInzan && typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('kiosk') === 'inzan';
+  if (isInzanKiosk) {
+    return (
+      <React.Suspense fallback={<PortalLoadingFallback />}>
+        <InzanEntranceKiosk
+          onExitKiosk={() => {
+            window.location.href = '/';
+          }}
+          onOpenCheckin={() => {
+            window.history.pushState({}, '', '/checkin');
+            setIsCheckinMode(true);
+          }}
+        />
+      </React.Suspense>
+    );
+  }
+
   if (isCheckinMode) {
     return (
       <React.Suspense fallback={<PortalLoadingFallback />}>
@@ -1596,6 +2270,29 @@ function AppContent() {
   }
 
   if (!isAuthReady) {
+    const tenantIdNow = getTenantId().toLowerCase();
+    const isInzanAuth = tenantIdNow.includes('inzan') || (branding?.companyName || '').toLowerCase().includes('inzan');
+    if (isInzanAuth) {
+      return (
+        <div className="min-h-[100dvh] bg-background text-foreground flex flex-col items-center justify-center px-6 font-sans">
+          <div className="flex flex-col items-center gap-6">
+            <InzanLogo variant="primary" tone="auto" className="h-8 sm:h-10 w-auto max-w-[260px]" />
+            <div className="h-[3px] w-32 bg-border rounded-full overflow-hidden relative">
+              <div className="h-full w-1/2 bg-foreground rounded-full animate-[slide_1.5s_infinite_ease-in-out]" />
+            </div>
+            <p className="inzan-eyebrow text-muted-foreground">INZAN ATHLETICS · LOADING</p>
+          </div>
+          <style>{`
+            @keyframes slide {
+              0% { transform: translateX(-100%); }
+              50% { transform: translateX(100%); }
+              100% { transform: translateX(-100%); }
+            }
+          `}</style>
+        </div>
+      );
+    }
+
     const rawName = (branding?.companyName || '').trim();
     const isStrike = !rawName || rawName.toLowerCase().includes('strike') || getTenantId().toLowerCase().includes('strike') || getTenantId() === 'default';
     const companyName = (!rawName || rawName.toLowerCase().includes('mitrixo')) ? (isStrike ? 'STRIKE' : 'CRM') : rawName;
@@ -1604,7 +2301,7 @@ function AppContent() {
       : (isStrike ? '/strikelogo.png' : '/inzanlogo.png');
 
     return (
-      <div className="min-h-screen bg-[#070709] flex flex-col items-center justify-center relative overflow-hidden font-sans">
+      <div className="min-h-[100dvh] bg-[#070709] flex flex-col items-center justify-center relative overflow-hidden font-sans">
         {/* Radial light source glow */}
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,var(--brand-accent-muted)_0%,transparent_60%)] pointer-events-none animate-[pulse_4s_infinite_ease-in-out]" />
         
@@ -1773,7 +2470,11 @@ function AppContent() {
   if (!currentUser) {
     // Inzan Athletics does not need a storefront now: direct all visitors straight to Login!
     if (isInzan) {
-      return <Login />;
+      return (
+        <React.Suspense fallback={<PortalLoadingFallback />}>
+          <Login />
+        </React.Suspense>
+      );
     }
     const isExplicitLogin = showPortalOverride === 'crm' || window.location.pathname === '/login';
     if (!isExplicitLogin || showPortalOverride === 'store' || showPortalOverride === 'member') {
@@ -1785,7 +2486,11 @@ function AppContent() {
       </React.Suspense>
       );
     }
-    return <Login onSwitchToMemberStore={() => setShowPortalOverride('store')} />;
+    return (
+      <React.Suspense fallback={<PortalLoadingFallback />}>
+        <Login onSwitchToMemberStore={() => setShowPortalOverride('store')} />
+      </React.Suspense>
+    );
   }
 
   // Block the app until user sets a real password
@@ -1863,12 +2568,14 @@ function AppContent() {
     { id: 'notifications', label: t('nav.notifications') === 'nav.notifications' ? 'Notifications' : t('nav.notifications'), icon: Bell, show: true },
     {
       id: 'leads',
-      label: t('nav.leads'),
+      label: isInzan ? 'Sales Hub' : t('nav.leads'),
       icon: UserPlus,
       show: (features.leads !== false) && canAny(['leads.view_all', 'leads.view_assigned_only', 'leads.create'])
     },
     { id: 'clients', label: isInzan ? 'Members' : t('nav.clients'), icon: Users, show: can('members.view') },
-    { id: 'calendar', label: t('nav.calendar'), icon: CalendarIcon, show: canAny(['classes.view', 'coaches.schedule_pt']) },
+    { id: 'guests-hub', label: 'Guests & Referrals', icon: UserPlus, show: canAccessGuestsHub },
+    { id: 'loyalty', label: 'Loyalty', icon: Award, show: isInzan },
+    { id: 'calendar', label: isInzan ? 'Schedules' : t('nav.calendar'), icon: CalendarIcon, show: canAny(['classes.view', 'coaches.schedule_pt']) },
     {
       id: 'bookings',
       label: 'Bookings',
@@ -1891,7 +2598,7 @@ function AppContent() {
       id: 'pending-approvals',
       label: 'Pending Approvals',
       icon: Clock,
-      show: (features.pendingApprovals !== false) && (effectiveRole === 'manager' || effectiveRole === 'admin' || effectiveRole === 'super_admin' || effectiveRole === 'crm_admin' || isGeneralManagerOrCEO(currentUser) || isSalesManagerUser(currentUser) || isFitnessManagerUser(currentUser))
+      show: (features.pendingApprovals !== false) && (effectiveRole === 'manager' || effectiveRole === 'admin' || effectiveRole === 'super_admin' || effectiveRole === 'crm_admin' || isGeneralManagerOrCEO(currentUser) || isSalesManagerUser(currentUser) || isFitnessManagerUser(currentUser) || canAny(['payments.refund', 'finance.manage_vat_credit_notes']))
     },
     {
       id: 'class-manager',
@@ -1916,14 +2623,44 @@ function AppContent() {
       id: 'payments',
       label: isInzan ? 'Payments' : t('nav.payments'),
       icon: CreditCard,
-      show: (features.payments !== false) && can('payments.view')
+      show: !isSgfOwnerScoped && (features.payments !== false) && can('payments.view')
+    },
+    {
+      id: 'accounting',
+      label: 'Accounting',
+      icon: Calculator,
+      show: !isSgfOwnerScoped && (isManagerOrSama || canAny([
+        'finance.view_hub',
+        'finance.view_pnl',
+        'finance.manage_expenses',
+        'finance.bank_reconciliation',
+        'finance.view_deferred_revenue',
+        'finance.manage_vat_credit_notes',
+        'finance.view_payroll',
+        'finance.manage_ar_bnpl',
+        'finance.export_journals',
+        'finance.lock_period',
+        'payments.reconcile',
+      ]))
+    },
+    {
+      id: 'debtors',
+      label: 'Debtors & AR',
+      icon: Receipt,
+      show: !isSgfOwnerScoped && (features.debtors === true) && (isManagerOrSama || canAny(['payments.view_debtors', 'finance.manage_ar_bnpl']))
     },
     { id: 'attendance', label: isInzan ? 'Check-in' : t('nav.attendance'), icon: Scan, show: (features.attendance !== false) && can('attendance.view') },
     {
       id: 'reports',
       label: t('nav.reports'),
       icon: BarChart3,
-      show: (features.reports !== false) && (can('reports.view_basic') || can('reports.view_advanced') || isManagerOrSama)
+      show: !isSgfOwnerScoped && (features.reports !== false) && (can('reports.view_basic') || can('reports.view_advanced') || isManagerOrSama)
+    },
+    {
+      id: 'sgf-academy',
+      label: 'SGF Academy',
+      icon: Award,
+      show: isInzan && (isSgfOwnerScoped || isManagerOrSama || isGeneralManagerOrCEO(currentUser) || isDevArchitect)
     },
     {
       id: 'audit',
@@ -1956,16 +2693,34 @@ function AppContent() {
       show: isManagerOrSama || canAny(['packages.view', 'packages.create', 'packages.edit'])
     },
     {
+      id: 'lockers',
+      label: 'Smart Lockers',
+      icon: Lock,
+      show: isInzan && (features.operations !== false) && (isManagerOrSama || can('operations.lockers') || !currentUser?.permissionTemplateId)
+    },
+    {
       id: 'operations',
       label: t('nav.operations'),
       icon: Coffee,
       show: (features.operations !== false) && (features.juiceBar !== false || features.locker !== false || features.inzanSmartLockers === true || features.guestInvites !== false) && (isManagerOrSama || canAny(['operations.pos_juice_bar', 'operations.manage_inventory', 'operations.lockers', 'operations.guest_invites', 'operations.petty_cash', 'operations.shift_handover']))
     },
     {
+      id: 'management-hub',
+      label: 'Management Hub',
+      icon: Briefcase,
+      show: isInzan && canAccessManagementHub
+    },
+    {
+      id: 'subdomains',
+      label: 'Subdomains & Guides',
+      icon: Globe,
+      show: isInzan && (canAccessSettings || canAccessManagementHub || isManagerOrSama || isDevArchitect)
+    },
+    {
       id: 'admin-hub',
-      label: t('nav.admin-hub'),
+      label: isInzan ? 'Feature Admin Hub' : t('nav.admin-hub'),
       icon: ShieldAlert,
-      show: isManagerOrSama
+      show: isInzan ? isDevArchitect : isManagerOrSama
     },
     {
       id: 'inzan-ops',
@@ -1997,6 +2752,94 @@ function AppContent() {
   ];
 
   const visibleNavItems = navItems.filter(item => item.show);
+  const canToggleAdvanced = isDedicatedSalesMode || isSgfOwnerScoped
+    ? false
+    : isInzan
+    ? canUserAccessAdvancedMode(currentUser)
+    : (['super_admin', 'crm_admin', 'admin', 'manager'].includes(currentUser.role) || canUserAccessAdvancedMode(currentUser));
+  type SalesSidebarItem = {
+    id: string;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    kind: 'sales' | 'tab';
+    section?: SalesHubSection;
+    tab?: string;
+  };
+  const SALES_PRIMARY_ITEMS: SalesSidebarItem[] = [
+    { id: 'sales-queue', label: "Today's Calls", icon: Phone, kind: 'sales', section: 'queue' },
+    { id: 'sales-kanban', label: 'Leads Board', icon: Columns3, kind: 'sales', section: 'kanban' },
+    { id: 'sales-agenda', label: 'Follow-Ups', icon: CalendarClock, kind: 'sales', section: 'agenda' },
+    { id: 'sales-members', label: 'Members & Renewals', icon: Users, kind: 'sales', section: 'members' },
+    { id: 'sales-quotes', label: 'Prices & Quotes', icon: FileText, kind: 'sales', section: 'quotes' },
+    {
+      id: 'sales-arena',
+      label: isSalesManagerScope ? 'Team Numbers' : 'My Numbers',
+      icon: Trophy,
+      kind: 'sales',
+      section: 'arena',
+    },
+  ];
+  const SALES_MORE_ITEMS: SalesSidebarItem[] = [
+    { id: 'sales-tasks', label: 'Action Tasks', icon: CalendarCheck2, kind: 'sales', section: 'tasks' },
+    { id: 'sales-calls', label: 'Call Logs', icon: History, kind: 'sales', section: 'calls' },
+    { id: 'sales-rates', label: 'Packages & Rates', icon: Tag, kind: 'sales', section: 'rates' },
+    { id: 'sales-scripts', label: 'Scripts & Playbook', icon: ShieldQuestion, kind: 'sales', section: 'scripts' },
+    { id: 'sales-corporate', label: 'Corporate B2B', icon: Building2, kind: 'sales', section: 'corporate' },
+    { id: 'tab-guests', label: 'Guests & Referrals', icon: UserPlus, kind: 'tab', tab: 'guests-hub' },
+    { id: 'tab-clients', label: 'Member Profiles', icon: Users, kind: 'tab', tab: 'clients' },
+    { id: 'tab-notifications', label: 'Notifications', icon: Bell, kind: 'tab', tab: 'notifications' },
+    ...(isSalesManagerScope
+      ? ([
+          { id: 'sales-analytics', label: 'Team Analytics', icon: BarChart3, kind: 'sales', section: 'analytics' },
+          { id: 'sales-cockpit', label: 'Shift Cockpit', icon: Activity, kind: 'sales', section: 'cockpit' },
+          { id: 'sales-templates', label: 'Templates & Rules', icon: ClipboardList, kind: 'sales', section: 'templates' },
+          { id: 'sales-blacklist', label: 'Blacklist', icon: Ban, kind: 'sales', section: 'blacklist' },
+        ] satisfies SalesSidebarItem[])
+      : []),
+  ];
+  const isSalesMoreActive = SALES_MORE_ITEMS.some((item) =>
+    item.kind === 'sales' ? activeTab === 'leads' && salesHubSection === item.section : activeTab === item.tab
+  );
+  const hasSalesMoreAlerts = (notificationTabCounts['notifications'] || 0) > 0;
+  const uiMode: UiDisplayMode = isInzan
+    ? resolveEffectiveUiMode(currentUser, localUiMode)
+    : (canToggleAdvanced
+        ? (localUiMode === 'simple' || localUiMode === 'advanced'
+            ? localUiMode
+            : (currentUser?.preferredUiMode === 'simple' ? 'simple' : 'advanced'))
+        : 'simple');
+  const isSimpleUi = uiMode === 'simple';
+
+  const handleToggleUiMode = (nextMode: UiDisplayMode) => {
+    if (!canToggleAdvanced && nextMode === 'advanced') return;
+    setLocalUiMode(nextMode);
+    if (currentUser?.id) {
+      try {
+        localStorage.setItem(`inzan_ui_mode_${currentUser.id}`, nextMode);
+      } catch {}
+    }
+  };
+
+  // Calculator-simple primary hubs + expandable sub-tools for Simple Mode
+  const SIMPLE_HUB_GROUPS = [
+    { id: 'dashboard', label: isInzan ? 'Home & Master' : 'Front Desk', icon: LayoutDashboard, tabs: ['dashboard', 'notifications'] },
+    { id: 'attendance', label: 'Check-In', icon: Scan, tabs: ['attendance'] },
+    { id: 'lockers', label: 'Smart Lockers', icon: Lock, tabs: ['lockers'] },
+    { id: 'clients', label: 'Members & Sales', icon: Users, tabs: ['leads', 'clients', 'payments', 'packages', 'corporate-accounts', 'quotes'] },
+    { id: 'accounting', label: 'Finance & Accounting', icon: Calculator, tabs: ['accounting', 'debtors', 'reports', 'audit'] },
+    { id: 'guests-hub', label: 'Guests & Referrals', icon: UserPlus, tabs: ['guests-hub'] },
+    { id: 'calendar', label: isInzan ? 'Schedules' : 'Classes & PT', icon: CalendarIcon, tabs: ['calendar', 'bookings', 'class-manager', 'nutrition', 'workout-library'] },
+    { id: 'loyalty', label: 'INZAN Loyalty', icon: Award, tabs: ['loyalty'] },
+    { id: 'tasks', label: 'Ops & Approvals', icon: ClipboardList, tabs: ['tasks', 'operations', 'requests', 'pending-approvals', 'complaints', 'lost-and-found', 'call-center', 'inzan-ops', 'management-hub', 'subdomains'] },
+  ];
+  const visibleTabSet = new Set(visibleNavItems.map((i) => i.id));
+  const simplePrimaryHubs = SIMPLE_HUB_GROUPS.map((g) => {
+    const allowedTabs = g.tabs.filter((tid) => visibleTabSet.has(tid));
+    return { ...g, allowedTabs };
+  }).filter((g) => g.allowedTabs.length > 0);
+  const simplePrimaryTabSet = new Set(simplePrimaryHubs.flatMap((h) => h.allowedTabs));
+  const simpleExtraItems = visibleNavItems.filter((i) => !simplePrimaryTabSet.has(i.id));
+  const activeSimpleHub = simplePrimaryHubs.find((h) => h.allowedTabs.includes(activeTab));
 
   const NAV_SECTIONS = [
     { id: 'OPERATIONS', label: 'Operations' },
@@ -2006,19 +2849,21 @@ function AppContent() {
   ];
 
   const getNavSection = (id: string): string => {
-    if (['dashboard', 'notifications', 'attendance', 'calendar', 'class-manager', 'workout-library', 'operations', 'call-center', 'lost-and-found', 'complaints'].includes(id)) {
+    if (['dashboard', 'notifications', 'attendance', 'lockers', 'calendar', 'class-manager', 'workout-library', 'operations', 'call-center', 'lost-and-found', 'complaints'].includes(id)) {
       return 'OPERATIONS';
     }
-    if (['clients', 'leads', 'nutrition', 'tasks'].includes(id)) {
+    if (['clients', 'guests-hub', 'leads', 'nutrition', 'tasks'].includes(id)) {
       return 'PEOPLE';
     }
-    if (['payments', 'bookings', 'quotes', 'corporate-accounts', 'reports', 'advanced-reports'].includes(id)) {
+    if (['payments', 'accounting', 'debtors', 'bookings', 'quotes', 'corporate-accounts', 'reports', 'advanced-reports'].includes(id)) {
       return 'FINANCE';
     }
     return 'MANAGEMENT';
   };
 
-  const pinnedBottomNavIds = ['dashboard', 'attendance', 'clients', 'payments'];
+  const pinnedBottomNavIds = isInzan
+    ? ['dashboard', 'attendance', 'lockers', 'clients']
+    : ['dashboard', 'attendance', 'clients', 'payments'];
   const mobilePinnedNavItems = pinnedBottomNavIds
     .map((id) => visibleNavItems.find((item) => item.id === id))
     .filter((item): item is (typeof visibleNavItems)[number] => Boolean(item));
@@ -2028,7 +2873,7 @@ function AppContent() {
   );
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex font-sans overflow-x-hidden">
+    <div className="min-h-[100dvh] bg-background text-foreground flex font-sans overflow-x-hidden">
       {/* Floating Exit Preview Banner — ALWAYS visible when preview is active */}
       {previewRole && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[9999] animate-in slide-in-from-bottom-4 duration-300">
@@ -2046,16 +2891,20 @@ function AppContent() {
       )}
       <div className="flex-1 flex w-full">
         {/* Desktop Collapsible Sidebar */}
-        <aside className={`hidden md:flex flex-col bg-card border-e border-border h-screen sticky top-0 z-40 sidebar-transition flex-shrink-0 ${isSidebarCollapsed ? 'w-16' : 'w-64'}`}>
+        <aside className={`hidden md:flex flex-col bg-card border-e border-border h-[100dvh] sticky top-0 z-40 sidebar-transition flex-shrink-0 ${isSidebarCollapsed ? 'w-16' : 'w-64'}`}>
           <div className="p-4 flex items-center justify-center border-b h-16 relative overflow-hidden flex-shrink-0">
             {/* Logo/Branding with transition */}
-            <div 
-              className={`flex items-center space-x-2 transition-all duration-300 absolute start-4 top-4 cursor-pointer hover:opacity-85 transition-opacity ${
+            <a
+              href={dashboardHref}
+              title="Dashboard (Ctrl+Click to open in new tab)"
+              className={`flex items-center space-x-2 transition-all duration-300 absolute start-4 top-4 cursor-pointer hover:opacity-85 transition-opacity no-underline ${
                 isSidebarCollapsed ? 'opacity-0 ltr:-translate-x-4 rtl:translate-x-4 pointer-events-none' : 'opacity-100 translate-x-0'
               }`}
-              onClick={() => navigateToTab('dashboard')}
+              onClick={(e) => handleSpaAnchorClick(e, () => navigateToTab(brandHomeTab))}
             >
-              {branding.logoUrl && !logoLoadFailed ? (
+              {isInzan ? (
+                <InzanLogo variant="primary" tone={theme === 'dark' ? 'white' : 'black'} className="h-5 w-auto max-w-[170px]" />
+              ) : branding.logoUrl && !logoLoadFailed ? (
                 <img 
                   src={branding.logoUrl} 
                   alt={branding.companyName} 
@@ -2068,29 +2917,311 @@ function AppContent() {
                   {branding.companyName}
                 </h1>
               )}
-            </div>
+            </a>
             
             {/* Collapsed Logo */}
-            {branding.logoUrl && !logoLoadFailed && (
-              <div 
-                className={`transition-all duration-300 absolute left-1/2 -translate-x-1/2 top-4 cursor-pointer hover:opacity-85 transition-opacity ${
+            {(isInzan || (branding.logoUrl && !logoLoadFailed)) && (
+              <a
+                href={dashboardHref}
+                title="Dashboard (Ctrl+Click to open in new tab)"
+                className={`transition-all duration-300 absolute left-1/2 -translate-x-1/2 top-4 cursor-pointer hover:opacity-85 transition-opacity no-underline ${
                   isSidebarCollapsed ? 'opacity-100 scale-100' : 'opacity-0 scale-75 pointer-events-none'
                 }`}
-                onClick={() => navigateToTab('dashboard')}
+                onClick={(e) => handleSpaAnchorClick(e, () => navigateToTab(brandHomeTab))}
               >
-                <img 
-                  src={branding.logoUrl} 
-                  alt="Logo" 
-                  className={`h-8 w-8 object-contain ${branding.logoUrl.includes('_white') ? '' : 'dark:brightness-0 dark:invert'}`}
-                  referrerPolicy="no-referrer"
-                  onError={() => setLogoLoadFailed(true)}
-                />
-              </div>
+                {isInzan ? (
+                  <InzanLogo variant="emblem" tone={theme === 'dark' ? 'white' : 'black'} className="h-7 w-8" />
+                ) : (
+                  <img 
+                    src={branding.logoUrl} 
+                    alt="Logo" 
+                    className={`h-8 w-8 object-contain ${branding.logoUrl.includes('_white') ? '' : 'dark:brightness-0 dark:invert'}`}
+                    referrerPolicy="no-referrer"
+                    onError={() => setLogoLoadFailed(true)}
+                  />
+                )}
+              </a>
             )}
           </div>
 
           <nav className="flex-1 overflow-y-auto p-3 space-y-4 no-scrollbar">
-            {NAV_SECTIONS.map((sec, secIdx) => {
+            {isSgfOwnerScoped ? (
+              <div className="space-y-1.5">
+                {!isSidebarCollapsed && (
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70 px-3 pt-1 pb-0.5">
+                    SGF Academy
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => navigateToTab('sgf-academy')}
+                  title={isSidebarCollapsed ? 'SGF Academy' : undefined}
+                  className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-11 px-3 border active:scale-[0.98] ${
+                    activeTab === 'sgf-academy'
+                      ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent'
+                      : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground'
+                  } ${isSidebarCollapsed ? 'justify-center' : ''}`}
+                >
+                  <Award className="h-5 w-5 flex-shrink-0" />
+                  <span
+                    className={`text-sm font-semibold transition-all duration-300 overflow-hidden whitespace-nowrap ${
+                      isSidebarCollapsed ? 'opacity-0 max-w-0 ms-0 pointer-events-none' : 'opacity-100 max-w-[160px] ms-3'
+                    }`}
+                  >
+                    SGF Academy
+                  </span>
+                </button>
+              </div>
+            ) : isDedicatedSalesMode ? (
+              <div className="space-y-3">
+                {!isSidebarCollapsed && (
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70 px-3 pt-1 pb-0.5">
+                    Sales Workspace
+                  </div>
+                )}
+                <div className="space-y-1">
+                  {SALES_PRIMARY_ITEMS.map((item) => {
+                    const Icon = item.icon;
+                    const isActive =
+                      item.kind === 'sales'
+                        ? activeTab === 'leads' && salesHubSection === item.section
+                        : activeTab === item.tab;
+                    const badgeCount = item.kind === 'tab' && item.tab ? notificationTabCounts[item.tab] || 0 : 0;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          if (item.kind === 'sales' && item.section) {
+                            preloadTab('leads');
+                            openSalesHubSection(item.section);
+                          } else if (item.tab) {
+                            navigateToTab(item.tab);
+                          }
+                        }}
+                        title={isSidebarCollapsed ? item.label : undefined}
+                        className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-10 px-3 relative overflow-hidden border active:scale-[0.98] ${
+                          isActive
+                            ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent'
+                            : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-300 dark:hover:bg-zinc-800/70'
+                        } ${isSidebarCollapsed ? 'justify-center' : ''}`}
+                      >
+                        <Icon className="relative z-10 h-4 w-4 flex-shrink-0" />
+                        {badgeCount > 0 && (
+                          <span className="absolute z-10 right-2 top-2 h-4 min-w-4 px-1 flex items-center justify-center rounded-full bg-destructive text-[9px] font-bold text-destructive-foreground">
+                            {badgeCount > 9 ? '9+' : badgeCount}
+                          </span>
+                        )}
+                        <span
+                          className={`relative z-10 text-xs sm:text-[13px] font-semibold transition-all duration-300 overflow-hidden whitespace-nowrap ${
+                            isSidebarCollapsed ? 'opacity-0 max-w-0 ms-0 pointer-events-none' : 'opacity-100 max-w-[175px] ms-2.5'
+                          }`}
+                        >
+                          {item.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="pt-2 border-t border-border/50 space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => setIsSalesMoreOpen((prev) => !prev)}
+                    title={isSidebarCollapsed ? 'More Tools' : undefined}
+                    className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-9 px-3 relative border ${
+                      isSalesMoreActive && !isSalesMoreOpen
+                        ? 'bg-muted/80 text-foreground font-semibold border-border/60'
+                        : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/50 hover:text-foreground'
+                    } ${isSidebarCollapsed ? 'justify-center' : ''}`}
+                  >
+                    <MoreHorizontal className="h-4 w-4 flex-shrink-0" />
+                    <span
+                      className={`text-xs font-semibold transition-all duration-300 overflow-hidden whitespace-nowrap flex-1 ${
+                        isSidebarCollapsed ? 'opacity-0 max-w-0 ms-0 pointer-events-none' : 'opacity-100 max-w-[140px] ms-2.5'
+                      }`}
+                    >
+                      More Tools
+                    </span>
+                    {!isSidebarCollapsed && (
+                      <span className="flex items-center gap-1.5">
+                        {hasSalesMoreAlerts && (
+                          <span className="h-2 w-2 rounded-full bg-destructive" />
+                        )}
+                        {isSalesMoreOpen ? (
+                          <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 opacity-70" />
+                        )}
+                      </span>
+                    )}
+                  </button>
+
+                  {isSalesMoreOpen && !isSidebarCollapsed && (
+                    <div className="space-y-0.5 ps-2">
+                      {SALES_MORE_ITEMS.map((item) => {
+                        const Icon = item.icon;
+                        const isActive =
+                          item.kind === 'sales'
+                            ? activeTab === 'leads' && salesHubSection === item.section
+                            : activeTab === item.tab;
+                        const badgeCount = item.kind === 'tab' && item.tab ? notificationTabCounts[item.tab] || 0 : 0;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              if (item.kind === 'sales' && item.section) {
+                                preloadTab('leads');
+                                openSalesHubSection(item.section);
+                              } else if (item.tab) {
+                                navigateToTab(item.tab);
+                              }
+                            }}
+                            className={`flex items-center gap-2.5 rounded-lg text-left w-full h-9 px-2.5 relative transition-colors border ${
+                              isActive
+                                ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent'
+                                : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-300 dark:hover:bg-zinc-800/70'
+                            }`}
+                          >
+                            <Icon className="h-3.5 w-3.5 flex-shrink-0" />
+                            <span className="text-xs font-medium truncate flex-1">{item.label}</span>
+                            {badgeCount > 0 && (
+                              <span className="h-4 min-w-4 px-1 flex items-center justify-center rounded-full bg-destructive text-[9px] font-bold text-destructive-foreground">
+                                {badgeCount > 9 ? '9+' : badgeCount}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : isSimpleUi ? (
+              <div className="space-y-1.5">
+                {!isSidebarCollapsed && (
+                  <div className={`text-[10px] font-bold uppercase tracking-wider px-3 pt-1 pb-1 ${isInzan ? 'text-muted-foreground' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                    {isInzan ? '[ NAVIGATION · SIMPLE ]' : 'Simple Mode Hubs'}
+                  </div>
+                )}
+                {simplePrimaryHubs.map((hub) => {
+                  const Icon = hub.icon;
+                  const targetTab = hub.allowedTabs.includes(activeTab) ? activeTab : hub.allowedTabs[0];
+                  const isActive = hub.allowedTabs.includes(activeTab);
+                  const badgeCount = hub.allowedTabs.reduce((s, tid) => s + (notificationTabCounts[tid] || 0), 0);
+                  const childItems = !isSidebarCollapsed && hub.allowedTabs.length > 1
+                    ? hub.allowedTabs
+                        .map((tid) => visibleNavItems.find((vi) => vi.id === tid))
+                        .filter((vi): vi is (typeof visibleNavItems)[number] => Boolean(vi))
+                    : [];
+                  return (
+                    <div key={hub.id} className="space-y-1">
+                      <button
+                        onClick={() => targetTab && navigateToTab(targetTab)}
+                        onMouseEnter={() => preloadTabList([targetTab, ...hub.allowedTabs.slice(0, 2)])}
+                        onFocus={() => preloadTabList([targetTab, ...hub.allowedTabs.slice(0, 2)])}
+                        onPointerDown={() => preloadTab(targetTab)}
+                        className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-11 px-3 relative overflow-hidden border active:scale-[0.98] ${
+                          isActive
+                            ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent'
+                            : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-300 dark:hover:bg-zinc-800/70'
+                        } ${isSidebarCollapsed ? 'justify-center' : ''}`}
+                        title={isSidebarCollapsed ? hub.label : undefined}
+                      >
+                        <Icon className="relative z-10 h-5 w-5 flex-shrink-0" />
+                        {badgeCount > 0 && (
+                          <span className="absolute z-10 right-2 top-2.5 h-4 min-w-4 px-1 flex items-center justify-center rounded-full bg-destructive text-[9px] font-bold text-destructive-foreground">
+                            {badgeCount > 9 ? '9+' : badgeCount}
+                          </span>
+                        )}
+                        <span className={`relative z-10 text-sm font-semibold transition-all duration-300 overflow-hidden whitespace-nowrap ${
+                          isSidebarCollapsed ? 'opacity-0 max-w-0 ms-0 pointer-events-none' : 'opacity-100 max-w-[160px] ms-3'
+                        }`}>
+                          {hub.label}
+                        </span>
+                      </button>
+                      {/* Desktop Expanded Sidebar on INZAN: all hub sub-tools remain visible without needing nested dropdowns */}
+                      {childItems.length > 0 && (
+                        <div className="ps-4 ms-4 border-s border-border/60 space-y-0.5 py-0.5">
+                          {childItems.map((sub) => {
+                            const SubIcon = sub.icon;
+                            const subActive = activeTab === sub.id;
+                            const subCount = notificationTabCounts[sub.id] || 0;
+                            return (
+                              <button
+                                key={sub.id}
+                                type="button"
+                                onClick={() => navigateToTab(sub.id)}
+                                onMouseEnter={() => preloadTab(sub.id)}
+                                onFocus={() => preloadTab(sub.id)}
+                                onPointerDown={() => preloadTab(sub.id)}
+                                className={`flex items-center gap-2 rounded-lg text-left w-full h-8 px-2.5 text-xs transition-colors ${
+                                  subActive
+                                    ? 'bg-muted font-bold text-foreground'
+                                    : 'text-muted-foreground hover:text-foreground hover:bg-muted/40'
+                                }`}
+                              >
+                                <SubIcon className="h-3.5 w-3.5 shrink-0" />
+                                <span className="truncate flex-1">{sub.label}</span>
+                                {subCount > 0 && (
+                                  <span className="h-3.5 min-w-3.5 px-1 rounded-full bg-destructive text-[9px] font-bold text-destructive-foreground flex items-center justify-center">
+                                    {subCount > 9 ? '9+' : subCount}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {simpleExtraItems.length > 0 && (!isSidebarCollapsed || isInzan) && (
+                  <div className="pt-3 mt-2 border-t border-border/50 space-y-1">
+                    {!isInzan && !isSidebarCollapsed && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllSimpleTools((v) => !v)}
+                        className="w-full px-3 py-2 rounded-xl text-xs font-bold uppercase tracking-wider text-muted-foreground hover:text-foreground flex items-center justify-between"
+                      >
+                        <span>More Tools ({simpleExtraItems.length})</span>
+                        <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showAllSimpleTools ? 'rotate-180' : ''}`} />
+                      </button>
+                    )}
+                    {isInzan && !isSidebarCollapsed && (
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70 px-3 pt-1 pb-0.5">
+                        All Tools
+                      </div>
+                    )}
+                    {(isInzan || showAllSimpleTools) && simpleExtraItems.map((item) => {
+                      const Icon = item.icon;
+                      const isActive = activeTab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          onClick={() => navigateToTab(item.id)}
+                          onMouseEnter={() => preloadTab(item.id)}
+                          onFocus={() => preloadTab(item.id)}
+                          onPointerDown={() => preloadTab(item.id)}
+                          title={isSidebarCollapsed ? item.label : undefined}
+                          className={`relative overflow-hidden flex items-center rounded-xl text-left w-full h-10 px-3 text-xs font-semibold transition-colors duration-100 active:scale-[0.98] ${
+                            isActive
+                              ? 'bg-primary text-primary-foreground shadow-sm'
+                              : 'text-muted-foreground hover:bg-muted/65 hover:text-foreground'
+                          } ${isSidebarCollapsed ? 'justify-center' : ''}`}
+                        >
+                          <Icon className={`relative z-10 h-4 w-4 shrink-0 ${isSidebarCollapsed ? '' : 'mr-2.5'}`} />
+                          {!isSidebarCollapsed && <span className="relative z-10 truncate">{item.label}</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              NAV_SECTIONS.map((sec, secIdx) => {
               const sectionItems = visibleNavItems.filter(item => getNavSection(item.id) === sec.id);
               if (sectionItems.length === 0) return null;
               return (
@@ -2110,16 +3241,19 @@ function AppContent() {
                       <button
                         key={item.id}
                         onClick={() => navigateToTab(item.id)}
-                        className={`flex items-center rounded-xl transition-all duration-200 text-left w-full h-10 px-3 relative border active:scale-[0.98] ${
+                        onMouseEnter={() => preloadTab(item.id)}
+                        onFocus={() => preloadTab(item.id)}
+                        onPointerDown={() => preloadTab(item.id)}
+                        className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-10 px-3 relative overflow-hidden border active:scale-[0.98] ${
                           isActive 
                             ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent' 
                             : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-white'
                         } ${isSidebarCollapsed ? 'justify-center' : ''}`}
                         title={isSidebarCollapsed ? item.label : undefined}
                       >
-                        <Icon className="h-5 w-5 flex-shrink-0" />
+                        <Icon className="relative z-10 h-5 w-5 flex-shrink-0" />
                         {notificationCount > 0 && (
-                          <span className={`absolute flex items-center justify-center rounded-full bg-destructive text-[9px] font-bold text-destructive-foreground ring-2 ring-card ${
+                          <span className={`absolute z-10 flex items-center justify-center rounded-full bg-destructive text-[9px] font-bold text-destructive-foreground ring-2 ring-card ${
                             isSidebarCollapsed
                               ? 'right-2 top-1.5 h-3.5 min-w-3.5 px-0.5'
                               : 'right-2 top-2 h-4 min-w-4 px-1'
@@ -2127,7 +3261,7 @@ function AppContent() {
                             {notificationCount > 9 ? '9+' : notificationCount}
                           </span>
                         )}
-                        <span className={`text-sm font-medium transition-all duration-300 overflow-hidden whitespace-nowrap ${
+                        <span className={`relative z-10 text-sm font-medium transition-all duration-300 overflow-hidden whitespace-nowrap ${
                           isSidebarCollapsed 
                             ? 'opacity-0 max-w-0 ms-0 pointer-events-none' 
                             : 'opacity-100 max-w-[150px] ms-3'
@@ -2139,15 +3273,18 @@ function AppContent() {
                   })}
                 </div>
               );
-            })}
+            })
+            )}
           </nav>
 
           <div className="p-3 border-t border-border flex flex-col gap-2 overflow-hidden flex-shrink-0">
             <div className={`flex items-center transition-all duration-300 ${isSidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-1'}`}>
               <div
                 className="h-8 w-8 rounded-full overflow-hidden flex-shrink-0 border border-primary/30 bg-primary/10 flex items-center justify-center cursor-pointer"
-                onClick={() => setActiveTab('settings')}
-                title="My Profile"
+                onClick={() => {
+                  if (!isDedicatedSalesMode && !isSgfOwnerScoped) setActiveTab('settings');
+                }}
+                title={isDedicatedSalesMode || isSgfOwnerScoped ? currentUser.name : 'My Profile'}
               >
                 {currentUser.photoURL && !avatarLoadFailed ? (
                   <img
@@ -2171,6 +3308,31 @@ function AppContent() {
               </div>
             </div>
             
+            {isInzan && (
+              <Button
+                type="button"
+                variant="outline"
+                size={isSidebarCollapsed ? 'icon' : 'sm'}
+                onClick={() => setMacBoostOpen(true)}
+                title="PC & Mac Speed Boost + Turbo Lite Mode"
+                className={
+                  isSidebarCollapsed
+                    ? 'h-8 w-8 mx-auto border-amber-500/40 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20'
+                    : 'w-full h-8 justify-between px-2.5 text-[11px] font-bold border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20'
+                }
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  <Zap className="h-3.5 w-3.5 shrink-0" />
+                  {!isSidebarCollapsed && <span>PC &amp; Mac Speed Boost</span>}
+                </span>
+                {!isSidebarCollapsed && (
+                  <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded ${liteModeActive ? 'bg-emerald-500/20 text-emerald-400' : 'opacity-80'}`}>
+                    {liteModeActive ? 'TURBO ON' : 'BOOST'}
+                  </span>
+                )}
+              </Button>
+            )}
+
             <div className={`flex items-center justify-between border-t border-border/50 pt-2 transition-all duration-300 ${
               isSidebarCollapsed ? 'flex-col gap-2' : 'flex-row'
             }`}>
@@ -2204,24 +3366,36 @@ function AppContent() {
         </aside>
 
         {/* Mobile Left Drawer Sidebar Overlay */}
-        {isMobileSidebarOpen && (
-          <div 
-            className="fixed inset-0 bg-background/80 backdrop-blur-sm z-50 md:hidden animate-in fade-in duration-200"
-            onClick={() => setIsMobileSidebarOpen(false)}
-          />
-        )}
+        <AnimatePresence>
+          {isMobileSidebarOpen && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
+              className="fixed inset-0 bg-background/80 backdrop-blur-sm z-50 md:hidden touch-none"
+              onClick={() => setIsMobileSidebarOpen(false)}
+            />
+          )}
+        </AnimatePresence>
 
         {/* Mobile Left Drawer Sidebar Panel */}
-        <aside className={`fixed inset-y-0 start-0 w-72 bg-card border-e border-border z-50 md:hidden flex flex-col px-4 shadow-2xl transition-transform duration-300 transform ${isMobileSidebarOpen ? 'translate-x-0' : 'ltr:-translate-x-full rtl:translate-x-full'} pt-[calc(0.75rem+var(--safe-top))] pb-[max(1rem,var(--safe-bottom))]`}>
+        <aside className={`fixed inset-y-0 start-0 w-72 bg-card border-e border-border z-50 md:hidden flex flex-col px-4 shadow-2xl transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] transform ${isMobileSidebarOpen ? 'translate-x-0' : 'ltr:-translate-x-full rtl:translate-x-full'} pt-[calc(0.75rem+var(--safe-top))] pb-[max(1rem,var(--safe-bottom))]`}>
           <div className="flex items-center justify-between mb-6 pb-4 border-b">
-            <div 
-              className="flex items-center space-x-2 cursor-pointer hover:opacity-85 transition-opacity"
-              onClick={() => {
-                setActiveTab('dashboard');
-                setIsMobileSidebarOpen(false);
-              }}
+            <a
+              href={dashboardHref}
+              title="Dashboard (Ctrl+Click to open in new tab)"
+              className="flex items-center space-x-2 cursor-pointer hover:opacity-85 transition-opacity no-underline"
+              onClick={(e) =>
+                handleSpaAnchorClick(e, () => {
+                  navigateToTab(brandHomeTab);
+                  setIsMobileSidebarOpen(false);
+                })
+              }
             >
-              {branding.logoUrl && !logoLoadFailed ? (
+              {isInzan ? (
+                <InzanLogo variant="primary" tone={theme === 'dark' ? 'white' : 'black'} className="h-5 w-auto max-w-[175px]" />
+              ) : branding.logoUrl && !logoLoadFailed ? (
                 <img 
                   src={branding.logoUrl} 
                   alt={branding.companyName} 
@@ -2234,51 +3408,283 @@ function AppContent() {
                   {branding.companyName}
                 </h1>
               )}
-            </div>
+            </a>
             <Button variant="ghost" size="icon" onClick={() => setIsMobileSidebarOpen(false)} className="h-8 w-8">
               <X className="h-5 w-5" />
             </Button>
           </div>
 
           <nav className="flex-1 overflow-y-auto space-y-3 no-scrollbar mb-4">
-            {NAV_SECTIONS.map(sec => {
-              const sectionItems = visibleNavItems.filter(item => getNavSection(item.id) === sec.id);
-              if (sectionItems.length === 0) return null;
-              return (
-                <div key={sec.id} className="space-y-1">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70 px-3 pt-1.5 pb-0.5">
-                    {sec.label}
-                  </div>
-                  {sectionItems.map(item => {
+            {isSgfOwnerScoped ? (
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70 px-3 pt-1 pb-0.5">
+                  SGF Academy
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigateToTab('sgf-academy');
+                    setIsMobileSidebarOpen(false);
+                  }}
+                  className={`flex items-center gap-3 rounded-xl text-left w-full h-11 px-3 border ${
+                    activeTab === 'sgf-academy'
+                      ? 'bg-primary text-primary-foreground font-semibold border-transparent'
+                      : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground'
+                  }`}
+                >
+                  <Award className="h-5 w-5 shrink-0" />
+                  <span className="text-sm font-semibold">SGF Academy</span>
+                </button>
+              </div>
+            ) : isDedicatedSalesMode ? (
+              <div className="space-y-3">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70 px-3 pt-1 pb-0.5">
+                  Sales Workspace
+                </div>
+                <div className="space-y-1">
+                  {SALES_PRIMARY_ITEMS.map((item) => {
                     const Icon = item.icon;
-                    const isActive = activeTab === item.id;
-                    const notificationCount = notificationTabCounts[item.id] || 0;
+                    const isActive =
+                      item.kind === 'sales'
+                        ? activeTab === 'leads' && salesHubSection === item.section
+                        : activeTab === item.tab;
+                    const badgeCount = item.kind === 'tab' && item.tab ? notificationTabCounts[item.tab] || 0 : 0;
                     return (
                       <button
                         key={item.id}
+                        type="button"
                         onClick={() => {
-                          navigateToTab(item.id);
+                          if (item.kind === 'sales' && item.section) {
+                            preloadTab('leads');
+                            openSalesHubSection(item.section);
+                          } else if (item.tab) {
+                            navigateToTab(item.tab);
+                          }
                           setIsMobileSidebarOpen(false);
                         }}
-                        className={`flex items-center gap-3 rounded-xl transition-all duration-200 text-left w-full h-10 px-3 border active:scale-[0.98] ${
-                          isActive 
-                            ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent' 
-                            : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-white'
+                        className={`flex items-center gap-3 rounded-xl text-left w-full h-10 px-3 border ${
+                          isActive
+                            ? 'bg-primary text-primary-foreground font-semibold border-transparent'
+                            : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground'
                         }`}
                       >
-                        <Icon className="h-5 w-5 flex-shrink-0" />
-                        <span className="text-sm truncate flex-1">{item.label}</span>
-                        {notificationCount > 0 && (
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span className="text-xs font-semibold truncate flex-1">{item.label}</span>
+                        {badgeCount > 0 && (
                           <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-destructive px-1.5 text-[10px] font-bold text-destructive-foreground">
-                            {notificationCount > 9 ? '9+' : notificationCount}
+                            {badgeCount > 9 ? '9+' : badgeCount}
                           </span>
                         )}
                       </button>
                     );
                   })}
                 </div>
-              );
-            })}
+
+                <div className="pt-2 border-t border-border/50 space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => setIsSalesMoreOpen((prev) => !prev)}
+                    className={`flex items-center gap-3 rounded-xl text-left w-full h-9 px-3 border ${
+                      isSalesMoreActive && !isSalesMoreOpen
+                        ? 'bg-muted/80 text-foreground font-semibold border-border/60'
+                        : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/50 hover:text-foreground'
+                    }`}
+                  >
+                    <MoreHorizontal className="h-4 w-4 shrink-0" />
+                    <span className="text-xs font-semibold flex-1">More Tools</span>
+                    {hasSalesMoreAlerts && (
+                      <span className="h-2 w-2 rounded-full bg-destructive" />
+                    )}
+                    {isSalesMoreOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 opacity-70" />
+                    )}
+                  </button>
+
+                  {isSalesMoreOpen && (
+                    <div className="space-y-0.5 ps-2">
+                      {SALES_MORE_ITEMS.map((item) => {
+                        const Icon = item.icon;
+                        const isActive =
+                          item.kind === 'sales'
+                            ? activeTab === 'leads' && salesHubSection === item.section
+                            : activeTab === item.tab;
+                        const badgeCount = item.kind === 'tab' && item.tab ? notificationTabCounts[item.tab] || 0 : 0;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              if (item.kind === 'sales' && item.section) {
+                                preloadTab('leads');
+                                openSalesHubSection(item.section);
+                              } else if (item.tab) {
+                                navigateToTab(item.tab);
+                              }
+                              setIsMobileSidebarOpen(false);
+                            }}
+                            className={`flex items-center gap-2.5 rounded-lg text-left w-full h-9 px-2.5 border ${
+                              isActive
+                                ? 'bg-primary text-primary-foreground font-semibold border-transparent'
+                                : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground'
+                            }`}
+                          >
+                            <Icon className="h-3.5 w-3.5 shrink-0" />
+                            <span className="text-xs font-medium truncate flex-1">{item.label}</span>
+                            {badgeCount > 0 && (
+                              <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[9px] font-bold text-destructive-foreground">
+                                {badgeCount > 9 ? '9+' : badgeCount}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : isSimpleUi ? (
+              <div className="space-y-3">
+                <div className={`text-[10px] font-bold uppercase tracking-wider px-1 ${isInzan ? 'text-muted-foreground' : 'text-emerald-500'}`}>
+                  {isInzan ? '[ QUICK HUBS ]' : 'Quick Hubs'}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {simplePrimaryHubs.map((hub) => {
+                    const Icon = hub.icon;
+                    const targetTab = hub.allowedTabs.includes(activeTab) ? activeTab : hub.allowedTabs[0];
+                    const isActive = hub.allowedTabs.includes(activeTab);
+                    const badgeCount = hub.allowedTabs.reduce((s, tid) => s + (notificationTabCounts[tid] || 0), 0);
+                    return (
+                      <button
+                        key={hub.id}
+                        type="button"
+                        onMouseEnter={() => preloadTab(targetTab)}
+                        onFocus={() => preloadTab(targetTab)}
+                        onPointerDown={() => preloadTab(targetTab)}
+                        onClick={() => {
+                          if (targetTab) navigateToTab(targetTab);
+                          setIsMobileSidebarOpen(false);
+                        }}
+                        className={`relative rounded-2xl p-3 min-h-[68px] border flex flex-col justify-between text-left transition-colors active:scale-[0.98] ${
+                          isActive
+                            ? 'bg-primary text-primary-foreground border-transparent shadow-sm'
+                            : 'bg-muted/35 border-border/70 text-foreground hover:bg-muted/70'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <Icon className="h-5 w-5 shrink-0" />
+                          {badgeCount > 0 && (
+                            <span className="h-4 min-w-4 px-1 rounded-full bg-destructive text-[9px] font-bold text-destructive-foreground flex items-center justify-center">
+                              {badgeCount > 9 ? '9+' : badgeCount}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-xs font-bold leading-tight mt-2">{hub.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {simpleExtraItems.length > 0 && (
+                  <div className="pt-2 border-t border-border/60 space-y-1.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground px-1">
+                      {isInzan ? 'All Tools' : 'More Tools'}
+                    </div>
+                    <div className="space-y-1">
+                      {simpleExtraItems.map((item) => {
+                        const Icon = item.icon;
+                        const isActive = activeTab === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onMouseEnter={() => preloadTab(item.id)}
+                            onFocus={() => preloadTab(item.id)}
+                            onPointerDown={() => preloadTab(item.id)}
+                            onClick={() => {
+                              navigateToTab(item.id);
+                              setIsMobileSidebarOpen(false);
+                            }}
+                            className={`flex items-center gap-3 rounded-xl text-left w-full h-11 px-3 border ${
+                              isActive
+                                ? 'bg-primary text-primary-foreground font-semibold border-transparent'
+                                : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground'
+                            }`}
+                          >
+                            <Icon className="h-4 w-4 shrink-0" />
+                            <span className="text-xs font-semibold truncate">{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {canToggleAdvanced && (
+                  <div className="pt-2 border-t border-border/60">
+                    <div className="grid grid-cols-2 rounded-xl border bg-muted/60 p-1">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleUiMode('simple')}
+                        className={`py-2 rounded-lg text-xs font-bold shadow-xs ${isInzan ? 'bg-primary text-primary-foreground' : 'bg-emerald-500 text-white'}`}
+                      >
+                        Simple
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleUiMode('advanced')}
+                        className="py-2 rounded-lg text-xs font-bold text-muted-foreground hover:text-foreground transition-all"
+                      >
+                        Advanced
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              NAV_SECTIONS.map(sec => {
+                const sectionItems = visibleNavItems.filter(item => getNavSection(item.id) === sec.id);
+                if (sectionItems.length === 0) return null;
+                return (
+                  <div key={sec.id} className="space-y-1">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70 px-3 pt-1.5 pb-0.5">
+                      {sec.label}
+                    </div>
+                    {sectionItems.map(item => {
+                      const Icon = item.icon;
+                      const isActive = activeTab === item.id;
+                      const notificationCount = notificationTabCounts[item.id] || 0;
+                      return (
+                        <button
+                          key={item.id}
+                          onMouseEnter={() => preloadTab(item.id)}
+                          onFocus={() => preloadTab(item.id)}
+                          onPointerDown={() => preloadTab(item.id)}
+                          onClick={() => {
+                            navigateToTab(item.id);
+                            setIsMobileSidebarOpen(false);
+                          }}
+                          className={`flex items-center gap-3 rounded-xl transition-all duration-200 text-left w-full h-10 px-3 border active:scale-[0.98] ${
+                            isActive 
+                              ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent' 
+                              : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-white'
+                          }`}
+                        >
+                          <Icon className="h-5 w-5 flex-shrink-0" />
+                          <span className="text-sm truncate flex-1">{item.label}</span>
+                          {notificationCount > 0 && (
+                            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-destructive px-1.5 text-[10px] font-bold text-destructive-foreground">
+                              {notificationCount > 9 ? '9+' : notificationCount}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })
+            )}
           </nav>
 
           <div className="border-t pt-4 space-y-3">
@@ -2306,13 +3712,6 @@ function AppContent() {
               </div>
             </div>
             <div className="flex flex-col gap-2 pt-2 border-t mt-2">
-              {isInzan && ['manager', 'admin', 'super_admin', 'crm_admin'].includes(currentUser.role) && (
-                <div className="sm:hidden">
-                  <React.Suspense fallback={null}>
-                    <RedgitsLiveSyncDialog variant="button" />
-                  </React.Suspense>
-                </div>
-              )}
 
               <div className="flex items-center justify-between">
                 <Button variant="outline" size="sm" onClick={toggleTheme} disabled={themeLocked} className="flex-1 me-2 gap-2 h-9">
@@ -2342,43 +3741,118 @@ function AppContent() {
         </aside>
 
         {/* Main Content Pane */}
-        <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
+        <div className="flex-1 flex flex-col min-w-0 h-[100dvh] overflow-hidden">
           {/* Header */}
-          <header className="relative z-30 border-b bg-card/95 backdrop-blur-xl shadow-sm flex items-center justify-between px-3 sm:px-6 flex-shrink-0 pt-[var(--safe-top)] ps-[max(0.75rem,var(--safe-left))] pe-[max(0.75rem,var(--safe-right))] min-h-[calc(3.75rem+var(--safe-top))]">
-            <div className="flex items-center gap-2 sm:gap-4 flex-1 min-w-0">
+          <header className="relative z-30 apple-glass-bar border-b flex items-center justify-between gap-1.5 sm:gap-3 px-2.5 sm:px-6 flex-shrink-0 pt-[var(--safe-top)] ps-[max(0.625rem,var(--safe-left))] pe-[max(0.625rem,var(--safe-right))] min-h-[calc(3.75rem+var(--safe-top))]">
+            <div className="flex items-center gap-1.5 sm:gap-4 flex-1 min-w-0 overflow-hidden">
               {/* Hamburger button on mobile */}
               <Button 
                 variant="ghost" 
                 size="icon" 
-                className="md:hidden shrink-0" 
+                className="h-8 w-8 md:hidden shrink-0" 
                 onClick={() => setIsMobileSidebarOpen(true)}
                 title="Open menu"
               >
                 <Menu className="h-5 w-5" />
               </Button>
+
+              {/* Back & Forward Navigation Controls (preserves state & scroll offset) */}
+              <div className="inline-flex items-center rounded-xl border border-border/70 bg-muted/50 p-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={goBack}
+                  disabled={!canGoBack}
+                  title={
+                    previousNavEntry
+                      ? `Back to ${formatNavEntryLabel(previousNavEntry, isInzan)} (Alt+←)`
+                      : 'No previous page'
+                  }
+                  aria-label="Go back"
+                  className="h-7 w-7 sm:h-8 sm:w-8 inline-flex items-center justify-center rounded-lg text-foreground transition-all active:scale-95 hover:bg-background/80 disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <span className="h-4 w-px bg-border/70" />
+                <button
+                  type="button"
+                  onClick={goForward}
+                  disabled={!canGoForward}
+                  title={
+                    nextNavEntry
+                      ? `Forward to ${formatNavEntryLabel(nextNavEntry, isInzan)} (Alt+→)`
+                      : 'No forward page'
+                  }
+                  aria-label="Go forward"
+                  className="h-7 w-7 sm:h-8 sm:w-8 inline-flex items-center justify-center rounded-lg text-foreground transition-all active:scale-95 hover:bg-background/80 disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
               
               {/* Show branding on mobile header only */}
-              <div 
-                className="md:hidden flex items-center space-x-2 cursor-pointer hover:opacity-85 transition-opacity min-w-0"
-                onClick={() => navigateToTab('dashboard')}
+              <a
+                href={dashboardHref}
+                title="Dashboard (Ctrl+Click to open in new tab)"
+                className="md:hidden flex items-center cursor-pointer hover:opacity-85 transition-opacity min-w-0 overflow-hidden no-underline"
+                onClick={(e) => handleSpaAnchorClick(e, () => navigateToTab(brandHomeTab))}
               >
-                {branding.logoUrl && !logoLoadFailed ? (
+                {isInzan ? (
+                  <>
+                    <InzanLogo
+                      variant="emblem"
+                      tone={theme === 'dark' ? 'white' : 'black'}
+                      className="h-6 w-7 min-[420px]:hidden shrink-0"
+                    />
+                    <InzanLogo
+                      variant="primary"
+                      tone={theme === 'dark' ? 'white' : 'black'}
+                      className="hidden min-[420px]:block h-4 w-auto max-w-[120px] shrink-0"
+                    />
+                  </>
+                ) : branding.logoUrl && !logoLoadFailed ? (
                   <img 
                     src={branding.logoUrl} 
                     alt={branding.companyName} 
-                    className={`h-7 max-w-[148px] w-auto object-contain ${branding.logoUrl.includes('_white') ? '' : 'dark:brightness-0 dark:invert'}`}
+                    className={`h-6 max-w-[115px] w-auto object-contain ${branding.logoUrl.includes('_white') ? '' : 'dark:brightness-0 dark:invert'}`}
                     referrerPolicy="no-referrer"
                     onError={() => setLogoLoadFailed(true)}
                   />
                 ) : (
-                  <h1 className="text-base font-logo tracking-[0.08em] uppercase text-primary font-bold truncate">
+                  <h1 className="text-sm font-logo tracking-[0.08em] uppercase text-primary font-bold truncate">
                     {branding.companyName}
                   </h1>
                 )}
-              </div>
+              </a>
 
               {/* Desktop search bar */}
-              {isInzan ? (
+              {!isSgfOwnerScoped && (isSimpleUi ? (
+                <div className="hidden md:flex items-center gap-2 flex-1 max-w-2xl min-w-0">
+                  <React.Suspense fallback={null}>
+                    <InzanUnifiedOmnibox
+                      clients={clients}
+                      searchQuery={searchQuery}
+                      setSearchQuery={setSearchQuery}
+                      onSelectClient={handleSelectClientFromSearch}
+                      onQuickCheckIn={(cid: string) => {
+                        clearHeaderSearch();
+                        setPendingCheckInClientId(cid);
+                        navigateToTab('attendance');
+                      }}
+                      onQuickAwardLoyalty={(cid: string) => {
+                        clearHeaderSearch();
+                        setLoyaltyMemberPreselectId(cid);
+                        navigateToTab('loyalty');
+                      }}
+                      onQuickLocker={(cid: string) => openLockersForMember(cid)}
+                      onSubmitSearch={triggerHeaderSearchSubmit}
+                      canCheckIn={!isDedicatedSalesMode && can('attendance.view')}
+                      canAwardLoyalty={isInzan && !isDedicatedSalesMode}
+                      canAccessLockers={isInzan && canAccessLockers}
+                      resetNonce={headerSearchResetNonce}
+                    />
+                  </React.Suspense>
+                </div>
+              ) : isInzan ? (
                 <div className="hidden md:flex items-center gap-2 flex-1 max-w-2xl min-w-0">
                   <InzanDualHeaderSearch
                     clients={clients}
@@ -2390,17 +3864,106 @@ function AppContent() {
                     onSubmitIdSearch={triggerIdSearchSubmit}
                     onSubmitAccountSearch={triggerAccountSearchSubmit}
                     onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+                    resetNonce={headerSearchResetNonce}
                   />
                 </div>
               ) : (
                 <div className="hidden md:flex w-full max-w-sm">
-                  <HeaderSearchInput
-                    searchQuery={searchQuery}
-                    setSearchQuery={setSearchQuery}
-                    onSubmitSearch={triggerHeaderSearchSubmit}
-                    placeholder={t('header.search_placeholder')}
-                    onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
-                  />
+                    <HeaderSearchInput
+                      searchQuery={searchQuery}
+                      setSearchQuery={setSearchQuery}
+                      onSubmitSearch={triggerHeaderSearchSubmit}
+                      placeholder={t('header.search_placeholder')}
+                      onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+                      resetNonce={headerSearchResetNonce}
+                    />
+                  </div>
+                )
+              )}
+
+              {/* 1-Click Smart Lockers Header Shortcut */}
+              {canAccessLockers && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={activeTab === 'lockers' ? 'default' : 'outline'}
+                  onClick={() => openLockersForMember()}
+                  className="hidden sm:inline-flex h-9 rounded-xl font-bold text-xs gap-1.5 shrink-0"
+                  title="Open Smart Lockers Console"
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  <span>Lockers</span>
+                </Button>
+              )}
+
+              {/* 1-Click Guests, Referrals & Invites Header Shortcut */}
+              {canAccessGuestsHub && !isDedicatedSalesMode && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={activeTab === 'guests-hub' ? 'default' : 'outline'}
+                  onClick={() => navigateToTab('guests-hub')}
+                  className="hidden lg:inline-flex h-9 rounded-xl font-bold text-xs gap-1.5 shrink-0"
+                  title="Open Guests, Referrals & Invites Hub"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  <span>Guests &amp; Invites</span>
+                </Button>
+              )}
+
+              {/* 1-Click Fast Sale Shortcut (Strike Front Desk & Quick Enrollment) */}
+              {!isInzan && (can('payments.create') || isManagerOrSama) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setIsHeaderFastSaleOpen(true)}
+                  className="h-9 rounded-xl font-bold text-xs gap-1.5 shrink-0 bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs"
+                  title="Fast Sale & Member Enrollment Wizard"
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Fast Sale</span>
+                </Button>
+              )}
+
+              {/* Simple / Advanced Switcher (ONLY for unlocked users like Michael & Mr. Fady) */}
+              {canToggleAdvanced && (
+                <div className="hidden sm:inline-flex items-center rounded-xl border border-border bg-muted/60 p-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleUiMode('simple')}
+                    className={`relative overflow-hidden px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      uiMode === 'simple'
+                        ? (isInzan ? 'text-primary-foreground' : 'text-white')
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {uiMode === 'simple' && (
+                      <motion.span
+                        layoutId="crm-topbar-uimode-pill"
+                        transition={{ type: 'spring', bounce: 0, duration: 0.28 }}
+                        className={`absolute inset-0 rounded-lg shadow-xs ${isInzan ? 'bg-primary' : 'bg-emerald-500'}`}
+                      />
+                    )}
+                    <span className="relative z-10">Simple</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleUiMode('advanced')}
+                    className={`relative overflow-hidden px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      uiMode === 'advanced'
+                        ? (isInzan ? 'text-foreground' : 'text-black')
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {uiMode === 'advanced' && (
+                      <motion.span
+                        layoutId="crm-topbar-uimode-pill"
+                        transition={{ type: 'spring', bounce: 0, duration: 0.28 }}
+                        className={`absolute inset-0 rounded-lg shadow-xs ${isInzan ? 'bg-foreground/15' : 'bg-amber-500'}`}
+                      />
+                    )}
+                    <span className="relative z-10">Advanced</span>
+                  </button>
                 </div>
               )}
 
@@ -2419,29 +3982,51 @@ function AppContent() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="none">{t('header.exit_preview')}</SelectItem>
+                      <SelectItem value="owner">Gym Owner (Full Access)</SelectItem>
                       <SelectItem value="crm_admin">CRM Admin</SelectItem>
                       <SelectItem value="super_admin">Super Admin</SelectItem>
                       <SelectItem value="admin">Admin</SelectItem>
                       <SelectItem value="manager">Manager</SelectItem>
+                      <SelectItem value="sales_manager">Sales Manager</SelectItem>
                       <SelectItem value="rep">Sales Rep</SelectItem>
+                      <SelectItem value="sgf_owner">SGF Academy Owner</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 sm:gap-2.5 ms-auto shrink-0">
-              {isInzan && ['manager', 'admin', 'super_admin', 'crm_admin'].includes(currentUser.role) && (
-                <div className="hidden sm:flex">
-                  <React.Suspense fallback={null}>
-                    <RedgitsLiveSyncDialog variant="header" />
-                  </React.Suspense>
-                </div>
+            <div className="flex items-center gap-1 sm:gap-2.5 ms-auto shrink-0">
+              {isInzan && canAccessLockers && lockerWatchdog.state !== 'idle' && (
+                <button
+                  type="button"
+                  onClick={() => navigateToTab('lockers')}
+                  title="INZAN Smart Locker Bridge status — click to open Lockers Console"
+                  className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all shrink-0 cursor-pointer ${
+                    lockerWatchdog.state === 'bridge'
+                      ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/20'
+                      : lockerWatchdog.state === 'rescue'
+                      ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/35 hover:bg-amber-500/20'
+                      : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/35 hover:bg-rose-500/20'
+                  }`}
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      lockerWatchdog.state === 'bridge'
+                        ? 'bg-emerald-500'
+                        : lockerWatchdog.state === 'rescue'
+                        ? 'bg-amber-500 animate-pulse'
+                        : 'bg-rose-500'
+                    }`}
+                  />
+                  <span>{lockerWatchdog.label}</span>
+                </button>
               )}
+              {/* RedGITS live sync removed from live header for INZAN standalone financial verification */}
 
               {/* Search trigger on mobile */}
-              <div className="md:hidden">
-                <Button variant="ghost" size="icon" onClick={() => {
+              <div className="md:hidden shrink-0">
+                <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => {
                   const searchBar = document.getElementById('mobile-search');
                   if (searchBar) searchBar.classList.toggle('hidden');
                 }} title="Search">
@@ -2462,7 +4047,10 @@ function AppContent() {
               </Button>
 
               {/* Notification Center */}
-              <NotificationCenter />
+              {/* Notification Center */}
+              <React.Suspense fallback={null}>
+                <NotificationCenter />
+              </React.Suspense>
 
               {/* Mobile-only avatar trigger */}
               <div className="md:hidden">
@@ -2489,32 +4077,60 @@ function AppContent() {
             </div>
           </header>
 
-          {/* Subtle Top Loading Bar */}
+          {/* Subtle Top Loading Bar (GPU transform only — zero layout cost) */}
           {(loadingClients || loadingPayments || loadingPackages) && (
-            <div className="w-full h-[3px] bg-zinc-950/20 overflow-hidden relative flex-shrink-0 z-50">
+            <div className={`w-full h-[3px] overflow-hidden relative flex-shrink-0 z-50 ${isInzan ? 'bg-border/60' : 'bg-zinc-950/20'}`}>
               <div 
-                className="h-full bg-gradient-to-r from-amber-500 via-amber-600 to-amber-500 absolute top-0 rounded-full"
+                className={`h-full w-1/3 rounded-full ${isInzan ? 'bg-foreground' : 'bg-gradient-to-r from-amber-500 via-amber-600 to-amber-500'}`}
                 style={{
-                  width: '35%',
-                  animation: 'loadingBarProgress 1.8s infinite ease-in-out'
+                  animation: 'loadingBarProgress 1.6s infinite cubic-bezier(0.23, 1, 0.32, 1)',
+                  willChange: 'transform',
                 }}
               />
               <style>{`
                 @keyframes loadingBarProgress {
-                  0% { left: -35%; }
-                  50% { left: 100%; }
-                  100% { left: -35%; }
+                  0% { transform: translateX(-100%); }
+                  50% { transform: translateX(180%); }
+                  100% { transform: translateX(320%); }
                 }
               `}</style>
             </div>
           )}
 
           {/* Notification bar / mobile prompt scoped cleanly inside main pane */}
-          <NotificationEnforcementGate />
+          <React.Suspense fallback={null}>
+            <NotificationEnforcementGate />
+          </React.Suspense>
 
-          {/* Mobile search bar if toggled */}
-          <div id="mobile-search" className="hidden md:hidden bg-card border-b p-2 flex-shrink-0">
-            {isInzan ? (
+          {/* Mobile search bar */}
+          <div id="mobile-search" className={isSimpleUi ? 'hidden md:hidden bg-card/95 border-b px-3 py-2 flex-shrink-0' : 'hidden md:hidden bg-card border-b p-2 flex-shrink-0'}>
+            {isSimpleUi ? (
+              <React.Suspense fallback={null}>
+                <InzanUnifiedOmnibox
+                  clients={clients}
+                  searchQuery={searchQuery}
+                  setSearchQuery={setSearchQuery}
+                  onSelectClient={handleSelectClientFromSearch}
+                  onQuickCheckIn={(cid: string) => {
+                    clearHeaderSearch();
+                    setPendingCheckInClientId(cid);
+                    navigateToTab('attendance');
+                  }}
+                  onQuickAwardLoyalty={(cid: string) => {
+                    clearHeaderSearch();
+                    setLoyaltyMemberPreselectId(cid);
+                    navigateToTab('loyalty');
+                  }}
+                  onQuickLocker={(cid: string) => openLockersForMember(cid)}
+                  onSubmitSearch={triggerHeaderSearchSubmit}
+                  canCheckIn={can('attendance.view')}
+                  canAwardLoyalty={isInzan}
+                  canAccessLockers={isInzan && canAccessLockers}
+                  compact
+                  resetNonce={headerSearchResetNonce}
+                />
+              </React.Suspense>
+            ) : isInzan ? (
               <InzanDualHeaderSearch
                 clients={clients}
                 searchQuery={searchQuery}
@@ -2526,6 +4142,7 @@ function AppContent() {
                 onSubmitAccountSearch={triggerAccountSearchSubmit}
                 onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
                 compact
+                resetNonce={headerSearchResetNonce}
               />
             ) : (
               <HeaderSearchInput
@@ -2533,12 +4150,18 @@ function AppContent() {
                 setSearchQuery={setSearchQuery}
                 onSubmitSearch={triggerHeaderSearchSubmit}
                 placeholder={t('header.search_placeholder')}
+                resetNonce={headerSearchResetNonce}
               />
             )}
           </div>
 
           {/* Main scrollable viewport */}
-          <main className="flex-grow overflow-y-auto p-3 sm:p-4 lg:p-6 xl:p-8 min-w-0 pb-[calc(5.25rem+var(--safe-bottom))] md:pb-8 ps-[max(0.75rem,var(--safe-left))] pe-[max(0.75rem,var(--safe-right))]">
+          <main ref={registerScrollContainer} className={`relative flex-grow overflow-y-auto overflow-x-hidden apple-overscroll-contain px-3 py-4 sm:p-5 lg:p-6 xl:p-8 min-w-0 ${isInzan ? 'pb-[max(2rem,var(--safe-bottom))]' : 'pb-[calc(5.25rem+var(--safe-bottom))]'} md:pb-8 ps-[max(0.75rem,var(--safe-left))] pe-[max(0.75rem,var(--safe-right))]`}>
+            {isTabPending && (
+              <div className="fixed top-0 inset-x-0 z-50 h-0.5 overflow-hidden pointer-events-none">
+                <div className={`h-full w-1/2 animate-pulse rounded-full ${isInzan ? 'bg-emerald-500' : 'bg-primary'}`} />
+              </div>
+            )}
             {(import.meta as any).env?.VITE_DB_BACKEND !== 'd1' && quotaBanner && !quotaBanner.dismissed && (
               <div
                 className={`mb-4 rounded-xl border px-4 py-2.5 flex items-center justify-between gap-3 text-xs ${
@@ -2572,183 +4195,444 @@ function AppContent() {
                 </button>
               </div>
             )}
-            <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4 sm:space-y-6">
+            {/* Simple Mode Hub Sub-Tool Bar */}
+            {!isDedicatedSalesMode && !isSgfOwnerScoped && isSimpleUi && activeSimpleHub && activeSimpleHub.allowedTabs.length > 1 && !(activeTab === 'clients' && activeClientId) && (
+              <div className="mb-4 flex flex-wrap items-center gap-2 p-2 rounded-2xl border bg-card/80">
+                {activeSimpleHub.allowedTabs.map((tid) => {
+                  const navDef = visibleNavItems.find((i) => i.id === tid);
+                  if (!navDef) return null;
+                  const Icon = navDef.icon;
+                  const active = activeTab === tid;
+                  return (
+                    <button
+                      key={tid}
+                      type="button"
+                      onClick={() => navigateToTab(tid)}
+                      onMouseEnter={() => preloadTab(tid)}
+                      onFocus={() => preloadTab(tid)}
+                      onPointerDown={() => preloadTab(tid)}
+                      className={`relative overflow-hidden h-10 px-3.5 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-2 transition-colors duration-100 cursor-pointer active:scale-[0.98] ${
+                        active
+                          ? 'bg-primary text-primary-foreground shadow-xs'
+                          : 'text-muted-foreground hover:text-foreground hover:bg-muted/70'
+                      }`}
+                    >
+                      <Icon className="relative z-10 h-4 w-4 shrink-0" />
+                      <span className="relative z-10">{navDef.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <Tabs value={activeTab} onValueChange={navigateToTab} className="space-y-4 sm:space-y-6">
             <ErrorBoundary compact resetKey={activeTab}>
-            <TabsContent value="notifications" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
+            {!readyTabs.has(activeTab) && !mountedHotTabs.has(activeTab) && (
+              <ModuleLoadingFallback />
+            )}
+            <div className={!readyTabs.has(activeTab) && !mountedHotTabs.has(activeTab) ? 'hidden' : 'contents'}>
+            <React.Suspense fallback={<ModuleLoadingFallback />}>
+            <TabsContent value="notifications" className="m-0 focus-visible:outline-none">
               <NotificationsPage />
             </TabsContent>
 
-            <TabsContent
-              value="dashboard"
-              keepMounted={visitedCoreTabs.has('dashboard')}
-              className={activeTab === 'dashboard' ? 'm-0 focus-visible:outline-none' : 'hidden'}
-            >
-              <React.Suspense fallback={<ModuleLoadingFallback />}>
-                <Dashboard resetNonce={dashboardResetNonce} />
-              </React.Suspense>
-            </TabsContent>
-
-            {(currentUser.role === 'manager' || currentUser.role === 'rep' || currentUser.role === 'admin' || currentUser.role === 'super_admin' || currentUser.role === 'crm_admin') && (
+            {isInzan ? (
+              (activeTab === 'dashboard' || mountedHotTabs.has('dashboard')) && (
+                isSgfOwnerScoped ? (
+                  <div
+                    role="tabpanel"
+                    aria-hidden={activeTab !== 'dashboard'}
+                    className={activeTab === 'dashboard' ? 'm-0 focus-visible:outline-none apple-panel-enter' : 'hidden'}
+                  >
+                    <SgfOwnerDashboard />
+                  </div>
+                ) : (
+                <div
+                  role="tabpanel"
+                  aria-hidden={activeTab !== 'dashboard'}
+                  className={activeTab === 'dashboard' ? 'm-0 focus-visible:outline-none apple-panel-enter' : 'hidden'}
+                >
+                  <div className="space-y-4">
+                    {uiMode === 'advanced' && (
+                      <div className="flex items-center justify-end">
+                        <div className="inline-flex rounded-xl border bg-muted/60 p-1">
+                          <button
+                            type="button"
+                            onClick={() => setAdvancedDashSubMode('master')}
+                            className={`relative overflow-hidden px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                              advancedDashSubMode === 'master' ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
+                            }`}
+                          >
+                            {advancedDashSubMode === 'master' && (
+                              <motion.span
+                                layoutId="crm-dashmode-pill"
+                                transition={{ type: 'spring', bounce: 0, duration: 0.28 }}
+                                className="absolute inset-0 rounded-lg bg-background shadow-xs"
+                              />
+                            )}
+                            <span className="relative z-10">Master Dashboard (17 Modules)</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAdvancedDashSubMode('classic')}
+                            className={`relative overflow-hidden px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                              advancedDashSubMode === 'classic' ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
+                            }`}
+                          >
+                            {advancedDashSubMode === 'classic' && (
+                              <motion.span
+                                layoutId="crm-dashmode-pill"
+                                transition={{ type: 'spring', bounce: 0, duration: 0.28 }}
+                                className="absolute inset-0 rounded-lg bg-background shadow-xs"
+                              />
+                            )}
+                            <span className="relative z-10">Classic CRM Analytics</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {uiMode === 'simple' || advancedDashSubMode === 'master' ? (
+                      <InzanMasterDashboardView
+                        isSimpleMode={uiMode === 'simple'}
+                        onNavigateTab={navigateToTab}
+                        onSelectClient={handleSelectDashboardClient}
+                        onOpenLoyaltyForMember={handleOpenLoyaltyForMember}
+                      />
+                    ) : (
+                      <Dashboard resetNonce={dashboardResetNonce} />
+                    )}
+                  </div>
+                </div>
+                )
+              )
+            ) : (
               <TabsContent
-                value="leads"
-                keepMounted={visitedCoreTabs.has('leads')}
-                className={activeTab === 'leads' ? 'm-0 focus-visible:outline-none' : 'hidden'}
+                value="dashboard"
+                className="m-0 focus-visible:outline-none space-y-4"
               >
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
-                  <Leads />
-                </React.Suspense>
+                {isSimpleUi && (
+                  <Card className="border-emerald-500/30 bg-gradient-to-r from-emerald-500/10 via-background to-background">
+                    <CardContent className="p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <Badge variant="outline" className="bg-emerald-500/15 text-emerald-500 border-emerald-500/30 text-[10px] font-bold uppercase tracking-wider">
+                            Simple Front-Desk Mode
+                          </Badge>
+                          <span className="text-xs text-muted-foreground font-medium">Quick reception actions</span>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Search any member by name, phone, or ID in the top bar for instant Check-In or Profile view.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {(can('payments.create') || isManagerOrSama) && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => setIsHeaderFastSaleOpen(true)}
+                            className="h-9 px-3.5 rounded-xl font-bold text-xs bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5"
+                          >
+                            <Zap className="h-3.5 w-3.5" />
+                            Fast Sale Wizard
+                          </Button>
+                        )}
+                        {can('attendance.view') && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => navigateToTab('attendance')}
+                            onMouseEnter={() => preloadTab('attendance')}
+                            className="h-9 px-3 rounded-xl font-bold text-xs gap-1.5"
+                          >
+                            <Scan className="h-3.5 w-3.5" />
+                            Check-In
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => navigateToTab('clients')}
+                          onMouseEnter={() => preloadTab('clients')}
+                          className="h-9 px-3 rounded-xl font-bold text-xs gap-1.5"
+                        >
+                          <Users className="h-3.5 w-3.5" />
+                          Members
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => navigateToTab('calendar')}
+                          onMouseEnter={() => preloadTab('calendar')}
+                          className="h-9 px-3 rounded-xl font-bold text-xs gap-1.5"
+                        >
+                          <CalendarIcon className="h-3.5 w-3.5" />
+                          Schedules
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                )}
+                <Dashboard resetNonce={dashboardResetNonce} />
               </TabsContent>
             )}
 
-            <TabsContent
-              value="clients"
-              keepMounted={visitedCoreTabs.has('clients')}
-              className={activeTab === 'clients' ? 'm-0 focus-visible:outline-none' : 'hidden'}
-            >
-              <React.Suspense fallback={<ModuleLoadingFallback />}>
-                <Clients />
-              </React.Suspense>
-            </TabsContent>
+            {canAccessLockers && (
+              mountedHotTabs.has('lockers') && (
+                <div
+                  role="tabpanel"
+                  aria-hidden={activeTab !== 'lockers'}
+                  className={activeTab === 'lockers' ? 'm-0 focus-visible:outline-none' : 'hidden'}
+                >
+                  <InzanLockerConsole
+                    isSimpleMode={isSimpleUi}
+                    isActiveTab={activeTab === 'lockers'}
+                    initialClientId={lockerPreselectClientId}
+                    onClearInitialClient={clearLockerInitialClient}
+                  />
+                </div>
+              )
+            )}
+
+            {isInzan && (
+              <TabsContent value="loyalty" className="m-0 focus-visible:outline-none">
+                <InzanLoyaltyHub
+                  initialMemberId={loyaltyMemberPreselectId}
+                  onSelectClientProfile={(cid: string) => {
+                    setActiveTab('clients');
+                    setActiveClientId(cid);
+                  }}
+                />
+              </TabsContent>
+            )}
+
+            {canAccessGuestsHub && (
+              <TabsContent value="guests-hub" className="m-0 focus-visible:outline-none">
+                <InzanGuestsReferralsHub
+                  onSelectClientProfile={(cid: string) => {
+                    setActiveTab('clients');
+                    setActiveClientId(cid);
+                  }}
+                />
+              </TabsContent>
+            )}
+
+            {(currentUser.role === 'manager' || currentUser.role === 'rep' || currentUser.role === 'admin' || currentUser.role === 'super_admin' || currentUser.role === 'crm_admin') && (
+              isInzan ? (
+                mountedHotTabs.has('leads') && (
+                  <div
+                    role="tabpanel"
+                    aria-hidden={activeTab !== 'leads'}
+                    className={activeTab === 'leads' ? 'm-0 focus-visible:outline-none' : 'hidden'}
+                  >
+                    <Leads />
+                  </div>
+                )
+              ) : (
+                <TabsContent
+                  value="leads"
+                  className="m-0 focus-visible:outline-none"
+                >
+                  <Leads />
+                </TabsContent>
+              )
+            )}
+
+            {isInzan ? (
+              mountedHotTabs.has('clients') && (
+                <div
+                  role="tabpanel"
+                  aria-hidden={activeTab !== 'clients'}
+                  className={activeTab === 'clients' ? 'm-0 focus-visible:outline-none' : 'hidden'}
+                >
+                  <Clients
+                    isSimpleMode={isSimpleUi}
+                    onOpenLockerForMember={openLockersForMember}
+                  />
+                </div>
+              )
+            ) : (
+              <TabsContent
+                value="clients"
+                className="m-0 focus-visible:outline-none"
+              >
+                <Clients
+                  isSimpleMode={isSimpleUi}
+                  onOpenLockerForMember={openLockersForMember}
+                />
+              </TabsContent>
+            )}
 
             <TabsContent value="calendar" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-              <React.Suspense fallback={<ModuleLoadingFallback />}>
-                <Calendar />
-              </React.Suspense>
+              <Calendar />
             </TabsContent>
 
             {features.bookings !== false && (
               <TabsContent value="bookings" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
                 <Bookings />
-              </React.Suspense>
               </TabsContent>
             )}
 
             <TabsContent value="packages" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-              <React.Suspense fallback={<ModuleLoadingFallback />}>
-                <Packages />
-              </React.Suspense>
+              <Packages />
             </TabsContent>
 
             {features.requests !== false && (
               <TabsContent value="requests" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
                 <AdminRequests />
-              </React.Suspense>
               </TabsContent>
             )}
 
             {features.pendingApprovals !== false && (
               <TabsContent value="pending-approvals" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
                 <PendingApprovals />
-              </React.Suspense>
               </TabsContent>
             )}
 
             {features.classBookingSystem === true && (
               <TabsContent value="class-manager" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
                 <ClassManager />
-              </React.Suspense>
               </TabsContent>
             )}
 
             {(features.nutrition !== undefined ? features.nutrition === true : isInzan) && (
               <TabsContent value="nutrition" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
                 <NutritionModule />
-              </React.Suspense>
               </TabsContent>
             )}
 
             {features.workoutLibrary !== false && (
               <TabsContent value="workout-library" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
                 <ExerciseLibraryHub mode="staff" />
-              </React.Suspense>
               </TabsContent>
             )}
 
             {features.tasks !== false && (
               <TabsContent value="tasks" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
-                  <Tasks />
-                </React.Suspense>
+                <Tasks />
               </TabsContent>
             )}
 
             {(canViewGlobalDashboard || canDeletePayments || can('payments.view')) && (
+              isInzan ? (
+                mountedHotTabs.has('payments') && (
+                  <div
+                    role="tabpanel"
+                    aria-hidden={activeTab !== 'payments'}
+                    className={activeTab === 'payments' ? 'm-0 focus-visible:outline-none' : 'hidden'}
+                  >
+                    <Payments isSimpleMode={isSimpleUi} />
+                  </div>
+                )
+              ) : (
+                <TabsContent
+                  value="payments"
+                  className="m-0 focus-visible:outline-none"
+                >
+                  <Payments isSimpleMode={isSimpleUi} />
+                </TabsContent>
+              )
+            )}
+
+            {isInzan ? (
+              mountedHotTabs.has('attendance') && (
+                <div
+                  role="tabpanel"
+                  aria-hidden={activeTab !== 'attendance'}
+                  className={activeTab === 'attendance' ? 'm-0 focus-visible:outline-none' : 'hidden'}
+                >
+                  <Attendance
+                    isActiveTab={activeTab === 'attendance'}
+                    quickCheckInClientId={pendingCheckInClientId}
+                    onConsumeQuickCheckIn={consumeQuickCheckIn}
+                  />
+                </div>
+              )
+            ) : (
               <TabsContent
-                value="payments"
-                keepMounted={visitedCoreTabs.has('payments')}
-                className={activeTab === 'payments' ? 'm-0 focus-visible:outline-none' : 'hidden'}
+                value="attendance"
+                className="m-0 focus-visible:outline-none"
               >
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
-                  <Payments />
-                </React.Suspense>
+                <Attendance
+                  quickCheckInClientId={pendingCheckInClientId}
+                  onConsumeQuickCheckIn={consumeQuickCheckIn}
+                />
               </TabsContent>
             )}
 
-            <TabsContent
-              value="attendance"
-              keepMounted={visitedCoreTabs.has('attendance')}
-              className={activeTab === 'attendance' ? 'm-0 focus-visible:outline-none' : 'hidden'}
-            >
-              <React.Suspense fallback={<ModuleLoadingFallback />}>
-                <Attendance />
-              </React.Suspense>
-            </TabsContent>
+            {(isManagerOrSama || canAny([
+              'finance.view_hub',
+              'finance.view_pnl',
+              'finance.manage_expenses',
+              'finance.bank_reconciliation',
+              'finance.view_deferred_revenue',
+              'finance.manage_vat_credit_notes',
+              'finance.view_payroll',
+              'finance.manage_ar_bnpl',
+              'finance.export_journals',
+              'finance.lock_period',
+              'payments.reconcile',
+            ])) && (
+              isInzan ? (
+                activeTab === 'accounting' && (
+                  <div role="tabpanel" className="m-0 apple-panel-enter focus-visible:outline-none">
+                    <AccountingHub />
+                  </div>
+                )
+              ) : (
+                <TabsContent value="accounting" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
+                  <AccountingHub />
+                </TabsContent>
+              )
+            )}
 
             {features.debtors === true && (
-              <TabsContent value="debtors" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
-                <Debtors />
-              </React.Suspense>
-              </TabsContent>
+              isInzan ? (
+                activeTab === 'debtors' && (
+                  <div role="tabpanel" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
+                    <Debtors />
+                  </div>
+                )
+              ) : (
+                <TabsContent value="debtors" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
+                  <Debtors />
+                </TabsContent>
+              )
             )}
 
             {features.unconfirmedMemberships === true && (
               <TabsContent value="unconfirmed-memberships" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
                 <UnconfirmedMemberships />
-              </React.Suspense>
               </TabsContent>
             )}
 
             {(isManagerOrSama || canAny(['packages.view', 'packages.manage', 'payments.create'])) && (
               <TabsContent value="corporate-accounts" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
-                  <CorporateAccountManager />
-                </React.Suspense>
+                <CorporateAccountManager />
               </TabsContent>
             )}
 
             {(isManagerOrSama || can('reports.view_basic') || can('reports.view_advanced')) && (
               <TabsContent value="reports" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
                 <Reports />
-              </React.Suspense>
+              </TabsContent>
+            )}
+
+            {(canAccessSettings || can('reports.view_audit_logs')) && (
+              <TabsContent value="audit" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
+                <AuditLogs />
               </TabsContent>
             )}
 
             {canAccessSettings && (
               <>
-                <TabsContent value="audit" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                  <React.Suspense fallback={<ModuleLoadingFallback />}>
-                  <AuditLogs />
-                </React.Suspense>
-                </TabsContent>
                 <TabsContent value="settings" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                  <React.Suspense fallback={<ModuleLoadingFallback />}>
-                    <Settings />
-                  </React.Suspense>
+                  <Settings />
                 </TabsContent>
                 {!/mitrixogymcrmCRM-Mobile/i.test(navigator.userAgent) && (
                   <TabsContent value="qrcode" className="m-0 animate-in fade-in-50 duration-300 p-4 focus-visible:outline-none">
-                    <React.Suspense fallback={<ModuleLoadingFallback />}>
-                      <QRCodePage />
-                    </React.Suspense>
+                    <QRCodePage />
                   </TabsContent>
                 )}
               </>
@@ -2756,119 +4640,128 @@ function AppContent() {
 
             {canUseQuoteGenerator && (
               <TabsContent value="quotes" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
                 <QuoteGenerator />
-              </React.Suspense>
               </TabsContent>
             )}
 
             {(currentUser.role === 'manager' || currentUser.role === 'rep' || currentUser.role === 'admin' || currentUser.role === 'super_admin' || currentUser.role === 'crm_admin') && (
               <TabsContent value="operations" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
                 <ClubOperations />
-              </React.Suspense>
               </TabsContent>
             )}
 
-            {isPlatformAdmin && (
+            {((!isInzan && isPlatformAdmin) || (isInzan && isDevArchitect)) && (
               <TabsContent value="admin-hub" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
                 <AdminHub />
-              </React.Suspense>
+              </TabsContent>
+            )}
+
+            {isInzan && canAccessManagementHub && (
+              <TabsContent value="management-hub" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
+                <InzanManagementHub onNavigateTab={navigateToTab} />
+              </TabsContent>
+            )}
+
+            {isInzan && (isSgfOwnerScoped || isManagerOrSama || isGeneralManagerOrCEO(currentUser) || isDevArchitect) && (
+              <TabsContent value="sgf-academy" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
+                <SgfOwnerDashboard />
+              </TabsContent>
+            )}
+
+            {isInzan && (canAccessSettings || canAccessManagementHub || isManagerOrSama || isDevArchitect) && (
+              <TabsContent value="subdomains" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
+                <AdminSubdomainsManager />
               </TabsContent>
             )}
 
             {isInzan && effectiveRole !== 'client' && (
               <TabsContent value="inzan-ops" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
-                  <InzanOpsEmbeddedView initialSubTab={inzanOpsInitialTab} />
-                </React.Suspense>
+                <InzanOpsEmbeddedView initialSubTab={inzanOpsInitialTab} />
               </TabsContent>
             )}
 
             {/* Premium Modules — only render when flag is enabled */}
             {features.advancedReports === true && (
               <TabsContent value="advanced-reports" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
                 <AdvancedReports />
-              </React.Suspense>
               </TabsContent>
             )}
 
             {features.callCenter === true && (
               <TabsContent value="call-center" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
                 <CallCenter />
-              </React.Suspense>
               </TabsContent>
             )}
 
             {features.lostAndFound === true && (
               <TabsContent value="lost-and-found" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
                 <LostAndFound />
-              </React.Suspense>
               </TabsContent>
             )}
 
             {features.complaints === true && (
               <TabsContent value="complaints" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <React.Suspense fallback={<ModuleLoadingFallback />}>
                 <Complaints />
-              </React.Suspense>
               </TabsContent>
             )}
 
+            </React.Suspense>
+            </div>
             </ErrorBoundary>
             </Tabs>
           </main>
         </div>
       </div>
 
-      {/* Mobile Quick-Access Bottom Navigation Bar */}
-      <nav
-        aria-label="Mobile quick navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-border/80 bg-card/95 backdrop-blur-xl px-2 pt-1.5 pb-[max(0.5rem,var(--safe-bottom))] flex items-center justify-around gap-1 shadow-[0_-8px_24px_-12px_rgba(0,0,0,0.25)]"
-      >
-        {mobilePinnedNavItems.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
-          const badgeCount = notificationTabCounts[item.id] || 0;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => navigateToTab(item.id)}
-              className={`relative flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-[10px] font-semibold transition-colors ${
-                isActive
-                  ? 'text-primary bg-primary/10'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <div className="relative">
-                <Icon className="h-4 w-4" />
-                {badgeCount > 0 && (
-                  <span className="absolute -top-1 -right-2 h-2 w-2 rounded-full bg-destructive" />
-                )}
-              </div>
-              <span className="truncate max-w-full">{item.label}</span>
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => setIsMobileSidebarOpen(true)}
-          className="relative flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-[10px] font-semibold text-muted-foreground hover:text-foreground transition-colors"
+      {/* Mobile Quick-Access Bottom Navigation Bar (disabled on INZAN — slide-push hamburger menu provides full desktop parity) */}
+      {!isInzan && (
+        <nav
+          aria-label="Mobile quick navigation"
+          className="md:hidden fixed bottom-0 inset-x-0 z-40 apple-glass-bar border-t border-border/80 px-2 pt-1.5 pb-[max(0.5rem,var(--safe-bottom))] flex items-center justify-around gap-1 shadow-[0_-8px_24px_-12px_rgba(0,0,0,0.25)]"
         >
-          <div className="relative">
-            <Menu className="h-4 w-4" />
-            {hasDrawerAlerts && (
-              <span className="absolute -top-0.5 -right-1 h-2 w-2 rounded-full bg-destructive" />
-            )}
-          </div>
-          <span>Menu</span>
-        </button>
-      </nav>
+          {mobilePinnedNavItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            const badgeCount = notificationTabCounts[item.id] || 0;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onMouseEnter={() => preloadTab(item.id)}
+                onFocus={() => preloadTab(item.id)}
+                onPointerDown={() => preloadTab(item.id)}
+                onClick={() => navigateToTab(item.id)}
+                className={`relative flex-1 min-w-0 min-h-[52px] flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-[10px] font-semibold transition-colors ${
+                  isActive
+                    ? 'text-primary bg-primary/10'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <div className="relative">
+                  <Icon className="h-4 w-4" />
+                  {badgeCount > 0 && (
+                    <span className="absolute -top-1 -right-2 h-2 w-2 rounded-full bg-destructive" />
+                  )}
+                </div>
+                <span className="truncate max-w-full">{item.label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setIsMobileSidebarOpen(true)}
+            className="relative flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-[10px] font-semibold text-muted-foreground hover:text-foreground transition-colors"
+          >
+            <div className="relative">
+              <Menu className="h-4 w-4" />
+              {hasDrawerAlerts && (
+                <span className="absolute -top-0.5 -right-1 h-2 w-2 rounded-full bg-destructive" />
+              )}
+            </div>
+            <span>Menu</span>
+          </button>
+        </nav>
+      )}
 
       {/* Global Search Fallback Dialog */}
       <Dialog open={searchFallbackOpen} onOpenChange={setSearchFallbackOpen}>
@@ -2879,7 +4772,7 @@ function AppContent() {
               Member Not Found
             </DialogTitle>
             <DialogDescription className="text-muted-foreground pt-2">
-              No member or lead was found matching "{searchQuery}". Would you like to create a new lead with this information?
+              No member or lead was found matching "{searchFallbackQuery}". Would you like to create a new lead with this information?
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="mt-4 gap-2">
@@ -2892,10 +4785,11 @@ function AppContent() {
             <Button
               variant="default"
               onClick={() => {
-                const isNumeric = /^\d+$/.test(searchQuery.trim());
+                const trimmed = searchFallbackQuery.trim();
+                const isNumeric = /^\d+$/.test(trimmed);
                 setPrefilledLeadData({
-                  name: isNumeric ? '' : searchQuery.trim(),
-                  phone: isNumeric ? searchQuery.trim() : ''
+                  name: isNumeric ? '' : trimmed,
+                  phone: isNumeric ? trimmed : ''
                 });
                 setActiveTab('leads');
                 setSearchFallbackOpen(false);
@@ -2924,6 +4818,176 @@ function AppContent() {
               setActiveTab('inzan-ops');
             }}
           />
+        </React.Suspense>
+      )}
+      {isInzan && (
+        <Dialog open={macBoostOpen} onOpenChange={setMacBoostOpen}>
+          <DialogContent className="sm:max-w-lg rounded-2xl">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2 text-lg font-bold">
+                <Zap className="h-5 w-5 text-amber-500" />
+                PC &amp; Mac Reception Speed Boost
+              </DialogTitle>
+              <DialogDescription>
+                Auto-tunes the CRM for dual-core / 3.5–4 GB RAM Windows laptops (like AMD E2-9000) and legacy 8 GB Macs by disabling blur filters, heavy animations, and excess background polling.
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="space-y-4 py-2 text-xs">
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="font-bold text-foreground">
+                    Detected Device: {hardwareProfile.cores > 0 ? `${hardwareProfile.cores} CPU cores` : 'Standard CPU'} ·{' '}
+                    {hardwareProfile.memoryGb ? `${hardwareProfile.memoryGb} GB RAM` : 'Standard RAM'}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Turbo Lite Mode:{' '}
+                    <strong className={liteModeActive ? 'text-emerald-400' : 'text-foreground'}>
+                      {liteModeActive ? 'ON (Low-Spec Turbo)' : 'OFF (Full Effects)'}
+                    </strong>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant={liteModeActive ? 'default' : 'outline'}
+                  onClick={toggleInzanLitePerf}
+                  className="rounded-xl text-xs font-bold h-8"
+                >
+                  {liteModeActive ? 'Turbo Lite: ON' : 'Enable Turbo Lite'}
+                </Button>
+              </div>
+
+              {/* Windows 10/11 Reception Laptop Boost */}
+              <div className="space-y-1.5 rounded-xl border border-sky-500/30 bg-sky-500/5 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-bold text-foreground">Windows 10 / 11 Laptop Boost (PowerShell)</p>
+                  <a
+                    href="/inzan-windows-boost.ps1"
+                    download="inzan-windows-boost.ps1"
+                    className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-background px-2.5 py-1 text-[11px] font-bold text-sky-400 hover:bg-sky-500/10"
+                  >
+                    <Download className="h-3 w-3" />
+                    .ps1 Script
+                  </a>
+                </div>
+                <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/60 p-2">
+                  <code className="flex-1 overflow-x-auto whitespace-nowrap font-mono text-[11px] text-foreground">
+                    irm https://admin.inzanathletics.com/inzan-windows-boost.ps1 | iex
+                  </code>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="h-7 shrink-0 px-2.5 text-[11px]"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(
+                        'irm https://admin.inzanathletics.com/inzan-windows-boost.ps1 | iex'
+                      );
+                      setWinCmdCopied(true);
+                      setTimeout(() => setWinCmdCopied(false), 2000);
+                    }}
+                  >
+                    {winCmdCopied ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 mr-1 text-emerald-500" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5 mr-1" />
+                        Copy
+                      </>
+                    )}
+                  </Button>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Tip on 3.5 GB laptops: keep only 1–2 Chrome tabs open and enable Chrome Memory Saver (<code className="font-mono">chrome://settings/performance</code>).
+                </p>
+              </div>
+
+              {/* macOS Reception iMac Boost */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold text-foreground">
+                    macOS Reception iMac Boost (Terminal):
+                  </p>
+                  <a
+                    href="/inzan-imac-boost.sh"
+                    download="inzan-imac-boost.sh"
+                    className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-2.5 py-1 text-[11px] font-semibold text-foreground hover:bg-muted"
+                  >
+                    <Download className="h-3 w-3" />
+                    .sh Script
+                  </a>
+                </div>
+                <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/60 p-2">
+                  <code className="flex-1 overflow-x-auto whitespace-nowrap font-mono text-[11px] text-foreground">
+                    curl -fsSL https://admin.inzanathletics.com/inzan-imac-boost.sh | bash
+                  </code>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="h-7 shrink-0 px-2.5 text-[11px]"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(
+                        'curl -fsSL https://admin.inzanathletics.com/inzan-imac-boost.sh | bash'
+                      );
+                      setMacCmdCopied(true);
+                      setTimeout(() => setMacCmdCopied(false), 2000);
+                    }}
+                  >
+                    {macCmdCopied ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 mr-1 text-emerald-500" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5 mr-1" />
+                        Copy
+                      </>
+                    )}
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setMacBoostOpen(false)}>
+                Close
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {!isInzan && (
+        <React.Suspense fallback={null}>
+          <SimpleSaleWizardModal
+            open={isHeaderFastSaleOpen}
+            onOpenChange={setIsHeaderFastSaleOpen}
+            modeLabel="Strike Fast Sale & Member Enrollment"
+            onSwitchToAdvanced={(cid) => {
+              setIsHeaderFastSaleOpen(false);
+              if (cid) {
+                setActiveClientId(cid);
+                navigateToTab('clients');
+              } else {
+                navigateToTab('payments');
+              }
+            }}
+            onSuccess={(cid) => {
+              if (cid) {
+                setActiveClientId(cid);
+              }
+            }}
+          />
+        </React.Suspense>
+      )}
+      {currentUser && currentUser.role !== 'client' && (
+        <React.Suspense fallback={null}>
+          <PostPaymentContractModal />
         </React.Suspense>
       )}
     </div>
@@ -2995,24 +5059,51 @@ function GlobalLoadingBarGate() {
 }
 
 export default function App() {
+  const [litePerf, setLitePerf] = React.useState(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return resolveLitePerfMode({
+      urlParam: params.get('lite'),
+      savedPref: (() => {
+        try {
+          return window.localStorage?.getItem('inzan_lite_perf') ?? null;
+        } catch {
+          return null;
+        }
+      })(),
+      hardware: detectHardwareProfile(),
+    }).enabled;
+  });
+
   React.useEffect(() => {
     initGlobalErrorTelemetry();
+    const handler = (ev: Event) => {
+      const enabled = Boolean((ev as CustomEvent<{ enabled?: boolean }>)?.detail?.enabled);
+      setLitePerf(enabled);
+    };
+    window.addEventListener('inzan:lite-perf-change', handler as EventListener);
+    return () => window.removeEventListener('inzan:lite-perf-change', handler as EventListener);
   }, []);
 
   return (
+    <MotionConfig reducedMotion={litePerf ? 'always' : 'user'}>
     <ErrorBoundary>
       <BrowserRouter>
         <AuthProvider>
           <AuthAwareSettingsProvider>
-            <AppProvider>
+            <HeaderSearchProvider>
+              <AppNavigationProvider>
+                <AppProvider>
               <ThemeProvider>
                 <LanguageProvider>
                   <CartProvider>
                     <TenantInitWrapper>
                       <GlobalLoadingBarGate />
                       <OfflineBanner />
-                      <AppUpdateBanner />
-                      <SmartPWAInstallGate />
+                      <React.Suspense fallback={null}>
+                        <AppUpdateBanner />
+                        <SmartPWAInstallGate />
+                      </React.Suspense>
                       <NotificationsProvider>
                         <AppContent />
                       </NotificationsProvider>
@@ -3024,9 +5115,12 @@ export default function App() {
                 </LanguageProvider>
               </ThemeProvider>
             </AppProvider>
+            </AppNavigationProvider>
+            </HeaderSearchProvider>
           </AuthAwareSettingsProvider>
         </AuthProvider>
       </BrowserRouter>
     </ErrorBoundary>
+    </MotionConfig>
   );
 }

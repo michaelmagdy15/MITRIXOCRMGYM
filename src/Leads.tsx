@@ -1,9 +1,11 @@
 import { QRCodeSVG } from 'qrcode.react';
 import React, { useState, useDeferredValue, useRef, useEffect, useMemo } from 'react';
-import { useAppContext } from './context';
-import { getTenantId } from './firebase';
+import { useAppData, useAppNavigationActions, useAppSelection, useHeaderSearchActions } from './context';
+import { db, getTenantId } from './firebase';
+import { collection, doc, getDocs, limit, onSnapshot, query, updateDoc, where } from 'firebase/firestore';
+import { isD1AdapterActive, searchClientsFastD1, fetchGuestConversionReportD1, type GuestConversionReportResponse } from './lib/d1FirestoreAdapter';
 import { useLanguage } from './contexts/LanguageContext';
-import { ASSIGNABLE_ROLES, isAssignableSalesUser, isAssignableSalesName } from './constants';
+import { ASSIGNABLE_ROLES, isAssignableSalesUser, isAssignableSalesName, getSafeDisplayLeadId } from './constants';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
@@ -16,16 +18,22 @@ import { Textarea } from '@/components/ui/textarea';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { format, parseISO, isBefore, addDays, differenceInDays } from 'date-fns';
 import { safeFormatDate, toValidDate, safeIsoDate } from './utils/dateUtils';
-import { Client, LeadCategory, LeadInterest, LeadSource, LeadStage, Branch, InteractionType, InteractionOutcome, Gender, ClientPackage, Package, Coach } from './types';
+import { Client, LeadCategory, LeadInterest, LeadSource, LeadStage, Branch, InteractionType, InteractionOutcome, Gender, ClientPackage, Package, Coach, PaymentTenderLeg } from './types';
+import { SplitTenderBuilder } from './components/SplitTenderBuilder';
+import { buildPaymentTenderPayload } from './utils/paymentTenders';
 import { Phone, Calendar, MessageSquare, Plus, FileSpreadsheet, Download, UserCheck, ArrowRight, Package as PackageIcon, Sparkles, CheckCircle2, Clock, Building2, Dumbbell, CreditCard } from 'lucide-react';
 import ImportData from './ImportData';
 import ImportHistory from './ImportHistory';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Trash2, ChevronLeft, ChevronRight, User, Search, MapPin, Tag, Info, AlertCircle, Activity, QrCode, Copy, RefreshCw } from 'lucide-react';
+import { Trash2, ChevronLeft, ChevronRight, User, Search, MapPin, Tag, Info, AlertCircle, Activity, QrCode, Copy, RefreshCw, BarChart3, MoreHorizontal, ChevronDown } from 'lucide-react';
+import { isPlatformDeveloper } from './utils/inzanOrg';
+import { isDedicatedSalesWorkspaceUser } from './utils/permissions';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { resolveUserDisplay } from './utils/resolveUserDisplay';
 import { addClient as addClientWithId } from './services/clientService';
 import { WhatsAppDialog } from './components/WhatsAppDialog';
+import { SalesCommandCenter } from './components/sales/SalesCommandCenter';
+import { TransferPortfolioDialog } from './components/sales/TransferPortfolioDialog';
 import { MessageCircle } from 'lucide-react';
 import { downloadFile } from './utils/download';
 import { PhoneInput } from './components/ui/PhoneInput';
@@ -38,22 +46,25 @@ import { DuplicateMemberBanner } from './components/DuplicateMemberBanner';
 function Leads() {
   const {
     currentUser,
+    previewRole,
     users,
     canAssignLeads,
     canDeleteRecords,
+    can,
     fetchClientDetails,
     clients, addClient, updateClient, deleteMultipleClients, deleteClient, addComment, addInteraction,
-    prefilledLeadData, setPrefilledLeadData,
     branches,
     features,
     packages,
     coaches,
     addPayment,
-    setActiveTab: setNavTab,
-    setActiveClientId
-  } = useAppContext();
+  } = useAppData();
+  const { prefilledLeadData } = useAppSelection();
+  const { setPrefilledLeadData, setActiveTab: setNavTab, setActiveClientId } = useAppNavigationActions();
+  const { clearHeaderSearch } = useHeaderSearchActions();
   const { t } = useLanguage();
   const isInzan = getTenantId() === 'inzanathletics' || features?.salesPipelineStages === '7-stage';
+  const hideBranchSelector = isInzan || branches.length <= 1;
   const userByIdMap = React.useMemo(() => new Map(users.map(u => [u.id, u])), [users]);
   const userByNameLowerMap = React.useMemo(() => {
     const map = new Map<string, (typeof users)[number]>();
@@ -67,6 +78,22 @@ function Leads() {
   // Debounce timers for lead name/phone edits
   const debounceTimers = useRef<{ [key: string]: any }>({});
   const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
+  const [showHeaderTools, setShowHeaderTools] = useState(false);
+  const sidebarControlledHub = Boolean(
+    isInzan &&
+      !isPlatformDeveloper(currentUser) &&
+      isDedicatedSalesWorkspaceUser(currentUser, previewRole)
+  );
+  const isRepOnlySimpleHeader = Boolean(
+    sidebarControlledHub && !can('leads.transfer') && !canDeleteRecords
+  );
+  const [hideQuickStart, setHideQuickStart] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('inzan_sales_quickstart_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [selectedLead, setSelectedLead] = useState<Client | null>(null);
   const [whatsAppLead, setWhatsAppLead] = useState<Client | null>(null);
   const [newComment, setNewComment] = useState('');
@@ -104,6 +131,7 @@ function Leads() {
     }, delayMs);
   };
   const [isNewLeadOpen, setIsNewLeadOpen] = useState(false);
+  const [leadsViewMode, setLeadsViewMode] = useState<'hub' | 'table'>('hub');
   const [activeTab, setActiveTab] = useState('all');
   const didSetDefaultTab = useRef(false);
 
@@ -149,6 +177,58 @@ function Leads() {
     }
   }, [prefilledLeadData, setPrefilledLeadData]);
 
+  // Auto-ingest QR / Entrance Kiosk guest registrations straight into CRM Leads (zero manual bottleneck)
+  const ingestedGuestIdsRef = useRef<Set<string>>(new Set());
+  const clientsForGuestDedupRef = useRef(clients);
+  clientsForGuestDedupRef.current = clients;
+  useEffect(() => {
+    if (!isInzan || !currentUser || currentUser.role === 'client') return;
+    const q = query(collection(db, 'pendingAccounts'), limit(60));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const guestItems = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .filter((item) => item.kind === 'guest_lead' && item.status === 'pending');
+
+        guestItems.forEach(async (guest) => {
+          if (ingestedGuestIdsRef.current.has(guest.id)) return;
+          ingestedGuestIdsRef.current.add(guest.id);
+          try {
+            const nowIso = new Date().toISOString();
+            const digits = String(guest.phone || '').replace(/\D/g, '').slice(-10);
+            const alreadyInClients =
+              digits.length >= 8 &&
+              clientsForGuestDedupRef.current.some((c) => String(c.phone || '').replace(/\D/g, '').slice(-10) === digits);
+
+            if (!alreadyInClients) {
+              await addClientWithId({
+                id: '',
+                name: guest.name || 'Guest Visitor',
+                phone: guest.phone || '',
+                email: guest.email || '',
+                source: (guest.leadSource as LeadSource) || 'Walk-in',
+                status: 'Lead',
+                stage: 'Trial/Visit',
+                isGuestRegistration: true,
+                createdAt: guest.createdAt || nowIso,
+                updatedAt: nowIso,
+              } as any);
+            }
+            await updateDoc(doc(db, 'pendingAccounts', guest.id), {
+              status: 'approved',
+              promotedAt: nowIso,
+            });
+          } catch (err) {
+            console.warn('[Leads] QR Guest auto-ingest deferred:', err);
+          }
+        });
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [isInzan, currentUser?.id, currentUser?.role]);
+
   const [isConvertDialogOpen, setIsConvertDialogOpen] = useState(false);
   const [leadToConvert, setLeadToConvert] = useState<Client | null>(null);
   const [convertPackageId, setConvertPackageId] = useState<string>('');
@@ -158,6 +238,7 @@ function Leads() {
   const [convertCoachId, setConvertCoachId] = useState<string>('');
   const [convertRecordPayment, setConvertRecordPayment] = useState<boolean>(true);
   const [convertPaymentMethod, setConvertPaymentMethod] = useState<'Cash' | 'Credit Card' | 'Bank Transfer' | 'Instapay' | 'Other'>('Cash');
+  const [convertTenders, setConvertTenders] = useState<PaymentTenderLeg[]>([{ method: 'Cash', amount: 0 }]);
   const [convertPaymentAmount, setConvertPaymentAmount] = useState<string>('');
   const [convertInstapayRef, setConvertInstapayRef] = useState<string>('');
   const [convertPaymentNotes, setConvertPaymentNotes] = useState<string>('');
@@ -172,15 +253,8 @@ function Leads() {
   const [quickNoteOutcome, setQuickNoteOutcome] = useState<InteractionOutcome>('Not Answered');
   const [isSavingQuickNote, setIsSavingQuickNote] = useState<boolean>(false);
 
-  // Sales Rep Portfolio Transfer modal (for when a sales rep leaves the gym)
+  // Sales Rep Portfolio Transfer modal (for when a sales rep leaves the gym or batch reassigning filtered segments)
   const [isTransferRepOpen, setIsTransferRepOpen] = useState<boolean>(false);
-  const [transferSourceRep, setTransferSourceRep] = useState<string>('');
-  const [transferMode, setTransferMode] = useState<'single' | 'round-robin'>('single');
-  const [transferTargetRep, setTransferTargetRep] = useState<string>('');
-  const [transferPoolReps, setTransferPoolReps] = useState<string[]>([]);
-  const [transferStageFilter, setTransferStageFilter] = useState<string>('All');
-  const [transferCallFilter, setTransferCallFilter] = useState<'all' | 'has_call' | 'no_call'>('all');
-  const [isTransferringRep, setIsTransferringRep] = useState<boolean>(false);
 
   const getQRCodeAsBlob = async (memberId: string): Promise<Blob> => {
     return new Promise((resolve, reject) => {
@@ -236,10 +310,109 @@ function Leads() {
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 20;
 
+  const [remoteLeadMatches, setRemoteLeadMatches] = useState<Client[]>([]);
+  const [historicalLeadsExtra, setHistoricalLeadsExtra] = useState<Client[]>([]);
+  const [loadingHistoricalLeads, setLoadingHistoricalLeads] = useState(false);
+  const [historicalLeadsLoaded, setHistoricalLeadsLoaded] = useState(false);
+
+  const d1ActiveLeads = isD1AdapterActive();
+  const [d1LeadReport, setD1LeadReport] = useState<GuestConversionReportResponse | null>(null);
+  const [showConversionReport, setShowConversionReport] = useState(false);
+  const [loadingConvReport, setLoadingConvReport] = useState(false);
+  const [convDateFrom, setConvDateFrom] = useState('');
+  const [convDateTo, setConvDateTo] = useState('');
+  const [convSalesRep, setConvSalesRep] = useState('all');
+
+  useEffect(() => {
+    if (!d1ActiveLeads) return;
+    let active = true;
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = setTimeout(async () => {
+      if (showConversionReport && active) setLoadingConvReport(true);
+      try {
+        const res = await fetchGuestConversionReportD1(
+          showConversionReport
+            ? {
+                dateFrom: convDateFrom || undefined,
+                dateTo: convDateTo || undefined,
+                salesRep: convSalesRep !== 'all' ? convSalesRep : undefined,
+                page: 1,
+                pageSize: 20,
+              }
+            : { page: 1, pageSize: 20 },
+          ctrl?.signal
+        );
+        if (active) setD1LeadReport(res);
+      } catch (err) {
+        if ((err as Error)?.name !== 'AbortError') {
+          console.warn('[Leads] Failed to fetch D1 guest conversion report:', err);
+        }
+      } finally {
+        if (active && showConversionReport) setLoadingConvReport(false);
+      }
+    }, showConversionReport ? 150 : 0);
+
+    return () => {
+      active = false;
+      ctrl?.abort();
+      clearTimeout(timer);
+    };
+  }, [d1ActiveLeads, showConversionReport, convDateFrom, convDateTo, convSalesRep]);
+
+  useEffect(() => {
+    const q = searchTerm.trim();
+    if (!isD1AdapterActive() || q.length < 2) {
+      setRemoteLeadMatches([]);
+      return;
+    }
+    let active = true;
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await searchClientsFastD1<Client>(q, 'all', 80, ctrl?.signal);
+        if (!active) return;
+        setRemoteLeadMatches(
+          (res.docs || []).filter((d) => String(d.status || '').toLowerCase() === 'lead' && !(d as any).isDeleted && !(d as any).mergedInto)
+        );
+      } catch {
+        if (active) setRemoteLeadMatches([]);
+      }
+    }, 250);
+    return () => {
+      active = false;
+      ctrl?.abort();
+      clearTimeout(timer);
+    };
+  }, [searchTerm]);
+
+  const handleLoadHistoricalLeads = async () => {
+    if (loadingHistoricalLeads || historicalLeadsLoaded) return;
+    setLoadingHistoricalLeads(true);
+    try {
+      const snap = await getDocs(query(collection(db, 'clients'), where('status', '==', 'Lead'), limit(2500)));
+      setHistoricalLeadsExtra(
+        snap.docs
+          .map((d) => ({ ...d.data(), id: d.id } as Client))
+          .filter((d) => !(d as any).isDeleted && !(d as any).mergedInto)
+      );
+      setHistoricalLeadsLoaded(true);
+    } catch (err) {
+      console.warn('[Leads] Failed to load historical leads:', err);
+    } finally {
+      setLoadingHistoricalLeads(false);
+    }
+  };
+
   const allLeads = useMemo(() => {
     const isRestrictedRep = currentUser?.role === 'rep' && !canAssignLeads && currentUser?.can_view_global_dashboard !== true;
     const userNameLower = (currentUser?.name || '').trim().toLowerCase();
-    return clients.filter(c => {
+    const byId = new Map<string, Client>();
+    for (const c of [...clients, ...historicalLeadsExtra, ...remoteLeadMatches]) {
+      if (c?.id && c.status === 'Lead' && !(c as any).isDeleted && !(c as any).mergedInto) {
+        if (!byId.has(c.id)) byId.set(c.id, c);
+      }
+    }
+    return Array.from(byId.values()).filter(c => {
       if (c.status !== 'Lead') return false;
       if (isRestrictedRep) {
         if (c.assignedTo === currentUser.id || c.salesRep === currentUser.id) return true;
@@ -252,7 +425,7 @@ function Leads() {
       }
       return true;
     });
-  }, [clients, currentUser?.role, currentUser?.id, currentUser?.name, currentUser?.can_view_global_dashboard, canAssignLeads]);
+  }, [clients, historicalLeadsExtra, remoteLeadMatches, currentUser?.role, currentUser?.id, currentUser?.name, currentUser?.can_view_global_dashboard, canAssignLeads]);
 
   const calculateLeadScore = (lead: Client) => {
     let score = 0;
@@ -642,67 +815,6 @@ function Leads() {
     }
   };
 
-  // Candidates matching the Sales Rep Portfolio Transfer modal filters
-  const transferCandidateLeads = useMemo(() => {
-    if (!transferSourceRep) return [];
-    return allLeads.filter(l => {
-      if (!matchesRepFilter(l, transferSourceRep)) return false;
-      if (transferStageFilter !== 'All' && (l.stage || 'New') !== transferStageFilter) return false;
-      const hasCall = !!getLatestCallInfo(l) || !!getLatestCommentInfo(l);
-      if (transferCallFilter === 'has_call' && !hasCall) return false;
-      if (transferCallFilter === 'no_call' && hasCall) return false;
-      return true;
-    });
-  }, [allLeads, transferSourceRep, transferStageFilter, transferCallFilter, users]);
-
-  const handleExecuteRepTransfer = async () => {
-    if (transferCandidateLeads.length === 0) return;
-    const targets = transferMode === 'single'
-      ? (transferTargetRep ? [transferTargetRep] : [])
-      : transferPoolReps;
-    if (targets.length === 0) {
-      alert('Please select at least one target Sales Rep to receive the leads.');
-      return;
-    }
-
-    setIsTransferringRep(true);
-    try {
-      const sourceLabel = repSummaries.find(r => r.value === transferSourceRep)?.label || transferSourceRep;
-      const nowIso = new Date().toISOString();
-      for (let i = 0; i < transferCandidateLeads.length; i++) {
-        const lead = transferCandidateLeads[i];
-        const targetKey = targets[i % targets.length];
-        if (!lead || !targetKey) continue;
-        const resolved = resolveRepTarget(targetKey);
-        await updateClient(lead.id, {
-          assignedTo: resolved.assignedTo,
-          salesName: resolved.salesName,
-          salesRep: resolved.salesRep,
-          assignedAt: nowIso,
-          transferredAt: nowIso,
-          assignedBy: currentUser?.name || currentUser?.id || 'System',
-          previousAssignedTo: lead.assignedTo || lead.salesName || sourceLabel,
-        });
-      }
-      await addAuditLog(
-        'UPDATE',
-        'CLIENT',
-        transferSourceRep,
-        `Transferred ${transferCandidateLeads.length} leads from "${sourceLabel}" (${transferMode === 'single' ? `to ${resolveRepTarget(targets[0] || '').salesName}` : `distributed across ${targets.length} reps`}).`,
-        currentUser?.name
-      );
-      setIsTransferRepOpen(false);
-      setTransferSourceRep('');
-      setTransferTargetRep('');
-      setTransferPoolReps([]);
-    } catch (err) {
-      console.error('[Leads] Failed to transfer rep leads:', err);
-      alert('Failed to complete lead transfer. Please try again.');
-    } finally {
-      setIsTransferringRep(false);
-    }
-  };
-
   const handleBulkDelete = async () => {
     setIsBulkDeleteDialogOpen(true);
   };
@@ -847,7 +959,7 @@ function Leads() {
       status: 'Lead',
       source: newLeadSource,
       gender: newLeadGender,
-      branch: newLeadBranch || undefined,
+      branch: newLeadBranch || (hideBranchSelector ? (branches[0] || 'Garden 8') : undefined),
       stage: 'New',
       comments: [],
       interactions: [],
@@ -925,6 +1037,7 @@ function Leads() {
     setConvertRecordPayment(true);
     setConvertPaymentMethod('Cash');
     setConvertPaymentAmount(matchedPkg ? String(matchedPkg.price) : '');
+    setConvertTenders([{ method: 'Cash', amount: matchedPkg ? Number(matchedPkg.price || 0) : 0 }]);
     setConvertInstapayRef('');
     setConvertPaymentNotes('');
     setConvertError('');
@@ -1020,6 +1133,20 @@ function Leads() {
 
       const finalStage: LeadStage = isInzan ? 'Won' : 'Converted';
       const parsedAmount = parseFloat(convertPaymentAmount) || 0;
+      const badConvertIpn = convertTenders.find((l) => l.method === 'Instapay' && l.instapayRef && !/^\d{12}$/.test(l.instapayRef));
+      if (convertRecordPayment && (badConvertIpn || (convertPaymentMethod === 'Instapay' && convertInstapayRef.trim() && !/^\d{12}$/.test(convertInstapayRef.trim())))) {
+        setConvertError('Please enter a valid 12-digit Instapay reference number.');
+        setIsSubmittingConvert(false);
+        return;
+      }
+      if (convertRecordPayment && convertTenders.length >= 2) {
+        const splitSum = convertTenders.filter((l) => Number(l.amount) > 0).reduce((s, l) => s + Number(l.amount || 0), 0);
+        if (Math.abs(splitSum - parsedAmount) > 0.5) {
+          setConvertError(`Split payment methods total (${splitSum.toLocaleString()} LE) must equal Amount Paid (${parsedAmount.toLocaleString()} LE).`);
+          setIsSubmittingConvert(false);
+          return;
+        }
+      }
       const isPaidInFull = convertRecordPayment && parsedAmount >= selectedPkg.price;
 
       const clientUpdateData: Partial<Client> = {
@@ -1046,18 +1173,47 @@ function Leads() {
       await updateClient(leadToConvert.id, clientUpdateData);
 
       if (convertRecordPayment && parsedAmount > 0) {
+        const effectiveConvertLegs: PaymentTenderLeg[] =
+          convertTenders.length >= 2
+            ? convertTenders.filter((l) => Number(l.amount) > 0)
+            : [
+                {
+                  method: (convertTenders[0]?.method || convertPaymentMethod || 'Cash') as any,
+                  amount: parsedAmount,
+                  instapayRef: convertTenders[0]?.instapayRef || convertInstapayRef.trim() || undefined,
+                },
+              ];
+        const convertTenderPayload = buildPaymentTenderPayload(
+          effectiveConvertLegs,
+          (effectiveConvertLegs[0]?.method || convertPaymentMethod || 'Cash') as any,
+          parsedAmount,
+          convertInstapayRef.trim() || undefined
+        );
+        const baseConvertNotes = convertPaymentNotes.trim() || `Initial payment upon lead conversion for ${selectedPkg.name}`;
         await addPayment({
           clientId: leadToConvert.id,
           amount: parsedAmount,
+          originalAmount: selectedPkg.price,
+          discountedAmount: selectedPkg.price,
+          remainingBalance: Math.max(0, selectedPkg.price - parsedAmount),
+          isPartialPayment: parsedAmount < selectedPkg.price,
           date: new Date().toISOString(),
-          method: convertPaymentMethod,
+          method: convertTenderPayload.method,
+          secondaryMethod: convertTenderPayload.secondaryMethod,
+          primaryTenderAmount: convertTenderPayload.primaryTenderAmount,
+          secondaryTenderAmount: convertTenderPayload.secondaryTenderAmount,
+          paymentTenders: convertTenderPayload.paymentTenders,
+          cashAmount: convertTenderPayload.cashAmount,
+          cardAmount: convertTenderPayload.cardAmount,
+          instapayAmount: convertTenderPayload.instapayAmount,
+          otherTenderAmount: convertTenderPayload.otherTenderAmount,
           packageType: selectedPkg.name,
           status: 'paid',
           branch: targetBranch as Branch,
           sales_rep_id: currentUser?.id || '',
           salesName: currentUser?.name || '',
-          notes: convertPaymentNotes.trim() || `Initial payment upon lead conversion for ${selectedPkg.name}`,
-          instapayRef: convertPaymentMethod === 'Instapay' && convertInstapayRef.trim() ? convertInstapayRef.trim() : undefined,
+          notes: `${baseConvertNotes}${convertTenderPayload.splitNoteSuffix || ''}`.trim(),
+          instapayRef: convertTenderPayload.instapayRef,
         });
       }
 
@@ -1158,7 +1314,7 @@ function Leads() {
                     className="font-mono text-[10px] font-bold text-primary bg-primary/10 hover:bg-primary/20 px-1.5 py-0.5 rounded cursor-pointer transition-colors"
                     title="Open Account Details"
                   >
-                    Lead #{lead.leadId || lead.redgitsId || '---'}
+                    {getSafeDisplayLeadId(lead) ? `Lead #${getSafeDisplayLeadId(lead)}` : 'Lead'}
                   </button>
                   <button
                     type="button"
@@ -1174,6 +1330,11 @@ function Leads() {
                     </Badge>
                   )}
                   <Badge variant="secondary" className="text-[10px] h-4 px-1.5">{lead.stage || 'New'}</Badge>
+                  {(lead as any).isGuestRegistration && (
+                    <Badge variant="outline" className="text-[9px] h-4 px-1.5 border-amber-500/40 text-amber-500">
+                      QR Walk-In
+                    </Badge>
+                  )}
                   {score >= 20 ? <Badge className="bg-green-500 text-[10px] h-4 px-1.5">{score}</Badge>
                     : score >= 10 ? <Badge className="bg-yellow-500 text-black text-[10px] h-4 px-1.5">{score}</Badge>
                     : <Badge variant="destructive" className="text-[10px] h-4 px-1.5">{score}</Badge>}
@@ -1332,7 +1493,7 @@ function Leads() {
                       className="font-mono text-[11px] font-bold text-primary bg-primary/10 hover:bg-primary/20 px-1.5 py-0.5 rounded cursor-pointer transition-colors"
                       title="Click to open account details"
                     >
-                      Lead #{lead.leadId || lead.redgitsId || '---'}
+                      {getSafeDisplayLeadId(lead) ? `Lead #${getSafeDisplayLeadId(lead)}` : 'Lead'}
                     </button>
                     <button
                       type="button"
@@ -1343,6 +1504,11 @@ function Leads() {
                       {lead.name}
                     </button>
                     {getScoreBadge(calculateLeadScore(lead))}
+                    {(lead as any).isGuestRegistration && (
+                      <Badge variant="outline" className="text-[9px] px-1.5 py-0 h-4 border-amber-500/40 text-amber-500 font-bold">
+                        QR Walk-In
+                      </Badge>
+                    )}
                     {recentlyTransferred && (
                       <Badge
                         className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-[9px] px-1.5 py-0 h-4 font-extrabold uppercase tracking-wider"
@@ -1680,7 +1846,7 @@ function Leads() {
                           <DialogTitle className="text-3xl font-extrabold tracking-tight">Lead Profile: <span className="text-primary">{lead.name}</span></DialogTitle>
                           <div className="flex items-center gap-2 mt-2">
                             <div className="bg-primary/10 text-primary px-3 py-1 rounded-full text-xs font-black uppercase tracking-widest border border-primary/20">
-                              Lead #{lead.leadId || lead.redgitsId || 'PENDING ID'}
+                              {getSafeDisplayLeadId(lead) ? `Lead #${getSafeDisplayLeadId(lead)}` : 'Lead'}
                             </div>
                             <Badge variant="outline" className="rounded-full px-3 py-0.5 border-muted-foreground/30 font-bold text-[10px]">
                               {lead.status}
@@ -1784,22 +1950,24 @@ function Leads() {
                                     </SelectContent>
                                   </Select>
                                 </div>
-                                <div className="space-y-2">
-                                  <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Branch</Label>
-                                  <Select 
-                                    defaultValue={lead.branch || ''} 
-                                    onValueChange={(v) => updateClient(lead.id, { branch: v as Branch })}
-                                  >
-                                    <SelectTrigger className="w-full bg-background dark:bg-background/50 border-input dark:border-white/5 rounded-xl h-12">
-                                      <SelectValue placeholder="Select branch" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                      {branches.map(b => (
-                                        <SelectItem key={b} value={b}>{b}</SelectItem>
-                                      ))}
-                                    </SelectContent>
-                                  </Select>
-                                </div>
+                                {!hideBranchSelector && (
+                                  <div className="space-y-2">
+                                    <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Branch</Label>
+                                    <Select 
+                                      defaultValue={lead.branch || ''} 
+                                      onValueChange={(v) => updateClient(lead.id, { branch: v as Branch })}
+                                    >
+                                      <SelectTrigger className="w-full bg-background dark:bg-background/50 border-input dark:border-white/5 rounded-xl h-12">
+                                        <SelectValue placeholder="Select branch" />
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        {branches.map(b => (
+                                          <SelectItem key={b} value={b}>{b}</SelectItem>
+                                        ))}
+                                      </SelectContent>
+                                    </Select>
+                                  </div>
+                                )}
                               </div>
 
                               <div className="space-y-4">
@@ -2161,250 +2329,160 @@ function Leads() {
 
   return (
     <div className="space-y-4 relative">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <h2 className="text-2xl font-bold tracking-tight">{t('leads.title')}</h2>
-        <div className="flex flex-wrap items-center gap-2">
-          {canAssignLeads && (
-            <Dialog open={isTransferRepOpen} onOpenChange={setIsTransferRepOpen}>
-              <DialogTrigger render={<Button variant="outline" size="sm" className="border-primary/40 text-primary hover:bg-primary/10 font-semibold" />}>
-                <UserCheck className="mr-2 h-4 w-4" />
-                Transfer Rep Leads
-              </DialogTrigger>
-              <DialogContent className="w-[95vw] sm:max-w-3xl max-h-[90vh] overflow-y-auto rounded-3xl p-6 md:p-8">
-                <DialogHeader>
-                  <DialogTitle className="text-xl font-bold flex items-center gap-2">
-                    <UserCheck className="h-5 w-5 text-primary" />
-                    Transfer Sales Rep Portfolio
-                  </DialogTitle>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Reassign leads when a sales rep leaves the gym or moves to Black-List. Preview latest calls and comments before transferring to one rep or distributing evenly across active reps.
-                  </p>
-                </DialogHeader>
-
-                <div className="space-y-5 py-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="space-y-1.5">
-                      <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">From Sales Rep (Leaving)</Label>
-                      <Select value={transferSourceRep} onValueChange={(v) => setTransferSourceRep(v || '')}>
-                        <SelectTrigger className="h-10 rounded-xl">
-                          <SelectValue placeholder="Select departing rep">
-                            {transferSourceRep
-                              ? (transferSourceRep === 'unassigned'
-                                  ? 'Unassigned'
-                                  : repSummaries.find(r => r.value === transferSourceRep)?.label || transferSourceRep)
-                              : 'Select departing rep'}
-                          </SelectValue>
-                        </SelectTrigger>
-                        <SelectContent className="max-h-72">
-                          <SelectItem value="unassigned">Unassigned Leads</SelectItem>
-                          {repSummaries.map(rep => (
-                            <SelectItem key={rep.value} value={rep.value}>
-                              {rep.label} ({rep.count} leads){rep.isNonWorking ? ' • Left' : ''}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Stage Filter</Label>
-                      <Select value={transferStageFilter} onValueChange={(v) => setTransferStageFilter(v || 'All')}>
-                        <SelectTrigger className="h-10 rounded-xl">
-                          <SelectValue placeholder="All Stages" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="All">All Stages</SelectItem>
-                          <SelectItem value="New">New</SelectItem>
-                          <SelectItem value="Contacted">Contacted</SelectItem>
-                          <SelectItem value="Qualified">Qualified</SelectItem>
-                          <SelectItem value="Trial">Trial / Visit</SelectItem>
-                          <SelectItem value="Proposal">Proposal</SelectItem>
-                          <SelectItem value="Follow Up">Follow Up</SelectItem>
-                          <SelectItem value="Lost">Lost</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Call History Filter</Label>
-                      <Select value={transferCallFilter} onValueChange={(v) => setTransferCallFilter((v as any) || 'all')}>
-                        <SelectTrigger className="h-10 rounded-xl">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="all">All Leads (With or Without Call)</SelectItem>
-                          <SelectItem value="has_call">Has Latest Call / Comment</SelectItem>
-                          <SelectItem value="no_call">No Call Logged Yet</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-
-                  {/* Preview of leads to be transferred */}
-                  {transferSourceRep && (
-                    <div className="rounded-2xl border border-border bg-muted/20 p-3.5 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-foreground">
-                          Matching Leads to Transfer: <Badge variant="secondary" className="ml-1">{transferCandidateLeads.length}</Badge>
-                        </span>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-7 text-xs text-primary"
-                          onClick={() => {
-                            setFilterAssignedTo(transferSourceRep);
-                            setActiveTab('all');
-                            setIsTransferRepOpen(false);
-                          }}
-                        >
-                          Filter Table by This Rep
-                        </Button>
-                      </div>
-                      {transferCandidateLeads.length > 0 && (
-                        <div className="max-h-48 overflow-y-auto divide-y divide-border/60 rounded-xl border bg-background">
-                          {transferCandidateLeads.slice(0, 40).map(l => {
-                            const call = getLatestCallInfo(l);
-                            const comment = getLatestCommentInfo(l);
-                            return (
-                              <div key={l.id} className="px-3 py-2 text-xs flex items-center justify-between gap-3">
-                                <div className="min-w-0">
-                                  <span className="font-mono text-[10px] text-muted-foreground mr-1.5">
-                                    #{l.leadId || l.redgitsId || '---'}
-                                  </span>
-                                  <span className="font-semibold text-foreground">{l.name}</span>
-                                  <span className="text-muted-foreground ml-2">{l.phone}</span>
-                                </div>
-                                <div className="text-right shrink-0 max-w-[260px] truncate">
-                                  {call ? (
-                                    <span className="text-[11px] font-medium text-primary">
-                                      {call.text} {call.date ? `(${call.date.slice(0, 10)})` : ''}
-                                    </span>
-                                  ) : comment ? (
-                                    <span className="text-[11px] text-amber-600">{comment.text}</span>
-                                  ) : (
-                                    <span className="text-[10px] text-muted-foreground italic">No call note</span>
-                                  )}
-                                </div>
-                              </div>
-                            );
-                          })}
-                          {transferCandidateLeads.length > 40 && (
-                            <div className="px-3 py-1.5 text-[11px] text-center text-muted-foreground bg-muted/30">
-                              + {transferCandidateLeads.length - 40} more leads will be transferred
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Target Selection */}
-                  <div className="space-y-3 pt-1">
-                    <div className="flex items-center gap-2">
-                      <Button
-                        type="button"
-                        variant={transferMode === 'single' ? 'default' : 'outline'}
-                        size="sm"
-                        className="rounded-xl text-xs"
-                        onClick={() => setTransferMode('single')}
-                      >
-                        Transfer All to One Rep
-                      </Button>
-                      <Button
-                        type="button"
-                        variant={transferMode === 'round-robin' ? 'default' : 'outline'}
-                        size="sm"
-                        className="rounded-xl text-xs"
-                        onClick={() => setTransferMode('round-robin')}
-                      >
-                        Distribute Evenly (Round-Robin)
-                      </Button>
-                    </div>
-
-                    {transferMode === 'single' ? (
-                      <div className="space-y-1.5">
-                        <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Assign To Target Sales Rep</Label>
-                        <Select value={transferTargetRep} onValueChange={(v) => setTransferTargetRep(v || '')}>
-                          <SelectTrigger className="h-10 rounded-xl">
-                            <SelectValue placeholder="Choose receiving sales rep">
-                              {transferTargetRep
-                                ? repSummaries.find(r => r.value === transferTargetRep)?.label || transferTargetRep
-                                : 'Choose receiving sales rep'}
-                            </SelectValue>
-                          </SelectTrigger>
-                          <SelectContent className="max-h-72">
-                            {repSummaries.filter(r => !r.isNonWorking && r.value !== transferSourceRep).map(rep => (
-                              <SelectItem key={rep.value} value={rep.value}>
-                                {rep.label} ({rep.count} current leads)
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    ) : (
-                      <div className="space-y-2">
-                        <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                          Select Active Reps to Split Leads Evenly ({transferPoolReps.length} selected)
-                        </Label>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto p-2 rounded-xl border bg-muted/10">
-                          {repSummaries.filter(r => !r.isNonWorking && r.value !== transferSourceRep && r.label !== 'Black-List').map(rep => {
-                            const checked = transferPoolReps.includes(rep.value);
-                            return (
-                              <label key={rep.value} className="flex items-center gap-2 p-2 rounded-lg border bg-background cursor-pointer text-xs">
-                                <Checkbox
-                                  checked={checked}
-                                  onCheckedChange={(c) => {
-                                    if (c) setTransferPoolReps(prev => [...prev, rep.value]);
-                                    else setTransferPoolReps(prev => prev.filter(x => x !== rep.value));
-                                  }}
-                                />
-                                <span className="font-semibold flex-1 truncate">{rep.label}</span>
-                                <Badge variant="outline" className="text-[10px]">{rep.count}</Badge>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <DialogFooter className="gap-2">
-                  <Button variant="outline" className="rounded-xl" onClick={() => setIsTransferRepOpen(false)} disabled={isTransferringRep}>
-                    Cancel
-                  </Button>
-                  <Button
-                    className="rounded-xl font-bold"
-                    disabled={isTransferringRep || transferCandidateLeads.length === 0 || (transferMode === 'single' ? !transferTargetRep : transferPoolReps.length === 0)}
-                    onClick={handleExecuteRepTransfer}
-                  >
-                    {isTransferringRep ? (
-                      <>
-                        <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
-                        Transferring {transferCandidateLeads.length} Leads...
-                      </>
-                    ) : (
-                      <>
-                        <UserCheck className="mr-2 h-4 w-4" />
-                        Transfer {transferCandidateLeads.length} Leads Now
-                      </>
-                    )}
-                  </Button>
-                </DialogFooter>
-              </DialogContent>
-            </Dialog>
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h2 className="text-2xl font-bold tracking-tight">
+            {isInzan ? 'Sales Hub' : t('leads.title')}
+          </h2>
+          {!isRepOnlySimpleHeader && (
+            <div className="inline-flex rounded-xl border bg-muted/60 p-1">
+              <button
+                type="button"
+                onClick={() => setLeadsViewMode('hub')}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  leadsViewMode === 'hub'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                Workspace
+              </button>
+              <button
+                type="button"
+                onClick={() => setLeadsViewMode('table')}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  leadsViewMode === 'table'
+                    ? 'bg-background text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                Table View
+              </button>
+            </div>
           )}
-          <Button variant="outline" size="sm" onClick={exportToCSV}>
-            <Download className="mr-2 h-4 w-4" />
-            {t('leads.export_csv')}
-          </Button>
-          <ImportData type="Lead" />
-          <ImportHistory />
-          {canDeleteRecords && (
-            <Button variant="destructive" size="sm" onClick={handleDeleteAllLeads}>
-              <Trash2 className="mr-2 h-4 w-4" />
-              {t('leads.delete_all')}
+          {d1ActiveLeads && d1LeadReport?.dbTotals && (
+            <Badge variant="outline" className="text-xs font-bold px-2.5 py-1 border-primary/35 bg-primary/5">
+              {d1LeadReport.dbTotals.leadCount.toLocaleString()} Leads ·{' '}
+              {d1LeadReport.dbTotals.totalAccounts.toLocaleString()} Accounts
+            </Badge>
+          )}
+        </div>
+        <div className="relative flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+          {can('leads.transfer') && (
+            <TransferPortfolioDialog
+              open={isTransferRepOpen}
+              onOpenChange={setIsTransferRepOpen}
+              clients={clients}
+              allLeads={allLeads}
+              users={users}
+              coaches={coaches}
+              packages={packages}
+              repSummaries={repSummaries}
+              currentUser={currentUser}
+              resolveRepTarget={resolveRepTarget}
+              updateClient={updateClient}
+              canBlacklist={can('members.blacklist')}
+              onFilterTableByRep={(rep) => {
+                setFilterAssignedTo(rep);
+                setActiveTab('all');
+              }}
+            />
+          )}
+          {!isRepOnlySimpleHeader && (
+          <div className="relative">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setShowHeaderTools((v) => !v)}
+              className="gap-1.5 font-semibold"
+            >
+              <MoreHorizontal className="h-4 w-4" />
+              <span>Tools</span>
+              <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showHeaderTools ? 'rotate-180' : ''}`} />
             </Button>
+            {showHeaderTools && (
+              <div className="absolute right-0 top-full mt-1.5 w-64 z-50 rounded-xl border border-border bg-card shadow-2xl p-2 flex flex-col gap-1.5">
+                {can('leads.transfer') && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setIsTransferRepOpen(true);
+                      setShowHeaderTools(false);
+                    }}
+                    className="w-full justify-start text-xs font-semibold"
+                  >
+                    Transfer &amp; Sweep Leads
+                  </Button>
+                )}
+                {d1ActiveLeads && (
+                  <Button
+                    type="button"
+                    variant={showConversionReport ? 'default' : 'outline'}
+                    size="sm"
+                    onClick={() => {
+                      setShowConversionReport(prev => !prev);
+                      setShowHeaderTools(false);
+                    }}
+                    className="w-full justify-start text-xs"
+                  >
+                    <BarChart3 className="mr-2 h-4 w-4" />
+                    Guest Conversion Report
+                  </Button>
+                )}
+                {isD1AdapterActive() && !historicalLeadsLoaded && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={loadingHistoricalLeads}
+                    onClick={() => {
+                      handleLoadHistoricalLeads();
+                      setShowHeaderTools(false);
+                    }}
+                    className="w-full justify-start text-xs"
+                  >
+                    <RefreshCw className={`mr-2 h-4 w-4 ${loadingHistoricalLeads ? 'animate-spin' : ''}`} />
+                    {loadingHistoricalLeads ? 'Loading Leads...' : 'Load Historical Leads (2020–2026)'}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    exportToCSV();
+                    setShowHeaderTools(false);
+                  }}
+                  className="w-full justify-start text-xs"
+                >
+                  <Download className="mr-2 h-4 w-4" />
+                  {t('leads.export_csv')}
+                </Button>
+                <div className="flex items-center gap-1.5 pt-1 border-t border-border/60">
+                  <ImportData type="Lead" />
+                  <ImportHistory />
+                </div>
+                {canDeleteRecords && (
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="sm"
+                    onClick={() => {
+                      setShowHeaderTools(false);
+                      handleDeleteAllLeads();
+                    }}
+                    className="w-full justify-start text-xs mt-0.5"
+                  >
+                    <Trash2 className="mr-2 h-4 w-4" />
+                    {t('leads.delete_all')}
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
           )}
           <Dialog open={isNewLeadOpen} onOpenChange={setIsNewLeadOpen}>
             <DialogTrigger render={<Button size="sm" />}>
@@ -2477,19 +2555,21 @@ function Leads() {
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="space-y-2">
-                  <Label>{t('leads.branch')}</Label>
-                  <Select value={newLeadBranch} onValueChange={(v) => setNewLeadBranch(v as Branch)}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select branch" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {branches.map(b => (
-                        <SelectItem key={b} value={b}>{b}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                {!hideBranchSelector && (
+                  <div className="space-y-2">
+                    <Label>{t('leads.branch')}</Label>
+                    <Select value={newLeadBranch} onValueChange={(v) => setNewLeadBranch(v as Branch)}>
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select branch" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {branches.map(b => (
+                          <SelectItem key={b} value={b}>{b}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
                 {currentUser?.role === 'rep' ? (
                   <div className="space-y-2">
                     <Label>{t('leads.assigned_to')}</Label>
@@ -2535,6 +2615,217 @@ function Leads() {
         </div>
       </div>
 
+      {d1ActiveLeads && showConversionReport && d1LeadReport && (
+        <Card className="p-4 sm:p-5 space-y-4 border-primary/25 bg-card">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <BarChart3 className="h-4 w-4 text-primary" />
+              <h3 className="text-sm font-bold uppercase tracking-wider text-foreground">
+                Guest Conversion Report (D1 Live — {d1LeadReport.dbTotals.totalAccounts.toLocaleString()} Accounts)
+              </h3>
+              {loadingConvReport && <RefreshCw className="h-3.5 w-3.5 animate-spin text-primary" />}
+            </div>
+            <div className="flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto max-w-full w-full sm:w-auto pb-1 sm:pb-0 no-scrollbar [&>*]:shrink-0">
+              <Input
+                type="date"
+                value={convDateFrom}
+                onChange={e => setConvDateFrom(e.target.value)}
+                className="w-36 h-8 text-xs"
+              />
+              <Input
+                type="date"
+                value={convDateTo}
+                onChange={e => setConvDateTo(e.target.value)}
+                className="w-36 h-8 text-xs"
+              />
+              <Select value={convSalesRep} onValueChange={v => setConvSalesRep(v || 'all')}>
+                <SelectTrigger className="w-44 h-8 text-xs">
+                  <SelectValue placeholder="All Salespeople" />
+                </SelectTrigger>
+                <SelectContent className="max-h-72">
+                  <SelectItem value="all">All Salespeople</SelectItem>
+                  {(d1LeadReport.salesOptions || []).map(rep => (
+                    <SelectItem key={rep} value={rep}>{rep}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {(convDateFrom || convDateTo || convSalesRep !== 'all') && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 text-xs"
+                  onClick={() => {
+                    setConvDateFrom('');
+                    setConvDateTo('');
+                    setConvSalesRep('all');
+                  }}
+                >
+                  Reset
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs font-semibold border-primary/40 text-primary"
+                onClick={() => setNavTab('reports')}
+              >
+                Open Full {d1LeadReport.dbTotals.leadCount.toLocaleString()} Guest Directory &amp; Export in Reports
+                <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="p-3 rounded-xl border border-border bg-muted/15">
+              <p className="text-2xl font-black text-foreground">{d1LeadReport.summary.stillGuests.toLocaleString()}</p>
+              <p className="text-xs text-muted-foreground">Still guests in scope</p>
+            </div>
+            <div className="p-3 rounded-xl border border-emerald-500/25 bg-emerald-500/5">
+              <p className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
+                {d1LeadReport.summary.becameMembers.toLocaleString()}
+              </p>
+              <p className="text-xs text-muted-foreground">Became members</p>
+            </div>
+            <div className="p-3 rounded-xl border border-amber-500/25 bg-amber-500/5">
+              <p className="text-2xl font-black text-amber-600 dark:text-amber-400">
+                {d1LeadReport.summary.conversionPct}%
+              </p>
+              <p className="text-xs text-muted-foreground">Share that became members</p>
+            </div>
+            <div className="p-3 rounded-xl border border-red-500/25 bg-red-500/5">
+              <p className="text-2xl font-black text-red-600 dark:text-red-400">
+                {d1LeadReport.summary.guestsNoCall.toLocaleString()}
+              </p>
+              <p className="text-xs text-muted-foreground">Guests with no call on file</p>
+            </div>
+          </div>
+
+          {d1LeadReport.summary.stillGuests + d1LeadReport.summary.becameMembers > 0 && (
+            <div className="space-y-1">
+              <div className="h-2.5 w-full rounded-full overflow-hidden bg-muted flex">
+                <div
+                  className="h-full bg-amber-500"
+                  style={{ width: `${Math.max(0, 100 - d1LeadReport.summary.conversionPct)}%` }}
+                />
+                <div
+                  className="h-full bg-emerald-500"
+                  style={{ width: `${d1LeadReport.summary.conversionPct}%` }}
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Still guests {d1LeadReport.summary.stillGuests.toLocaleString()} ({Math.max(0, 100 - d1LeadReport.summary.conversionPct)}%),
+                Became members {d1LeadReport.summary.becameMembers.toLocaleString()} ({d1LeadReport.summary.conversionPct}%).
+              </p>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-xl border border-border overflow-hidden">
+              <div className="px-3 py-2 bg-muted/20 border-b border-border text-xs font-bold uppercase tracking-wider">
+                By Salesperson
+              </div>
+              <div className="max-h-56 overflow-y-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="text-xs">Salesperson</TableHead>
+                      <TableHead className="text-xs">Guests</TableHead>
+                      <TableHead className="text-xs">Members</TableHead>
+                      <TableHead className="text-xs">Became Members</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {d1LeadReport.bySalesperson.slice(0, 15).map(rep => (
+                      <TableRow key={rep.salesRep}>
+                        <TableCell className="text-xs font-medium">{rep.salesRep}</TableCell>
+                        <TableCell className="text-xs">{rep.guests.toLocaleString()}</TableCell>
+                        <TableCell className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">{rep.members.toLocaleString()}</TableCell>
+                        <TableCell className="text-xs">{rep.conversionPct}%</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-border overflow-hidden">
+              <div className="px-3 py-2 bg-muted/20 border-b border-border text-xs font-bold uppercase tracking-wider">
+                By Lead Source (Come From)
+              </div>
+              <div className="max-h-56 overflow-y-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="text-xs">Come From</TableHead>
+                      <TableHead className="text-xs">Guests</TableHead>
+                      <TableHead className="text-xs">Members</TableHead>
+                      <TableHead className="text-xs">Became Members</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {d1LeadReport.byLeadSource.slice(0, 15).map(src => (
+                      <TableRow key={src.comeFrom}>
+                        <TableCell className="text-xs font-medium">{src.comeFrom}</TableCell>
+                        <TableCell className="text-xs">{src.guests.toLocaleString()}</TableCell>
+                        <TableCell className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">{src.members.toLocaleString()}</TableCell>
+                        <TableCell className="text-xs">{src.conversionPct}%</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {(isRepOnlySimpleHeader || leadsViewMode === 'hub') ? (
+        <div className="space-y-3">
+          {sidebarControlledHub && !hideQuickStart && (
+            <div className="rounded-xl border border-border/80 bg-card/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+                <span className="font-semibold text-foreground uppercase tracking-wider text-[10px]">
+                  Quick Start
+                </span>
+                <span>1. Open Today&apos;s Calls</span>
+                <span aria-hidden="true">·</span>
+                <span>2. Call or WhatsApp lead</span>
+                <span aria-hidden="true">·</span>
+                <span>3. Log outcome &amp; next follow-up</span>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setHideQuickStart(true);
+                  try {
+                    localStorage.setItem('inzan_sales_quickstart_v1', '1');
+                  } catch {}
+                }}
+                className="h-7 px-2.5 text-[11px] font-semibold"
+              >
+                Got it
+              </Button>
+            </div>
+          )}
+          <SalesCommandCenter
+            allLeads={allLeads}
+            onConvertLead={(lead) => openConvertDialog(lead)}
+            onOpenWhatsApp={(lead) => setWhatsAppLead(lead)}
+            onOpenMemberProfile={(cid) => {
+              setActiveClientId(cid);
+              setNavTab('clients');
+            }}
+            onOpenNewLead={() => setIsNewLeadOpen(true)}
+            onOpenTransfer={() => setIsTransferRepOpen(true)}
+            canTransfer={can('leads.transfer')}
+            canBlacklist={can('members.blacklist')}
+            sidebarControlled={sidebarControlledHub}
+          />
+        </div>
+      ) : (
+        <>
       <Card className="p-4 space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
           <div className="space-y-2">
@@ -2556,24 +2847,27 @@ function Leads() {
             <Input 
               placeholder="Search name, phone, ID, or call note (e.g. NA/wp)..." 
               value={searchTerm} 
+              onFocus={() => clearHeaderSearch()}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="h-9"
             />
           </div>
-          <div className="space-y-2">
-            <Label className="text-xs">{t('leads.branch')}</Label>
-            <Select value={filterBranch} onValueChange={(v) => setFilterBranch(v as Branch | 'All')}>
-              <SelectTrigger className="h-9">
-                <SelectValue placeholder={t('dashboard.all_branches')} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="All">{t('dashboard.all_branches')}</SelectItem>
-                {branches.map(b => (
-                  <SelectItem key={b} value={b}>{b}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          {!hideBranchSelector && (
+            <div className="space-y-2">
+              <Label className="text-xs">{t('leads.branch')}</Label>
+              <Select value={filterBranch} onValueChange={(v) => setFilterBranch(v as Branch | 'All')}>
+                <SelectTrigger className="h-9">
+                  <SelectValue placeholder={t('dashboard.all_branches')} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="All">{t('dashboard.all_branches')}</SelectItem>
+                  {branches.map(b => (
+                    <SelectItem key={b} value={b}>{b}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           <div className="space-y-2">
             <Label className="text-xs">{t('leads.stage')}</Label>
             <Select value={filterStage} onValueChange={(v) => setFilterStage(v as LeadStage | 'All')}>
@@ -2632,7 +2926,7 @@ function Leads() {
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/50">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto max-w-full w-full sm:w-auto pb-1 sm:pb-0 no-scrollbar [&>*]:shrink-0">
             <Button
               type="button"
               size="sm"
@@ -2692,7 +2986,7 @@ function Leads() {
               Cancel
             </Button>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto max-w-full w-full sm:w-auto pb-1 sm:pb-0 no-scrollbar [&>*]:shrink-0">
             <div className="flex items-center gap-2 bg-secondary/80 border border-border px-2 py-1 rounded-md text-foreground">
               <ArrowRight className="h-4 w-4 text-foreground shrink-0" />
               <Select onValueChange={(v: string | null) => v && handleBulkStageUpdate(v as LeadStage)}>
@@ -2847,7 +3141,7 @@ function Leads() {
                     Tracks how many friends were referred by each member and how many became active gym members.
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto max-w-full w-full sm:w-auto pb-1 sm:pb-0 no-scrollbar [&>*]:shrink-0">
                   <Badge variant="outline" className="text-xs font-bold bg-background border-purple-500/30 text-purple-600 dark:text-purple-400 px-3 py-1">
                     {totalRef} Total Referred
                   </Badge>
@@ -2915,6 +3209,8 @@ function Leads() {
           </div>
         )}
       </Tabs>
+        </>
+      )}
 
       {/* Enhanced Lead Conversion Dialog */}
       <Dialog open={isConvertDialogOpen} onOpenChange={(open) => {
@@ -2955,7 +3251,7 @@ function Leads() {
                 <div>
                   <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Prospect</span>
                   <span className="font-bold text-sm text-foreground">{leadToConvert.name}</span>
-                  {(leadToConvert.leadId || leadToConvert.redgitsId) && <span className="ml-1 text-muted-foreground">Lead #{leadToConvert.leadId || leadToConvert.redgitsId}</span>}
+                  {getSafeDisplayLeadId(leadToConvert) && <span className="ml-1 text-muted-foreground">Lead #{getSafeDisplayLeadId(leadToConvert)}</span>}
                 </div>
                 <div>
                   <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Phone</span>
@@ -3075,22 +3371,24 @@ function Leads() {
                   />
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                    <Building2 className="h-3.5 w-3.5 text-primary" />
-                    Home Branch
-                  </Label>
-                  <Select value={convertBranch} onValueChange={(v: string | null) => setConvertBranch(v || '')}>
-                    <SelectTrigger className="h-10 rounded-xl">
-                      <SelectValue placeholder="Select Branch" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {branches.map(b => (
-                        <SelectItem key={b} value={b}>{b}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                {!hideBranchSelector && (
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                      <Building2 className="h-3.5 w-3.5 text-primary" />
+                      Home Branch
+                    </Label>
+                    <Select value={convertBranch} onValueChange={(v: string | null) => setConvertBranch(v || '')}>
+                      <SelectTrigger className="h-10 rounded-xl">
+                        <SelectValue placeholder="Select Branch" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {branches.map(b => (
+                          <SelectItem key={b} value={b}>{b}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
 
                 <div className="space-y-1.5">
                   <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
@@ -3131,51 +3429,49 @@ function Leads() {
 
                 {convertRecordPayment ? (
                   <div className="space-y-3 pt-1">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="space-y-1.5">
-                        <Label className="text-[11px] font-semibold text-muted-foreground">Payment Method</Label>
-                        <Select 
-                          value={convertPaymentMethod} 
-                          onValueChange={(v: any) => setConvertPaymentMethod(v)}
-                        >
-                          <SelectTrigger className="h-9 rounded-xl text-xs">
-                            <SelectValue placeholder="Payment Method" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="Cash">Cash</SelectItem>
-                            <SelectItem value="Credit Card">Credit Card / Visa</SelectItem>
-                            <SelectItem value="Instapay">Instapay</SelectItem>
-                            <SelectItem value="Bank Transfer">Bank Transfer</SelectItem>
-                            <SelectItem value="Other">Other</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <Label className="text-[11px] font-semibold text-muted-foreground">Amount Paid (EGP)</Label>
-                        <Input 
-                          type="number"
-                          value={convertPaymentAmount}
-                          onChange={(e) => setConvertPaymentAmount(e.target.value)}
-                          placeholder="Amount in EGP"
-                          className="h-9 rounded-xl text-xs font-semibold"
-                        />
-                      </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-[11px] font-semibold text-muted-foreground">Amount Paid Today (EGP)</Label>
+                      <Input
+                        type="number"
+                        value={convertPaymentAmount}
+                        onChange={(e) => setConvertPaymentAmount(e.target.value)}
+                        placeholder="Amount in EGP"
+                        className="h-9 rounded-xl text-xs font-semibold"
+                      />
                     </div>
 
-                    {convertPaymentMethod === 'Instapay' && (
-                      <div className="space-y-1.5">
-                        <Label className="text-[11px] font-semibold text-muted-foreground">Instapay 12-Digit Reference</Label>
-                        <Input 
-                          type="text"
-                          value={convertInstapayRef}
-                          onChange={(e) => setConvertInstapayRef(e.target.value)}
-                          placeholder="e.g. 123456789012"
-                          maxLength={12}
-                          className="h-9 rounded-xl text-xs font-mono"
+                    {(() => {
+                      const pkgPrice = Number(availablePackages.find((p: Package) => p.id === convertPackageId)?.price || 0);
+                      const paidNum = Math.max(0, parseFloat(convertPaymentAmount) || 0);
+                      const activeConvertTenders: PaymentTenderLeg[] =
+                        convertTenders.length >= 2
+                          ? convertTenders
+                          : [
+                              {
+                                method: (convertTenders[0]?.method || convertPaymentMethod || 'Cash') as any,
+                                amount: paidNum,
+                                ...(convertTenders[0]?.instapayRef || convertInstapayRef
+                                  ? { instapayRef: convertTenders[0]?.instapayRef || convertInstapayRef }
+                                  : {}),
+                              },
+                            ];
+                      return (
+                        <SplitTenderBuilder
+                          totalDue={pkgPrice || paidNum}
+                          paidNow={paidNum}
+                          autoSyncPaidFromTenders
+                          compact
+                          showInstallments={false}
+                          onPaidNowChange={(nextPaid) => setConvertPaymentAmount(String(nextPaid))}
+                          tenders={activeConvertTenders}
+                          onTendersChange={(nextLegs) => {
+                            setConvertTenders(nextLegs);
+                            if (nextLegs[0]?.method) setConvertPaymentMethod(nextLegs[0].method as any);
+                            setConvertInstapayRef(nextLegs.find((l) => l.method === 'Instapay')?.instapayRef || '');
+                          }}
                         />
-                      </div>
-                    )}
+                      );
+                    })()}
 
                     <div className="space-y-1.5">
                       <Label className="text-[11px] font-semibold text-muted-foreground">Payment Notes / Receipt Ref (Optional)</Label>
@@ -3264,7 +3560,7 @@ function Leads() {
               <div>
                 <DialogTitle className="text-xl font-extrabold tracking-tight">Lead: <span className="text-primary">{selectedLead.name}</span></DialogTitle>
                 <div className="flex items-center gap-2 mt-1">
-                  <div className="bg-primary/10 text-primary px-2 py-0.5 rounded-full text-xs font-black uppercase border border-primary/20">Lead #{selectedLead.leadId || selectedLead.redgitsId || 'PENDING'}</div>
+                  <div className="bg-primary/10 text-primary px-2 py-0.5 rounded-full text-xs font-black uppercase border border-primary/20">{getSafeDisplayLeadId(selectedLead) ? `Lead #${getSafeDisplayLeadId(selectedLead)}` : 'Lead'}</div>
                   <Badge variant="outline" className="rounded-full text-[10px]">{selectedLead.status}</Badge>
                 </div>
               </div>
