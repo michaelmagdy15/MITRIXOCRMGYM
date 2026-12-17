@@ -1,8 +1,11 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, shrink-to-fit=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, shrink-to-fit=no, viewport-fit=cover, interactive-widget=resizes-content" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Michroma&family=Mulish:wght@300;400;600;700&display=swap" rel="stylesheet" />
 
     <!-- Clean legacy IndexedDB Firestore cache & unregister stale service workers -->
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
@@ -14,11 +17,12 @@
         var SW_RELOAD_PARAM = 'sw_reloaded=18';
         var isInzanHost = (window.location.hostname || '').toLowerCase().indexOf('inzan') !== -1;
 
-        // Silently strip any leftover sw_reloaded param from the address bar without reloading
+        // Silently strip any leftover sw_reloaded or _v param from the address bar without reloading
         try {
-          if (window.history && window.history.replaceState && window.location.search.indexOf('sw_reloaded=') !== -1 && typeof URLSearchParams !== 'undefined') {
+          if (window.history && window.history.replaceState && (window.location.search.indexOf('sw_reloaded=') !== -1 || window.location.search.indexOf('_v=') !== -1) && typeof URLSearchParams !== 'undefined') {
             var cleanParams = new URLSearchParams(window.location.search);
             cleanParams.delete('sw_reloaded');
+            cleanParams.delete('_v');
             var cleanQuery = cleanParams.toString();
             window.history.replaceState(null, '', window.location.pathname + (cleanQuery ? '?' + cleanQuery : '') + window.location.hash);
           }
@@ -104,7 +108,9 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="STRIKE" />
-    <meta name="theme-color" content="#000000" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f8fafc" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0a0a" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="application-name" content="STRIKE" />
 
     <!-- iOS home-screen icon (proper square with padding) -->
@@ -312,6 +318,181 @@
         transform: scale(1.04) !important;
         pointer-events: none !important;
       }
+      /* INZAN Athletics Official Brandbook Preloader (Strictly Scoped to INZAN) */
+      #inzan-brandbook-splash {
+        display: none;
+      }
+      html[data-tenant-theme="inzanathletics"] #mobile-native-splash {
+        background-color: #000000;
+      }
+      html[data-tenant-theme="inzanathletics"]:not(.dark) #mobile-native-splash {
+        background-color: #FFFFFF;
+      }
+      html[data-tenant-theme="inzanathletics"] .mobile-splash-bg,
+      html[data-tenant-theme="inzanathletics"] .mobile-splash-overlay,
+      html[data-tenant-theme="inzanathletics"] .mobile-splash-glow,
+      html[data-tenant-theme="inzanathletics"] .mobile-splash-content {
+        display: none !important;
+      }
+      html[data-tenant-theme="inzanathletics"] #inzan-brandbook-splash {
+        position: relative;
+        z-index: 10;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        height: 100%;
+        padding: calc(env(safe-area-inset-top, 24px) + 28px) 24px calc(env(safe-area-inset-bottom, 20px) + 28px);
+        box-sizing: border-box;
+      }
+      .inzan-rule-top,
+      .inzan-rule-bot {
+        position: absolute;
+        left: 24px;
+        right: 24px;
+        height: 1px;
+        background: #2B2B2B;
+        opacity: 0.7;
+        pointer-events: none;
+      }
+      .inzan-rule-top { top: calc(env(safe-area-inset-top, 20px) + 20px); }
+      .inzan-rule-bot { bottom: calc(env(safe-area-inset-bottom, 16px) + 26px); }
+      html[data-tenant-theme="inzanathletics"]:not(.dark) .inzan-rule-top,
+      html[data-tenant-theme="inzanathletics"]:not(.dark) .inzan-rule-bot {
+        background: rgba(43, 43, 43, 0.22);
+      }
+      #inzan-stage-center {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        max-width: 420px;
+      }
+      #inzan-emblem-wrap {
+        position: absolute;
+        top: 0;
+        left: 50%;
+        transform: translate3d(-50%, 0, 0);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        height: 44px;
+        will-change: transform, opacity;
+      }
+      #inzan-logo-wrap {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        min-height: 44px;
+        will-change: transform, opacity;
+      }
+      #inzan-brand-logo {
+        width: 210px;
+        max-width: 66vw;
+        height: auto;
+        object-fit: contain;
+        opacity: 0;
+        will-change: transform, opacity;
+      }
+      #inzan-rail-track {
+        margin-top: 22px;
+        width: 132px;
+        height: 1px;
+        background: #2B2B2B;
+        overflow: hidden;
+        opacity: 0;
+        transform: scaleX(0);
+        will-change: transform, opacity;
+      }
+      #inzan-rail-fill {
+        height: 100%;
+        width: 0%;
+        background: #FFFFFF;
+      }
+      html[data-tenant-theme="inzanathletics"]:not(.dark) #inzan-rail-track {
+        background: rgba(43, 43, 43, 0.22);
+      }
+      html[data-tenant-theme="inzanathletics"]:not(.dark) #inzan-rail-fill {
+        background: #000000;
+      }
+      #inzan-copy-block {
+        margin-top: 22px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        padding: 0 12px;
+        min-height: 74px;
+      }
+      #inzan-fact-tag {
+        font-family: 'Michroma', 'Bank Gothic', sans-serif;
+        font-size: 9px;
+        line-height: 1.3;
+        letter-spacing: 0.24em;
+        text-transform: uppercase;
+        color: #8C8C96;
+        opacity: 0;
+        will-change: transform, opacity;
+      }
+      #inzan-fact-title {
+        font-family: 'Michroma', 'Bank Gothic', sans-serif;
+        font-weight: 400;
+        font-size: 11px;
+        line-height: 1.45;
+        letter-spacing: 0.16em;
+        word-spacing: 0.3em;
+        text-transform: uppercase;
+        color: #FFFFFF;
+        margin-top: 8px;
+        opacity: 0;
+        will-change: transform, opacity;
+      }
+      #inzan-fact-body {
+        font-family: 'Mulish', 'Avenir Light', system-ui, sans-serif;
+        font-weight: 300;
+        font-size: 12.5px;
+        line-height: 1.6;
+        color: rgba(255, 255, 255, 0.76);
+        margin: 8px 0 0 0;
+        max-width: 340px;
+        opacity: 0;
+        will-change: transform, opacity;
+      }
+      #inzan-boot-stage {
+        position: absolute;
+        bottom: calc(env(safe-area-inset-bottom, 16px) + 8px);
+        left: 24px;
+        right: 24px;
+        text-align: center;
+        font-family: 'Michroma', 'Bank Gothic', sans-serif;
+        font-size: 8px;
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+        color: #8C8C96;
+        opacity: 0;
+        pointer-events: none;
+        white-space: nowrap;
+      }
+      html[data-tenant-theme="inzanathletics"]:not(.dark) #inzan-fact-tag,
+      html[data-tenant-theme="inzanathletics"]:not(.dark) #inzan-boot-stage {
+        color: #6B6B6B;
+      }
+      html[data-tenant-theme="inzanathletics"]:not(.dark) #inzan-fact-title {
+        color: #2B2B2B;
+      }
+      html[data-tenant-theme="inzanathletics"]:not(.dark) #inzan-fact-body {
+        color: rgba(0, 0, 0, 0.74);
+      }
+      .inzan-splash-dissolving {
+        opacity: 0 !important;
+        transform: scale(1.015) !important;
+        pointer-events: none !important;
+        transition: opacity 0.65s cubic-bezier(0.4, 0, 0.2, 1), transform 0.65s cubic-bezier(0.4, 0, 0.2, 1) !important;
+      }
     </style>
 
     <script type="text/javascript">
@@ -329,7 +510,9 @@
           var initialTheme = (savedTheme === 'dark' || savedTheme === 'light') ? savedTheme : (isInzan ? 'dark' : 'light');
           document.documentElement.classList.toggle('dark', initialTheme === 'dark');
           document.documentElement.style.colorScheme = initialTheme;
-          document.documentElement.style.backgroundColor = initialTheme === 'dark' ? '#131315' : '#f8f9fa';
+          document.documentElement.style.backgroundColor = isInzan
+            ? (initialTheme === 'dark' ? '#1A1A1A' : '#FFFFFF')
+            : (initialTheme === 'dark' ? '#131315' : '#f8f9fa');
           
           var companyName = isInzan ? 'INZAN ATHLETICS' : 'STRIKE';
           var faviconPath = isInzan ? '/inzan-favicon.png' : '/favicon.png';
@@ -382,7 +565,7 @@
         }
       })();
 
-      // Universal Dynamic Island & Mobile Safe-Area Inset Resolver (iPhone 14–18 Pro Max, iOS WebViews, PWAs & Android)
+      // Universal Dynamic Island & iPhone 7–16 Pro Max Safe-Area Inset Resolver (iOS Safari, PWAs, WebViews & Android)
       (function() {
         function applyMobileSafeAreaOffsets() {
           try {
@@ -398,28 +581,62 @@
             );
             var screenH = Math.max(window.screen ? window.screen.height : 0, window.innerHeight || 0);
             var screenW = Math.min(window.screen ? window.screen.width : 9999, window.innerWidth || 9999);
+            var dpr = window.devicePixelRatio || 1;
             var isPhoneWidth = (window.innerWidth || screenW) <= 480;
+
+            var isDynamicIslandPhone = isIOS && isPhoneWidth && (
+              (screenH >= 852 && dpr >= 3 && screenH !== 926 && screenH !== 896) ||
+              (screenW === 393 && screenH === 852) ||
+              (screenW === 402 && screenH === 874) ||
+              (screenW === 430 && screenH === 932) ||
+              (screenW === 440 && screenH === 956)
+            );
+            var isNotchPhone = isIOS && isPhoneWidth && !isDynamicIslandPhone && screenH >= 812;
+            var isClassicCompactPhone = isIOS && isPhoneWidth && screenH < 812;
+
+            document.documentElement.dataset.iosIsland = isDynamicIslandPhone ? 'true' : 'false';
+            document.documentElement.dataset.iosNotch = isNotchPhone ? 'true' : 'false';
+            document.documentElement.dataset.iosCompact = isClassicCompactPhone ? 'true' : 'false';
+            document.documentElement.dataset.iphoneCompact = (isPhoneWidth && (screenW <= 380 || screenH <= 700)) ? 'true' : 'false';
 
             var topFallback = '0px';
             var bottomFallback = '0px';
+            var leftFallback = '0px';
+            var rightFallback = '0px';
+            var isLandscape = (window.innerWidth || screenW) > (window.innerHeight || screenH);
 
             if (isIOS && isPhoneWidth) {
-              // iPhone Pro / Pro Max / Dynamic Island models (height >= 844, up to iPhone 18 Pro Max 956–968pt+)
-              if (screenH >= 844) {
-                topFallback = isStandaloneOrWebView ? '62px' : '56px';
-              } else if (screenH >= 812) {
-                topFallback = isStandaloneOrWebView ? '52px' : '48px';
+              if (isStandaloneOrWebView) {
+                if (isDynamicIslandPhone) {
+                  topFallback = screenH >= 874 ? '62px' : '59px';
+                  bottomFallback = '34px';
+                } else if (isNotchPhone) {
+                  topFallback = '47px';
+                  bottomFallback = '34px';
+                } else {
+                  // iPhone 7 / 8 / SE 2 / SE 3 (375x667) & Plus (414x736)
+                  topFallback = '20px';
+                  bottomFallback = '0px';
+                }
               } else {
-                topFallback = isStandaloneOrWebView ? '32px' : '24px';
+                // In regular Safari, rely strictly on native env(safe-area-inset-*) without artificial top padding
+                topFallback = '0px';
+                bottomFallback = screenH >= 812 ? '16px' : '0px';
               }
-              bottomFallback = screenH >= 812 ? '28px' : '16px';
+            } else if (isIOS && isLandscape && (window.innerHeight || 9999) <= 500) {
+              leftFallback = isStandaloneOrWebView ? '44px' : '24px';
+              rightFallback = isStandaloneOrWebView ? '44px' : '24px';
+              bottomFallback = '16px';
             } else if (isAndroid && isPhoneWidth) {
+              // Covers standard Android, Samsung Galaxy S/Ultra, and Samsung Z Flip/Fold narrow cover screens
               topFallback = isStandaloneOrWebView ? '36px' : '12px';
               bottomFallback = isStandaloneOrWebView ? '20px' : '12px';
             }
 
             document.documentElement.style.setProperty('--safe-top-fallback', topFallback);
             document.documentElement.style.setProperty('--safe-bottom-fallback', bottomFallback);
+            document.documentElement.style.setProperty('--safe-left-fallback', leftFallback);
+            document.documentElement.style.setProperty('--safe-right-fallback', rightFallback);
           } catch (e) {}
         }
 
@@ -444,6 +661,7 @@
       <div class="mobile-splash-content">
         <div class="mobile-splash-logo-wrap">
           <div class="mobile-splash-glow"></div>
+
           <img id="mobile-splash-logo" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=" alt="Gym Logo" class="mobile-splash-logo" />
         </div>
         <div class="mobile-splash-footer">
@@ -452,6 +670,33 @@
           </div>
           <div class="mobile-splash-tagline" id="mobile-splash-title">STRIKE BOXING CLUB</div>
         </div>
+      </div>
+
+      <!-- INZAN Athletics Official Brandbook Preloader (Hidden on Strike) -->
+      <div id="inzan-brandbook-splash" aria-hidden="true">
+        <div class="inzan-rule-top"></div>
+        <div class="inzan-rule-bot"></div>
+        <div id="inzan-stage-center">
+          <div id="inzan-emblem-wrap">
+            <svg viewBox="0 0 84 64" width="44" height="34" style="overflow: visible;" aria-hidden="true">
+              <line id="inzan-emblem-divider" x1="34" y1="2" x2="34" y2="62" stroke="#2B2B2B" stroke-width="1.2" stroke-dasharray="60" stroke-dashoffset="60" />
+              <line id="inzan-emblem-i" x1="15" y1="12" x2="15" y2="52" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="square" stroke-dasharray="40" stroke-dashoffset="40" />
+              <polyline id="inzan-emblem-a" points="48,52 48,12 72,52" fill="none" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="square" stroke-linejoin="miter" stroke-dasharray="88" stroke-dashoffset="88" />
+            </svg>
+          </div>
+          <div id="inzan-logo-wrap">
+            <img id="inzan-brand-logo" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=" alt="INZAN Athletics" draggable="false" />
+          </div>
+          <div id="inzan-rail-track">
+            <div id="inzan-rail-fill"></div>
+          </div>
+          <div id="inzan-copy-block">
+            <div id="inzan-fact-tag">[ PHILOSOPHY ]</div>
+            <div id="inzan-fact-title">TO EACH THEIR OWN.</div>
+            <p id="inzan-fact-body"></p>
+          </div>
+        </div>
+        <div id="inzan-boot-stage">[ 01 / 05 · SHELL ]</div>
       </div>
     </div>
 
@@ -476,32 +721,298 @@
             var initialTheme = (savedTheme === 'dark' || savedTheme === 'light') ? savedTheme : (isInzan ? 'dark' : 'light');
             document.documentElement.classList.toggle('dark', initialTheme === 'dark');
             document.documentElement.style.colorScheme = initialTheme;
-            document.documentElement.style.backgroundColor = initialTheme === 'dark' ? '#131315' : '#f8f9fa';
+            document.documentElement.style.backgroundColor = isInzan
+              ? (initialTheme === 'dark' ? '#1A1A1A' : '#FFFFFF')
+              : (initialTheme === 'dark' ? '#131315' : '#f8f9fa');
             var tenantKey = isInzan ? 'inzanathletics' : 'strike';
 
             var logo = document.getElementById('mobile-splash-logo');
             var title = document.getElementById('mobile-splash-title');
             var bgEl = document.querySelector('.mobile-splash-bg');
+            var overlayEl = document.querySelector('.mobile-splash-overlay');
             var glowEl = document.querySelector('.mobile-splash-glow');
+            var trackEl = document.querySelector('.mobile-splash-bar-track');
             var fillEl = document.querySelector('.mobile-splash-bar-fill');
 
             if (isInzan) {
-              if (logo) {
-                logo.src = '/inzanlogo_white.png';
-                logo.alt = 'Inzan Athletics';
-              }
-              if (title) title.textContent = 'INZAN ATHLETICS';
-              if (glowEl) {
-                glowEl.style.background = 'radial-gradient(circle, rgba(16, 185, 129, 0.35) 0%, rgba(16, 185, 129, 0.08) 50%, transparent 70%)';
-              }
-              if (fillEl) {
-                fillEl.style.background = 'linear-gradient(90deg, transparent, #10b981, #ffffff, #10b981, transparent)';
-                fillEl.style.boxShadow = '0 0 10px #10b981';
-              }
+              var isLight = initialTheme === 'light';
+              var fgHex = isLight ? '#000000' : '#FFFFFF';
+              var bgHex = isLight ? '#FFFFFF' : '#000000';
+              var trackBg = isLight ? 'rgba(0, 0, 0, 0.14)' : 'rgba(255, 255, 255, 0.16)';
+
+              splashEl.style.backgroundColor = bgHex;
               if (bgEl) {
                 bgEl.style.backgroundImage = 'none';
-                bgEl.style.backgroundColor = '#08080a';
+                bgEl.style.backgroundColor = bgHex;
+                bgEl.style.filter = 'none';
               }
+              if (overlayEl) overlayEl.style.display = 'none';
+              if (glowEl) glowEl.style.display = 'none';
+              if (logo) {
+                logo.src = isLight
+                  ? 'data:image/png;base64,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'
+                  : 'data:image/png;base64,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';
+                logo.alt = 'INZAN Athletics';
+                logo.style.display = 'block';
+                logo.style.width = '248px';
+                logo.style.maxWidth = '76vw';
+                logo.style.filter = 'none';
+                logo.style.animation = 'none';
+              }
+              if (trackEl) {
+                trackEl.style.background = trackBg;
+                trackEl.style.boxShadow = 'none';
+              }
+              if (fillEl) {
+                fillEl.style.background = fgHex;
+                fillEl.style.boxShadow = 'none';
+              }
+              if (title) {
+                title.textContent = 'INZAN ATHLETICS';
+                title.style.color = fgHex;
+                title.style.opacity = '0.72';
+                title.style.fontFamily = "'Michroma', 'Bank Gothic', sans-serif";
+                title.style.fontWeight = '400';
+                title.style.letterSpacing = '0.28em';
+              }
+
+              // Mount Brandbook preloader choreography & real-boot progress strictly for INZAN
+              var INZAN_MIN_HOLD_MS = 5500;
+              var INZAN_DISSOLVE_MS = 650;
+              var inkHex = isLight ? '#000000' : '#FFFFFF';
+              var lineStroke = isLight ? 'rgba(43,43,43,0.22)' : '#2B2B2B';
+              var inzanLogoEl = document.getElementById('inzan-brand-logo');
+              if (inzanLogoEl && logo) {
+                inzanLogoEl.src = logo.src;
+              }
+              var inzanEmblemI = document.getElementById('inzan-emblem-i');
+              var inzanEmblemA = document.getElementById('inzan-emblem-a');
+              var inzanEmblemDiv = document.getElementById('inzan-emblem-divider');
+              if (inzanEmblemI) inzanEmblemI.setAttribute('stroke', inkHex);
+              if (inzanEmblemA) inzanEmblemA.setAttribute('stroke', inkHex);
+              if (inzanEmblemDiv) inzanEmblemDiv.setAttribute('stroke', lineStroke);
+
+              var INZAN_FACTS = [
+                { tag: 'PHILOSOPHY', title: 'TO EACH THEIR OWN.', text: 'What we do is fitness, but we are not defining it. To each their own.' },
+                { tag: 'THE SPACE', title: 'TWELVE ZONES.', text: 'Three thousand square meters and twelve zones built for beginners and elite athletes alike.' },
+                { tag: 'RECOVERY', title: 'REST BUILDS STRENGTH.', text: 'Muscles rebuild during rest. Recovery is where strength actually happens.' },
+                { tag: 'CONSISTENCY', title: 'DISCIPLINE WINS.', text: 'Long term discipline always outperforms short term intensity.' },
+                { tag: 'PRECISION', title: 'EVERY REP COUNTS.', text: 'Every movement, program, and coaching cue has a purpose.' },
+                { tag: 'WELLNESS', title: 'INTENTIONAL RECOVERY.', text: 'Train consistently. Recover intentionally.' },
+                { tag: 'MINDSET', title: 'BUILT IN THE MIND.', text: 'Consistency is built in the mind as much as on the floor.' },
+                { tag: 'LONGEVITY', title: 'STRENGTH FOR DECADES.', text: 'Regular strength training protects your joints, bones, and metabolism for decades.' },
+                { tag: 'STANDARDS', title: 'CAPPED CLASSES.', text: 'We cap class sizes so every athlete receives real coaching attention.' },
+                { tag: 'COACHING', title: 'BUILT AROUND YOU.', text: 'Every program starts with understanding the person in front of us.' },
+                { tag: 'NUTRITION', title: 'FUEL NOT DIETS.', text: 'Good nutrition supports training and recovery without diet culture.' },
+                { tag: 'HYDRATION', title: 'STAY HYDRATED.', text: 'Even mild dehydration can noticeably reduce strength, focus, and endurance.' },
+                { tag: 'SLEEP', title: 'REPAIR OVERNIGHT.', text: 'Deep sleep releases the majority of the hormones responsible for tissue repair.' },
+                { tag: 'MOBILITY', title: 'PREPARE YOUR JOINTS.', text: 'Five minutes of joint preparation before lifting improves range and control.' },
+                { tag: 'STRENGTH', title: 'STEADY PROGRESSION.', text: 'Small, steady increases in load build far stronger bodies than sudden spikes.' },
+                { tag: 'BREATHING', title: 'CONTROLLED BREATH.', text: 'Controlled nasal breathing between sets lowers your heart rate faster.' },
+                { tag: 'PROTEIN', title: 'EVEN SYNTHESIS.', text: 'Spreading protein intake evenly across meals supports steady muscle synthesis.' },
+                { tag: 'CONDITIONING', title: 'AEROBIC ENGINE.', text: 'Low intensity aerobic work builds the engine that powers faster recovery.' },
+                { tag: 'FORM', title: 'CLEAN TECHNIQUE.', text: 'Clean technique under lighter load beats heavy weight with poor control.' },
+                { tag: 'WARMUP', title: 'WARM BEFORE LOAD.', text: 'Raising muscle temperature before training improves power output and coordination.' },
+                { tag: 'BALANCE', title: 'EQUAL SIDES.', text: 'Training both sides independently helps reveal and correct hidden strength gaps.' },
+                { tag: 'REST', title: 'EARN YOUR RECOVERY.', text: 'Rest days are part of the program, not a break from progress.' },
+                { tag: 'TEMPO', title: 'OWN THE DESCENT.', text: 'Slowing down the lowering phase of a lift increases tendon resilience.' },
+                { tag: 'POSTURE', title: 'STRONG CENTER.', text: 'Core stability transfers force safely from the ground through every movement.' },
+                { tag: 'ENERGY', title: 'FUEL THE WORK.', text: 'Carbohydrates remain the primary fuel source for explosive athletic effort.' },
+                { tag: 'GRIP', title: 'BUILT TO LAST.', text: 'Grip strength is one of the strongest predictors of healthy aging.' },
+                { tag: 'FOCUS', title: 'INTENTIONAL HOURS.', text: 'One intentional session beats three distracted hours on the floor.' },
+                { tag: 'WALKING', title: 'KEEP MOVING.', text: 'Daily walking improves blood flow and helps clear soreness after heavy days.' },
+                { tag: 'BONE HEALTH', title: 'DENSE AND RESILIENT.', text: 'Loaded movement signals your bones to stay dense and resilient over time.' },
+                { tag: 'PATIENCE', title: 'RESPECT THE TIMELINE.', text: 'Tendons and ligaments adapt more slowly than muscles. Respect the timeline.' },
+                { tag: 'METHOD', title: 'ONE SYSTEM.', text: 'Assessment, nutrition counseling, and mind management work best as one system.' },
+                { tag: 'HEART HEALTH', title: 'EFFICIENT ENGINE.', text: 'A lower resting heart rate is a classic sign of an efficient cardiovascular system.' },
+                { tag: 'REHAB', title: 'MOVE PAIN FREE.', text: 'Pain free movement is the foundation of sustainable athletic performance.' },
+                { tag: 'COMMUNITY', title: 'RESPECT THE SPACE.', text: 'Respect for your coaches, your space, and your fellow members sets the standard.' },
+                { tag: 'PROGRESS', title: 'TRACK EVERY LIFT.', text: 'Tracking your lifts turns guesswork into measurable progress.' },
+                { tag: 'INZAN', title: 'INZAN ATHLETICS.', text: 'Focused.' }
+              ];
+
+              var pickInzanFact = function() {
+                var key = 'inzan_preloader_deck_v1';
+                var order = [];
+                var pos = 0;
+                try {
+                  var rawDeck = localStorage.getItem(key);
+                  if (rawDeck) {
+                    var parsed = JSON.parse(rawDeck);
+                    if (parsed && Array.isArray(parsed.order) && parsed.order.length === INZAN_FACTS.length && typeof parsed.pos === 'number') {
+                      order = parsed.order;
+                      pos = parsed.pos;
+                    }
+                  }
+                } catch(_) {}
+                if (order.length !== INZAN_FACTS.length || pos < 0 || pos >= INZAN_FACTS.length) {
+                  order = [];
+                  for (var idx = 0; idx < INZAN_FACTS.length; idx++) order.push(idx);
+                  for (var k = order.length - 1; k > 0; k--) {
+                    var r = Math.floor(Math.random() * (k + 1));
+                    var tmp = order[k]; order[k] = order[r]; order[r] = tmp;
+                  }
+                  pos = 0;
+                }
+                var chosen = INZAN_FACTS[order[pos]] || INZAN_FACTS[0];
+                try {
+                  localStorage.setItem(key, JSON.stringify({ order: order, pos: pos + 1 }));
+                } catch(_) {}
+                return chosen;
+              };
+
+              var chosenFact = pickInzanFact();
+              var tagEl = document.getElementById('inzan-fact-tag');
+              var headlineEl = document.getElementById('inzan-fact-title');
+              var bodyEl = document.getElementById('inzan-fact-body');
+              var bootEl = document.getElementById('inzan-boot-stage');
+              var emblemWrapEl = document.getElementById('inzan-emblem-wrap');
+              var railTrackEl = document.getElementById('inzan-rail-track');
+              var railFillEl = document.getElementById('inzan-rail-fill');
+
+              if (tagEl) tagEl.textContent = '[ ' + chosenFact.tag + ' ]';
+              if (headlineEl) headlineEl.textContent = chosenFact.title;
+              if (bodyEl) bodyEl.textContent = chosenFact.text;
+
+              var inzanState = { targetPct: 18, displayPct: 2, stageLabel: '[ 01 / 05 · SHELL ]', bootReady: false, dismissed: false };
+              window.__inzanBootStage = function(stepNum, label, pct) {
+                if (typeof pct === 'number' && pct > inzanState.targetPct) inzanState.targetPct = Math.min(100, pct);
+                if (label) inzanState.stageLabel = label;
+                if (bootEl && !inzanState.bootReady) bootEl.textContent = inzanState.stageLabel;
+              };
+
+              var clamp01 = function(x) { return Math.min(1, Math.max(0, x)); };
+              var easeInOutSine = function(x) { var u = clamp01(x); return -(Math.cos(Math.PI * u) - 1) / 2; };
+              var easeOutQuint = function(x) { return 1 - Math.pow(1 - clamp01(x), 5); };
+              var easeOutExpo = function(x) { var u = clamp01(x); return u === 1 ? 1 : 1 - Math.pow(2, -10 * u); };
+              var easeOutCubic = function(x) { return 1 - Math.pow(1 - clamp01(x), 3); };
+
+              if (document.fonts && document.fonts.ready) {
+                document.fonts.ready.then(function() {
+                  if (!inzanState.bootReady && inzanState.targetPct < 38) {
+                    window.__inzanBootStage(2, '[ 02 / 05 · TYPOGRAPHY ]', 38);
+                  }
+                }).catch(function() {});
+              }
+
+              // Subtle startup sound (plays immediately if browser permits, unlocks cleanly on first tap)
+              var inzanAudioPlayed = false;
+              try {
+                var AC = window.AudioContext || window.webkitAudioContext;
+                if (AC) {
+                  var ctx = new AC();
+                  var triggerTones = function() {
+                    if (inzanAudioPlayed || inzanState.dismissed || ctx.state !== 'running') return;
+                    inzanAudioPlayed = true;
+                    var now = ctx.currentTime + 0.02;
+                    var master = ctx.createGain();
+                    master.gain.setValueAtTime(0.0001, now);
+                    master.gain.linearRampToValueAtTime(0.42, now + 0.25);
+                    master.gain.setValueAtTime(0.42, now + 4.1);
+                    master.gain.exponentialRampToValueAtTime(0.0001, now + 5.2);
+                    master.connect(ctx.destination);
+
+                    var sub = ctx.createOscillator();
+                    var subG = ctx.createGain();
+                    sub.type = 'sine';
+                    sub.frequency.setValueAtTime(42, now);
+                    sub.frequency.exponentialRampToValueAtTime(73.42, now + 1.45);
+                    subG.gain.setValueAtTime(0.001, now);
+                    subG.gain.linearRampToValueAtTime(0.24, now + 1.0);
+                    subG.gain.exponentialRampToValueAtTime(0.001, now + 3.2);
+                    sub.connect(subG); subG.connect(master);
+                    sub.start(now); sub.stop(now + 3.3);
+
+                    [73.42, 110.0, 146.83, 220.0, 329.63].forEach(function(freq, i) {
+                      var osc = ctx.createOscillator();
+                      var g = ctx.createGain();
+                      osc.type = i < 2 ? 'sine' : 'triangle';
+                      osc.frequency.setValueAtTime(freq, now + 1.2);
+                      g.gain.setValueAtTime(0.0001, now + 1.2);
+                      g.gain.linearRampToValueAtTime(0.038 / (1 + i * 0.22), now + 2.0);
+                      g.gain.exponentialRampToValueAtTime(0.0001, now + 5.0);
+                      osc.connect(g); g.connect(master);
+                      osc.start(now + 1.2); osc.stop(now + 5.1);
+                    });
+                  };
+                  if (ctx.state === 'running') {
+                    triggerTones();
+                  } else {
+                    var unlockAudio = function() {
+                      ctx.resume().then(triggerTones).catch(function() {});
+                      window.removeEventListener('pointerdown', unlockAudio);
+                      window.removeEventListener('keydown', unlockAudio);
+                    };
+                    window.addEventListener('pointerdown', unlockAudio, { once: true });
+                    window.addEventListener('keydown', unlockAudio, { once: true });
+                  }
+                }
+              } catch(_) {}
+
+              var tickInzanSplash = function() {
+                if (inzanState.dismissed) return;
+                var ms = Date.now() - window.__splashStartTime;
+
+                inzanState.displayPct += (inzanState.targetPct - inzanState.displayPct) * 0.08;
+                if (railFillEl) railFillEl.style.width = Math.min(100, inzanState.displayPct).toFixed(1) + '%';
+                if (bootEl) {
+                  bootEl.style.opacity = (easeOutQuint(clamp01((ms - 220) / 650)) * 0.78).toFixed(3);
+                  if (inzanState.bootReady && ms < INZAN_MIN_HOLD_MS) {
+                    bootEl.textContent = '[ 05 / 05 · HOLDING 5.5S ]';
+                  }
+                }
+
+                var drawDiv = easeOutCubic(clamp01(ms / 600));
+                var drawStr = easeOutCubic(clamp01((ms - 180) / 900));
+                if (inzanEmblemDiv) inzanEmblemDiv.setAttribute('stroke-dashoffset', (60 * (1 - drawDiv)).toFixed(1));
+                if (inzanEmblemI) inzanEmblemI.setAttribute('stroke-dashoffset', (40 * (1 - drawStr)).toFixed(1));
+                if (inzanEmblemA) inzanEmblemA.setAttribute('stroke-dashoffset', (88 * (1 - drawStr)).toFixed(1));
+
+                var embIn = easeInOutSine(clamp01(ms / 520));
+                var embOut = easeInOutSine(clamp01((ms - 1350) / 800));
+                if (emblemWrapEl) {
+                  emblemWrapEl.style.opacity = (embIn * (1 - embOut)).toFixed(3);
+                  emblemWrapEl.style.transform = 'translate3d(-50%, ' + (-embOut * 10).toFixed(1) + 'px, 0) scale(' + (0.97 + embIn * 0.03).toFixed(4) + ')';
+                }
+
+                var logoIn = easeOutQuint(clamp01((ms - 1650) / 1000));
+                if (inzanLogoEl) {
+                  inzanLogoEl.style.opacity = logoIn.toFixed(3);
+                  inzanLogoEl.style.transform = 'translate3d(0, ' + (3 * (1 - logoIn)).toFixed(2) + 'px, 0) scale(' + (0.985 + logoIn * 0.015).toFixed(4) + ')';
+                }
+
+                var trackIn = easeOutExpo(clamp01((ms - 1850) / 700));
+                if (railTrackEl) {
+                  railTrackEl.style.opacity = trackIn.toFixed(3);
+                  railTrackEl.style.transform = 'scaleX(' + trackIn.toFixed(4) + ')';
+                }
+
+                var tagIn = easeOutQuint(clamp01((ms - 2150) / 720));
+                var titleIn = easeOutQuint(clamp01((ms - 2450) / 760));
+                var bodyIn = easeOutQuint(clamp01((ms - 2750) / 850));
+                if (tagEl) {
+                  tagEl.style.opacity = tagIn.toFixed(3);
+                  tagEl.style.transform = 'translate3d(0, ' + (5 * (1 - tagIn)).toFixed(2) + 'px, 0)';
+                }
+                if (headlineEl) {
+                  headlineEl.style.opacity = titleIn.toFixed(3);
+                  headlineEl.style.transform = 'translate3d(0, ' + (6 * (1 - titleIn)).toFixed(2) + 'px, 0)';
+                }
+                if (bodyEl) {
+                  bodyEl.style.opacity = bodyIn.toFixed(3);
+                  bodyEl.style.transform = 'translate3d(0, ' + (6 * (1 - bodyIn)).toFixed(2) + 'px, 0)';
+                }
+
+                if (window.requestAnimationFrame) {
+                  window.requestAnimationFrame(tickInzanSplash);
+                }
+              };
+              if (window.requestAnimationFrame) {
+                window.requestAnimationFrame(tickInzanSplash);
+              }
+              window.__inzanSplashState = inzanState;
+              window.__inzanDissolveMs = INZAN_DISSOLVE_MS;
+              window.__inzanMinHoldMs = INZAN_MIN_HOLD_MS;
             } else {
               if (logo) {
                 logo.src = '/strikelogo_white.png';
@@ -535,11 +1046,13 @@
                 }
                 return u;
               };
-              if (cached.splashScreenUrl && bgEl) {
+              if (!isInzan && cached.splashScreenUrl && bgEl) {
                 bgEl.style.backgroundImage = "url('" + sanitizeCachedUrl(cached.splashScreenUrl) + "')";
               }
-              if (cached.splashScreenLogoUrl && logo) {
-                logo.src = sanitizeCachedUrl(cached.splashScreenLogoUrl);
+              var cachedLogo = sanitizeCachedUrl(cached.splashScreenLogoUrl);
+              if (cachedLogo && logo && (!isInzan || (cachedLogo.indexOf('inzanlogo') === -1 && cachedLogo.indexOf('strikelogo') === -1))) {
+                logo.src = cachedLogo;
+                logo.style.display = 'block';
               }
               if (cached.splashScreenTagline && title) {
                 title.textContent = cached.splashScreenTagline;
@@ -549,10 +1062,44 @@
         }
 
         // Global dismiss handler invoked by React once auth and initial render are ready
-        window.__dismissMobileSplash = function() {
+        window.__dismissMobileSplash = function(forceImmediate) {
           var el = document.getElementById('mobile-native-splash');
-          if (!el || el.classList.contains('mobile-splash-dismissing')) return;
+          if (!el) return;
 
+          // INZAN Brandbook preloader enforces >= 5.5s minimum anti-flash hold + 650ms velvet dissolve
+          if (window.__inzanSplashState) {
+            var st = window.__inzanSplashState;
+            st.bootReady = true;
+            st.targetPct = 100;
+            st.stageLabel = '[ 05 / 05 · READY ]';
+            var bootEl = document.getElementById('inzan-boot-stage');
+            var railFillEl = document.getElementById('inzan-rail-fill');
+            if (bootEl && (Date.now() - (window.__splashStartTime || 0)) >= (window.__inzanMinHoldMs || 5500)) {
+              bootEl.textContent = '[ 05 / 05 · READY ]';
+            }
+            if (st.scheduledDismiss) return;
+            st.scheduledDismiss = true;
+
+            var minHold = window.__inzanMinHoldMs || 5500;
+            var dissolveMs = window.__inzanDissolveMs || 650;
+            var elapsed = Date.now() - (window.__splashStartTime || Date.now());
+            var waitMs = (window.__inzanForceDismissNow && forceImmediate) ? 0 : Math.max(0, minHold - elapsed);
+
+            setTimeout(function() {
+              if (!el || el.classList.contains('inzan-splash-dissolving')) return;
+              st.displayPct = 100;
+              if (railFillEl) railFillEl.style.width = '100%';
+              if (bootEl) bootEl.textContent = '[ 05 / 05 · READY ]';
+              el.classList.add('inzan-splash-dissolving');
+              setTimeout(function() {
+                st.dismissed = true;
+                if (el && el.parentNode) el.parentNode.removeChild(el);
+              }, dissolveMs);
+            }, waitMs);
+            return;
+          }
+
+          if (el.classList.contains('mobile-splash-dismissing')) return;
           el.classList.add('mobile-splash-dismissing');
           setTimeout(function() {
             if (el && el.parentNode) {
@@ -561,10 +1108,11 @@
           }, 180);
         };
 
-        // Safety fallback: auto-dismiss after 6.5s so user is never blocked even if network hangs
+        // Safety fallback: auto-dismiss cleanly (10.5s on INZAN, 6.5s on Strike) so user is never blocked
+        var _safetyMs = document.documentElement.dataset.tenantTheme === 'inzanathletics' ? 10500 : 6500;
         setTimeout(function() {
           if (window.__dismissMobileSplash) window.__dismissMobileSplash();
-        }, 6500);
+        }, _safetyMs);
       })();
     </script>
 

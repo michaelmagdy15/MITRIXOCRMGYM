@@ -1,4 +1,8 @@
 import React from 'react';
+import {
+  INZAN_LOGO_BLACK_DATA_URI,
+  INZAN_LOGO_WHITE_DATA_URI,
+} from '../assets/inzanLogoData';
 
 /**
  * Universal TenantInitScreen
@@ -32,15 +36,18 @@ function resolveTenantBrand(): TenantBrandConfig {
     const isInzan = cfgTenant === 'inzanathletics' || t === 'inzan' || t === 'inzanathletics' || host.includes('inzan');
     const isStrike = !isInzan && (cfgTenant === 'strike' || t === 'strike' || host.includes('strike') || host.includes('strike-egy') || host.includes('strikeboxing'));
 
+    const savedTheme = typeof window !== 'undefined' ? localStorage.getItem('crm_theme') : null;
+    const isInzanLight = savedTheme === 'light';
+
     if (isInzan) {
       return {
         id: 'inzanathletics',
         title: 'INZAN ATHLETICS',
-        logo: '/inzanlogo_white.png',
-        glow: 'radial-gradient(circle, rgba(16, 185, 129, 0.35) 0%, rgba(16, 185, 129, 0.08) 50%, transparent 70%)',
-        barGradient: 'linear-gradient(90deg, transparent, #10b981, #ffffff, #10b981, transparent)',
-        barShadow: '0 0 10px #10b981',
-        bgColor: '#08080a',
+        logo: '',
+        glow: 'none',
+        barGradient: isInzanLight ? '#000000' : '#FFFFFF',
+        barShadow: 'none',
+        bgColor: isInzanLight ? '#FFFFFF' : '#000000',
       };
     }
 
@@ -90,20 +97,36 @@ export function TenantInitScreen({ ready, children }: TenantInitScreenProps) {
 
   React.useEffect(() => {
     if (!ready) return;
-    // Dismiss any native HTML splash in parallel
+    if (brand.id === 'inzanathletics' && typeof window !== 'undefined') {
+      if (typeof (window as any).__inzanBootStage === 'function') {
+        (window as any).__inzanBootStage(4, '[ 04 / 05 · SESSION ]', 88);
+      }
+      if (typeof (window as any).__dismissMobileSplash === 'function') {
+        (window as any).__dismissMobileSplash();
+      }
+      setHidden(true);
+      return;
+    }
+    // Dismiss any native HTML splash in parallel (Strike & generic tenants unchanged)
     if (typeof window !== 'undefined' && typeof (window as any).__dismissMobileSplash === 'function') {
       (window as any).__dismissMobileSplash(true);
     }
     // Fade out smoothly
     const timer = setTimeout(() => setHidden(true), 500);
     return () => clearTimeout(timer);
-  }, [ready]);
+  }, [ready, brand.id]);
+
+  // Keep unified single-phase Brandbook splash in index.html for INZAN so there is never a second splash flash
+  const hasNativeSplash =
+    brand.id === 'inzanathletics' &&
+    typeof document !== 'undefined' &&
+    Boolean(document.getElementById('mobile-native-splash'));
 
   return (
     <>
       {children}
 
-      {!hidden && (
+      {!hidden && !hasNativeSplash && (
         <div
           role="status"
           aria-label={`Loading ${brand.title}`}
@@ -126,17 +149,19 @@ export function TenantInitScreen({ ready, children }: TenantInitScreenProps) {
             WebkitUserSelect: 'none',
           }}
         >
-          {/* Subtle Ambient Radial Overlay */}
-          <div
-            style={{
-              position: 'absolute',
-              inset: 0,
-              background: 'radial-gradient(circle at center, rgba(0,0,0,0.1) 0%, rgba(0,0,0,0.7) 70%, rgba(0,0,0,0.95) 100%)',
-              pointerEvents: 'none',
-            }}
-          />
+          {/* Subtle Ambient Radial Overlay (disabled on monochrome INZAN) */}
+          {brand.id !== 'inzanathletics' && (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                background: 'radial-gradient(circle at center, rgba(0,0,0,0.1) 0%, rgba(0,0,0,0.7) 70%, rgba(0,0,0,0.95) 100%)',
+                pointerEvents: 'none',
+              }}
+            />
+          )}
 
-          {/* Centered Logo with Animated Ambient Halo */}
+          {/* Centered Logo */}
           <div
             style={{
               flex: 1,
@@ -149,33 +174,51 @@ export function TenantInitScreen({ ready, children }: TenantInitScreenProps) {
               zIndex: 2,
             }}
           >
-            <div
-              style={{
-                position: 'absolute',
-                width: '240px',
-                height: '240px',
-                background: brand.glow,
-                borderRadius: '50%',
-                filter: 'blur(32px)',
-                animation: 'tenantGlowPulse 2.4s ease-in-out infinite alternate',
-                pointerEvents: 'none',
-              }}
-            />
-            <img
-              src={brand.logo}
-              alt={brand.title}
-              style={{
-                position: 'relative',
-                zIndex: 1,
-                width: '210px',
-                maxWidth: '75vw',
-                height: 'auto',
-                maxHeight: '145px',
-                objectFit: 'contain',
-                filter: 'drop-shadow(0 14px 28px rgba(0,0,0,0.85)) drop-shadow(0 0 16px rgba(255,255,255,0.15))',
-                animation: 'tenantLogoFloat 2.4s ease-in-out infinite alternate',
-              }}
-            />
+            {brand.id !== 'inzanathletics' && (
+              <div
+                style={{
+                  position: 'absolute',
+                  width: '240px',
+                  height: '240px',
+                  background: brand.glow,
+                  borderRadius: '50%',
+                  filter: 'blur(32px)',
+                  animation: 'tenantGlowPulse 2.4s ease-in-out infinite alternate',
+                  pointerEvents: 'none',
+                }}
+              />
+            )}
+            {brand.id === 'inzanathletics' ? (
+              <img
+                src={brand.bgColor === '#FFFFFF' ? INZAN_LOGO_BLACK_DATA_URI : INZAN_LOGO_WHITE_DATA_URI}
+                alt="INZAN Athletics"
+                draggable={false}
+                style={{
+                  position: 'relative',
+                  zIndex: 1,
+                  width: '248px',
+                  maxWidth: '76vw',
+                  height: 'auto',
+                  objectFit: 'contain',
+                }}
+              />
+            ) : (
+              <img
+                src={brand.logo}
+                alt={brand.title}
+                style={{
+                  position: 'relative',
+                  zIndex: 1,
+                  width: '210px',
+                  maxWidth: '75vw',
+                  height: 'auto',
+                  maxHeight: '145px',
+                  objectFit: 'contain',
+                  filter: 'drop-shadow(0 14px 28px rgba(0,0,0,0.85)) drop-shadow(0 0 16px rgba(255,255,255,0.15))',
+                  animation: 'tenantLogoFloat 2.4s ease-in-out infinite alternate',
+                }}
+              />
+            )}
           </div>
 
           {/* Sleek Animated Progress Bar & Tagline */}
@@ -193,11 +236,11 @@ export function TenantInitScreen({ ready, children }: TenantInitScreenProps) {
               style={{
                 width: '140px',
                 height: '3px',
-                background: 'rgba(255, 255, 255, 0.14)',
+                background: brand.bgColor === '#FFFFFF' ? 'rgba(0, 0, 0, 0.14)' : 'rgba(255, 255, 255, 0.14)',
                 borderRadius: '9999px',
                 overflow: 'hidden',
                 position: 'relative',
-                boxShadow: '0 1px 4px rgba(0,0,0,0.6)',
+                boxShadow: brand.id === 'inzanathletics' ? 'none' : '0 1px 4px rgba(0,0,0,0.6)',
               }}
             >
               <div
@@ -217,13 +260,15 @@ export function TenantInitScreen({ ready, children }: TenantInitScreenProps) {
 
             <div
               style={{
-                fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-                fontSize: '11px',
-                fontWeight: 800,
-                letterSpacing: '0.38em',
+                fontFamily: brand.id === 'inzanathletics'
+                  ? "'Michroma', 'Bank Gothic', sans-serif"
+                  : '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+                fontSize: brand.id === 'inzanathletics' ? '10px' : '11px',
+                fontWeight: brand.id === 'inzanathletics' ? 400 : 800,
+                letterSpacing: brand.id === 'inzanathletics' ? '0.28em' : '0.38em',
                 textTransform: 'uppercase',
-                color: 'rgba(255, 255, 255, 0.65)',
-                marginLeft: '0.38em',
+                color: brand.bgColor === '#FFFFFF' ? 'rgba(0, 0, 0, 0.72)' : 'rgba(255, 255, 255, 0.72)',
+                marginLeft: '0.28em',
               }}
             >
               {brand.title}

@@ -10,17 +10,18 @@ import './styles/inzan-theme.css';
 // autoUpdate is configured in vite.config.ts, so this will
 // @ts-ignore
 import { registerSW } from 'virtual:pwa-register';
-import { isUserEditingOrInDialog } from './utils/appUpdateManager';
+import { applyAppUpdateNow, buildCacheBustUrl, isUserEditingOrInDialog } from './utils/appUpdateManager';
 
 // A deployed build can leave an already-open tab pointing at an old hashed
-// lazy chunk. Reload once so the tab picks up the current index/manifest.
+// lazy chunk. Only intercept vite:preloadError when we are actually reloading
+// so lazyRetry / ErrorBoundary still see the error during reload cooldowns.
 window.addEventListener('vite:preloadError', (event) => {
-  event.preventDefault();
   const key = 'mitrixo_chunk_reload_at';
   const lastReload = Number(sessionStorage.getItem(key) || '0');
-  if (Date.now() - lastReload > 30000) {
+  if (Date.now() - lastReload > 8000) {
+    event.preventDefault();
     sessionStorage.setItem(key, String(Date.now()));
-    window.location.reload();
+    void applyAppUpdateNow();
   }
 });
 
@@ -40,7 +41,7 @@ if ('serviceWorker' in navigator) {
     if (Date.now() - lastReload > 30000) {
       refreshing = true;
       sessionStorage.setItem(key, String(Date.now()));
-      window.location.reload();
+      window.location.replace(buildCacheBustUrl(window.location.href, Date.now().toString(36)));
     }
   });
 
@@ -101,6 +102,11 @@ try {
   }
 } catch {
   // sessionStorage unavailable (private mode edge case) — continue normally
+}
+
+// Emit real runtime boot milestone for INZAN Brandbook preloader (no-op on other tenants)
+if (typeof window !== 'undefined' && typeof (window as any).__inzanBootStage === 'function') {
+  (window as any).__inzanBootStage(3, '[ 03 / 05 · APP RUNTIME ]', 64);
 }
 
 createRoot(document.getElementById('root')!).render(
