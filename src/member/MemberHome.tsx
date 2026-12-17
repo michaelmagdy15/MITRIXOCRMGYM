@@ -11,7 +11,7 @@ import { safeFormatDate, toValidDate } from '../utils/dateUtils';
 import { generateICSCalendar, downloadICS, CalendarEvent } from '../utils/calendarSync';
 import { toast } from 'sonner';
 import { 
-  Sparkles, Calendar, CheckCircle2, Trophy, Activity, Dumbbell, Award, Users, 
+  Sparkles, Calendar, CheckCircle2, Trophy, Activity, Dumbbell, Award, Users, UserPlus,
   ShoppingBag, Bell, Clock, Flame, ChevronRight, MapPin, Zap, User, 
   TrendingUp, Star, Timer, Target, Coins, AlertCircle, Lock, Maximize2, Minimize2, CalendarPlus,
   BellRing, Download, Smartphone, X, Megaphone, ExternalLink, Camera, MessageCircle
@@ -19,6 +19,7 @@ import {
 import { openWhatsAppChat } from '../utils/whatsappTemplates';
 import { useTheme } from '../contexts/ThemeContext';
 import { useSettings } from '../contexts/SettingsContext';
+import { useLanguage } from '../contexts/LanguageContext';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogTrigger } from '@/components/ui/dialog';
 import { isRunningInNativeApp } from '../utils/nativeBridge';
 import { SectionHeader } from './components/SectionHeader';
@@ -29,6 +30,9 @@ import { MemberBenefitsWallet } from '../components/member/MemberBenefitsWallet'
 import { SessionRatingDialog } from './components/SessionRatingDialog';
 import { getPreferredMemberCode } from '../constants';
 import { resolveMemberPhotoUrl, getMemberPhotoFallbackUrl } from '../services/storageService';
+import { triggerHaptic } from '../utils/haptics';
+import { AppleBottomSheet } from './components/AppleBottomSheet';
+import { motion } from 'motion/react';
 
 const BoxingGlovesIcon = ({ className }: { className?: string }) => (
   <svg
@@ -155,6 +159,44 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
 }) {
   const { theme } = useTheme();
   const { branding, features } = useSettings();
+  const { language } = useLanguage();
+  const isAr = language === 'ar';
+  const [installPromptEvent, setInstallPromptEvent] = useState<any>(null);
+  const [installBannerDismissed, setInstallBannerDismissed] = useState(() => {
+    try {
+      return localStorage.getItem('inzan_pwa_install_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const isStandalonePwa = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.matchMedia?.('(display-mode: standalone)').matches ||
+      (window.navigator as any).standalone === true
+    );
+  }, []);
+  const isIosSafari = useMemo(() => {
+    if (typeof navigator === 'undefined') return false;
+    return /iphone|ipad|ipod/i.test(navigator.userAgent);
+  }, []);
+
+  useEffect(() => {
+    const onBeforeInstall = (e: any) => {
+      e.preventDefault();
+      setInstallPromptEvent(e);
+    };
+    const onAppInstalled = () => {
+      setInstallPromptEvent(null);
+      setInstallBannerDismissed(true);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onAppInstalled);
+    };
+  }, []);
   const [lastCheckIn, setLastCheckIn] = useState<string | null>(null);
   const [totalCheckIns, setTotalCheckIns] = useState(0);
   const [streak, setStreak] = useState({ current: 0, best: 0 });
@@ -178,6 +220,7 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
     }
   });
   const [isAppDownloadModalOpen, setIsAppDownloadModalOpen] = useState(false);
+  const [qrSheetOpen, setQrSheetOpen] = useState(false);
 
   const isNativeApp = useMemo(() => isRunningInNativeApp(), []);
   const isInzan = useMemo(() => {
@@ -769,25 +812,90 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
                 return (
                   <button
                     key={member!.id}
-                    onClick={() => onSelectClient && onSelectClient(member!)}
-                    className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition-all border ${
+                    onClick={() => {
+                      triggerHaptic('light');
+                      if (onSelectClient) onSelectClient(member!);
+                    }}
+                    className={`relative overflow-hidden flex items-center gap-2 px-3 py-1.5 min-h-[36px] rounded-xl text-xs font-semibold shrink-0 touch-manipulation select-none active:scale-[0.97] transition-[transform,border-color,color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] border ${
                       isCurrent
-                        ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                        ? 'text-primary-foreground border-primary shadow-xs'
                         : 'bg-background text-foreground border-border/80 hover:border-primary/40'
                     }`}
                   >
-                    <User className="h-3 w-3" />
-                    <span>{member!.name}</span>
-                    <span className="text-[10px] opacity-80">{getClientTierBadge(member)}</span>
-                    {getPreferredMemberCode(member) && (
-                      <span className="text-[10px] opacity-75">#{getPreferredMemberCode(member)}</span>
+                    {isCurrent && (
+                      <motion.span
+                        layoutId="family-athlete-pill"
+                        transition={{ type: 'spring', bounce: 0, duration: 0.32 }}
+                        className="absolute inset-0 rounded-xl bg-primary"
+                      />
                     )}
+                    <span className="relative z-10 flex items-center gap-2">
+                      <User className="h-3 w-3" />
+                      <span>{member!.name}</span>
+                      <span className="text-[10px] opacity-80">{getClientTierBadge(member)}</span>
+                      {getPreferredMemberCode(member) && (
+                        <span className="text-[10px] opacity-75">#{getPreferredMemberCode(member)}</span>
+                      )}
+                    </span>
                   </button>
                 );
               })}
             </div>
           </CardContent>
         </Card>
+      )}
+
+      {/* ─── PWA Install App Banner ─── */}
+      {!isNativeApp && !isStandalonePwa && !installBannerDismissed && (installPromptEvent || isIosSafari) && (
+        <div className="p-3.5 rounded-2xl border border-emerald-500/35 bg-gradient-to-r from-emerald-500/15 via-card to-card flex items-center justify-between gap-2.5 shadow-xs">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="h-9 w-9 rounded-xl bg-emerald-500/20 text-emerald-500 flex items-center justify-center shrink-0">
+              <Smartphone className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-extrabold text-foreground truncate">
+                {isAr ? `تثبيت تطبيق ${brandDisplayName}` : `Install ${brandDisplayName} App`}
+              </p>
+              <p className="text-[11px] text-muted-foreground truncate">
+                {isAr ? 'وصول أسرع للخزائن الذكية وبطاقة الدخول' : '1-tap Home Screen launch for QR pass & Smart Lockers'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              type="button"
+              size="sm"
+              className="h-8 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
+              onClick={async () => {
+                if (installPromptEvent) {
+                  try {
+                    await installPromptEvent.prompt();
+                    await installPromptEvent.userChoice;
+                    setInstallPromptEvent(null);
+                  } catch {}
+                } else {
+                  setIsAppDownloadModalOpen(true);
+                }
+              }}
+            >
+              <Download className="h-3.5 w-3.5 mr-1" />
+              {isAr ? 'تثبيت' : 'Install'}
+            </Button>
+            <button
+              type="button"
+              onClick={() => {
+                setInstallBannerDismissed(true);
+                try {
+                  localStorage.setItem('inzan_pwa_install_dismissed', '1');
+                } catch {}
+              }}
+              className="h-7 w-7 rounded-lg hover:bg-muted flex items-center justify-center text-muted-foreground"
+              aria-label="Dismiss install banner"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
       )}
 
       {/* ─── Expired Status Warning Banner ─── */}
@@ -1255,13 +1363,17 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="text-xs font-extrabold uppercase tracking-tight text-foreground">Smart Locker Phone Key</span>
+                <span className="text-xs font-extrabold uppercase tracking-tight text-foreground">
+                  {isAr ? 'مفتاح الخزنة الذكية' : 'Smart Locker Phone Key'}
+                </span>
                 <Badge variant="outline" className="text-[9px] font-bold px-1.5 py-0 border-amber-500/40 text-amber-500 bg-amber-500/10">
-                  Live
+                  {isAr ? 'مباشر' : 'Live'}
                 </Badge>
               </div>
               <p className="text-[11px] text-muted-foreground truncate mt-0.5">
-                Slide to unlock your locker, claim a Men&apos;s/Women&apos;s locker, or enter your PIN
+                {isAr
+                  ? 'اسحب لفتح خزنتك أو احجز خزنة جديدة أو أدخل رمز PIN'
+                  : "Slide to unlock your locker, claim a Men's/Women's locker, or enter your PIN"}
               </p>
             </div>
           </div>
@@ -1290,9 +1402,16 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
       </div>
 
       {/* ─── Minimalist Member Pass Card ─── */}
-      <div className="relative rounded-2xl bg-zinc-950 dark:bg-zinc-900 border border-zinc-800 text-white p-4.5 shadow-md overflow-hidden">
+      <motion.div
+        initial={{ opacity: 0, transform: 'translateY(12px) scale(0.975)' }}
+        animate={{ opacity: 1, transform: 'translateY(0px) scale(1)' }}
+        transition={{ duration: 0.42, ease: [0.23, 1, 0.32, 1] }}
+        className="relative rounded-2xl bg-zinc-950 dark:bg-zinc-900 border border-zinc-800 text-white p-4.5 shadow-md overflow-hidden"
+      >
         {/* Subtle accent border */}
         <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-transparent via-emerald-500/50 to-transparent" />
+        {/* Signature metallic edge sheen */}
+        <div aria-hidden="true" className="apple-card-sheen" />
         
         {/* Top Header: Member Photo, Name & Prominent ID */}
         <div className="pb-3 border-b border-zinc-800/80">
@@ -1389,47 +1508,68 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
             </div>
           </div>
 
-          {/* Right Column: QR Code */}
+          {/* Right Column: QR Code (Opens Apple Wallet-Style Drag Sheet) */}
           <div className="flex flex-col items-center shrink-0">
             {client.status !== 'Expired' ? (
-              <Dialog>
-                <DialogTrigger
-                  render={
-                    <div 
-                      className="bg-white p-2 rounded-xl border border-zinc-700/80 shadow-sm w-20 h-20 flex items-center justify-center cursor-pointer hover:scale-105 active:scale-95 transition-transform"
-                      title="Tap to zoom"
-                    >
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setQrSheetOpen(true);
+                  }}
+                  className="bg-white p-2 rounded-xl border border-zinc-700/80 shadow-sm w-20 h-20 flex items-center justify-center cursor-pointer hover:scale-105 active:scale-95 touch-manipulation transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)]"
+                  title="Tap to open Member Wallet Pass"
+                >
+                  <QRCodeSVG 
+                    value={memberQrValue} 
+                    size={68} 
+                    level="H" 
+                    includeMargin={false}
+                    fgColor="#09090b"
+                  />
+                </button>
+                <AppleBottomSheet
+                  open={qrSheetOpen}
+                  onOpenChange={setQrSheetOpen}
+                  title={branding?.companyName || 'INZAN Member Pass'}
+                  subtitle="Scan at reception or turnstile to check in"
+                >
+                  <div className="py-3 flex flex-col items-center text-center space-y-4">
+                    <div className="bg-white p-5 rounded-3xl border border-border/60 shadow-lg inline-block">
                       <QRCodeSVG 
                         value={memberQrValue} 
-                        size={68} 
+                        size={200} 
                         level="H" 
                         includeMargin={false}
                         fgColor="#09090b"
                       />
                     </div>
-                  }
-                />
-                <DialogContent className="max-w-xs p-6 bg-card rounded-2xl border shadow-xl">
-                  <div className="text-center space-y-4">
-                    <div>
-                      <h3 className="text-base font-bold text-foreground">Member QR Code</h3>
-                      <p className="text-xs text-muted-foreground mt-0.5">Scan at reception to check in</p>
+                    <div className="space-y-1">
+                      <div className="font-mono text-2xl font-black tracking-tight tabular-nums text-foreground">
+                        {displayMemberCode ? `#${displayMemberCode}` : client.name}
+                      </div>
+                      <div className="text-xs font-semibold text-muted-foreground">
+                        {client.name} · {getClientTierBadge(client)} Membership
+                      </div>
                     </div>
-                    <div className="bg-white p-4 rounded-xl border shadow-xs inline-block mx-auto">
-                      <QRCodeSVG 
-                        value={memberQrValue} 
-                        size={180} 
-                        level="H" 
-                        includeMargin={false}
-                        fgColor="#09090b"
-                      />
+                    <div className="w-full grid grid-cols-2 gap-2.5 text-left pt-1">
+                      <div className="rounded-2xl border border-border/70 bg-muted/40 p-3">
+                        <div className="text-[10px] font-bold uppercase text-muted-foreground">Branch</div>
+                        <div className="text-xs font-bold text-foreground mt-0.5 truncate">
+                          {client.branch || 'Main Branch'}
+                        </div>
+                      </div>
+                      <div className="rounded-2xl border border-border/70 bg-muted/40 p-3">
+                        <div className="text-[10px] font-bold uppercase text-muted-foreground">Valid Until</div>
+                        <div className="text-xs font-bold text-foreground mt-0.5 tabular-nums">
+                          {formatOptionalDate(client.membershipExpiry)}
+                        </div>
+                      </div>
                     </div>
-                    <p className="font-mono text-lg font-black text-foreground bg-muted py-1 px-3 rounded-lg inline-block">
-                      {displayMemberCode ? `#${displayMemberCode}` : client.name}
-                    </p>
                   </div>
-                </DialogContent>
-              </Dialog>
+                </AppleBottomSheet>
+              </>
             ) : (
               <div className="bg-zinc-800/80 border border-zinc-700 rounded-xl w-20 h-20 flex flex-col items-center justify-center text-zinc-400 gap-1">
                 <Lock className="h-5 w-5" />
@@ -1439,7 +1579,115 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
             <span className="text-[9px] text-zinc-400 font-medium tracking-wide mt-1">Tap to enlarge</span>
           </div>
         </div>
-      </div>
+      </motion.div>
+
+      {/* ─── Dumbproof 2x3 Quick-Action Pad (INZAN Member Mobile) ─── */}
+      {isInzan && (
+        <div className="space-y-2.5">
+          <div className="grid grid-cols-2 gap-2.5">
+            {[
+              {
+                id: 'locker',
+                label: isAr ? 'الخزنة الذكية' : 'Smart Locker',
+                sub: isAr ? 'فتح وحجز الخزائن' : 'Unlock & Phone Key',
+                icon: Lock,
+                color: 'text-foreground bg-muted border border-border/60',
+              },
+              {
+                id: 'booking',
+                label: isAr ? 'احجز حصة / PT' : 'Book Class / PT',
+                sub: isAr ? 'جدولة التدريبات' : 'Reserve Sessions',
+                icon: Calendar,
+                color: 'text-foreground bg-muted border border-border/60',
+              },
+              {
+                id: 'loyalty',
+                label: isAr ? 'ولاء إنزان' : 'INZAN Loyalty',
+                sub: isAr ? 'النقاط والمستويات' : 'Points & Tier Perks',
+                icon: Award,
+                color: 'text-foreground bg-muted border border-border/60',
+              },
+              {
+                id: 'juicebar',
+                label: isAr ? 'إيرثز كيتشن' : "Earth's Kitchen",
+                sub: isAr ? 'مشروبات ووجبات' : 'Order Shakes & Food',
+                icon: ShoppingBag,
+                color: 'text-foreground bg-muted border border-border/60',
+              },
+              {
+                id: 'invites',
+                label: isAr ? 'الضيوف والإحالات' : 'Guests & Referrals',
+                sub: isAr ? 'دعوات الأصدقاء والإحالات' : 'Invites & Friend Passes',
+                icon: UserPlus,
+                color: 'text-foreground bg-muted border border-border/60',
+              },
+              {
+                id: 'workouts',
+                label: isAr ? 'التمارين' : 'Workouts',
+                sub: isAr ? 'مؤقتات · تسجيل حر · خطتك' : 'Timers · Custom Log · Plan',
+                icon: Dumbbell,
+                color: 'text-foreground bg-muted border border-border/60',
+              },
+            ].map((tile, idx) => {
+              const Icon = tile.icon;
+              return (
+                <motion.button
+                  key={tile.id}
+                  type="button"
+                  initial={{ opacity: 0, transform: 'translateY(10px) scale(0.97)' }}
+                  animate={{ opacity: 1, transform: 'translateY(0px) scale(1)' }}
+                  transition={{
+                    duration: 0.34,
+                    delay: [0.04, 0.085, 0.12, 0.15, 0.175, 0.195][idx] ?? 0.18,
+                    ease: [0.23, 1, 0.32, 1],
+                  }}
+                  whileTap={{ scale: 0.965 }}
+                  onClick={() => {
+                    triggerHaptic('light');
+                    onNavigate?.(tile.id);
+                  }}
+                  className="apple-glass-card p-2.5 min-[390px]:p-3.5 rounded-2xl border border-border/70 bg-card hover:bg-muted/60 touch-manipulation select-none transition-[background-color,border-color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] text-left flex items-center gap-2 min-[390px]:gap-3 min-h-[64px] min-[390px]:min-h-[68px]"
+                >
+                  <div className={`h-9 w-9 min-[390px]:h-10 min-[390px]:w-10 rounded-xl flex items-center justify-center shrink-0 ${tile.color}`}>
+                    <Icon className="h-4.5 w-4.5 min-[390px]:h-5 min-[390px]:w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-bold text-xs text-foreground truncate">{tile.label}</p>
+                    <p className="text-[10px] text-muted-foreground truncate">{tile.sub}</p>
+                  </div>
+                </motion.button>
+              );
+            })}
+          </div>
+
+          {/* Big Full-Width Monochrome Action Button for Guests, Referrals & Invites */}
+          <button
+            type="button"
+            onClick={() => onNavigate?.('invites')}
+            className="w-full min-h-[76px] p-4 rounded-2xl border-2 border-foreground bg-card hover:bg-muted/60 active:scale-[0.99] transition-all text-left flex items-center justify-between gap-3 shadow-xs cursor-pointer"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="h-12 w-12 rounded-xl bg-foreground text-background flex items-center justify-center shrink-0">
+                <UserPlus className="h-6 w-6" />
+              </div>
+              <div className="min-w-0">
+                <p className="inzan-eyebrow text-muted-foreground truncate">
+                  {isAr ? '[ الضيوف · الإحالات · الدعوات ]' : '[ GUESTS · REFERRALS · INVITES ]'}
+                </p>
+                <p className="font-bold text-sm text-foreground mt-0.5 truncate">
+                  {isAr ? 'أرسل دعوة ضيف أو أحل أصدقاءك' : 'Send a Free Friend Guest Pass or Refer Friends'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <Badge variant="outline" className="font-mono text-[10px] font-bold">
+                [ {Number(client.guestInvitesRemaining ?? (client as any).invitationsRemaining ?? 0)} {isAr ? 'دعوات' : 'PASSES'} ]
+              </Badge>
+              <ChevronRight className="h-4 w-4 text-muted-foreground" />
+            </div>
+          </button>
+        </div>
+      )}
 
       {/* ─── Minimalist Stats Grid ─── */}
       <div className="grid grid-cols-2 gap-3">
@@ -1608,10 +1856,13 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
           </h3>
           <div className="flex flex-wrap gap-2">
             {prsList.map((pr, idx) => (
-              <Badge key={idx} variant="outline" className="bg-primary/5 text-primary border-primary/20 text-[10px] py-1.5 px-3 rounded-xl flex flex-col items-start gap-0.5">
-                <span className="font-bold">{pr.exercise}</span>
-                <span className="font-mono text-xs">{pr.weight} kg × {pr.reps}</span>
-              </Badge>
+              <div
+                key={idx}
+                className="bg-primary/5 text-primary border border-primary/20 text-[10px] py-2 px-3 rounded-xl flex flex-col items-start gap-0.5 leading-snug max-w-full"
+              >
+                <span className="font-bold leading-tight break-words">{pr.exercise}</span>
+                <span className="font-mono text-xs leading-tight">{pr.weight} kg × {pr.reps}</span>
+              </div>
             ))}
           </div>
         </div>
@@ -1652,7 +1903,11 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
                   {log.prs && log.prs.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {log.prs.map((pr: any, i: number) => (
-                        <Badge key={i} variant="outline" className="bg-primary/5 text-primary border-primary/20 text-[9px] font-medium">
+                        <Badge
+                          key={i}
+                          variant="outline"
+                          className="h-auto whitespace-normal py-1 px-2.5 leading-snug text-left bg-primary/5 text-primary border-primary/20 text-[9px] font-medium"
+                        >
                           {pr.exercise}: {pr.weight}kg × {pr.reps}
                         </Badge>
                       ))}

@@ -99,7 +99,7 @@ export function TenantInitScreen({ ready, children }: TenantInitScreenProps) {
     if (!ready) return;
     if (brand.id === 'inzanathletics' && typeof window !== 'undefined') {
       if (typeof (window as any).__inzanBootStage === 'function') {
-        (window as any).__inzanBootStage(4, '[ 04 / 05 · SESSION ]', 88);
+        (window as any).__inzanBootStage(4, 'PREPARING WORKSPACE', 88);
       }
       if (typeof (window as any).__dismissMobileSplash === 'function') {
         (window as any).__dismissMobileSplash();

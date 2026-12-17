@@ -462,6 +462,21 @@
         opacity: 0;
         will-change: transform, opacity;
       }
+      #inzan-sound-cue {
+        position: absolute;
+        bottom: calc(env(safe-area-inset-bottom, 16px) + 34px);
+        left: 24px;
+        right: 24px;
+        text-align: center;
+        font-family: 'Michroma', 'Bank Gothic', sans-serif;
+        font-size: 7.5px;
+        letter-spacing: 0.22em;
+        text-transform: uppercase;
+        color: #8C8C96;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.35s ease;
+      }
       #inzan-boot-stage {
         position: absolute;
         bottom: calc(env(safe-area-inset-bottom, 16px) + 8px);
@@ -478,6 +493,7 @@
         white-space: nowrap;
       }
       html[data-tenant-theme="inzanathletics"]:not(.dark) #inzan-fact-tag,
+      html[data-tenant-theme="inzanathletics"]:not(.dark) #inzan-sound-cue,
       html[data-tenant-theme="inzanathletics"]:not(.dark) #inzan-boot-stage {
         color: #6B6B6B;
       }
@@ -696,7 +712,8 @@
             <p id="inzan-fact-body"></p>
           </div>
         </div>
-        <div id="inzan-boot-stage">[ 01 / 05 · SHELL ]</div>
+        <div id="inzan-sound-cue">TAP FOR SOUND</div>
+        <div id="inzan-boot-stage">INITIALIZING</div>
       </div>
     </div>
 
@@ -866,6 +883,7 @@
               var headlineEl = document.getElementById('inzan-fact-title');
               var bodyEl = document.getElementById('inzan-fact-body');
               var bootEl = document.getElementById('inzan-boot-stage');
+              var soundCueEl = document.getElementById('inzan-sound-cue');
               var emblemWrapEl = document.getElementById('inzan-emblem-wrap');
               var railTrackEl = document.getElementById('inzan-rail-track');
               var railFillEl = document.getElementById('inzan-rail-fill');
@@ -874,7 +892,7 @@
               if (headlineEl) headlineEl.textContent = chosenFact.title;
               if (bodyEl) bodyEl.textContent = chosenFact.text;
 
-              var inzanState = { targetPct: 18, displayPct: 2, stageLabel: '[ 01 / 05 · SHELL ]', bootReady: false, dismissed: false };
+              var inzanState = { targetPct: 18, displayPct: 2, stageLabel: 'INITIALIZING', bootReady: false, dismissed: false };
               window.__inzanBootStage = function(stepNum, label, pct) {
                 if (typeof pct === 'number' && pct > inzanState.targetPct) inzanState.targetPct = Math.min(100, pct);
                 if (label) inzanState.stageLabel = label;
@@ -890,20 +908,31 @@
               if (document.fonts && document.fonts.ready) {
                 document.fonts.ready.then(function() {
                   if (!inzanState.bootReady && inzanState.targetPct < 38) {
-                    window.__inzanBootStage(2, '[ 02 / 05 · TYPOGRAPHY ]', 38);
+                    window.__inzanBootStage(2, 'LOADING', 38);
                   }
                 }).catch(function() {});
               }
 
-              // Subtle startup sound (plays immediately if browser permits, unlocks cleanly on first tap)
+              // Hybrid Media + WebAudio startup sound (uses iOS Media channel so silent switch doesn't mute it, with gentle tap cue if autoplay is blocked)
               var inzanAudioPlayed = false;
-              try {
-                var AC = window.AudioContext || window.webkitAudioContext;
-                if (AC) {
+              var inzanAudio = null;
+              var hideSoundCue = function() {
+                if (soundCueEl) soundCueEl.style.opacity = '0';
+              };
+              var showSoundCue = function() {
+                if (soundCueEl && !inzanState.dismissed && !inzanAudioPlayed) {
+                  soundCueEl.style.opacity = '0.55';
+                }
+              };
+              var triggerWebAudioFallback = function() {
+                try {
+                  var AC = window.AudioContext || window.webkitAudioContext;
+                  if (!AC || inzanAudioPlayed || inzanState.dismissed) return;
                   var ctx = new AC();
-                  var triggerTones = function() {
+                  var playSynth = function() {
                     if (inzanAudioPlayed || inzanState.dismissed || ctx.state !== 'running') return;
                     inzanAudioPlayed = true;
+                    hideSoundCue();
                     var now = ctx.currentTime + 0.02;
                     var master = ctx.createGain();
                     master.gain.setValueAtTime(0.0001, now);
@@ -935,19 +964,58 @@
                       osc.start(now + 1.2); osc.stop(now + 5.1);
                     });
                   };
-                  if (ctx.state === 'running') {
-                    triggerTones();
-                  } else {
-                    var unlockAudio = function() {
-                      ctx.resume().then(triggerTones).catch(function() {});
-                      window.removeEventListener('pointerdown', unlockAudio);
-                      window.removeEventListener('keydown', unlockAudio);
-                    };
-                    window.addEventListener('pointerdown', unlockAudio, { once: true });
-                    window.addEventListener('keydown', unlockAudio, { once: true });
+                  if (ctx.state === 'running') playSynth();
+                  else ctx.resume().then(playSynth).catch(function() {});
+                } catch(_) {}
+              };
+              try {
+                inzanAudio = new Audio('/inzan-startup.m4a');
+                inzanAudio.preload = 'auto';
+                inzanAudio.volume = 0.72;
+                inzanAudio.setAttribute('playsinline', '');
+                window.__inzanAudioEl = inzanAudio;
+
+                var startPlayback = function(fromGesture) {
+                  if (inzanAudioPlayed || inzanState.dismissed) return;
+                  try {
+                    var p = inzanAudio.play();
+                    if (p && typeof p.then === 'function') {
+                      p.then(function() {
+                        inzanAudioPlayed = true;
+                        hideSoundCue();
+                      }).catch(function() {
+                        if (fromGesture) {
+                          triggerWebAudioFallback();
+                        } else {
+                          showSoundCue();
+                        }
+                      });
+                    } else {
+                      inzanAudioPlayed = true;
+                      hideSoundCue();
+                    }
+                  } catch(_) {
+                    if (fromGesture) triggerWebAudioFallback();
+                    else showSoundCue();
                   }
-                }
-              } catch(_) {}
+                };
+
+                var unlockAudio = function() {
+                  startPlayback(true);
+                  window.removeEventListener('touchstart', unlockAudio);
+                  window.removeEventListener('pointerdown', unlockAudio);
+                  window.removeEventListener('click', unlockAudio);
+                  window.removeEventListener('keydown', unlockAudio);
+                };
+                window.addEventListener('touchstart', unlockAudio, { once: true, passive: true });
+                window.addEventListener('pointerdown', unlockAudio, { once: true, passive: true });
+                window.addEventListener('click', unlockAudio, { once: true, passive: true });
+                window.addEventListener('keydown', unlockAudio, { once: true });
+
+                startPlayback(false);
+              } catch(_) {
+                triggerWebAudioFallback();
+              }
 
               var tickInzanSplash = function() {
                 if (inzanState.dismissed) return;
@@ -956,40 +1024,40 @@
                 inzanState.displayPct += (inzanState.targetPct - inzanState.displayPct) * 0.08;
                 if (railFillEl) railFillEl.style.width = Math.min(100, inzanState.displayPct).toFixed(1) + '%';
                 if (bootEl) {
-                  bootEl.style.opacity = (easeOutQuint(clamp01((ms - 220) / 650)) * 0.78).toFixed(3);
+                  bootEl.style.opacity = (easeOutQuint(clamp01((ms - 180) / 500)) * 0.62).toFixed(3);
                   if (inzanState.bootReady && ms < INZAN_MIN_HOLD_MS) {
-                    bootEl.textContent = '[ 05 / 05 · HOLDING 5.5S ]';
+                    bootEl.textContent = 'PREPARING WORKSPACE';
                   }
                 }
 
-                var drawDiv = easeOutCubic(clamp01(ms / 600));
-                var drawStr = easeOutCubic(clamp01((ms - 180) / 900));
+                var drawDiv = easeOutCubic(clamp01(ms / 420));
+                var drawStr = easeOutCubic(clamp01((ms - 60) / 580));
                 if (inzanEmblemDiv) inzanEmblemDiv.setAttribute('stroke-dashoffset', (60 * (1 - drawDiv)).toFixed(1));
                 if (inzanEmblemI) inzanEmblemI.setAttribute('stroke-dashoffset', (40 * (1 - drawStr)).toFixed(1));
                 if (inzanEmblemA) inzanEmblemA.setAttribute('stroke-dashoffset', (88 * (1 - drawStr)).toFixed(1));
 
-                var embIn = easeInOutSine(clamp01(ms / 520));
-                var embOut = easeInOutSine(clamp01((ms - 1350) / 800));
+                var embIn = easeInOutSine(clamp01(ms / 260));
+                var embOut = easeInOutSine(clamp01((ms - 1020) / 400));
                 if (emblemWrapEl) {
                   emblemWrapEl.style.opacity = (embIn * (1 - embOut)).toFixed(3);
-                  emblemWrapEl.style.transform = 'translate3d(-50%, ' + (-embOut * 10).toFixed(1) + 'px, 0) scale(' + (0.97 + embIn * 0.03).toFixed(4) + ')';
+                  emblemWrapEl.style.transform = 'translate3d(-50%, ' + (-embOut * 8).toFixed(1) + 'px, 0) scale(' + (0.97 + embIn * 0.03).toFixed(4) + ')';
                 }
 
-                var logoIn = easeOutQuint(clamp01((ms - 1650) / 1000));
+                var logoIn = easeOutQuint(clamp01((ms - 1520) / 760));
                 if (inzanLogoEl) {
                   inzanLogoEl.style.opacity = logoIn.toFixed(3);
                   inzanLogoEl.style.transform = 'translate3d(0, ' + (3 * (1 - logoIn)).toFixed(2) + 'px, 0) scale(' + (0.985 + logoIn * 0.015).toFixed(4) + ')';
                 }
 
-                var trackIn = easeOutExpo(clamp01((ms - 1850) / 700));
+                var trackIn = easeOutExpo(clamp01((ms - 1720) / 620));
                 if (railTrackEl) {
                   railTrackEl.style.opacity = trackIn.toFixed(3);
                   railTrackEl.style.transform = 'scaleX(' + trackIn.toFixed(4) + ')';
                 }
 
-                var tagIn = easeOutQuint(clamp01((ms - 2150) / 720));
-                var titleIn = easeOutQuint(clamp01((ms - 2450) / 760));
-                var bodyIn = easeOutQuint(clamp01((ms - 2750) / 850));
+                var tagIn = easeOutQuint(clamp01((ms - 1960) / 620));
+                var titleIn = easeOutQuint(clamp01((ms - 2200) / 660));
+                var bodyIn = easeOutQuint(clamp01((ms - 2460) / 720));
                 if (tagEl) {
                   tagEl.style.opacity = tagIn.toFixed(3);
                   tagEl.style.transform = 'translate3d(0, ' + (5 * (1 - tagIn)).toFixed(2) + 'px, 0)';
@@ -1071,11 +1139,11 @@
             var st = window.__inzanSplashState;
             st.bootReady = true;
             st.targetPct = 100;
-            st.stageLabel = '[ 05 / 05 · READY ]';
+            st.stageLabel = 'READY';
             var bootEl = document.getElementById('inzan-boot-stage');
             var railFillEl = document.getElementById('inzan-rail-fill');
             if (bootEl && (Date.now() - (window.__splashStartTime || 0)) >= (window.__inzanMinHoldMs || 5500)) {
-              bootEl.textContent = '[ 05 / 05 · READY ]';
+              bootEl.textContent = 'READY';
             }
             if (st.scheduledDismiss) return;
             st.scheduledDismiss = true;
@@ -1089,7 +1157,25 @@
               if (!el || el.classList.contains('inzan-splash-dissolving')) return;
               st.displayPct = 100;
               if (railFillEl) railFillEl.style.width = '100%';
-              if (bootEl) bootEl.textContent = '[ 05 / 05 · READY ]';
+              if (bootEl) bootEl.textContent = 'READY';
+              var cueEl = document.getElementById('inzan-sound-cue');
+              if (cueEl) cueEl.style.opacity = '0';
+              if (window.__inzanAudioEl && !window.__inzanAudioEl.paused) {
+                try {
+                  var aud = window.__inzanAudioEl;
+                  var startVol = aud.volume || 0.72;
+                  var step = 0;
+                  var fadeId = setInterval(function() {
+                    step += 1;
+                    var ratio = Math.max(0, 1 - step / 10);
+                    try { aud.volume = Math.max(0, startVol * ratio); } catch(_) {}
+                    if (step >= 10) {
+                      clearInterval(fadeId);
+                      try { aud.pause(); } catch(_) {}
+                    }
+                  }, Math.max(25, Math.floor(dissolveMs / 10)));
+                } catch(_) {}
+              }
               el.classList.add('inzan-splash-dissolving');
               setTimeout(function() {
                 st.dismissed = true;

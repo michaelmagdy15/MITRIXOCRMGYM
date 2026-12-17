@@ -879,14 +879,14 @@ export default function AthletePerformanceDashboard({
   const textColor = theme === 'dark' ? '#a1a1aa' : '#71717a';
 
   return (
-    <div className="space-y-5">
+    <div className="@container space-y-5 overflow-x-hidden">
       {/* Top Athlete Performance Action Banner */}
       <div className="rounded-2xl border border-primary/30 bg-gradient-to-br from-zinc-950 via-zinc-900 to-zinc-950 text-white p-4 sm:p-5 shadow-lg">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
+        <div className="flex flex-col @2xl:flex-row @2xl:items-center justify-between gap-4">
+          <div className="space-y-1.5 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <Badge className="bg-primary text-black font-black text-[10px] uppercase tracking-wider px-2.5 py-0.5">
-                <Zap className="h-3 w-3 mr-1 inline" /> Athlete Performance Lab
+              <Badge className="bg-primary text-primary-foreground font-black text-[10px] uppercase tracking-wider px-2.5 py-1 h-auto">
+                <Zap className="h-3 w-3 mr-1 inline shrink-0" /> Athlete Performance Lab
               </Badge>
               <Badge variant="outline" className="border-zinc-700 text-zinc-300 text-[10px] font-mono">
                 Overall Rating: <strong className="text-primary ml-1">{overallAthleteScore}/100</strong>
@@ -908,9 +908,9 @@ export default function AthletePerformanceDashboard({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <Button
               onClick={() => openWorkoutLogger(null)}
-              className="h-10 px-4 rounded-xl font-black text-xs gap-2 bg-primary hover:bg-primary/90 text-black shadow-md"
+              className="w-full @2xl:w-auto h-auto min-h-10 py-2 px-4 rounded-xl font-black text-xs gap-2 bg-primary hover:bg-primary/90 text-primary-foreground whitespace-normal text-center shadow-md"
             >
-              <Dumbbell className="h-4 w-4" />
+              <Dumbbell className="h-4 w-4 shrink-0" />
               {isCoachView ? 'Log PT Sets for Client' : '+ Log My PT Weights & Reps'}
             </Button>
           </div>
@@ -941,11 +941,12 @@ export default function AthletePerformanceDashboard({
       </div>
 
       {/* KPI Summary Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <Card className="border bg-card/60 rounded-2xl">
-          <CardContent className="p-3.5">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
-              <Activity className="h-3.5 w-3.5 text-primary" /> Logged Sessions
+      <div className="grid grid-cols-2 @2xl:grid-cols-4 gap-2.5 sm:gap-3">
+        <Card className="border bg-card/60 rounded-2xl min-w-0">
+          <CardContent className="p-3.5 min-w-0">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+              <Activity className="h-3.5 w-3.5 text-primary shrink-0" />
+              <span className="leading-tight">Logged Sessions</span>
             </span>
             <p className="text-2xl font-black font-mono mt-1 text-foreground">{performanceLogs.length}</p>
             <span className="text-[10px] text-muted-foreground">
@@ -955,10 +956,11 @@ export default function AthletePerformanceDashboard({
           </CardContent>
         </Card>
 
-        <Card className="border bg-card/60 rounded-2xl">
-          <CardContent className="p-3.5">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
-              <Flame className="h-3.5 w-3.5 text-amber-500" /> Total Tonnage Lifted
+        <Card className="border bg-card/60 rounded-2xl min-w-0">
+          <CardContent className="p-3.5 min-w-0">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+              <Flame className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+              <span className="leading-tight">Total Tonnage Lifted</span>
             </span>
             <p className="text-2xl font-black font-mono mt-1 text-primary">
               {(
@@ -975,20 +977,22 @@ export default function AthletePerformanceDashboard({
           </CardContent>
         </Card>
 
-        <Card className="border bg-card/60 rounded-2xl">
-          <CardContent className="p-3.5">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
-              <Trophy className="h-3.5 w-3.5 text-emerald-500" /> Personal Records
+        <Card className="border bg-card/60 rounded-2xl min-w-0">
+          <CardContent className="p-3.5 min-w-0">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+              <Trophy className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+              <span className="leading-tight">Personal Records</span>
             </span>
             <p className="text-2xl font-black font-mono mt-1 text-foreground">{historicalPrMap.size}</p>
             <span className="text-[10px] text-muted-foreground">Unique movements with verified PRs</span>
           </CardContent>
         </Card>
 
-        <Card className="border bg-card/60 rounded-2xl">
-          <CardContent className="p-3.5">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
-              <Target className="h-3.5 w-3.5 text-purple-500" /> Athletic Index
+        <Card className="border bg-card/60 rounded-2xl min-w-0">
+          <CardContent className="p-3.5 min-w-0">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+              <Target className="h-3.5 w-3.5 text-purple-500 shrink-0" />
+              <span className="leading-tight">Athletic Index</span>
             </span>
             <p className="text-2xl font-black font-mono mt-1 text-foreground">
               {overallAthleteScore}
@@ -1008,12 +1012,12 @@ export default function AthletePerformanceDashboard({
       </div>
 
       {/* 6-Axis Athletic Ability Radar + Relative Strength Standards */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div className="grid grid-cols-1 @3xl:grid-cols-12 gap-4">
         {/* 6-Axis Radar */}
-        <Card className="lg:col-span-5 border bg-card/60 rounded-2xl overflow-hidden">
+        <Card className="@3xl:col-span-5 border bg-card/60 rounded-2xl overflow-hidden">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-bold flex items-center gap-2">
-              <Zap className="h-4 w-4 text-primary" /> 6-Axis Athletic Ability Profile
+              <Zap className="h-4 w-4 text-primary shrink-0" /> 6-Axis Athletic Ability Profile
             </CardTitle>
             <CardDescription className="text-[11px]">
               Dynamic athletic balance across Strength, Hypertrophy, Endurance, Explosiveness, Work Capacity & Consistency.
@@ -1022,9 +1026,9 @@ export default function AthletePerformanceDashboard({
           <CardContent>
             <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <RadarChart cx="50%" cy="50%" outerRadius="72%" data={athleteRadarData}>
+                <RadarChart cx="50%" cy="50%" outerRadius="62%" data={athleteRadarData}>
                   <PolarGrid stroke={gridColor} />
-                  <PolarAngleAxis dataKey="ability" tick={{ fill: textColor, fontSize: 11, fontWeight: 700 }} />
+                  <PolarAngleAxis dataKey="ability" tick={{ fill: textColor, fontSize: 10, fontWeight: 700 }} />
                   <PolarRadiusAxis angle={30} domain={[0, 100]} tick={false} axisLine={false} />
                   <Radar
                     name="Athlete Score"
@@ -1051,18 +1055,18 @@ export default function AthletePerformanceDashboard({
         </Card>
 
         {/* Relative Strength Standards (Bodyweight Multipliers) */}
-        <Card className="lg:col-span-7 border bg-card/60 rounded-2xl">
+        <Card className="@3xl:col-span-7 border bg-card/60 rounded-2xl">
           <CardHeader className="pb-2">
-            <div className="flex items-center justify-between gap-2">
-              <div>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
                 <CardTitle className="text-sm font-bold flex items-center gap-2">
-                  <Award className="h-4 w-4 text-primary" /> Compound Strength Standards & Relative Ratios
+                  <Award className="h-4 w-4 text-primary shrink-0" /> Compound Strength Standards & Relative Ratios
                 </CardTitle>
                 <CardDescription className="text-[11px]">
                   Estimated 1-Rep Max compared to bodyweight ({effectiveBodyweight} kg) across key compound lifts.
                 </CardDescription>
               </div>
-              <Badge variant="outline" className="text-[10px] font-mono">
+              <Badge variant="outline" className="text-[10px] font-mono shrink-0">
                 Epley 1RM Formula
               </Badge>
             </div>
@@ -1070,14 +1074,14 @@ export default function AthletePerformanceDashboard({
           <CardContent className="space-y-3">
             {benchmarkResults.map((b) => (
               <div key={b.key} className="p-3 rounded-xl border bg-background/60 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-xs font-bold text-foreground">{b.label}</span>
                       <span className="text-[10px] text-muted-foreground">({b.category})</span>
                     </div>
                     {b.best1RM > 0 ? (
-                      <p className="text-[11px] text-muted-foreground mt-0.5">
+                      <p className="text-[11px] text-muted-foreground mt-0.5 break-words">
                         Best Set: <strong className="text-foreground font-mono">{b.bestWeight}kg × {b.bestReps}</strong> ({b.matchedName})
                       </p>
                     ) : (
@@ -1087,8 +1091,8 @@ export default function AthletePerformanceDashboard({
                     )}
                   </div>
 
-                  <div className="text-right shrink-0">
-                    <div className="flex items-center justify-end gap-1.5">
+                  <div className="text-left @md:text-right shrink-0">
+                    <div className="flex items-center @md:justify-end gap-1.5">
                       <Badge variant="outline" className={`text-[10px] font-bold ${b.tierColor}`}>
                         {b.tier}
                       </Badge>
@@ -1117,17 +1121,17 @@ export default function AthletePerformanceDashboard({
       {/* Interactive Exercise 1RM & Volume Progression Curve */}
       <Card className="border bg-card/60 rounded-2xl">
         <CardHeader className="pb-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
+          <div className="flex flex-col @xl:flex-row @xl:items-center justify-between gap-3">
+            <div className="min-w-0">
               <CardTitle className="text-sm font-bold flex items-center gap-2">
-                <TrendingUp className="h-4 w-4 text-primary" /> Exercise Strength & 1RM Progression Curve
+                <TrendingUp className="h-4 w-4 text-primary shrink-0" /> Exercise Strength & 1RM Progression Curve
               </CardTitle>
               <CardDescription className="text-[11px]">
                 Select any exercise you have logged to inspect your Estimated 1RM, Top Set Weight, or Session Volume over time.
               </CardDescription>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {(['est1RM', 'maxWeight', 'volume'] as const).map((m) => (
                 <button
                   key={m}
@@ -1237,9 +1241,9 @@ export default function AthletePerformanceDashboard({
       </Card>
 
       {/* Session Volume Bar Chart & Detailed Set-by-Set Logbook */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div className="grid grid-cols-1 @3xl:grid-cols-12 gap-4">
         {/* Session Volume History */}
-        <Card className="lg:col-span-5 border bg-card/60 rounded-2xl">
+        <Card className="@3xl:col-span-5 border bg-card/60 rounded-2xl">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-bold flex items-center gap-2">
               <BarChart3 className="h-4 w-4 text-primary" /> Session Tonnage & Workload
@@ -1288,18 +1292,18 @@ export default function AthletePerformanceDashboard({
         </Card>
 
         {/* Recent Set-by-Set Performance Logbook (Visible to Both Client & Coach) */}
-        <Card className="lg:col-span-7 border bg-card/60 rounded-2xl">
+        <Card className="@3xl:col-span-7 border bg-card/60 rounded-2xl">
           <CardHeader className="pb-2">
-            <div className="flex items-center justify-between">
-              <div>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
                 <CardTitle className="text-sm font-bold flex items-center gap-2">
-                  <Dumbbell className="h-4 w-4 text-primary" /> Set-by-Set Training Logbook
+                  <Dumbbell className="h-4 w-4 text-primary shrink-0" /> Set-by-Set Training Logbook
                 </CardTitle>
                 <CardDescription className="text-[11px]">
                   Every exercise, weight, and rep logged by you or your coach during PT sessions.
                 </CardDescription>
               </div>
-              <Badge variant="outline" className="text-[10px]">
+              <Badge variant="outline" className="text-[10px] shrink-0">
                 {performanceLogs.length} Sessions
               </Badge>
             </div>
@@ -1315,7 +1319,7 @@ export default function AthletePerformanceDashboard({
                 return (
                   <div key={log.id} className="p-3 rounded-xl border bg-background/70 space-y-2 text-xs">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-bold text-foreground">
                           {log.workoutTitle || 'PT Training Session'}
                         </span>
@@ -1341,7 +1345,7 @@ export default function AthletePerformanceDashboard({
                     </div>
 
                     {Array.isArray(log.exercises) && log.exercises.length > 0 && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                      <div className="grid grid-cols-1 @xl:grid-cols-2 gap-2 pt-1">
                         {log.exercises.map((ex: any, i: number) => (
                           <div key={i} className="p-2 rounded-lg border bg-card/60 space-y-1">
                             <p className="font-bold text-[11px] text-foreground truncate">{ex.name}</p>

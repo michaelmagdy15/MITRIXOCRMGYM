@@ -106,7 +106,7 @@ try {
 
 // Emit real runtime boot milestone for INZAN Brandbook preloader (no-op on other tenants)
 if (typeof window !== 'undefined' && typeof (window as any).__inzanBootStage === 'function') {
-  (window as any).__inzanBootStage(3, '[ 03 / 05 · APP RUNTIME ]', 64);
+  (window as any).__inzanBootStage(3, 'PREPARING WORKSPACE', 64);
 }
 
 createRoot(document.getElementById('root')!).render(
