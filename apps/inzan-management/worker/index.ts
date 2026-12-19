@@ -18,6 +18,7 @@ import { handleOpsModuleRoutes } from './routes/opsModules';
 import { handlePresenceRoutes } from './routes/presence';
 import { handleStaffRoutes } from './routes/staff';
 import { handleTaskRoutes } from './routes/tasks';
+import { handleWorkspaceModuleRoutes } from './routes/workspaceModules';
 
 function resolveAllowedOrigin(origin: string | null): string | null {
   if (!origin) return null;
@@ -39,7 +40,7 @@ function withCors(response: Response, origin: string | null): Response {
   if (!allowed) return response;
   const headers = new Headers(response.headers);
   headers.set('Access-Control-Allow-Origin', allowed);
-  headers.set('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+  headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Dev-Staff-Email');
   headers.set('Vary', 'Origin');
   return new Response(response.body, {
@@ -60,6 +61,7 @@ const ROUTE_HANDLERS: RouteHandler[] = [
   handleMasterDashboardRoutes,
   handleOpsModuleRoutes,
   handleDriveVaultRoutes,
+  handleWorkspaceModuleRoutes,
   handleStaffRoutes,
   handleDocumentRoutes,
   handleApprovalRoutes,

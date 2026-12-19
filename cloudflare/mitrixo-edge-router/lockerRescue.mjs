@@ -37,6 +37,15 @@ const STAFF_ROLES = new Set([
 let cachedJwks = null;
 let cachedBackup = null;
 let cachedLockerJwt = null;
+let cachedD1Lockers = null;
+let cachedD1Users = null;
+let cachedD1Clients = null;
+let cachedD1Settings = new Map();
+let cachedHardwareSnapshot = null;
+let lastHardwareFailAt = 0;
+const D1_CACHE_TTL_MS = 5 * 60_000;
+const HW_SNAPSHOT_TTL_MS = 8_000;
+const HW_FAIL_COOLDOWN_MS = 60_000;
 
 function jsonResponse(payload, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
@@ -52,9 +61,16 @@ function jsonResponse(payload, status = 200, extraHeaders = {}) {
 export function shouldTriggerLockerRescue(upstreamRes, bodyText) {
   if (!upstreamRes) return true;
   if (upstreamRes.ok) return false;
-  if (upstreamRes.status >= 500 && !bodyText) return true;
+  if (upstreamRes.status >= 500) return true;
+  const text = String(bodyText || '');
+  if (upstreamRes.status === 404 && /Cannot (GET|POST|PUT|DELETE) \/api\/inzan\/lockers\//i.test(text)) {
+    return true;
+  }
+  if ((upstreamRes.status === 403 || upstreamRes.status === 404) && /Locker server HTTP (403|404)/i.test(text)) {
+    return true;
+  }
   return /quota exceeded|quota shield|credentials are not configured|RESOURCE_EXHAUSTED/i.test(
-    String(bodyText || '')
+    text
   );
 }
 
@@ -113,7 +129,7 @@ async function getFirebasePublicKeys(forceRefresh = false) {
   return keys;
 }
 
-async function verifyInzanFirebaseJwt(token) {
+export async function verifyInzanFirebaseJwt(token) {
   const segments = String(token || '').split('.');
   if (segments.length !== 3) {
     const err = new Error('Malformed bearer token.');
@@ -185,8 +201,63 @@ async function verifyInzanFirebaseJwt(token) {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Cloudflare KV Backup & Caller Resolution
+// 2. Fast D1 + Cloudflare KV Backup & Caller Resolution
 // ---------------------------------------------------------------------------
+async function loadD1Doc(env, colPath, docId) {
+  if (!env.CRM_DB) return null;
+  const cacheKey = `${colPath}/${docId}`;
+  const cached = cachedD1Settings.get(cacheKey);
+  if (cached && cached.expiresAtMs > Date.now()) return cached.data;
+  try {
+    const row = await env.CRM_DB.prepare(
+      'SELECT data FROM fs_docs WHERE col_path = ? AND doc_id = ? LIMIT 1'
+    )
+      .bind(colPath, docId)
+      .first();
+    const parsed = row?.data ? JSON.parse(row.data) : null;
+    if (parsed) {
+      cachedD1Settings.set(cacheKey, { data: parsed, expiresAtMs: Date.now() + D1_CACHE_TTL_MS });
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function loadD1CollectionMap(env, colPath, cacheSlot) {
+  const now = Date.now();
+  if (!env.CRM_DB) return null;
+  if (cacheSlot === 'lockers' && cachedD1Lockers && cachedD1Lockers.expiresAtMs > now) {
+    return cachedD1Lockers.map;
+  }
+  if (cacheSlot === 'users' && cachedD1Users && cachedD1Users.expiresAtMs > now) {
+    return cachedD1Users.map;
+  }
+  if (cacheSlot === 'clients' && cachedD1Clients && cachedD1Clients.expiresAtMs > now) {
+    return cachedD1Clients.map;
+  }
+  try {
+    const res = await env.CRM_DB.prepare('SELECT doc_id, data FROM fs_docs WHERE col_path = ?')
+      .bind(colPath)
+      .all();
+    const map = {};
+    for (const r of res?.results || []) {
+      try {
+        map[r.doc_id] = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+      } catch {
+        // skip malformed row
+      }
+    }
+    const entry = { map, expiresAtMs: now + D1_CACHE_TTL_MS };
+    if (cacheSlot === 'lockers') cachedD1Lockers = entry;
+    if (cacheSlot === 'users') cachedD1Users = entry;
+    if (cacheSlot === 'clients') cachedD1Clients = entry;
+    return map;
+  } catch {
+    return null;
+  }
+}
+
 async function loadInzanKvBackup(env) {
   const now = Date.now();
   if (cachedBackup && cachedBackup.expiresAtMs > now) {
@@ -205,6 +276,32 @@ async function loadInzanKvBackup(env) {
     expiresAtMs: now + 5 * 60_000,
   };
   return json;
+}
+
+async function loadFastStore(env) {
+  if (env.CRM_DB) {
+    const [cfgDoc, bridgeDoc, usersMap, lockersMap] = await Promise.all([
+      loadD1Doc(env, 'settings', 'inzan_locker_config'),
+      loadD1Doc(env, 'settings', 'inzan_locker_bridge_state'),
+      loadD1CollectionMap(env, 'users', 'users'),
+      loadD1CollectionMap(env, 'lockers', 'lockers'),
+    ]);
+    if (cfgDoc || lockersMap) {
+      return {
+        fromD1: true,
+        collections: {
+          settings: {
+            ...(cfgDoc ? { inzan_locker_config: cfgDoc } : {}),
+            ...(bridgeDoc ? { inzan_locker_bridge_state: bridgeDoc } : {}),
+          },
+          users: usersMap || {},
+          lockers: lockersMap || {},
+          clients: cachedD1Clients?.map || {},
+        },
+      };
+    }
+  }
+  return loadInzanKvBackup(env);
 }
 
 async function authenticateRescueCaller(request, env, backup) {
@@ -238,18 +335,39 @@ async function authenticateRescueCaller(request, env, backup) {
   let clientRecordId = userData?.clientRecordId ? String(userData.clientRecordId) : null;
 
   if (!clientDocId && !isStaff) {
-    const clientsMap = backup?.collections?.clients || {};
-    const matchedClient = Object.values(clientsMap).find(
-      (c) =>
-        c?.portalUserId === decoded.uid ||
-        (email && String(c?.email || '').toLowerCase() === email)
-    );
-    if (matchedClient) {
-      clientDocId = String(matchedClient.id || '').trim() || null;
-      clientRecordId = String(matchedClient.memberId || matchedClient.id || '').trim() || null;
-    } else if (env.QUOTA_BACKUPS) {
-      const kvBound = await env.QUOTA_BACKUPS.get(`locker_live:uid:${decoded.uid}`);
-      if (kvBound) clientDocId = kvBound.trim();
+    if (env.CRM_DB) {
+      try {
+        const clientRow = await env.CRM_DB.prepare(
+          "SELECT doc_id, data FROM fs_docs WHERE col_path = 'clients' AND (json_extract(data, '$.portalUserId') = ? OR lower(json_extract(data, '$.email')) = ?) LIMIT 1"
+        )
+          .bind(decoded.uid, email || '__none__')
+          .first();
+        if (clientRow?.data) {
+          const matchedClient = JSON.parse(clientRow.data);
+          clientDocId = String(matchedClient.id || clientRow.doc_id || '').trim() || null;
+          clientRecordId = String(matchedClient.memberId || clientDocId || '').trim() || null;
+        }
+      } catch {
+        // fall through to backup lookup
+      }
+    }
+    if (!clientDocId) {
+      const clientsMap =
+        Object.keys(backup?.collections?.clients || {}).length > 0
+          ? backup.collections.clients
+          : (await loadD1CollectionMap(env, 'clients', 'clients')) || {};
+      const matchedClient = Object.values(clientsMap).find(
+        (c) =>
+          c?.portalUserId === decoded.uid ||
+          (email && String(c?.email || '').toLowerCase() === email)
+      );
+      if (matchedClient) {
+        clientDocId = String(matchedClient.id || '').trim() || null;
+        clientRecordId = String(matchedClient.memberId || matchedClient.id || '').trim() || null;
+      } else if (env.QUOTA_BACKUPS) {
+        const kvBound = await env.QUOTA_BACKUPS.get(`locker_live:uid:${decoded.uid}`);
+        if (kvBound) clientDocId = kvBound.trim();
+      }
     }
   }
 
@@ -317,7 +435,7 @@ async function getHardwareJwt(cfg, force = false) {
       password: cfg.password,
       rememberMe: true,
     }),
-    signal: AbortSignal.timeout(7000),
+    signal: AbortSignal.timeout(2500),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data?.token) {
@@ -336,6 +454,7 @@ async function getHardwareJwt(cfg, force = false) {
 
 async function lockerApi(cfg, path, options = {}) {
   const method = options.method || 'GET';
+  const timeoutMs = options.timeoutMs || (method === 'GET' ? 2800 : 4000);
   const headers = { 'Content-Type': 'application/json' };
   if (!options.isPublic) {
     const jwt = await getHardwareJwt(cfg);
@@ -346,7 +465,7 @@ async function lockerApi(cfg, path, options = {}) {
     method,
     headers,
     ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-    signal: AbortSignal.timeout(8500),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 
   if (res.status === 401 && !options.isPublic) {
@@ -356,7 +475,7 @@ async function lockerApi(cfg, path, options = {}) {
       method,
       headers,
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-      signal: AbortSignal.timeout(8500),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   }
 
@@ -373,6 +492,9 @@ async function lockerApi(cfg, path, options = {}) {
     err.status = res.status;
     err.payload = data;
     throw err;
+  }
+  if (method !== 'GET') {
+    cachedHardwareSnapshot = null;
   }
   return data;
 }
@@ -492,6 +614,62 @@ function normalizeSnapshot(raw) {
   return { lockers, groups, controllers: Array.isArray(raw?.controllers) ? raw.controllers : [] };
 }
 
+function buildOfflineFallbackSnapshot(backup) {
+  const lockersMap = backup?.collections?.lockers || {};
+  const lockers = [];
+  const menIds = [];
+  const womenIds = [];
+  for (const [docId, docData] of Object.entries(lockersMap)) {
+    if (!docData || typeof docData !== 'object') continue;
+    const hwId = Number(docData.hardwareId || docId);
+    if (!Number.isFinite(hwId) || hwId <= 0) continue;
+    const name = String(docData.number || docData.name || docData.locker_id || docId).trim();
+    if (/reader/i.test(name)) continue;
+    const isFemale = /^F\d/i.test(name) || String(docData.gender || '').toLowerCase() === 'women';
+    const isAssigned =
+      docData.status === 'Assigned' ||
+      docData.hardwareStatus === 'occupied' ||
+      docData.hardwareStatus === 'in-use';
+    const isMaint = docData.status === 'Maintenance' || docData.hardwareStatus === 'maintenance';
+    if (isFemale) womenIds.push(hwId);
+    else menIds.push(hwId);
+    lockers.push({
+      id: hwId,
+      locker_id: String(docData.locker_id || docId),
+      name,
+      location: String(docData.location || ''),
+      status: isMaint ? 'maintenance' : isAssigned ? 'occupied' : 'available',
+      ip_address: docData.ipAddress || null,
+      topic: null,
+      num_locks: 1,
+      controller_type: null,
+      last_heartbeat: docData.lastHeartbeat || null,
+      uptime: null,
+      is_online: docData.isOnline ? 1 : 0,
+      user_id: docData.hardwareUserId ?? (isAssigned ? 1 : null),
+      last_used: docData.updatedAt || null,
+      controller_id: docData.controllerId ?? null,
+      channel: docData.channel ?? null,
+      protocol: docData.protocol || 'aywana',
+      unique_id: null,
+      state_topic: null,
+      command_topic: null,
+      relay_state: docData.relayState || 'OFF',
+      gender: isFemale ? 'women' : 'men',
+      gender_locked: 1,
+      has_assignment: isAssigned,
+      crmClientId: docData.assignedTo || null,
+      crmClientName: docData.assignedToName || null,
+      crmPin: docData.code || null,
+    });
+  }
+  const groups = [
+    { id: 40, name: 'Men', slug: 'men', description: "Men's Locker Room", color: '#3B82F6', is_system: 1, locker_ids: menIds },
+    { id: 41, name: 'Women', slug: 'women', description: "Women's Locker Room", color: '#EC4899', is_system: 1, locker_ids: womenIds },
+  ];
+  return { lockers, groups, controllers: [] };
+}
+
 // ---------------------------------------------------------------------------
 // 4. Main Rescue Request Dispatcher
 // ---------------------------------------------------------------------------
@@ -500,9 +678,9 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
   const method = request.method.toUpperCase();
 
   try {
-    const backup = await loadInzanKvBackup(env);
+    const backup = await loadFastStore(env);
     if (!backup) {
-      return jsonResponse({ error: 'Edge locker backup cache unavailable.' }, 503);
+      return jsonResponse({ error: 'Edge locker store unavailable.' }, 503);
     }
     const cfg = getLockerConfigFromBackup(backup);
 
@@ -550,8 +728,27 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
         return jsonResponse({ error: 'Forbidden: Cannot view locker status for another member.' }, 403);
       }
 
-      const rawSnap = await lockerApi(cfg, '/api/frontdesk/lockers');
-      const { lockers, groups } = normalizeSnapshot(rawSnap);
+      let snapshot;
+      let bridgeOffline = false;
+      const nowMs = Date.now();
+      if (cachedHardwareSnapshot && cachedHardwareSnapshot.expiresAtMs > nowMs) {
+        snapshot = cachedHardwareSnapshot.snapshot;
+      } else if (lastHardwareFailAt > 0 && nowMs - lastHardwareFailAt < HW_FAIL_COOLDOWN_MS) {
+        bridgeOffline = true;
+        snapshot = buildOfflineFallbackSnapshot(backup);
+      } else {
+        try {
+          const rawSnap = await lockerApi(cfg, '/api/frontdesk/lockers');
+          snapshot = normalizeSnapshot(rawSnap);
+          cachedHardwareSnapshot = { snapshot, expiresAtMs: nowMs + HW_SNAPSHOT_TTL_MS };
+          lastHardwareFailAt = 0;
+        } catch {
+          lastHardwareFailAt = Date.now();
+          bridgeOffline = true;
+          snapshot = buildOfflineFallbackSnapshot(backup);
+        }
+      }
+      const { lockers, groups } = snapshot;
 
       const kvSession = await getLiveKvByClient(env, clientId);
       const backupDoc = findBackupLockerForClient(backup, clientId);
@@ -575,13 +772,14 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
             crmClientName: stored.assignedToName || caller.name || null,
             crmPin: stored.pin || stored.code || null,
           };
-        } else if (kvSession && hw) {
+        } else if (kvSession && hw && !bridgeOffline) {
           await clearLiveLockerKv(env, clientId, lid);
         }
       }
 
       return jsonResponse({
         ok: true,
+        bridgeOffline,
         assignedLocker,
         occupant: null,
         pin: assignedLocker ? String(stored?.pin || stored?.code || '') || null : null,
@@ -848,11 +1046,32 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
     }
 
     if (subPath === '/overview' && method === 'GET') {
-      const [rawSnap, rawAreas] = await Promise.all([
-        lockerApi(cfg, '/api/frontdesk/lockers'),
-        lockerApi(cfg, '/api/frontdesk/areas').catch(() => null),
-      ]);
-      const { lockers, groups, controllers } = normalizeSnapshot(rawSnap);
+      let snapshot;
+      let rawAreas = null;
+      let bridgeOffline = false;
+      const nowMs = Date.now();
+      if (cachedHardwareSnapshot && cachedHardwareSnapshot.expiresAtMs > nowMs) {
+        snapshot = cachedHardwareSnapshot.snapshot;
+      } else if (lastHardwareFailAt > 0 && nowMs - lastHardwareFailAt < HW_FAIL_COOLDOWN_MS) {
+        bridgeOffline = true;
+        snapshot = buildOfflineFallbackSnapshot(backup);
+      } else {
+        try {
+          const [rawSnap, areasRes] = await Promise.all([
+            lockerApi(cfg, '/api/frontdesk/lockers'),
+            lockerApi(cfg, '/api/frontdesk/areas').catch(() => null),
+          ]);
+          snapshot = normalizeSnapshot(rawSnap);
+          rawAreas = areasRes;
+          cachedHardwareSnapshot = { snapshot, expiresAtMs: nowMs + HW_SNAPSHOT_TTL_MS };
+          lastHardwareFailAt = 0;
+        } catch {
+          lastHardwareFailAt = Date.now();
+          bridgeOffline = true;
+          snapshot = buildOfflineFallbackSnapshot(backup);
+        }
+      }
+      const { lockers, groups, controllers } = snapshot;
       const areaList = Array.isArray(rawAreas) ? rawAreas : Array.isArray(rawAreas?.areas) ? rawAreas.areas : [];
       const areas = areaList
         .filter((a) => a && Number.isFinite(Number(a.id)))
@@ -897,16 +1116,17 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
       const nowIso = new Date().toISOString();
       return jsonResponse({
         ok: true,
+        bridgeOffline,
         serverUrl: cfg.baseUrl,
         serverUsername: cfg.username,
         serverMode: cfg.username.toLowerCase() === 'frontdesk' ? 'frontdesk' : 'admin',
-        status: { mqtt: 'connected', connected: true },
+        status: { mqtt: bridgeOffline ? 'offline' : 'connected', connected: !bridgeOffline },
         heartbeat: {
           total: enrichedLockers.length,
           online: onlineCount,
           offline: Math.max(0, enrichedLockers.length - onlineCount),
           noHeartbeat: 0,
-          averageUptime: 100,
+          averageUptime: bridgeOffline ? 0 : 100,
           lastHeartbeat: nowIso,
         },
         lockerExpiryHours: 3,
@@ -919,11 +1139,11 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
         users: [],
         syncedAt: nowIso,
         bridge: {
-          online: true,
+          online: !bridgeOffline,
           lastSeen: nowIso,
           localUrl: cfg.baseUrl,
           tunnelUrl: cfg.baseUrl,
-          hostname: 'edge-rescue',
+          hostname: bridgeOffline ? 'edge-offline-fallback' : 'edge-rescue',
           installCommand: '',
         },
       });
@@ -990,6 +1210,125 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
         });
       }
       return jsonResponse({ ok: true, ...data });
+    }
+
+    const RELAY_BLOCKED_GUIDANCE =
+      'Relay OFF is blocked in Frontdesk / Tailscale Funnel mode (HTTP 404/403 on /api/controllers). Switch Heartbeat & Settings to Admin credentials via the local gym bridge (http://192.168.10.31:3701), or power-cycle the ESP32 controller board (e.g. Male1) for 5 seconds to drop stuck relays immediately.';
+
+    const relayMatch = subPath.match(/^\/controllers\/(\d+)\/relay\/(\d+)$/);
+    if (relayMatch && method === 'POST') {
+      const controllerId = Number(relayMatch[1]);
+      const channel = Number(relayMatch[2]);
+      const body = parseJsonBodyBuffer(bodyBuf);
+      const action = String(body.action || '').trim();
+      if (!['open', 'on', 'off'].includes(action)) {
+        return jsonResponse({ error: 'Valid relay action (open | on | off) is required.' }, 400);
+      }
+      try {
+        const data = await lockerApi(cfg, `/api/controllers/${controllerId}/relay/${channel}`, {
+          method: 'POST',
+          body: { action },
+        });
+        return jsonResponse({ ok: true, success: data?.success !== false, ...data });
+      } catch (relayErr) {
+        if (relayErr?.status === 403 || relayErr?.status === 404) {
+          return jsonResponse({ error: RELAY_BLOCKED_GUIDANCE }, 400);
+        }
+        throw relayErr;
+      }
+    }
+
+    if (subPath === '/bulk-reset-relays' && method === 'POST') {
+      const body = parseJsonBodyBuffer(bodyBuf);
+      const reqControllerId = body.controllerId ? Number(body.controllerId) : undefined;
+      const reqLockerId = body.lockerId ? Number(body.lockerId) : undefined;
+      const onlineOnly = body.onlineOnly !== false;
+
+      const rawSnap = await lockerApi(cfg, '/api/frontdesk/lockers');
+      const { lockers, controllers } = normalizeSnapshot(rawSnap);
+
+      const targetMap = new Map();
+      const addTarget = (controllerId, channel) => {
+        if (!Number.isFinite(controllerId) || controllerId <= 0 || !Number.isFinite(channel) || channel <= 0) return;
+        const key = `${controllerId}:${channel}`;
+        if (!targetMap.has(key)) targetMap.set(key, { controllerId, channel });
+      };
+
+      if (reqLockerId) {
+        const found = lockers.find((l) => Number(l.id) === reqLockerId);
+        if (found?.controller_id && found?.channel) {
+          addTarget(Number(found.controller_id), Number(found.channel));
+        }
+      } else if (reqControllerId) {
+        const matchedCtrl = controllers.find((c) => Number(c.id) === reqControllerId);
+        const count = Number(matchedCtrl?.channel_count || 16);
+        for (let ch = 1; ch <= count; ch += 1) {
+          addTarget(reqControllerId, ch);
+        }
+        for (const l of lockers) {
+          if (Number(l.controller_id) === reqControllerId && l.channel) {
+            addTarget(reqControllerId, Number(l.channel));
+          }
+        }
+      } else {
+        for (const c of controllers) {
+          const cId = Number(c.id);
+          if (!cId) continue;
+          if (onlineOnly && c.is_online !== undefined && !Number(c.is_online)) continue;
+          const count = Number(c.channel_count || 16);
+          for (let ch = 1; ch <= count; ch += 1) {
+            addTarget(cId, ch);
+          }
+        }
+        for (const l of lockers) {
+          if (!l.controller_id || !l.channel) continue;
+          if (onlineOnly && l.is_online !== undefined && !Number(l.is_online)) continue;
+          addTarget(Number(l.controller_id), Number(l.channel));
+        }
+      }
+
+      const targets = Array.from(targetMap.values());
+      if (targets.length === 0) {
+        return jsonResponse({ error: 'No online relay channels found to reset.' }, 400);
+      }
+
+      const results = [];
+      const errors = [];
+      const sendOff = async (t) => {
+        try {
+          await lockerApi(cfg, `/api/controllers/${t.controllerId}/relay/${t.channel}`, {
+            method: 'POST',
+            body: { action: 'off' },
+          });
+          results.push({ controllerId: t.controllerId, channel: t.channel, ok: true });
+        } catch (err) {
+          errors.push({
+            controllerId: t.controllerId,
+            channel: t.channel,
+            status: err?.status,
+            error: err?.message || 'Relay OFF failed',
+          });
+        }
+      };
+
+      // Fail-fast probe so Tailscale Funnel / Frontdesk returns in 1 round-trip
+      await sendOff(targets[0]);
+      if (results.length === 0 && errors[0] && (errors[0].status === 403 || errors[0].status === 404)) {
+        return jsonResponse({ error: RELAY_BLOCKED_GUIDANCE }, 400);
+      }
+
+      const rest = targets.slice(1);
+      for (let i = 0; i < rest.length; i += 8) {
+        await Promise.all(rest.slice(i, i + 8).map(sendOff));
+      }
+
+      const resetCount = results.length;
+      const failedCount = errors.length;
+      if (resetCount === 0 && errors.every((e) => e.status === 403 || e.status === 404)) {
+        return jsonResponse({ error: RELAY_BLOCKED_GUIDANCE }, 400);
+      }
+
+      return jsonResponse({ ok: true, resetCount, failedCount, results, errors });
     }
 
     const cmdMatch = subPath.match(/^\/(\d+)\/(command|unassign|reissue-pin)$/);

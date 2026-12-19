@@ -29,8 +29,16 @@ service cloud.firestore {
     }
     
     function isManager() {
-      let role = getUserRole();
-      return isAuthenticated() && (role == 'manager' || role == 'fitness_manager' || role == 'super_admin' || role == 'crm_admin');
+      let data = getUserData();
+      let role = data != null ? data.role : 'client';
+      return isAuthenticated() && (
+        role == 'manager' ||
+        role == 'fitness_manager' ||
+        role == 'admin' ||
+        role == 'super_admin' ||
+        role == 'crm_admin' ||
+        (data != null && data.isFitnessManager == true)
+      );
     }
     
     function isStaff() {
@@ -83,7 +91,7 @@ service cloud.firestore {
     // USERS (Staff and client portal accounts)
     match /users/{userId} {
       allow read: if isOwner(userId) || isStaff();
-      allow create: if isOwner(userId) && (!request.resource.data.keys().hasAny(['role']) || request.resource.data.role == 'client');
+      allow create: if isManager() || (isOwner(userId) && (!request.resource.data.keys().hasAny(['role']) || request.resource.data.role == 'client'));
       allow update: if isManager() || (
         isOwner(userId) && 
         (!request.resource.data.keys().hasAny(['role']) || request.resource.data.role == resource.data.role)
@@ -409,6 +417,11 @@ service cloud.firestore {
     }
 
     match /callRequests/{requestId} {
+      allow read, write: if isStaff();
+    }
+
+    // SEQUENTIAL COUNTERS (Member IDs & Coach IDs)
+    match /counters/{counterId} {
       allow read, write: if isStaff();
     }
 

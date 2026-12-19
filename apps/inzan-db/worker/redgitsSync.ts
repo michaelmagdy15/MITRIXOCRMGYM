@@ -1,4 +1,10 @@
 import type { SecondaryMutationOp, SecondaryStore } from '../shared/secondaryStore';
+import {
+  isProjectionTrackedCol,
+  syncProjectionsBestEffort,
+  type ProjectionWriteOp,
+} from './projectionSync';
+import { buildSyncClientFtsStmts } from './clientSearch';
 
 const REDGITS_ORIGIN = 'https://inzan.redgits.com';
 const DEFAULT_REDGITS_USER = 'mi5a';
@@ -923,10 +929,18 @@ export function computeRedgitsDiff(
     totalActiveRows++;
     listByRedgitsId.set(rId, { rowType: 'active', row });
   }
+  const guestMetaByRedgitsId = new Map<string, { comeFrom: string; source: string; gender: string }>();
   for (const gRow of scraped.guestRows) {
     if (!Array.isArray(gRow) || gRow.length < 5) continue;
     const rId = /^\d+$/.test(gRow[0] || '') ? String(gRow[0]).trim() : '';
     if (!rId) continue;
+    const gCandidate = String(gRow[9] || gRow[8] || '').trim();
+    const gClean = /fem|انث|أنث/i.test(gCandidate) ? 'Female' : /mal|ذكر/i.test(gCandidate) ? 'Male' : '';
+    guestMetaByRedgitsId.set(rId, {
+      comeFrom: String(gRow[2] || '').replace(/\s*Change$/i, '').trim(),
+      source: String(gRow[3] || '').trim(),
+      gender: gClean,
+    });
     totalLeadRows++;
     if (!listByRedgitsId.has(rId)) {
       listByRedgitsId.set(rId, { rowType: 'lead', row: gRow });
@@ -973,7 +987,7 @@ export function computeRedgitsDiff(
     let endDate = '';
     let rawSalesName = natEntry?.salesMan || '';
     let trainerName = '';
-    let genderRaw = 'Male';
+    let genderRaw = '';
     let advSource = 'Walk-in';
 
     if (entry.rowType === 'active') {
@@ -985,7 +999,7 @@ export function computeRedgitsDiff(
       endDate = String(row[6] || '').trim();
       rawSalesName = String(row[9] || row[8] || rawSalesName).trim();
       trainerName = row[10] && row[10] !== '0' ? String(row[10]).trim() : '';
-      genderRaw = String(row[12] || row[11] || 'Male').trim();
+      genderRaw = String(row[12] || row[11] || '').trim();
     } else if (entry.rowType === 'expired') {
       name = String(row[0] || '').replace(/\s*\[ID:\d+\]\s*/g, '').trim();
       realCardMemberId = String(row[1] || natEntry?.memberId || '').trim();
@@ -1001,7 +1015,7 @@ export function computeRedgitsDiff(
       advSource = normalizeAdvertisingSource(row[3], row[2]);
       startDate = String(row[4] || nowIso).slice(0, 10);
       rawSalesName = String(row[6] || row[7] || rawSalesName).trim();
-      genderRaw = String(row[8] || 'Male').trim();
+      genderRaw = String(row[9] || row[8] || '').trim();
     }
 
     if (!name) continue;
@@ -1012,6 +1026,8 @@ export function computeRedgitsDiff(
       cleanSalesRepName(rawSalesName) ||
       cleanSalesRepName(memberSubs[0]?.salesman) ||
       cleanSalesRepName(natEntry?.salesMan);
+    const isRedgitsBlacklisted =
+      /^black[\s_-]*list$/i.test(fallbackSalesName) || /^black[\s_-]*list$/i.test(rawSalesName);
     const repInfo = ensureSalesRepUser(fallbackSalesName);
 
     const scrapedPhone =
@@ -1161,6 +1177,16 @@ export function computeRedgitsDiff(
     const resolvedPrimaryExpiry = String(bestScrapedPrimary?.endDate || endDate || '') || undefined;
     const resolvedPrimaryStart = String(bestScrapedPrimary?.startDate || startDate || todayStr);
     const guestReportEntry = scraped.guestReportByRedgitsId.get(rId);
+    const guestMeta = guestMetaByRedgitsId.get(rId);
+    const resolvedComeFromType =
+      (guestReportEntry?.comeFrom || guestMeta?.comeFrom || '').replace(/\s*Change$/i, '').trim() ||
+      (effectiveScrapedStatus === 'Lead' ? 'Walk-in (New Lead)' : 'Direct Member');
+    const resolvedGender =
+      /fem|انث|أنث/i.test(genderRaw || guestMeta?.gender || '')
+        ? 'Female'
+        : /mal|ذكر/i.test(genderRaw || guestMeta?.gender || '')
+        ? 'Male'
+        : '';
 
     const numericLeadId = parseInt(rId, 10);
     if (!Number.isNaN(numericLeadId) && numericLeadId > maxLeadIdNum) maxLeadIdNum = numericLeadId;
@@ -1209,7 +1235,7 @@ export function computeRedgitsDiff(
         photoURL: resolvedPhoto,
         nationalId: nationalId || undefined,
         dateOfBirth,
-        gender: /fem|انث|أنث/i.test(genderRaw) ? 'Female' : 'Male',
+        gender: resolvedGender || 'Male',
         memberCategory: inferMemberCategory(resolvedPrimaryPkgName, name),
         status: effectiveScrapedStatus,
         stage: effectiveScrapedStatus === 'Lead' ? 'New' : undefined,
@@ -1244,13 +1270,19 @@ export function computeRedgitsDiff(
         freeClassTrialsUsed: 0,
         freeClassTrialsRemaining: topFreeClassTotal,
         packages: scrapedPackages.length > 0 ? scrapedPackages : undefined,
-        assignedTo: repInfo?.id || undefined,
-        salesRep: repInfo?.id || undefined,
-        salesName: repInfo?.name || fallbackSalesName || undefined,
+        assignedTo: isRedgitsBlacklisted ? 'redgits-rep-black-list' : repInfo?.id || undefined,
+        salesRep: isRedgitsBlacklisted ? 'redgits-rep-black-list' : repInfo?.id || undefined,
+        salesName: isRedgitsBlacklisted ? 'Black-List' : repInfo?.name || fallbackSalesName || undefined,
+        isBlacklisted: isRedgitsBlacklisted ? true : undefined,
+        outOfSelection: isRedgitsBlacklisted ? true : undefined,
+        blacklistedAt: isRedgitsBlacklisted ? guestReportEntry?.date || nowIso : undefined,
+        blacklistedBy: isRedgitsBlacklisted ? 'RedGITS Black-List' : undefined,
+        blacklistReason: isRedgitsBlacklisted ? 'Transferred from RedGITS Black-List account' : undefined,
         trainerName: trainerName || undefined,
-        advertisingSource: guestReportEntry?.source || advSource,
-        source: advSource,
-        comeFromType: guestReportEntry?.comeFrom || undefined,
+        advertisingSource: guestReportEntry?.source || (guestMeta?.source ? normalizeAdvertisingSource(guestMeta.source, resolvedComeFromType) : advSource),
+        source: guestMeta?.source ? normalizeAdvertisingSource(guestMeta.source, resolvedComeFromType) : advSource,
+        comeFromType: resolvedComeFromType,
+        typeOfClient: resolvedComeFromType,
         createdAt: guestReportEntry?.date || resolvedPrimaryStart || nowIso,
         lastContactDate: guestReportEntry?.lastCall?.date || guestReportEntry?.date || undefined,
         lastCall: guestReportEntry?.lastCall || undefined,
@@ -1292,14 +1324,30 @@ export function computeRedgitsDiff(
       if (isBlank(cur.photoURL) && isBlank(cur.photoUrl) && effectiveScrapedStatus !== 'Lead' && /^\d+$/.test(rId)) {
         patch.photoURL = `${REDGITS_ORIGIN}/uploads/members/${rId}-cam.jpg`;
       }
-      if (isBlank(cur.salesName) && (repInfo?.name || fallbackSalesName)) {
-        patch.salesName = repInfo?.name || fallbackSalesName;
+      if (isRedgitsBlacklisted) {
+        patch.isBlacklisted = true;
+        patch.outOfSelection = true;
+        patch.salesName = 'Black-List';
+        patch.assignedTo = 'redgits-rep-black-list';
+        patch.salesRep = 'redgits-rep-black-list';
+        if (isBlank(cur.blacklistedAt)) patch.blacklistedAt = nowIso;
+        if (isBlank(cur.blacklistedBy)) patch.blacklistedBy = 'RedGITS Black-List';
+        if (isBlank(cur.blacklistReason)) patch.blacklistReason = 'Transferred from RedGITS Black-List account';
+      } else {
+        if (isBlank(cur.salesName) && (repInfo?.name || fallbackSalesName)) {
+          patch.salesName = repInfo?.name || fallbackSalesName;
+        }
+        if (isBlank(cur.assignedTo) && repInfo?.id) patch.assignedTo = repInfo.id;
+        if (isBlank(cur.salesRep) && repInfo?.id) patch.salesRep = repInfo.id;
       }
-      if (isBlank(cur.assignedTo) && repInfo?.id) patch.assignedTo = repInfo.id;
-      if (isBlank(cur.salesRep) && repInfo?.id) patch.salesRep = repInfo.id;
       if (isBlank(cur.trainerName) && trainerName) patch.trainerName = trainerName;
       if (isBlank(cur.frontDeskNote) && natEntry?.notes) patch.frontDeskNote = natEntry.notes;
-      if (isBlank(cur.comeFromType) && guestReportEntry?.comeFrom) patch.comeFromType = guestReportEntry.comeFrom;
+      if (isBlank(cur.comeFromType) && resolvedComeFromType) patch.comeFromType = resolvedComeFromType;
+      if (isBlank(cur.typeOfClient) && resolvedComeFromType) patch.typeOfClient = resolvedComeFromType;
+      if (isBlank(cur.gender) && resolvedGender) patch.gender = resolvedGender;
+      if (isBlank(cur.advertisingSource) && (guestReportEntry?.source || guestMeta?.source)) {
+        patch.advertisingSource = normalizeAdvertisingSource(guestReportEntry?.source || guestMeta?.source, resolvedComeFromType);
+      }
       if (!cur.lastCall && guestReportEntry?.lastCall) {
         patch.lastCall = guestReportEntry.lastCall;
         if (isBlank(cur.lastCallText)) patch.lastCallText = guestReportEntry.lastCall.text;
@@ -1517,35 +1565,6 @@ export function computeRedgitsDiff(
       existingAttByFp.set(fp, { id: attDocId, data: attDoc });
       ops.push({ type: 'set', col: 'attendance', id: attDocId, data: attDoc });
       touchedColSet.add('attendance');
-
-      const subCol = `clients/${resolvedClientId}/attendance_history`;
-      ops.push({
-        type: 'set',
-        col: subCol,
-        id: attDocId,
-        data: stripUndefined({
-          id: attDocId,
-          memberId: resolvedClientId,
-          cardMemberId: cRec.cardMemberId || undefined,
-          memberName: cRec.memberName || undefined,
-          sessionTitle: cRec.packageName,
-          packageCategory: cRec.packageCategory,
-          packagePrimary: cRec.packagePrimary,
-          branchName: 'Garden 8',
-          sessionDate: cRec.dateStr,
-          dayName: cRec.dayName || undefined,
-          checkInTime: cRec.checkInTime,
-          checkOutTime: cRec.checkOutTime || undefined,
-          locker: cRec.locker || undefined,
-          checkedInAt: cRec.checkedInIso,
-          checkedInBy: cRec.createdBy,
-          status: 'ATTENDED',
-          notes: combinedNotes || undefined,
-          remainingCreditsAfter: 30,
-          sourceSystem: 'RedGITS_v17.12',
-        }),
-      });
-      touchedColSet.add(subCol);
       added.checkIns++;
     } else if (isBlank(existingEntry.data?.checkOutTime) && cRec.checkOutTime) {
       ops.push({
@@ -1698,13 +1717,13 @@ async function readRecentAttendanceD1(db: D1Database, fromYmd: string): Promise<
 export async function runWorkerRedgitsDiffSync(options: {
   db: D1Database;
   secondary?: SecondaryStore | null;
-  mode: 'fast' | 'full';
+  mode: 'fast' | 'full' | 'leads';
   caller: { email: string; name?: string };
   username?: string;
   password?: string;
 }): Promise<{
   ok: true;
-  mode: 'fast' | 'full';
+  mode: 'fast' | 'full' | 'leads';
   startedAt: string;
   completedAt: string;
   syncedAt: string;
@@ -1721,6 +1740,8 @@ export async function runWorkerRedgitsDiffSync(options: {
     totalWritten: number;
   };
   counts: RedgitsDiffResult['summaryCounts'];
+  syncedLeads: Array<Record<string, unknown>>;
+  syncedExpired: Array<Record<string, unknown>>;
   secondaryOps: SecondaryMutationOp[];
 }> {
   const { db, mode, caller } = options;
@@ -1798,14 +1819,8 @@ export async function runWorkerRedgitsDiffSync(options: {
       String(cData.fallbackPassword || FALLBACK_REDGITS_PASS)
     );
 
-    // 2. Authenticate with RedGITS via fetch cookie jar
+    // 2. Authenticate with RedGITS via fetch cookie jar (clean jar avoids triggering bot heuristics)
     const cookieJar = new Map<string, string>();
-    const installId = crypto.randomUUID();
-    const clientFp = simpleHash(`1920x1080|1|24|Africa/Cairo|Win32|8|en-US, en|Google Inc.|${installId}`);
-    cookieJar.set('device_id', installId);
-    cookieJar.set('ua_install_id', installId);
-    cookieJar.set('ua_client_fp', clientFp);
-    cookieJar.set('ua_device_code', clientFp);
 
     const saveCookies = (response: Response) => {
       const hdrs = response.headers as unknown as { getSetCookie?: () => string[] };
@@ -1831,12 +1846,14 @@ export async function runWorkerRedgitsDiffSync(options: {
         .join('; ');
 
     let authenticatedAccount = '';
+    const attemptDebugs: string[] = [];
     for (const acct of candidateAccounts) {
+      cookieJar.clear();
       const loginPageRes = await fetch(`${REDGITS_ORIGIN}/admin/login`, {
         headers: {
           'User-Agent': USER_AGENT,
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          Cookie: getCookieHeader(),
+          'Accept-Language': 'en-US,en;q=0.9',
         },
         signal: AbortSignal.timeout(15_000),
       });
@@ -1848,6 +1865,14 @@ export async function runWorkerRedgitsDiffSync(options: {
       while ((fMatch = fakeRe.exec(loginHtml)) !== null) {
         if (fMatch[1]) formParams.set(fMatch[1], '');
       }
+      const sysIdMatch = loginHtml.match(/name=["']system_id["'][^>]+value=["']([^"']*)["']/i);
+      if (sysIdMatch && sysIdMatch[1] !== undefined) {
+        formParams.set('system_id', sysIdMatch[1]);
+      }
+      const clientInfoMatch = loginHtml.match(/name=["']client_info["'][^>]+value=["']([^"']*)["']/i);
+      if (clientInfoMatch && clientInfoMatch[1] !== undefined) {
+        formParams.set('client_info', clientInfoMatch[1]);
+      }
       formParams.set('username', acct.username);
       formParams.set('password', acct.password);
       formParams.set('code', '');
@@ -1857,6 +1882,7 @@ export async function runWorkerRedgitsDiffSync(options: {
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
           Cookie: getCookieHeader(),
           'User-Agent': USER_AGENT,
           Referer: `${REDGITS_ORIGIN}/admin/login`,
@@ -1873,10 +1899,15 @@ export async function runWorkerRedgitsDiffSync(options: {
         authenticatedAccount = acct.username;
         break;
       }
+      attemptDebugs.push(
+        `${acct.username}:get=${loginPageRes.status},post=${loginRes.status},loc=${loginLoc || 'none'},cookies=${Array.from(cookieJar.keys()).join('+') || 'none'}`
+      );
     }
 
     if (!authenticatedAccount) {
-      throw new Error('Could not authenticate with inzan.redgits.com using stored admin credentials.');
+      throw new Error(
+        `Could not authenticate with inzan.redgits.com (${attemptDebugs.join(' | ')}).`
+      );
     }
 
     // 3. Fetch datasets strictly sequentially to respect CodeIgniter session locking
@@ -1930,16 +1961,19 @@ export async function runWorkerRedgitsDiffSync(options: {
       }
     };
 
-    const pkgCatalogRows = await fetchHtmlTable('/admin/packages/show');
-    const activeRows = await fetchDataTableJson('active', 50000);
-    const pkgListRows = await fetchHtmlTable('/admin/packagelist');
-    const natRows = await fetchHtmlTable('/admin/reports/nationalMembers');
-    const guestRows = await fetchDataTableJson('guest', mode === 'full' ? 1500 : 450);
-    const invRows = await fetchDataTableJson('viewinvitation', mode === 'full' ? 1500 : 400);
-    const staffRows = await fetchHtmlTable('/admin/staff/show');
+    const isLeadsOnly = mode === 'leads';
+    const pkgCatalogRows = isLeadsOnly ? [] : await fetchHtmlTable('/admin/packages/show');
+    const activeRows = isLeadsOnly ? [] : await fetchDataTableJson('active', 50000);
+    const pkgListRows = isLeadsOnly ? [] : await fetchHtmlTable('/admin/packagelist');
+    const natRows = isLeadsOnly ? [] : await fetchHtmlTable('/admin/reports/nationalMembers');
+    const guestRows = await fetchDataTableJson('guest', mode === 'full' ? 1500 : isLeadsOnly ? 250 : 450);
+    const invRows = isLeadsOnly ? [] : await fetchDataTableJson('viewinvitation', mode === 'full' ? 1500 : 400);
+    const staffRows = isLeadsOnly ? [] : await fetchHtmlTable('/admin/staff/show');
 
     const guestReportFromDate =
-      mode === 'full' ? '2025-01-01' : new Date(startTimeMs - 120 * 86400000).toISOString().slice(0, 10);
+      mode === 'full'
+        ? '2025-01-01'
+        : new Date(startTimeMs - (isLeadsOnly ? 45 : 120) * 86400000).toISOString().slice(0, 10);
     let guestReportByRedgitsId = new Map<string, ScrapedGuestReportEntry>();
     try {
       const grRes = await fetch(
@@ -1963,32 +1997,43 @@ export async function runWorkerRedgitsDiffSync(options: {
       // Optional enrichment
     }
 
-    const expiredRows = await fetchDataTableJson('expiredmember', mode === 'full' ? 10000 : 1500);
+    const expiredRows = await fetchDataTableJson(
+      'expiredmember',
+      mode === 'full' ? 10000 : isLeadsOnly ? 300 : 1500
+    );
 
     let liveCheckInRecords: ScrapedCheckInRecord[] = [];
-    try {
-      const actRes = await fetch(
-        `${REDGITS_ORIGIN}/admin/check/getactivitesday?fromdate=${encodeURIComponent(
-          `${checkInFromDate} 00:00:00`
-        )}&todate=${encodeURIComponent(`${checkInToDate} 23:59:59`)}&gender=&all=&note=`,
-        {
-          headers: {
-            Cookie: getCookieHeader(),
-            'User-Agent': USER_AGENT,
-            Referer: `${REDGITS_ORIGIN}/admin/check/memberactivities`,
-          },
-          signal: AbortSignal.timeout(25_000),
+    if (!isLeadsOnly) {
+      try {
+        const actRes = await fetch(
+          `${REDGITS_ORIGIN}/admin/check/getactivitesday?fromdate=${encodeURIComponent(
+            `${checkInFromDate} 00:00:00`
+          )}&todate=${encodeURIComponent(`${checkInToDate} 23:59:59`)}&gender=&all=&note=`,
+          {
+            headers: {
+              Cookie: getCookieHeader(),
+              'User-Agent': USER_AGENT,
+              Referer: `${REDGITS_ORIGIN}/admin/check/memberactivities`,
+            },
+            signal: AbortSignal.timeout(25_000),
+          }
+        );
+        saveCookies(actRes);
+        if (actRes.ok) {
+          liveCheckInRecords = parseCheckInActivitiesHtml(await actRes.text());
         }
-      );
-      saveCookies(actRes);
-      if (actRes.ok) {
-        liveCheckInRecords = parseCheckInActivitiesHtml(await actRes.text());
+      } catch {
+        // Optional check-in scrape
       }
-    } catch {
-      // Optional check-in scrape
     }
 
-    if (activeRows.length === 0 && pkgCatalogRows.length === 0) {
+    if (isLeadsOnly) {
+      if (guestRows.length === 0 && expiredRows.length === 0) {
+        throw new Error(
+          'RedGITS returned 0 leads and 0 expired members (session may have expired or been challenged). Existing CRM data was left untouched.'
+        );
+      }
+    } else if (activeRows.length === 0 && pkgCatalogRows.length === 0) {
       throw new Error(
         'RedGITS returned 0 active members and 0 packages (session may have been challenged). Existing CRM data was left untouched.'
       );
@@ -1996,17 +2041,29 @@ export async function runWorkerRedgitsDiffSync(options: {
 
     // 4. Load existing D1 snapshot
     const [users, clients, payments, packages, coaches, nutritionistProfiles, guestInvites, attendance, countersRows] =
-      await Promise.all([
-        readCollectionDocsD1(db, 'users'),
-        readCollectionDocsD1(db, 'clients'),
-        readCollectionDocsD1(db, 'payments'),
-        readCollectionDocsD1(db, 'packages'),
-        readCollectionDocsD1(db, 'coaches'),
-        readCollectionDocsD1(db, 'nutritionistProfiles'),
-        readCollectionDocsD1(db, 'guestInvites'),
-        readRecentAttendanceD1(db, checkInFromDate),
-        readCollectionDocsD1(db, 'counters'),
-      ]);
+      isLeadsOnly
+        ? await Promise.all([
+            readCollectionDocsD1(db, 'users'),
+            readCollectionDocsD1(db, 'clients'),
+            Promise.resolve([] as StoredDocRecord[]),
+            Promise.resolve([] as StoredDocRecord[]),
+            Promise.resolve([] as StoredDocRecord[]),
+            Promise.resolve([] as StoredDocRecord[]),
+            Promise.resolve([] as StoredDocRecord[]),
+            Promise.resolve([] as StoredDocRecord[]),
+            readCollectionDocsD1(db, 'counters'),
+          ])
+        : await Promise.all([
+            readCollectionDocsD1(db, 'users'),
+            readCollectionDocsD1(db, 'clients'),
+            readCollectionDocsD1(db, 'payments'),
+            readCollectionDocsD1(db, 'packages'),
+            readCollectionDocsD1(db, 'coaches'),
+            readCollectionDocsD1(db, 'nutritionistProfiles'),
+            readCollectionDocsD1(db, 'guestInvites'),
+            readRecentAttendanceD1(db, checkInFromDate),
+            readCollectionDocsD1(db, 'counters'),
+          ]);
 
     const countersMap: Record<string, Record<string, unknown>> = {};
     for (const c of countersRows) {
@@ -2019,6 +2076,7 @@ export async function runWorkerRedgitsDiffSync(options: {
     const checkedMobileIds = new Set<string>();
     const candidateMobileIds: string[] = [];
 
+    const maxMobileLookups = isLeadsOnly ? 25 : 20;
     for (const row of activeRows) {
       const idMatch = row.join(' ').match(/\[ID:(\d+)\]/);
       const rId = idMatch?.[1] || (/^\d+$/.test(row[0] || '') ? String(row[0]) : '');
@@ -2026,10 +2084,10 @@ export async function runWorkerRedgitsDiffSync(options: {
       const c = existingClientMap.get(`redgits-${rId}`);
       if (!c || (isBlank(c.phone) && c.redgitsMobileChecked !== true)) {
         candidateMobileIds.push(rId);
-        if (candidateMobileIds.length >= 20) break;
+        if (candidateMobileIds.length >= maxMobileLookups) break;
       }
     }
-    if (candidateMobileIds.length < 20) {
+    if (candidateMobileIds.length < maxMobileLookups) {
       for (const gRow of guestRows) {
         const rId = /^\d+$/.test(gRow[0] || '') ? String(gRow[0]).trim() : '';
         if (!rId) continue;
@@ -2037,7 +2095,21 @@ export async function runWorkerRedgitsDiffSync(options: {
         if (!c || (isBlank(c.phone) && c.redgitsMobileChecked !== true)) {
           if (!candidateMobileIds.includes(rId)) {
             candidateMobileIds.push(rId);
-            if (candidateMobileIds.length >= 20) break;
+            if (candidateMobileIds.length >= maxMobileLookups) break;
+          }
+        }
+      }
+    }
+    if (isLeadsOnly && candidateMobileIds.length < maxMobileLookups) {
+      for (const eRow of expiredRows) {
+        const idMatch = eRow.join(' ').match(/\[ID:(\d+)\]/);
+        const rId = idMatch?.[1] || (/^\d+$/.test(eRow[0] || '') ? String(eRow[0]) : '');
+        if (!rId) continue;
+        const c = existingClientMap.get(`redgits-${rId}`);
+        if (!c || (isBlank(c.phone) && c.redgitsMobileChecked !== true)) {
+          if (!candidateMobileIds.includes(rId)) {
+            candidateMobileIds.push(rId);
+            if (candidateMobileIds.length >= maxMobileLookups) break;
           }
         }
       }
@@ -2098,8 +2170,10 @@ export async function runWorkerRedgitsDiffSync(options: {
       { nowIso, unmaskedPhonesFetched: fetchedPhonesByRedgitsId.size }
     );
 
-    // 7. Apply ONLY diff ops to D1 in safe batches of 50
+    // 7. Apply ONLY diff ops to D1 in safe batches of 50 + update relational projections & FTS5
     const writeMs = Date.now();
+    const projectionOps: ProjectionWriteOp[] = [];
+    const upsertedClients: Array<{ id: string; data: Record<string, unknown> }> = [];
     if (diff.ops.length > 0) {
       const BATCH_LIMIT = 50;
       for (let i = 0; i < diff.ops.length; i += BATCH_LIMIT) {
@@ -2113,6 +2187,12 @@ export async function runWorkerRedgitsDiffSync(options: {
               .first<{ data: string; created_at: number }>();
             const base = existingRow ? (JSON.parse(existingRow.data) as Record<string, unknown>) : {};
             const merged = { ...base, ...(op.data || {}), id: op.id };
+            if (isProjectionTrackedCol(op.col)) {
+              projectionOps.push({ type: 'upsert', col: op.col, id: op.id, data: merged, updatedAt: writeMs });
+            }
+            if (op.col === 'clients') {
+              upsertedClients.push({ id: op.id, data: merged });
+            }
             stmts.push(
               db
                 .prepare(
@@ -2126,6 +2206,12 @@ export async function runWorkerRedgitsDiffSync(options: {
             );
           } else {
             const docObj = { ...(op.data || {}), id: op.id };
+            if (isProjectionTrackedCol(op.col)) {
+              projectionOps.push({ type: 'upsert', col: op.col, id: op.id, data: docObj, updatedAt: writeMs });
+            }
+            if (op.col === 'clients') {
+              upsertedClients.push({ id: op.id, data: docObj });
+            }
             stmts.push(
               db
                 .prepare(
@@ -2144,6 +2230,35 @@ export async function runWorkerRedgitsDiffSync(options: {
         }
       }
     }
+
+    if (projectionOps.length > 0) {
+      await syncProjectionsBestEffort(db, projectionOps);
+    }
+    if (upsertedClients.length > 0) {
+      try {
+        const ftsStmts: D1PreparedStatement[] = [];
+        for (const item of upsertedClients) {
+          ftsStmts.push(...buildSyncClientFtsStmts(db, item.id, item.data));
+        }
+        for (let i = 0; i < ftsStmts.length; i += 40) {
+          await db.batch(ftsStmts.slice(i, i + 40));
+        }
+      } catch (ftsErr) {
+        console.warn('[redgitsSync] Non-fatal FTS5 sync error:', ftsErr);
+      }
+    }
+
+    const syncedLeads = upsertedClients
+      .map((item) => item.data)
+      .filter((d) => String(d.status || '').trim().toLowerCase() === 'lead')
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+      .slice(0, 60);
+
+    const syncedExpired = upsertedClients
+      .map((item) => item.data)
+      .filter((d) => String(d.status || '').trim().toLowerCase() === 'expired')
+      .sort((a, b) => String(b.membershipExpiry || '').localeCompare(String(a.membershipExpiry || '')))
+      .slice(0, 60);
 
     // Bump fs_meta only for collections that actually received writes (+ settings)
     const colsToBump = Array.from(new Set([...diff.touchedCols, 'settings']));
@@ -2211,6 +2326,8 @@ export async function runWorkerRedgitsDiffSync(options: {
         totalWritten: diff.totalWritten,
       },
       counts: diff.summaryCounts,
+      syncedLeads,
+      syncedExpired,
       secondaryOps,
     };
   } catch (err) {

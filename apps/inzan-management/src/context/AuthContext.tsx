@@ -15,6 +15,7 @@ import {
 
 export type NavSection =
   | 'dashboard'
+  | 'workspaces'
   | 'ops_desk'
   | 'tasks'
   | 'approvals'

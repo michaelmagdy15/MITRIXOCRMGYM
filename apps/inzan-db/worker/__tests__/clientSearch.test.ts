@@ -2,8 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   buildClientSearchSql,
   buildFtsMatchQuery,
+  buildPaymentsPageSql,
   extractClientFtsFields,
+  getMemberCodeVariantsWorker,
   normalizeClientSearchQuery,
+  normalizeEgyptPhoneWorker,
+  projectSlimClientDoc,
   scoreClientDocMatch,
 } from '../clientSearch';
 import type { StoredDoc } from '../../shared/queryEngine';
@@ -73,5 +77,83 @@ describe('worker clientSearch', () => {
 
     const qId = buildFtsMatchQuery(normalizeClientSearchQuery('32319'), 'id');
     expect(qId).toBe('{member_id identifiers}:"32319"*');
+  });
+
+  it('ranks primary memberId (Lama 4705) strictly above legacy redgitsId/secondaryBarcodes collision (Sayed)', () => {
+    const sayed = makeClient('redgits-4705', {
+      name: 'Sayed el salamony',
+      memberId: 'O451',
+      barcode: 'O451',
+      cardId: '4705',
+      redgitsId: '4705',
+      secondaryBarcodes: ['O451', '4705'],
+      status: 'Active',
+    });
+    const lama = makeClient('redgits-5575', {
+      name: 'Lama Tourky',
+      memberId: '4705',
+      barcode: 'Q1469',
+      cardId: '5575',
+      redgitsId: '5575',
+      secondaryBarcodes: ['4705', '5575', 'Q1469'],
+      status: 'Active',
+    });
+
+    const parsed = normalizeClientSearchQuery('4705');
+    expect(scoreClientDocMatch(lama, parsed, 'id')).toBeGreaterThan(scoreClientDocMatch(sayed, parsed, 'id'));
+    expect(scoreClientDocMatch(lama, parsed, 'all')).toBeGreaterThan(scoreClientDocMatch(sayed, parsed, 'all'));
+  });
+
+  it('strips heavy historical arrays and preserves freezeCount in slim projections', () => {
+    const heavy = makeClient('c-heavy', {
+      name: 'Omar Sherif',
+      memberId: '821',
+      status: 'Active',
+      freezeHistory: [{ start: '2026-01-01', days: 7 }, { start: '2026-02-01', days: 5 }],
+      comments: [{ text: 'old note' }],
+      interactions: [{ notes: 'call' }],
+      documents: [{ url: 'https://example.com/id.jpg' }],
+      legacyNotes: 'large blob',
+      rawRedgits: { dump: true },
+      pendingPhotoURL: `data:image/jpeg;base64,${'A'.repeat(3000)}`,
+    });
+
+    const slim = projectSlimClientDoc(heavy);
+    expect(slim.data.name).toBe('Omar Sherif');
+    expect(slim.data.memberId).toBe('821');
+    expect(slim.data.freezeCount).toBe(2);
+    expect(slim.data.pendingPhotoURL).toBe('__INLINE_PENDING_PHOTO__');
+    expect(slim.data.freezeHistory).toBeUndefined();
+    expect(slim.data.comments).toBeUndefined();
+    expect(slim.data.interactions).toBeUndefined();
+    expect(slim.data.documents).toBeUndefined();
+    expect(slim.data.legacyNotes).toBeUndefined();
+    expect(slim.data.rawRedgits).toBeUndefined();
+  });
+
+  it('builds safe SQL clauses for server-paginated payments and normalizes member phone/code variants', () => {
+    const sql = buildPaymentsPageSql({
+      dateFrom: '2026-01-01',
+      dateTo: '2026-12-31',
+      branch: 'Maxim Compound',
+      method: 'Instapay',
+      status: 'paid',
+      q: '821',
+    });
+    expect(sql.whereClause).toContain("col_path = 'payments'");
+    expect(sql.whereClause).toContain("json_extract(data, '$.branch') = ?");
+    expect(sql.binds).toEqual([
+      '2026-01-01',
+      '2026-12-31',
+      'Maxim Compound',
+      '%instapay%',
+      'paid',
+      '%821%',
+    ]);
+
+    expect(normalizeEgyptPhoneWorker('01012345678')).toBe('+201012345678');
+    expect(normalizeEgyptPhoneWorker('+20 101 234 5678')).toBe('+201012345678');
+    expect(getMemberCodeVariantsWorker('INZ-821')).toEqual(['INZ-821', '821']);
+    expect(getMemberCodeVariantsWorker('Q1935')).toContain('INZ-Q1935');
   });
 });

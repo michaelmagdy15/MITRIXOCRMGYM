@@ -115,14 +115,16 @@ function makeMockD1(initialDocs: Array<{ col_path: string; doc_id: string; data:
       };
     }
     if (cleanSql.startsWith('SELECT doc_id, updated_at FROM fs_docs WHERE')) {
-      const col = String(args[0]);
+      const literalMatch = cleanSql.match(/WHERE col_path = '([^']+)'/);
+      const col = literalMatch ? literalMatch[1] : String(args[0]);
       const results = Array.from(docs.values())
         .filter((r) => r.col_path === col)
         .map((r) => ({ doc_id: r.doc_id, updated_at: r.updated_at }));
       return { results };
     }
     if (cleanSql.startsWith('SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE')) {
-      const col = String(args[0]);
+      const literalMatch = cleanSql.match(/WHERE col_path = '([^']+)'/);
+      const col = literalMatch ? literalMatch[1] : String(args[0]);
       const hasSince = cleanSql.includes('AND updated_at > ?');
       const sinceVal = hasSince ? Number(args[args.length - 1]) : 0;
       const results = Array.from(docs.values()).filter(

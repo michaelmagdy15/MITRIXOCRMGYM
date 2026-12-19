@@ -1,0 +1,51 @@
+{
+  "generatedAt": "2026-12-12T12:30:00.000Z",
+  "totalFilesScanned": 191,
+  "uniqueFilesParsed": 185,
+  "datasetsCount": 104,
+  "knowledgeDocsCount": 152,
+  "sqlChunksCount": 22,
+  "errors": [],
+  "byDepartment": {
+    "Executive": {
+      "files": 26,
+      "datasets": 49,
+      "docs": 14
+    },
+    "Experience": {
+      "files": 81,
+      "datasets": 3,
+      "docs": 76
+    },
+    "Finance": {
+      "files": 8,
+      "datasets": 15,
+      "docs": 1
+    },
+    "Fitness": {
+      "files": 7,
+      "datasets": 15,
+      "docs": 4
+    },
+    "Legal": {
+      "files": 6,
+      "datasets": 0,
+      "docs": 6
+    },
+    "Marketing": {
+      "files": 45,
+      "datasets": 18,
+      "docs": 39
+    },
+    "Operations": {
+      "files": 4,
+      "datasets": 2,
+      "docs": 2
+    },
+    "Sales": {
+      "files": 14,
+      "datasets": 2,
+      "docs": 10
+    }
+  }
+}

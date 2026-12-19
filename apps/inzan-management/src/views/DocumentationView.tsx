@@ -295,10 +295,10 @@ export function DocumentationView() {
             <InzanSignatureDashes />
           </div>
           <h2 className="text-lg sm:text-xl font-bold tracking-tight mt-1">
-            I | A G8 Google Drive Workspace & Approved SOPs
+            I | A G8 Native Knowledge Base & Approved SOPs
           </h2>
           <p className="text-xs text-[var(--muted-foreground)] mt-0.5">
-            Role-protected 8-department Drive index with inline preview, monthly plan compliance & approval workflow
+            Role-protected 8-department native SOPs, interactive forms & Excel tables with monthly plan compliance
           </p>
         </div>
 
@@ -314,7 +314,7 @@ export function DocumentationView() {
                   : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
               )}
             >
-              Drive Workspace Vault
+              Native Knowledge Vault
             </button>
             <button
               type="button"

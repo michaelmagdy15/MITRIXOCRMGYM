@@ -607,7 +607,7 @@ export function OpsDeskView({
       {contextualSops.length > 0 && (
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
           <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--inzan-gold)] shrink-0">
-            Related Drive SOPs:
+            Native Department SOPs:
           </span>
           {contextualSops.map((doc) => (
             <button

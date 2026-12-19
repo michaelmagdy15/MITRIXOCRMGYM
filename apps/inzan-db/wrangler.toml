@@ -1,6 +1,7 @@
 name = "inzan-db"
 main = "worker/index.ts"
 compatibility_date = "2025-04-01"
+compatibility_flags = ["nodejs_compat"]
 
 routes = [
   { pattern = "db.inzanathletics.com", custom_domain = true }
@@ -16,9 +17,28 @@ migrations_dir = "migrations"
 binding = "WRITE_OVERLAY"
 id = "e876013fae0046fbb7e2f7bbb4fdfe39"
 
+[[hyperdrive]]
+binding = "HYPERDRIVE"
+id = "727c67f462654e8cb4a77b54164a4972"
+
+[[queues.producers]]
+binding = "ASYNC_QUEUE"
+queue = "mitrixo-async-writes"
+
+[[queues.consumers]]
+queue = "mitrixo-async-writes"
+max_batch_size = 25
+max_batch_timeout = 5
+max_retries = 3
+
 [vars]
 FIREBASE_PROJECT_ID = "inzan-crm-spark-26"
 ENVIRONMENT = "production"
+PRIMARY_BACKEND = "d1"
+VAPID_SUBJECT = "mailto:admin@inzanathletics.com"
+
+[placement]
+mode = "smart"
 
 [triggers]
-crons = ["*/30 * * * *", "0 2 * * *"]
+crons = ["*/15 * * * *", "0 2 * * *"]

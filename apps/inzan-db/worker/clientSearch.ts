@@ -1,5 +1,7 @@
 import type { StoredDoc } from '../shared/queryEngine';
 
+export type D1QueryExecutor = Pick<D1Database, 'prepare' | 'batch'>;
+
 export interface ParsedClientSearchQuery {
   normalized: string;
   tokens: string[];
@@ -91,6 +93,37 @@ function normVal(v: unknown): string {
   return toAsciiDigits(String(v)).trim().toLowerCase();
 }
 
+export function projectSlimClientDoc(item: StoredDoc): StoredDoc {
+  const d = item.data;
+  if (!d || typeof d !== 'object') return item;
+  const {
+    freezeHistory,
+    freezeLogs,
+    documents,
+    comments,
+    interactions,
+    legacyNotes,
+    rawRedgits,
+    ...rest
+  } = d as Record<string, unknown>;
+  if (
+    typeof rest.pendingPhotoURL === 'string' &&
+    rest.pendingPhotoURL.startsWith('data:image') &&
+    rest.pendingPhotoURL.length > 2048
+  ) {
+    rest.pendingPhotoURL = '__INLINE_PENDING_PHOTO__';
+  }
+  if (rest.freezeCount === undefined) {
+    const histCount = Array.isArray(freezeHistory)
+      ? freezeHistory.length
+      : Array.isArray(freezeLogs)
+      ? freezeLogs.length
+      : 0;
+    if (histCount > 0) rest.freezeCount = histCount;
+  }
+  return { ...item, data: rest };
+}
+
 export function scoreClientDocMatch(
   doc: StoredDoc,
   parsed: ParsedClientSearchQuery,
@@ -103,32 +136,63 @@ export function scoreClientDocMatch(
 
   let best = 0;
 
-  const idCandidates: string[] = [
-    normVal(doc.id),
-    normVal(d.memberId),
-    normVal(d.barcode),
-    normVal(d.leadId),
-    normVal(d.accountNumber),
-    normVal(d.redgitsId),
-    normVal(d.memberCodePrefix),
-  ];
+  const mIdVal = normVal(d.memberId);
+  const redgitsVal = normVal(d.redgitsId);
+  const cardVal = normVal(d.cardId);
+  const isLegacyAlias = (val: string) =>
+    Boolean(mIdVal && val && val !== mIdVal && (val === redgitsVal || val === cardVal));
+
+  const barcodeVal = normVal(d.barcode);
+  const nonLegacySec: string[] = [];
+  const legacySec: string[] = [];
   if (Array.isArray(d.secondaryBarcodes)) {
     for (const b of d.secondaryBarcodes) {
       const s = normVal(b);
-      if (s) idCandidates.push(s);
+      if (!s) continue;
+      if (isLegacyAlias(s)) legacySec.push(s);
+      else nonLegacySec.push(s);
     }
   }
 
-  for (const val of idCandidates) {
-    if (!val) continue;
-    if (val === q || (isNumericLike && digitsOnly && val.replace(/\D/g, '') === digitsOnly)) {
-      best = Math.max(best, 1000);
-    } else if (val.startsWith(q)) {
-      best = Math.max(best, 750);
-    } else if (val.includes(q)) {
-      best = Math.max(best, 520);
-    } else if (isNumericLike && coreDigits.length >= 3 && val.replace(/\D/g, '').includes(coreDigits)) {
-      best = Math.max(best, 480);
+  const idTiers: Array<{ values: string[]; exact: number; starts: number; includes: number; coreSub: number }> = [
+    { values: [mIdVal], exact: 1200, starts: 760, includes: 540, coreSub: 480 },
+    {
+      values: barcodeVal && !isLegacyAlias(barcodeVal) ? [barcodeVal] : [],
+      exact: 1120,
+      starts: 720,
+      includes: 510,
+      coreSub: 460,
+    },
+    { values: [normVal(d.accountNumber), normVal(d.leadId)], exact: 1060, starts: 700, includes: 500, coreSub: 450 },
+    { values: nonLegacySec, exact: 980, starts: 660, includes: 480, coreSub: 430 },
+    {
+      values: [
+        normVal(doc.id),
+        redgitsVal,
+        cardVal,
+        normVal(d.memberCodePrefix),
+        barcodeVal && isLegacyAlias(barcodeVal) ? barcodeVal : '',
+        ...legacySec,
+      ],
+      exact: 820,
+      starts: 580,
+      includes: 420,
+      coreSub: 380,
+    },
+  ];
+
+  for (const tier of idTiers) {
+    for (const val of tier.values) {
+      if (!val) continue;
+      if (val === q || (isNumericLike && digitsOnly && val.replace(/\D/g, '') === digitsOnly)) {
+        best = Math.max(best, tier.exact);
+      } else if (val.startsWith(q)) {
+        best = Math.max(best, tier.starts);
+      } else if (val.includes(q)) {
+        best = Math.max(best, tier.includes);
+      } else if (isNumericLike && coreDigits.length >= 3 && val.replace(/\D/g, '').includes(coreDigits)) {
+        best = Math.max(best, tier.coreSub);
+      }
     }
   }
 
@@ -310,12 +374,23 @@ export function buildFtsMatchQuery(
     .join(' ');
 }
 
-export function buildDeleteClientFtsStmt(db: D1Database, docId: string): D1PreparedStatement {
-  return db.prepare(`DELETE FROM clients_search_fts WHERE doc_id = ?`).bind(docId);
+export function buildDeleteClientFtsStmt(db: D1QueryExecutor, docId: string): D1PreparedStatement {
+  return db
+    .prepare(
+      `DELETE FROM clients_search_fts WHERE rowid IN (SELECT fts_rowid FROM clients_fts_rowids WHERE doc_id = ?)`
+    )
+    .bind(docId);
+}
+
+export function buildDeleteClientFtsStmts(db: D1QueryExecutor, docId: string): D1PreparedStatement[] {
+  return [
+    buildDeleteClientFtsStmt(db, docId),
+    db.prepare(`DELETE FROM clients_fts_rowids WHERE doc_id = ?`).bind(docId),
+  ];
 }
 
 export function buildSyncClientFtsStmts(
-  db: D1Database,
+  db: D1QueryExecutor,
   docId: string,
   data: Record<string, unknown>
 ): D1PreparedStatement[] {
@@ -328,5 +403,93 @@ export function buildSyncClientFtsStmts(
          VALUES (?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(f.docId, f.name, f.phone, f.memberId, f.identifiers, f.email, f.packagesText),
+    db
+      .prepare(`INSERT OR REPLACE INTO clients_fts_rowids (doc_id, fts_rowid) VALUES (?, last_insert_rowid())`)
+      .bind(f.docId),
   ];
+}
+
+export interface PaymentsPageFilters {
+  dateFrom?: string;
+  dateTo?: string;
+  q?: string;
+  branch?: string;
+  clientId?: string;
+  method?: string;
+  status?: string;
+}
+
+export const PAYMENT_EFFECTIVE_COLLECTED_SQL =
+  "MIN(COALESCE(CAST(json_extract(data, '$.amount_paid') AS REAL), CAST(json_extract(data, '$.amount') AS REAL), 0), COALESCE(CAST(json_extract(data, '$.amount') AS REAL), CAST(json_extract(data, '$.amount_paid') AS REAL), 0))";
+
+export function buildPaymentsPageSql(filters: PaymentsPageFilters): {
+  whereClause: string;
+  binds: unknown[];
+} {
+  const clauses: string[] = [
+    "col_path = 'payments'",
+    "(json_extract(data, '$.deleted_at') IS NULL OR LOWER(COALESCE(json_extract(data, '$.status'), '')) = 'refunded')",
+  ];
+  const binds: unknown[] = [];
+
+  const dateFrom = (filters.dateFrom || '').trim().slice(0, 10);
+  const dateTo = (filters.dateTo || '').trim().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateFrom)) {
+    clauses.push("substr(COALESCE(json_extract(data, '$.date'), ''), 1, 10) >= ?");
+    binds.push(dateFrom);
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateTo)) {
+    clauses.push("substr(COALESCE(json_extract(data, '$.date'), ''), 1, 10) <= ?");
+    binds.push(dateTo);
+  }
+  const clientId = (filters.clientId || '').trim();
+  if (clientId) {
+    clauses.push("json_extract(data, '$.clientId') = ?");
+    binds.push(clientId);
+  }
+  const branch = (filters.branch || '').trim();
+  if (branch && branch.toLowerCase() !== 'all') {
+    clauses.push("json_extract(data, '$.branch') = ?");
+    binds.push(branch);
+  }
+  const method = (filters.method || '').trim().toLowerCase();
+  if (method && method !== 'all') {
+    clauses.push("LOWER(COALESCE(json_extract(data, '$.method'), '')) LIKE ? ESCAPE '\\'");
+    binds.push(`%${escapeSqlLike(method)}%`);
+  }
+  const status = (filters.status || '').trim().toLowerCase();
+  if (status && status !== 'all') {
+    clauses.push("LOWER(COALESCE(json_extract(data, '$.status'), 'paid')) = ?");
+    binds.push(status);
+  }
+  const q = toAsciiDigits((filters.q || '').trim()).toLowerCase();
+  if (q) {
+    const pattern = `%${escapeSqlLike(q)}%`;
+    clauses.push(
+      "(LOWER(COALESCE(json_extract(data, '$.clientName'), '') || ' ' || COALESCE(json_extract(data, '$.client_name'), '') || ' ' || COALESCE(json_extract(data, '$.packageType'), '') || ' ' || COALESCE(json_extract(data, '$.receiptNumber'), '') || ' ' || COALESCE(json_extract(data, '$.memberId'), '') || ' ' || doc_id) LIKE ? ESCAPE '\\')"
+    );
+    binds.push(pattern);
+  }
+
+  return {
+    whereClause: clauses.join(' AND '),
+    binds,
+  };
+}
+
+export function normalizeEgyptPhoneWorker(rawPhone: string): string {
+  const digits = toAsciiDigits(String(rawPhone || '')).replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('20') && digits.length >= 12) return `+${digits}`;
+  if (digits.startsWith('01') && digits.length === 11) return `+2${digits}`;
+  if (digits.startsWith('1') && digits.length === 10) return `+20${digits}`;
+  return digits.length >= 9 ? `+${digits}` : '';
+}
+
+export function getMemberCodeVariantsWorker(rawCode: string): string[] {
+  const clean = toAsciiDigits(String(rawCode || '')).trim();
+  if (!clean) return [];
+  const upper = clean.toUpperCase();
+  const stripped = upper.replace(/^INZ-/i, '').replace(/^#/, '');
+  return Array.from(new Set([clean, upper, stripped, `INZ-${stripped}`].filter(Boolean)));
 }

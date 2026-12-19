@@ -5,6 +5,7 @@ import {
   classifyDrivePath,
   shouldSkipDriveAsset,
 } from '../../shared/driveVault';
+import { getDepartmentForJobTitle, getRoleLevelForJobTitle } from '../../shared/inzanOrg';
 
 describe('driveVault RBAC and classification', () => {
   it('classifies department, pillar, sensitivity, and pinned status cleanly', () => {
@@ -65,6 +66,15 @@ describe('driveVault RBAC and classification', () => {
     expect(canUserAccessDriveItem(frontDesk, sopDoc)).toBe(true);
     expect(canUserAccessDriveItem(frontDesk, finDoc)).toBe(false);
     expect(canUserAccessDriveItem(frontDesk, fitPlan)).toBe(false);
+
+    // P0-3 regression check: SGF Academy Owner is a Fitness Manager in Ops OS, NOT executive
+    const sgfRoleLevel = getRoleLevelForJobTitle('SGF Academy Owner');
+    const sgfDept = getDepartmentForJobTitle('SGF Academy Owner');
+    expect(sgfRoleLevel).toBe('manager');
+    expect(sgfDept).toBe('Fitness');
+    expect(canUserAccessDriveItem({ roleLevel: sgfRoleLevel, department: sgfDept }, finDoc)).toBe(false);
+    expect(canUserAccessDriveItem({ roleLevel: sgfRoleLevel, department: sgfDept }, legalDoc)).toBe(false);
+    expect(canUserAccessDriveItem({ roleLevel: sgfRoleLevel, department: sgfDept }, fitPlan)).toBe(true);
   });
 
   it('builds Google embed URLs accurately', () => {

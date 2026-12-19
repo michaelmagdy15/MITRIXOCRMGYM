@@ -22,8 +22,11 @@ if (!directUrl) {
   process.exit(1);
 }
 
-const sqlPath = path.resolve(__dirname, '../migrations/postgres/0001_firestore_compat.sql');
-const migrationSql = fs.readFileSync(sqlPath, 'utf8');
+const migrationsDir = path.resolve(__dirname, '../migrations/postgres');
+const migrationFiles = fs
+  .readdirSync(migrationsDir)
+  .filter((f) => f.endsWith('.sql'))
+  .sort();
 
 const pool = new Pool({
   connectionString: directUrl,
@@ -31,22 +34,30 @@ const pool = new Pool({
 });
 
 try {
-  await pool.query(migrationSql);
+  for (const file of migrationFiles) {
+    const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
+    await pool.query(sql);
+  }
   const res = await pool.query(
     `SELECT table_name
      FROM information_schema.tables
      WHERE table_schema = 'public'
-       AND table_name IN ('fs_docs', 'fs_meta')
+       AND table_name IN (
+         'fs_docs', 'fs_meta',
+         'tenants', 'branches', 'clients', 'attendance_logs',
+         'class_schedules', 'class_bookings', 'payments',
+         'crm_activity_logs', 'fs_docs_mt', 'fs_meta_mt'
+       )
      ORDER BY table_name ASC`
   );
   const tables = res.rows.map((r) => r.table_name);
-  if (!tables.includes('fs_docs') || !tables.includes('fs_meta')) {
-    throw new Error(`Expected fs_docs and fs_meta, found: ${tables.join(', ')}`);
+  if (!tables.includes('fs_docs') || !tables.includes('tenants') || !tables.includes('clients')) {
+    throw new Error(`Expected core & multi-tenant tables, found: ${tables.join(', ')}`);
   }
   console.log(
     JSON.stringify({
       ok: true,
-      applied: '0001_firestore_compat.sql',
+      applied: migrationFiles,
       tables,
       usedUnpooled: Boolean(process.env.DATABASE_URL_UNPOOLED),
     })

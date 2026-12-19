@@ -29,6 +29,7 @@ import type {
   WeeklyPlan,
 } from '@shared/types';
 import type { InzanDepartment } from '@shared/inzanOrg';
+import type { WorkspaceFormSchema } from '@shared/g8WorkspaceCatalog';
 import type { LiveActivityItem, PresenceRecord } from '@shared/presence';
 import { auth } from './firebase';
 
@@ -518,4 +519,131 @@ export const api = {
     }),
   deletePhotoProof: (id: string) =>
     apiFetch<{ ok: boolean }>(`/api/proofs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  // Native 8-Department G8 Workspace APIs (zero embeds)
+  getWorkspaceOverview: () =>
+    apiFetch<{
+      departments: Array<{
+        department: InzanDepartment;
+        restricted: boolean;
+        datasetsCount: number;
+        docsCount: number;
+        formsCount: number;
+        submissionsCount: number;
+      }>;
+    }>('/api/workspace/overview'),
+
+  getWorkspaceDepartment: (dept: InzanDepartment) =>
+    apiFetch<{
+      department: InzanDepartment;
+      datasets: Array<{
+        datasetKey: string;
+        department: string;
+        title: string;
+        sourceFile: string;
+        category: string;
+        columns: string[];
+        summary: Record<string, unknown>;
+        updatedAt: string;
+      }>;
+      docs: Array<{
+        docKey: string;
+        department: string;
+        pillar: string;
+        title: string;
+        sourceFile: string;
+        summary: string;
+        updatedAt: string;
+      }>;
+      forms: WorkspaceFormSchema[];
+      submissions: Array<{
+        id: string;
+        department: string;
+        formKey: string;
+        formTitle: string;
+        recordDate: string;
+        subjectName: string;
+        status: string;
+        score: number | null;
+        amountEgp: number;
+        payload: Record<string, unknown>;
+        submittedById: string;
+        submittedByName: string;
+        createdAt: string;
+        updatedAt: string;
+      }>;
+    }>(`/api/workspace/department/${encodeURIComponent(dept)}`),
+
+  getWorkspaceDataset: (datasetKey: string) =>
+    apiFetch<{
+      dataset: {
+        datasetKey: string;
+        department: InzanDepartment;
+        title: string;
+        sourceFile: string;
+        category: string;
+        columns: string[];
+        rows: Array<Record<string, string>>;
+        summary: Record<string, unknown>;
+        updatedAt: string;
+      };
+    }>(`/api/workspace/datasets/${encodeURIComponent(datasetKey)}`),
+
+  updateWorkspaceDataset: (
+    datasetKey: string,
+    data: { rows?: Array<Record<string, string>>; addRow?: Record<string, string> }
+  ) =>
+    apiFetch<{ ok: boolean; rowCount: number; updatedAt: string }>(
+      `/api/workspace/datasets/${encodeURIComponent(datasetKey)}`,
+      { method: 'PUT', body: JSON.stringify(data) }
+    ),
+
+  getWorkspaceDoc: (docKey: string) =>
+    apiFetch<{
+      doc: {
+        docKey: string;
+        department: InzanDepartment;
+        pillar: string;
+        title: string;
+        sourceFile: string;
+        summary: string;
+        sections: Array<{
+          title: string;
+          summary?: string;
+          bullets?: string[];
+          table?: { headers: string[]; rows: string[][] };
+        }>;
+        updatedAt: string;
+      };
+    }>(`/api/workspace/docs/${encodeURIComponent(docKey)}`),
+
+  searchWorkspace: (q: string) =>
+    apiFetch<{
+      docs: Array<{
+        docKey: string;
+        department: string;
+        pillar: string;
+        title: string;
+        sourceFile: string;
+        summary: string;
+      }>;
+      datasets: Array<{
+        datasetKey: string;
+        department: string;
+        title: string;
+        sourceFile: string;
+        category: string;
+      }>;
+    }>(`/api/workspace/search?q=${encodeURIComponent(q)}`),
+
+  submitWorkspaceForm: (data: {
+    formKey: string;
+    department?: InzanDepartment;
+    recordDate?: string;
+    subjectName?: string;
+    payload: Record<string, unknown>;
+  }) => apiFetch<{ submission: any }>('/api/workspace/forms', { method: 'POST', body: JSON.stringify(data) }),
+
+  deleteWorkspaceFormSubmission: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/workspace/forms/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };

@@ -27,6 +27,7 @@ export type InzanJobTitle =
   | 'Experience Manager'
   | 'Front Desk'
   | 'Fitness Manager'
+  | 'Studio Manager'
   | 'Nutritionist'
   | 'SGF Academy Owner'
   | 'Zone Head'
@@ -68,6 +69,7 @@ export const INZAN_JOB_TITLES: Record<InzanDepartment, InzanJobTitle[]> = {
   Experience: ['Experience Manager', 'Front Desk'],
   Fitness: [
     'Fitness Manager',
+    'Studio Manager',
     'Nutritionist',
     'SGF Academy Owner',
     'Zone Head',
@@ -96,6 +98,7 @@ export const INZAN_SUPERVISOR_TITLES: Record<InzanJobTitle, InzanJobTitle | null
   'Experience Manager': 'General Manager',
   'Front Desk': 'Experience Manager',
   'Fitness Manager': 'General Manager',
+  'Studio Manager': 'Fitness Manager',
   Nutritionist: 'Fitness Manager',
   'SGF Academy Owner': 'General Manager',
   'Zone Head': 'Fitness Manager',
@@ -176,18 +179,20 @@ export function getRoleLevelForJobTitle(title: InzanJobTitle): RoleLevel {
   switch (title) {
     case 'CEO':
     case 'General Manager':
-    case 'SGF Academy Owner':
       return 'executive';
+    case 'SGF Academy Owner':
     case 'Operations Manager':
     case 'Floor Manager I':
     case 'Floor Manager II':
     case 'Marketing Manager':
     case 'Experience Manager':
     case 'Fitness Manager':
+    case 'Studio Manager':
     case 'Zone Head':
     case 'Financial Manager':
     case 'Sales Manager':
     case 'Assistant Sales Manager':
+    case 'Legal Counsel':
       return 'manager';
     default:
       return 'staff';

@@ -1,13 +1,48 @@
-import { verifyFirebaseIdToken, type VerifiedFirebaseUser } from './auth';
+import {
+  buildAllowedFirebaseProjects,
+  resolveTenantContext,
+  verifyFirebaseIdToken,
+  type VerifiedFirebaseUser,
+} from './auth';
+import { bookOrLeaveClassAtomic } from './classBookingTx';
+import type { HyperdriveBinding } from './pgClient';
+import {
+  isTransientPgPrimaryError,
+  pgAllocateNextCounter,
+  pgApplyMutations,
+  pgCheckinLookup,
+  pgGetClientsPage,
+  pgGetDashboardSummary,
+  pgGetDebtorsPage,
+  pgGetDoc,
+  pgGetMemberBootstrap,
+  pgGetPaymentsPage,
+  pgGetReportsSummary,
+  pgGetSalesHubSummary,
+  pgQueryCollection,
+  pgSearchClients,
+  pgSyncVersions,
+  resolvePrimaryBackend,
+} from './pgPrimaryStore';
 import {
   buildClientSearchSql,
-  buildDeleteClientFtsStmt,
+  buildDeleteClientFtsStmts,
   buildFtsMatchQuery,
+  buildPaymentsPageSql,
   buildSyncClientFtsStmts,
+  getMemberCodeVariantsWorker,
   normalizeClientSearchQuery,
+  normalizeEgyptPhoneWorker,
+  PAYMENT_EFFECTIVE_COLLECTED_SQL,
+  projectSlimClientDoc,
   scoreClientDocMatch,
+  type D1QueryExecutor,
 } from './clientSearch';
-import { getCairoTodayIso, sweepExpiredAndFrozenClients } from './cronTasks';
+import {
+  getCairoTodayIso,
+  sweepExpiredAndFrozenClients,
+  sweepStaleLeadAssignments,
+} from './cronTasks';
 import { validatePaymentMutation } from './financialGuardrails';
 import {
   applyFieldOps,
@@ -40,9 +75,24 @@ import {
   withTimeout,
 } from '../shared/failoverEngine';
 import { runWorkerRedgitsDiffSync } from './redgitsSync';
+import {
+  buildSyncProjectionStmts,
+  isProjectionTrackedCol,
+  syncProjectionsBestEffort,
+  type ProjectionWriteOp,
+} from './projectionSync';
+import {
+  docMatchesWorkerTransferCriteria,
+  type WorkerTransferFilterCriteria,
+} from '../shared/transferFilter';
+import {
+  extractValidWebPushSubscriptions,
+  sendWebPushBatch,
+  type WebPushPayload,
+} from './webPush';
 
 async function syncClientFtsBestEffort(
-  db: D1Database,
+  db: D1QueryExecutor,
   ops: Array<{ type: 'upsert' | 'delete'; id: string; data?: Record<string, unknown> }>
 ): Promise<void> {
   if (ops.length === 0) return;
@@ -50,7 +100,7 @@ async function syncClientFtsBestEffort(
     const stmts: D1PreparedStatement[] = [];
     for (const op of ops) {
       if (op.type === 'delete') {
-        stmts.push(buildDeleteClientFtsStmt(db, op.id));
+        stmts.push(...buildDeleteClientFtsStmts(db, op.id));
       } else if (op.data) {
         stmts.push(...buildSyncClientFtsStmts(db, op.id, op.data));
       }
@@ -63,6 +113,148 @@ async function syncClientFtsBestEffort(
   }
 }
 
+async function runStaleLeadAutoUnassignSweep(
+  env: Env,
+  secondary: SecondaryStore | null,
+  options?: {
+    dryRun?: boolean;
+    preloadedClients?: StoredDoc[];
+    todayIso?: string;
+    nowMs?: number;
+  }
+): Promise<{
+  scanned: number;
+  warningCount: number;
+  unassignedCount: number;
+  notificationsWritten: number;
+  operationStartDate: string;
+  graceActive: boolean;
+  dryRun: boolean;
+}> {
+  const dryRun = Boolean(options?.dryRun);
+  const nowMs = options?.nowMs ?? Date.now();
+  const todayIso = options?.todayIso ?? getCairoTodayIso();
+
+  const [policyDoc, userRows] = await Promise.all([
+    readD1Doc(env.DB, 'settings', 'sales_policy_settings').catch(() => null),
+    env.DB.prepare(
+      `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE col_path = 'users'`
+    ).all<{ doc_id: string; data: string; created_at: number; updated_at: number }>(),
+  ]);
+
+  const userDocs: StoredDoc[] = [];
+  for (const r of userRows.results ?? []) {
+    try {
+      userDocs.push({
+        id: r.doc_id,
+        data: JSON.parse(r.data) as Record<string, unknown>,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      });
+    } catch {
+      // skip malformed row
+    }
+  }
+
+  let clientDocs: StoredDoc[];
+  if (options?.preloadedClients) {
+    clientDocs = options.preloadedClients;
+  } else {
+    const clientRows = await env.DB.prepare(
+      `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE col_path = 'clients'`
+    ).all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+    clientDocs = [];
+    for (const r of clientRows.results ?? []) {
+      try {
+        clientDocs.push({
+          id: r.doc_id,
+          data: JSON.parse(r.data) as Record<string, unknown>,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        });
+      } catch {
+        // skip malformed row
+      }
+    }
+  }
+
+  const staleRes = sweepStaleLeadAssignments(
+    clientDocs,
+    userDocs,
+    (policyDoc?.data as Record<string, unknown> | null) ?? null,
+    todayIso,
+    nowMs
+  );
+
+  if (!dryRun) {
+    const secondaryOps: SecondaryMutationOp[] = [];
+    const ftsOps: Array<{ type: 'upsert'; id: string; data: Record<string, unknown> }> = [];
+
+    if (staleRes.changedClientDocs.length > 0) {
+      for (let i = 0; i < staleRes.changedClientDocs.length; i += 40) {
+        const chunk = staleRes.changedClientDocs.slice(i, i + 40);
+        const stmts = chunk.map((doc) => {
+          secondaryOps.push({ type: 'set', col: 'clients', id: doc.id, data: doc.data });
+          ftsOps.push({ type: 'upsert', id: doc.id, data: doc.data });
+          return env.DB.prepare(
+            `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+             VALUES ('clients', ?, ?, ?, ?)
+             ON CONFLICT(col_path, doc_id) DO UPDATE SET
+               data = excluded.data,
+               updated_at = excluded.updated_at`
+          ).bind(doc.id, JSON.stringify(doc.data), doc.createdAt, nowMs);
+        });
+        stmts.push(buildBumpMetaStmt(env.DB, 'clients', nowMs));
+        await env.DB.batch(stmts);
+      }
+      await syncClientFtsBestEffort(env.DB, ftsOps);
+      await syncProjectionsBestEffort(
+        env.DB,
+        staleRes.changedClientDocs.map((doc) => ({
+          type: 'upsert' as const,
+          col: 'clients',
+          id: doc.id,
+          data: doc.data,
+          updatedAt: nowMs,
+        }))
+      );
+      edgeSummaryCache.clear();
+    }
+
+    if (staleRes.notifications.length > 0) {
+      for (let i = 0; i < staleRes.notifications.length; i += 40) {
+        const chunk = staleRes.notifications.slice(i, i + 40);
+        const stmts = chunk.map((n) => {
+          secondaryOps.push({ type: 'set', col: 'notifications', id: n.id, data: n.data });
+          return env.DB.prepare(
+            `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+             VALUES ('notifications', ?, ?, ?, ?)
+             ON CONFLICT(col_path, doc_id) DO UPDATE SET
+               data = excluded.data,
+               updated_at = excluded.updated_at`
+          ).bind(n.id, JSON.stringify(n.data), nowMs, nowMs);
+        });
+        stmts.push(buildBumpMetaStmt(env.DB, 'notifications', nowMs));
+        await env.DB.batch(stmts);
+      }
+    }
+
+    if (secondary && secondaryOps.length > 0) {
+      await mirrorOpsToSecondary(secondary, secondaryOps, nowMs).catch(() => {});
+    }
+  }
+
+  return {
+    scanned: clientDocs.length,
+    warningCount: staleRes.warningCount,
+    unassignedCount: staleRes.unassignedCount,
+    notificationsWritten: dryRun ? staleRes.notifications.length : staleRes.notifications.length,
+    operationStartDate: staleRes.operationStartDate,
+    graceActive: staleRes.graceActive,
+    dryRun,
+  };
+}
+
 async function runExpirySweepAndPersist(
   env: Env,
   secondary: SecondaryStore | null
@@ -71,6 +263,10 @@ async function runExpirySweepAndPersist(
   updated: number;
   expiredCount: number;
   resumedCount: number;
+  staleLeadWarningCount: number;
+  staleLeadUnassignedCount: number;
+  operationStartDate: string;
+  graceActive: boolean;
 }> {
   const rows = await env.DB.prepare(
     `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE col_path = 'clients'`
@@ -114,10 +310,41 @@ async function runExpirySweepAndPersist(
       await env.DB.batch(stmts);
     }
     await syncClientFtsBestEffort(env.DB, ftsOps);
+    await syncProjectionsBestEffort(
+      env.DB,
+      sweep.changedDocs.map((doc) => ({
+        type: 'upsert' as const,
+        col: 'clients',
+        id: doc.id,
+        data: doc.data,
+        updatedAt: nowMs,
+      }))
+    );
     if (secondary && secondaryOps.length > 0) {
       await mirrorOpsToSecondary(secondary, secondaryOps, nowMs).catch(() => {});
     }
   }
+
+  // Merge updated package-expiry docs into the in-memory array before running the 45d/60d stale lead sweep
+  const changedById = new Map(sweep.changedDocs.map((d) => [d.id, d]));
+  const postExpiryDocs = docs.map((d) => changedById.get(d.id) ?? d);
+  const staleLeadRes = await runStaleLeadAutoUnassignSweep(env, secondary, {
+    dryRun: false,
+    preloadedClients: postExpiryDocs,
+    todayIso,
+    nowMs,
+  }).catch((err) => {
+    console.warn('[inzan-db] Non-fatal stale lead sweep error:', err);
+    return {
+      scanned: docs.length,
+      warningCount: 0,
+      unassignedCount: 0,
+      notificationsWritten: 0,
+      operationStartDate: '2027-01-01',
+      graceActive: true,
+      dryRun: false,
+    };
+  });
 
   const statusPayload = {
     lastRunAt: new Date(nowMs).toISOString(),
@@ -126,6 +353,10 @@ async function runExpirySweepAndPersist(
     updated: sweep.changedDocs.length,
     expiredCount: sweep.expiredCount,
     resumedCount: sweep.resumedCount,
+    staleLeadWarningCount: staleLeadRes.warningCount,
+    staleLeadUnassignedCount: staleLeadRes.unassignedCount,
+    operationStartDate: staleLeadRes.operationStartDate,
+    graceActive: staleLeadRes.graceActive,
   };
   await env.DB.batch([
     env.DB.prepare(
@@ -143,16 +374,52 @@ async function runExpirySweepAndPersist(
     updated: sweep.changedDocs.length,
     expiredCount: sweep.expiredCount,
     resumedCount: sweep.resumedCount,
+    staleLeadWarningCount: staleLeadRes.warningCount,
+    staleLeadUnassignedCount: staleLeadRes.unassignedCount,
+    operationStartDate: staleLeadRes.operationStartDate,
+    graceActive: staleLeadRes.graceActive,
   };
 }
+
+export type AsyncQueueMessage =
+  | {
+      kind: 'pg_mirror_ops';
+      tenantId: string;
+      ops: SecondaryMutationOp[];
+      nowMs: number;
+    }
+  | {
+      kind: 'async_attendance';
+      tenantId: string;
+      docId: string;
+      data: Record<string, unknown>;
+      nowMs: number;
+    }
+  | {
+      kind: 'redgits_sync';
+      mode: 'fast' | 'leads';
+      callerEmail?: string;
+      callerName?: string;
+    }
+  | {
+      kind: 'expo_push';
+      expoMessages?: Array<Record<string, unknown>>;
+    };
 
 export interface Env {
   DB: D1Database;
   FIREBASE_PROJECT_ID: string;
+  TENANT_FIREBASE_PROJECTS_JSON?: string;
   ENVIRONMENT?: string;
   D1_ADMIN_SECRET?: string;
   WRITE_OVERLAY?: KVNamespace;
+  HYPERDRIVE?: HyperdriveBinding;
+  ASYNC_QUEUE?: Queue<AsyncQueueMessage>;
   NEON_DATABASE_URL?: string;
+  PRIMARY_BACKEND?: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string;
 }
 
 const circuitBreaker = new FailoverCircuitBreaker({
@@ -176,17 +443,122 @@ function timingSafeEqual(a: string, b: string): boolean {
 interface StaffProfile {
   uid: string;
   email?: string;
+  name?: string;
   role: string;
+  permissionTemplateId?: string;
   isStaff: boolean;
   isAdmin: boolean;
 }
 
-const STAFF_PROFILE_CACHE_TTL_MS = 60_000;
+const STAFF_PROFILE_CACHE_TTL_MS = 300_000;
 const staffProfileCache = new Map<string, { profile: StaffProfile; expiresAt: number }>();
+
+const EDGE_SUMMARY_CACHE_TTL_MS = 15_000;
+const MAX_EDGE_SUMMARY_CACHE_ENTRIES = 60;
+const edgeSummaryCache = new Map<string, { payload: Record<string, unknown>; expiresAt: number }>();
+
+const EDGE_SUMMARY_INVALIDATE_COLS = new Set([
+  'clients',
+  'payments',
+  'attendance',
+  'callCenterLog',
+  'guestInvites',
+]);
+
+function getEdgeSummaryCached(key: string): Record<string, unknown> | null {
+  const entry = edgeSummaryCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    edgeSummaryCache.delete(key);
+    return null;
+  }
+  return entry.payload;
+}
+
+function setEdgeSummaryCached(key: string, payload: Record<string, unknown>): void {
+  if (edgeSummaryCache.has(key)) edgeSummaryCache.delete(key);
+  edgeSummaryCache.set(key, {
+    payload,
+    expiresAt: Date.now() + EDGE_SUMMARY_CACHE_TTL_MS,
+  });
+  if (edgeSummaryCache.size > MAX_EDGE_SUMMARY_CACHE_ENTRIES) {
+    const oldest = edgeSummaryCache.keys().next().value;
+    if (oldest !== undefined) edgeSummaryCache.delete(oldest);
+  }
+}
+
+// Version-keyed active-id snapshots for delta polling: the id list only changes when fs_meta.version bumps,
+// so N staff polling the same unchanged collection share one scan instead of N full JSON-filter scans.
+const QUERY_IDS_CACHE_TTL_MS = 120_000;
+const MAX_QUERY_IDS_CACHE_ENTRIES = 80;
+const queryIdsCache = new Map<
+  string,
+  { version: number; rows: Array<{ doc_id: string; updated_at: number }>; expiresAt: number }
+>();
+
+function getQueryIdsCached(
+  key: string,
+  version: number
+): Array<{ doc_id: string; updated_at: number }> | null {
+  const entry = queryIdsCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now() || entry.version !== version) {
+    queryIdsCache.delete(key);
+    return null;
+  }
+  return entry.rows;
+}
+
+function setQueryIdsCached(
+  key: string,
+  version: number,
+  rows: Array<{ doc_id: string; updated_at: number }>
+): void {
+  // Skip caching for very large id lists to keep isolate memory bounded
+  if (rows.length > 60_000) return;
+  if (queryIdsCache.has(key)) queryIdsCache.delete(key);
+  queryIdsCache.set(key, { version, rows, expiresAt: Date.now() + QUERY_IDS_CACHE_TTL_MS });
+  if (queryIdsCache.size > MAX_QUERY_IDS_CACHE_ENTRIES) {
+    const oldest = queryIdsCache.keys().next().value;
+    if (oldest !== undefined) queryIdsCache.delete(oldest);
+  }
+}
+
+const INLINE_PARTIAL_INDEX_COLS = new Set([
+  'clients',
+  'payments',
+  'attendance',
+  'callCenterLog',
+  'guestInvites',
+  'notifications',
+  'callRequests',
+  'auditLogs',
+  'sessions',
+  'tasks',
+  'packages',
+]);
+
+const PG_COL_VERSION_CACHE_TTL_MS = 5_000;
+const pgColVersionCache = new Map<string, { version: number; expiresAt: number }>();
+
+function fnv1aHash(str: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
 
 function invalidateStaffProfileCacheForCol(col: string): void {
   if (col === 'users') {
     staffProfileCache.clear();
+  }
+  if (EDGE_SUMMARY_INVALIDATE_COLS.has(col)) {
+    edgeSummaryCache.clear();
+  }
+  for (const k of pgColVersionCache.keys()) {
+    if (k.endsWith(`|${col}`)) pgColVersionCache.delete(k);
   }
 }
 
@@ -318,23 +690,26 @@ function corsHeaders(request: Request): Record<string, string> {
   return {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-D1-Bookmark, X-Tenant-Id',
+    'Access-Control-Expose-Headers': 'X-D1-Bookmark',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
 }
 
-function jsonResponse(
+function buildJsonResponse(
   request: Request,
   body: unknown,
   status = 200,
-  extraHeaders: Record<string, string> = {}
+  extraHeaders: Record<string, string> = {},
+  d1Bookmark?: string | null
 ): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       ...corsHeaders(request),
+      ...(d1Bookmark ? { 'X-D1-Bookmark': d1Bookmark } : {}),
       ...extraHeaders,
     },
   });
@@ -356,7 +731,7 @@ function randomFirestoreId(): string {
 }
 
 async function readD1Doc(
-  db: D1Database,
+  db: D1QueryExecutor,
   col: string,
   id: string
 ): Promise<{ data: Record<string, unknown>; createdAt: number } | null> {
@@ -372,7 +747,7 @@ async function readD1Doc(
 }
 
 async function readManyD1Docs(
-  db: D1Database,
+  db: D1QueryExecutor,
   col: string,
   ids: string[]
 ): Promise<Map<string, { data: Record<string, unknown>; createdAt: number }>> {
@@ -395,19 +770,52 @@ async function readManyD1Docs(
   return out;
 }
 
+function hasWorkerFeaturePermission(
+  uDoc: { data?: Record<string, unknown> } | null,
+  prof: { isAdmin?: boolean; role?: string } | null,
+  permKey: 'leads.transfer' | 'members.blacklist',
+  legacyField: 'can_transfer_leads' | 'can_blacklist_members'
+): boolean {
+  const roleLower = String(prof?.role || '').toLowerCase();
+  if (roleLower === 'super_admin' || roleLower === 'crm_admin') return true;
+  const customPerms = uDoc?.data?.customPermissions as Record<string, unknown> | undefined;
+  if (customPerms && typeof customPerms[permKey] === 'boolean') {
+    return customPerms[permKey] as boolean;
+  }
+  if (typeof uDoc?.data?.[legacyField] === 'boolean') {
+    return uDoc.data[legacyField] as boolean;
+  }
+  return Boolean(
+    prof?.isAdmin ||
+      ['manager', 'branch_manager', 'sales_manager', 'admin', 'owner'].includes(roleLower) ||
+      (permKey === 'leads.transfer' &&
+        (uDoc?.data?.can_assign_leads === true || uDoc?.data?.canAssignLeads === true))
+  );
+}
+
 async function resolveUserContext(
   request: Request,
   env: Env,
+  db: D1QueryExecutor,
   overlayIndex: OverlaySummary,
   secondary: SecondaryStore | null
-): Promise<{ user: VerifiedFirebaseUser | null; profile: StaffProfile | null; authError?: string }> {
+): Promise<{
+  user: VerifiedFirebaseUser | null;
+  profile: StaffProfile | null;
+  tenantId: string;
+  authError?: string;
+}> {
   const adminKey = request.headers.get('X-Inzan-Admin-Key') || '';
   if (env.D1_ADMIN_SECRET && adminKey && timingSafeEqual(adminKey, env.D1_ADMIN_SECRET)) {
+    const adminTenant = resolveTenantContext({ request }).tenantId;
     return {
+      tenantId: adminTenant,
       user: {
         uid: 'server-admin',
         email: 'system@inzanathletics.com',
         emailVerified: true,
+        projectId: env.FIREBASE_PROJECT_ID || 'inzan-crm-spark-26',
+        tenantId: adminTenant,
         claims: {},
       },
       profile: {
@@ -422,21 +830,30 @@ async function resolveUserContext(
 
   const authHeader = request.headers.get('Authorization') || '';
   if (!authHeader.startsWith('Bearer ')) {
-    return { user: null, profile: null };
+    const anonTenant = resolveTenantContext({ request }).tenantId;
+    return { user: null, profile: null, tenantId: anonTenant };
   }
 
   const token = authHeader.slice(7).trim();
   if (!token) {
-    return { user: null, profile: null, authError: 'Empty bearer token' };
+    const anonTenant = resolveTenantContext({ request }).tenantId;
+    return { user: null, profile: null, tenantId: anonTenant, authError: 'Empty bearer token' };
   }
 
   let user: VerifiedFirebaseUser;
+  let tenantId = 'inzanathletics';
   try {
-    user = await verifyFirebaseIdToken(token, env.FIREBASE_PROJECT_ID || 'inzan-crm-spark-26');
+    const allowedProjects = buildAllowedFirebaseProjects(
+      env.FIREBASE_PROJECT_ID || 'inzan-crm-spark-26',
+      env.TENANT_FIREBASE_PROJECTS_JSON
+    );
+    user = await verifyFirebaseIdToken(token, allowedProjects);
+    tenantId = resolveTenantContext({ request, verifiedUser: user }).tenantId;
   } catch (err) {
     return {
       user: null,
       profile: null,
+      tenantId,
       authError: err instanceof Error ? err.message : 'Invalid token',
     };
   }
@@ -450,9 +867,11 @@ async function resolveUserContext(
   if (isHardcodedSuperAdmin) {
     return {
       user,
+      tenantId,
       profile: {
         uid: user.uid,
         email: user.email,
+        name: user.name || 'Super Admin',
         role: 'super_admin',
         isStaff: true,
         isAdmin: true,
@@ -460,10 +879,11 @@ async function resolveUserContext(
     };
   }
 
+  const profileCacheKey = `${tenantId}:${user.uid}`;
   if (!overlayIndex.cols.users) {
-    const cached = staffProfileCache.get(user.uid);
+    const cached = staffProfileCache.get(profileCacheKey);
     if (cached && cached.expiresAt > nowMs) {
-      return { user, profile: cached.profile };
+      return { user, tenantId, profile: cached.profile };
     }
   }
 
@@ -476,21 +896,25 @@ async function resolveUserContext(
       breaker: circuitBreaker,
       label: 'readUserProfile',
       primaryFn: async () => {
-        const row = await env.DB.prepare(
+        const row = await db.prepare(
           `SELECT json_extract(data, '$.role') AS role,
                   json_extract(data, '$.disabled') AS disabled,
                   json_extract(data, '$.status') AS status,
-                  json_extract(data, '$.email') AS email
+                  json_extract(data, '$.email') AS email,
+                  json_extract(data, '$.name') AS name,
+                  json_extract(data, '$.permissionTemplateId') AS permissionTemplateId
            FROM fs_docs WHERE col_path = 'users' AND doc_id = ? LIMIT 1`
         )
           .bind(user.uid)
-          .first<{ role?: unknown; disabled?: unknown; status?: unknown; email?: unknown }>();
+          .first<{ role?: unknown; disabled?: unknown; status?: unknown; email?: unknown; name?: unknown; permissionTemplateId?: unknown }>();
         if (!row) return null;
         return {
           role: row.role,
           disabled: row.disabled === 1 || row.disabled === true || row.disabled === 'true',
           status: row.status,
           email: row.email,
+          name: row.name,
+          permissionTemplateId: row.permissionTemplateId,
         } as Record<string, unknown>;
       },
       secondaryFn: secondary
@@ -519,15 +943,17 @@ async function resolveUserContext(
         breaker: circuitBreaker,
         label: 'readUserProfileByEmail',
         primaryFn: async () => {
-          const emailRow = await env.DB.prepare(
+          const emailRow = await db.prepare(
             `SELECT json_extract(data, '$.role') AS role,
                     json_extract(data, '$.disabled') AS disabled,
                     json_extract(data, '$.status') AS status,
-                    json_extract(data, '$.email') AS email
+                    json_extract(data, '$.email') AS email,
+                    json_extract(data, '$.name') AS name,
+                    json_extract(data, '$.permissionTemplateId') AS permissionTemplateId
              FROM fs_docs WHERE col_path = 'users' AND lower(json_extract(data, '$.email')) = lower(?) LIMIT 1`
           )
             .bind(user.email)
-            .first<{ role?: unknown; disabled?: unknown; status?: unknown; email?: unknown }>();
+            .first<{ role?: unknown; disabled?: unknown; status?: unknown; email?: unknown; name?: unknown; permissionTemplateId?: unknown }>();
           if (!emailRow) return null;
           return {
             role: emailRow.role,
@@ -535,6 +961,8 @@ async function resolveUserContext(
               emailRow.disabled === 1 || emailRow.disabled === true || emailRow.disabled === 'true',
             status: emailRow.status,
             email: emailRow.email,
+            name: emailRow.name,
+            permissionTemplateId: emailRow.permissionTemplateId,
           } as Record<string, unknown>;
         },
         secondaryFn: secondary
@@ -561,10 +989,21 @@ async function resolveUserContext(
     (STAFF_ROLES.has(role) || role.length > 0);
   const isAdmin = isStaff && ADMIN_ROLES.has(role);
 
+  const profileName =
+    typeof userData?.name === 'string' && userData.name.trim()
+      ? userData.name.trim()
+      : user.name;
+  const permissionTemplateId =
+    typeof userData?.permissionTemplateId === 'string'
+      ? userData.permissionTemplateId.trim().toLowerCase()
+      : undefined;
+
   const profile: StaffProfile = {
     uid: user.uid,
     email: user.email,
+    name: profileName,
     role,
+    permissionTemplateId,
     isStaff,
     isAdmin,
   };
@@ -573,7 +1012,7 @@ async function resolveUserContext(
     if (staffProfileCache.size >= 500) {
       staffProfileCache.clear();
     }
-    staffProfileCache.set(user.uid, {
+    staffProfileCache.set(`${tenantId}:${user.uid}`, {
       profile,
       expiresAt: nowMs + STAFF_PROFILE_CACHE_TTL_MS,
     });
@@ -581,6 +1020,7 @@ async function resolveUserContext(
 
   return {
     user,
+    tenantId,
     profile,
   };
 }
@@ -702,7 +1142,7 @@ function canWriteDoc(
   return { allowed: false, status: 403, reason: 'Staff permission required for this write' };
 }
 
-function buildBumpMetaStmt(db: D1Database, colPath: string, nowMs: number): D1PreparedStatement {
+function buildBumpMetaStmt(db: D1QueryExecutor, colPath: string, nowMs: number): D1PreparedStatement {
   return db
     .prepare(
       `INSERT INTO fs_meta (col_path, version, updated_at)
@@ -714,7 +1154,7 @@ function buildBumpMetaStmt(db: D1Database, colPath: string, nowMs: number): D1Pr
     .bind(colPath, nowMs);
 }
 
-async function getColVersion(db: D1Database, colPath: string): Promise<number> {
+async function getColVersion(db: D1QueryExecutor, colPath: string): Promise<number> {
   const row = await db
     .prepare(`SELECT version FROM fs_meta WHERE col_path = ? LIMIT 1`)
     .bind(colPath)
@@ -730,7 +1170,7 @@ export default {
 
     const url = new URL(request.url);
     const pathname = url.pathname;
-    const secondary = createSecondaryStore(env);
+    const initialSecondary = createSecondaryStore(env, resolveTenantContext({ request }).tenantId);
     const scheduleBackground = (promise: Promise<unknown>) => {
       if (ctx && typeof ctx.waitUntil === 'function') {
         ctx.waitUntil(promise);
@@ -738,10 +1178,68 @@ export default {
         void promise;
       }
     };
+    const dispatchAsyncMirror = (
+      targetStore: SecondaryStore | null,
+      targetTenantId: string,
+      ops: SecondaryMutationOp[],
+      nowMs: number
+    ) => {
+      if (ops.length === 0) return;
+      // Offload high-volume attendance writes via Cloudflare Queue when bound, with direct fallback
+      const isAttendanceOnly =
+        ops.length === 1 && ops[0]?.col === 'attendance' && ops[0]?.type === 'set' && ops[0]?.data;
+      if (env.ASYNC_QUEUE && isAttendanceOnly) {
+        scheduleBackground(
+          env.ASYNC_QUEUE.send({
+            kind: 'async_attendance',
+            tenantId: targetTenantId,
+            docId: ops[0]!.id,
+            data: ops[0]!.data!,
+            nowMs,
+          }).catch(() =>
+            targetStore ? mirrorOpsToSecondary(targetStore, ops, nowMs) : Promise.resolve()
+          )
+        );
+        return;
+      }
+      if (targetStore) {
+        scheduleBackground(mirrorOpsToSecondary(targetStore, ops, nowMs));
+      }
+    };
+
+    // Route reads through D1 Sessions API (edge read replicas when enabled) and writes through primary
+    const reqBookmark = (request.headers.get('X-D1-Bookmark') || '').trim();
+    const isWriteMethod =
+      request.method === 'POST' || request.method === 'PATCH' || request.method === 'DELETE';
+    const isMutatingEndpoint =
+      isWriteMethod &&
+      pathname !== '/v1/query' &&
+      pathname !== '/v1/clients/transfer-filter' &&
+      pathname !== '/v1/push/send' &&
+      !pathname.startsWith('/v1/search/');
+    const d1Session: D1DatabaseSession | null =
+      typeof (env.DB as { withSession?: unknown })?.withSession === 'function'
+        ? env.DB.withSession(
+            isMutatingEndpoint ? 'first-primary' : reqBookmark || 'first-unconstrained'
+          )
+        : null;
+    const readDb: D1QueryExecutor = d1Session ?? env.DB;
+    const jsonResponse = (
+      req: Request,
+      body: unknown,
+      status = 200,
+      extraHeaders: Record<string, string> = {}
+    ): Response =>
+      buildJsonResponse(req, body, status, extraHeaders, d1Session ? d1Session.getBookmark() : null);
 
     try {
-      // Load active collection overlay summary (1 tiny KV get, cached 10s, zero KV list calls)
-      const overlayIndex = await loadOverlaySummary(env.WRITE_OVERLAY);
+      const primaryBackend = resolvePrimaryBackend(env);
+      // Skip KV overlay summary round-trip on hot Postgres primary paths; preserve for /v1/health, /v1/flush-overlay, and D1 fallback
+      const needsOverlaySummary =
+        primaryBackend !== 'postgres' || pathname === '/v1/health' || pathname === '/v1/flush-overlay';
+      const overlayIndex: OverlaySummary = needsOverlaySummary
+        ? await loadOverlaySummary(env.WRITE_OVERLAY)
+        : { cols: {}, totalPending: 0 };
 
       // 1. Health endpoint (probes D1 primary + Neon Postgres secondary + KV overlay + circuit breaker)
       if (pathname === '/v1/health' && request.method === 'GET') {
@@ -757,11 +1255,11 @@ export default {
               latencyMs: Date.now() - primaryStartedAt,
               error: err instanceof Error ? err.message : String(err),
             })),
-          secondary
-            ? withTimeout(secondary.ping(), 2500, 'Neon secondary health').catch((err) => ({
+          initialSecondary
+            ? withTimeout(initialSecondary.ping(), 2500, 'Neon secondary health').catch((err) => ({
                 ok: false,
                 configured: true,
-                provider: secondary.provider,
+                provider: initialSecondary.provider,
                 latencyMs: 0,
                 error: err instanceof Error ? err.message : String(err),
               }))
@@ -778,6 +1276,7 @@ export default {
           ok: primaryProbe.ok || secondaryProbe.ok,
           db: 'inzan-crm-db',
           env: env.ENVIRONMENT || 'production',
+          primaryBackend,
           primary: primaryProbe,
           secondary: secondaryProbe,
           overlayActive: pendingDocs > 0,
@@ -788,15 +1287,211 @@ export default {
         });
       }
 
+      // 1b. Public VAPID public key endpoint for Web Push (Android & iOS Home Screen PWAs)
+      if (pathname === '/v1/push/vapid-public-key' && request.method === 'GET') {
+        const publicKey = (env.VAPID_PUBLIC_KEY || '').trim();
+        return jsonResponse(
+          request,
+          {
+            ok: Boolean(publicKey),
+            publicKey,
+          },
+          200,
+          { 'Cache-Control': 'public, max-age=3600' }
+        );
+      }
+
       // Authenticate caller if bearer token or admin key provided
-      const { user, profile, authError } = await resolveUserContext(
+      const { user, profile, tenantId: activeTenantId, authError } = await resolveUserContext(
         request,
         env,
+        readDb,
         overlayIndex,
-        secondary
+        initialSecondary
       );
       if (authError) {
         return jsonResponse(request, { error: authError }, 401);
+      }
+      const secondary =
+        initialSecondary && initialSecondary.tenantId !== activeTenantId
+          ? createSecondaryStore(env, activeTenantId)
+          : initialSecondary;
+      const scheduleD1BurnInMirror = (
+        mutations: Array<{
+          type: 'upsert' | 'delete';
+          col: string;
+          id: string;
+          data?: Record<string, unknown>;
+        }>,
+        nowMs: number
+      ) => {
+        if (activeTenantId !== 'inzanathletics' || mutations.length === 0) return;
+        const stmts: D1PreparedStatement[] = [];
+        const touchedCols = new Set<string>();
+        const projOps: ProjectionWriteOp[] = [];
+        const ftsOps: Array<{ type: 'upsert' | 'delete'; id: string; data?: Record<string, unknown> }> = [];
+        for (const m of mutations) {
+          touchedCols.add(m.col);
+          if (m.type === 'delete') {
+            stmts.push(
+              env.DB.prepare(`DELETE FROM fs_docs WHERE col_path = ? AND doc_id = ?`).bind(m.col, m.id)
+            );
+            if (isProjectionTrackedCol(m.col)) projOps.push({ type: 'delete', col: m.col, id: m.id });
+            if (m.col === 'clients') ftsOps.push({ type: 'delete', id: m.id });
+          } else if (m.data) {
+            stmts.push(
+              env.DB.prepare(
+                `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(col_path, doc_id) DO UPDATE SET
+                   data = excluded.data,
+                   updated_at = excluded.updated_at`
+              ).bind(m.col, m.id, JSON.stringify(m.data), nowMs, nowMs)
+            );
+            if (isProjectionTrackedCol(m.col)) {
+              projOps.push({ type: 'upsert', col: m.col, id: m.id, data: m.data, updatedAt: nowMs });
+            }
+            if (m.col === 'clients') ftsOps.push({ type: 'upsert', id: m.id, data: m.data });
+          }
+        }
+        for (const col of touchedCols) {
+          stmts.push(buildBumpMetaStmt(env.DB, col, nowMs));
+        }
+        if (projOps.length > 0) {
+          stmts.push(...buildSyncProjectionStmts(env.DB, projOps));
+        }
+        scheduleBackground(
+          (async () => {
+            for (let i = 0; i < stmts.length; i += 80) {
+              await env.DB.batch(stmts.slice(i, i + 80));
+            }
+            if (ftsOps.length > 0) {
+              await syncClientFtsBestEffort(env.DB, ftsOps);
+            }
+          })().catch(() => {})
+        );
+      };
+
+      // 1b-2. Atomic PostgreSQL Row-Locked Counter Allocator (POST /v1/counters/next)
+      if (pathname === '/v1/counters/next' && request.method === 'POST') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(
+            request,
+            { error: 'Staff authentication required' },
+            !user ? 401 : 403
+          );
+        }
+        const body = (await request.json().catch(() => ({}))) as {
+          name?: string;
+          prefix?: string;
+          padLength?: number;
+          startAt?: number;
+        };
+        const counterName = String(body.name || '').trim();
+        if (!counterName) {
+          return jsonResponse(request, { error: 'Missing counter name' }, 400);
+        }
+        const allocated = await pgAllocateNextCounter(env, activeTenantId, counterName, {
+          prefix: body.prefix,
+          padLength: body.padLength,
+          startAt: body.startAt,
+        });
+        if (activeTenantId === 'inzanathletics') {
+          const nowMs = Date.now();
+          scheduleBackground(
+            env.DB.batch([
+              env.DB.prepare(
+                `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+                 VALUES ('counters', ?, ?, ?, ?)
+                 ON CONFLICT(col_path, doc_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
+              ).bind(
+                counterName,
+                JSON.stringify({
+                  name: counterName,
+                  value: allocated.value,
+                  seq: allocated.value,
+                  current: allocated.value,
+                  formatted: allocated.formatted,
+                  updatedAt: nowMs,
+                }),
+                nowMs,
+                nowMs
+              ),
+              buildBumpMetaStmt(env.DB, 'counters', nowMs),
+            ]).catch(() => {})
+          );
+        }
+        return jsonResponse(request, { ok: true, ...allocated });
+      }
+
+      // 1c. Atomic 1:6 Platform / Class Capacity Booking Endpoint (PostgreSQL SELECT ... FOR UPDATE)
+      if ((pathname === '/v1/classes/book' || pathname === '/api/classes/book') && request.method === 'POST') {
+        if (!user) {
+          return jsonResponse(request, { error: 'Authentication required' }, 401);
+        }
+        const body = (await request.json().catch(() => ({}))) as {
+          classId?: string;
+          clientId?: string;
+          memberId?: string;
+          action?: 'join' | 'leave';
+          allowWaitlist?: boolean;
+        };
+        const classId = String(body.classId || '').trim();
+        const clientId = String(body.clientId || user.uid || '').trim();
+        const action = body.action === 'leave' ? 'leave' : 'join';
+        if (!classId || !clientId) {
+          return jsonResponse(request, { error: 'Missing classId or clientId' }, 400);
+        }
+
+        const bookingRes = await bookOrLeaveClassAtomic(env, {
+          tenantId: activeTenantId,
+          classId,
+          clientId,
+          memberId: body.memberId ? String(body.memberId) : undefined,
+          action,
+          allowWaitlist: body.allowWaitlist !== false,
+          seedScheduleFromFallback: async () => {
+            const d1Schedule = await readD1Doc(readDb, 'classSchedules', classId).catch(() => null);
+            return d1Schedule?.data ?? null;
+          },
+        });
+
+        // Keep D1 live fallback & onSnapshot version counters in sync while D1 fallback remains enabled
+        if (bookingRes.ok && activeTenantId === 'inzanathletics') {
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const bookingDocId = `${classId}_${clientId}`;
+          const bookingDocData = {
+            classId,
+            scheduleId: classId,
+            clientId,
+            status:
+              bookingRes.status === 'booked'
+                ? 'booked'
+                : bookingRes.status === 'waitlisted'
+                ? 'waitlist'
+                : 'cancelled',
+            updatedAt: nowIso,
+          };
+          scheduleBackground(
+            env.DB.batch([
+              env.DB.prepare(
+                `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+                 VALUES ('classSchedules', ?, ?, ?, ?)
+                 ON CONFLICT(col_path, doc_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
+              ).bind(classId, JSON.stringify(bookingRes.updatedScheduleData), nowMs, nowMs),
+              env.DB.prepare(
+                `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+                 VALUES ('classBookings', ?, ?, ?, ?)
+                 ON CONFLICT(col_path, doc_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
+              ).bind(bookingDocId, JSON.stringify(bookingDocData), nowMs, nowMs),
+              buildBumpMetaStmt(env.DB, 'classSchedules', nowMs),
+              buildBumpMetaStmt(env.DB, 'classBookings', nowMs),
+            ]).catch(() => {})
+          );
+        }
+
+        return jsonResponse(request, bookingRes, bookingRes.httpStatus);
       }
 
       // 2. Efficient version-poller for onSnapshot adapters (1 D1 query with Neon failover)
@@ -813,12 +1508,23 @@ export default {
 
         const versions: Record<string, number> = {};
         if (cols.length > 0) {
+          if (primaryBackend === 'postgres' && !cols.some((c) => Boolean(overlayIndex.cols[c]))) {
+            try {
+              const pgVersions = await pgSyncVersions(env, activeTenantId, cols);
+              for (const c of cols) {
+                versions[c] = pgVersions[c] ?? 0;
+              }
+              return jsonResponse(request, { versions, ts: Date.now(), source: 'postgres' });
+            } catch (pgErr) {
+              if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+            }
+          }
           const readRes = await executeReadWithFailover({
             breaker: circuitBreaker,
             label: 'sync-versions',
             primaryFn: async () => {
               const placeholders = cols.map(() => '?').join(',');
-              const res = await env.DB.prepare(
+              const res = await readDb.prepare(
                 `SELECT col_path, version FROM fs_meta WHERE col_path IN (${placeholders})`
               )
                 .bind(...cols)
@@ -989,7 +1695,7 @@ export default {
         const statusRes = await executeReadWithFailover({
           breaker: circuitBreaker,
           label: 'GET /v1/redgits-sync/status',
-          primaryFn: async () => (await readD1Doc(env.DB, 'settings', 'redgits_sync_status'))?.data ?? null,
+          primaryFn: async () => (await readD1Doc(readDb, 'settings', 'redgits_sync_status'))?.data ?? null,
           secondaryFn: secondary ? async () => (await secondary.getDoc('settings', 'redgits_sync_status'))?.data ?? null : null,
         });
         return jsonResponse(request, {
@@ -1003,16 +1709,42 @@ export default {
         if (!user) {
           return jsonResponse(request, { error: 'Authentication required' }, 401);
         }
-        const canRunRedgitsSync = Boolean(
+
+        const body = (await request.json().catch(() => ({}))) as {
+          mode?: string;
+          username?: string;
+          password?: string;
+          queued?: boolean;
+        };
+        const mode: 'fast' | 'full' | 'leads' =
+          body?.mode === 'full' ? 'full' : body?.mode === 'leads' ? 'leads' : 'fast';
+
+        if ((body?.queued || url.searchParams.get('queued') === '1') && env.ASYNC_QUEUE) {
+          await env.ASYNC_QUEUE.send({
+            kind: 'redgits_sync',
+            mode: mode === 'leads' ? 'leads' : 'fast',
+            callerEmail: user.email || 'staff@inzanathletics.com',
+            callerName: user.name || user.email || 'Inzan Staff',
+          });
+          return jsonResponse(request, { ok: true, queued: true, mode }, 202);
+        }
+
+        const canRunFullOrFast = Boolean(
           profile?.isAdmin ||
             ['manager', 'branch_manager', 'sales_manager', 'crm_admin', 'super_admin', 'admin', 'owner'].includes(
               profile?.role || ''
             )
         );
-        if (!canRunRedgitsSync) {
+        const canRunSync = mode === 'leads' ? Boolean(profile?.isStaff) : canRunFullOrFast;
+        if (!canRunSync) {
           return jsonResponse(
             request,
-            { error: 'Forbidden: Only Inzan Athletics Managers or Admins can trigger RedGITS sync.' },
+            {
+              error:
+                mode === 'leads'
+                  ? 'Forbidden: Staff permission required for live RedGITS lead sync.'
+                  : 'Forbidden: Only Inzan Athletics Managers or Admins can trigger full RedGITS sync.',
+            },
             403
           );
         }
@@ -1031,13 +1763,6 @@ export default {
           );
         }
 
-        const body = (await request.json().catch(() => ({}))) as {
-          mode?: string;
-          username?: string;
-          password?: string;
-        };
-        const mode: 'fast' | 'full' = body?.mode === 'full' ? 'full' : 'fast';
-
         try {
           const result = await runWorkerRedgitsDiffSync({
             db: env.DB,
@@ -1045,21 +1770,50 @@ export default {
             mode,
             caller: {
               email: user.email || 'staff@inzanathletics.com',
-              name: user.name || user.email || 'Inzan Admin',
+              name: user.name || user.email || 'Inzan Staff',
             },
             username: body?.username ? String(body.username) : undefined,
             password: body?.password ? String(body.password) : undefined,
           });
 
-          if (secondary && result.secondaryOps.length > 0) {
-            scheduleBackground(mirrorOpsToSecondary(secondary, result.secondaryOps, Date.now()));
+          if (result.secondaryOps.length > 0) {
+            if (primaryBackend === 'postgres') {
+              const nowSyncMs = Date.now();
+              for (let i = 0; i < result.secondaryOps.length; i += 250) {
+                await pgApplyMutations(
+                  env,
+                  activeTenantId,
+                  result.secondaryOps.slice(i, i + 250),
+                  nowSyncMs
+                ).catch((pgSyncErr) => {
+                  console.warn('[inzan-db] RedGITS PG write warning:', pgSyncErr);
+                });
+              }
+              const syncDoc = await readD1Doc(env.DB, 'settings', 'redgits_sync_status').catch(() => null);
+              if (syncDoc?.data) {
+                await pgApplyMutations(
+                  env,
+                  activeTenantId,
+                  [{ type: 'set', col: 'settings', id: 'redgits_sync_status', data: syncDoc.data }],
+                  nowSyncMs
+                ).catch(() => {});
+              }
+              for (const col of ['clients', 'payments', 'attendance', 'packages', 'guestInvites', 'users', 'coaches', 'settings']) {
+                invalidateStaffProfileCacheForCol(col);
+              }
+            } else if (secondary) {
+              scheduleBackground(mirrorOpsToSecondary(secondary, result.secondaryOps, Date.now()));
+            }
           }
 
           const { secondaryOps: _discard, ...publicResult } = result;
           return jsonResponse(request, publicResult, 200);
         } catch (syncErr) {
           const message = syncErr instanceof Error ? syncErr.message : 'Failed to sync with RedGITS';
-          const status = message.includes('0 active members') || message.includes('authenticate') ? 502 : 500;
+          const status =
+            message.includes('0 active members') || message.includes('0 leads') || message.includes('authenticate')
+              ? 502
+              : 500;
           return jsonResponse(request, { error: message }, status);
         }
       }
@@ -1071,6 +1825,25 @@ export default {
         }
         const sweepRes = await runExpirySweepAndPersist(env, secondary);
         return jsonResponse(request, { ok: true, ...sweepRes });
+      }
+
+      // 2g-2. Manager/Admin endpoint: preview (dryRun) or execute 45d warning & 60d no-comment auto-unassign sweep
+      if (pathname === '/v1/clients/auto-unassign-sweep' && request.method === 'POST') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(request, { error: 'Staff authentication required' }, user ? 403 : 401);
+        }
+        const userDoc = await readD1Doc(readDb, 'users', user.uid).catch(() => null);
+        if (
+          !profile.isAdmin &&
+          !hasWorkerFeaturePermission(userDoc, profile, 'leads.transfer', 'can_transfer_leads')
+        ) {
+          return jsonResponse(request, { error: 'Sales Manager or Admin permission required' }, 403);
+        }
+        const body = (await request.json().catch(() => ({}))) as { dryRun?: boolean };
+        const res = await runStaleLeadAutoUnassignSweep(env, secondary, {
+          dryRun: body?.dryRun !== false ? Boolean(body?.dryRun) : false,
+        });
+        return jsonResponse(request, { ok: true, ...res });
       }
 
       // 2h. Admin endpoint: rebuild FTS5 clients_search_fts index from fs_docs
@@ -1131,11 +1904,31 @@ export default {
             });
           }
 
+          if (primaryBackend === 'postgres') {
+            try {
+              const pgRow = await pgGetDoc(env, activeTenantId, col, id);
+              if (!pgRow) {
+                return jsonResponse(request, { exists: false, id, col, source: 'postgres' });
+              }
+              return jsonResponse(request, {
+                exists: true,
+                id,
+                col,
+                data: pgRow.data,
+                createdAt: pgRow.createdAt,
+                updatedAt: pgRow.updatedAt,
+                source: 'postgres',
+              });
+            } catch (pgErr) {
+              if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+            }
+          }
+
           const readRes = await executeReadWithFailover({
             breaker: circuitBreaker,
             label: `GET /v1/doc ${col}/${id}`,
             primaryFn: async () => {
-              const d1Row = await env.DB.prepare(
+              const d1Row = await readDb.prepare(
                 `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE col_path = ? AND doc_id = ? LIMIT 1`
               )
                 .bind(col, id)
@@ -1214,6 +2007,53 @@ export default {
           }
 
           const nowMs = Date.now();
+          if (primaryBackend === 'postgres') {
+            try {
+              const pgWrite = await pgApplyMutations(
+                env,
+                activeTenantId,
+                [{ type: mode, col, id, data: body.data }],
+                nowMs,
+                {
+                  beforeApply: ({ existing, nextData: candData }) => {
+                    if (col !== 'payments') return { allowed: true };
+                    return validatePaymentMutation({
+                      op: mode,
+                      existingData: existing?.data ?? null,
+                      existingCreatedAt: existing?.createdAt,
+                      nextData: candData,
+                      isAdmin: Boolean(profile?.isAdmin),
+                      nowMs,
+                    });
+                  },
+                }
+              );
+              if (pgWrite.validationError) {
+                return jsonResponse(
+                  request,
+                  { error: pgWrite.validationError.reason },
+                  pgWrite.validationError.status
+                );
+              }
+              const savedData = pgWrite.results[0]?.data ?? body.data;
+              if (overlayIndex.cols[col]) {
+                await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
+              }
+              invalidateStaffProfileCacheForCol(col);
+              scheduleD1BurnInMirror([{ type: 'upsert', col, id, data: savedData }], nowMs);
+              return jsonResponse(request, {
+                ok: true,
+                id,
+                col,
+                data: savedData,
+                updatedAt: nowMs,
+                source: 'postgres',
+              });
+            } catch (pgErr) {
+              if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+            }
+          }
+
           let existingData: Record<string, unknown> | null = null;
           let existingCreatedAt = nowMs;
 
@@ -1226,7 +2066,7 @@ export default {
               const existingRes = await executeReadWithFailover({
                 breaker: circuitBreaker,
                 label: `POST merge read ${col}/${id}`,
-                primaryFn: () => readD1Doc(env.DB, col, id),
+                primaryFn: () => readD1Doc(readDb, col, id),
                 secondaryFn: secondary
                   ? async () => {
                       const d = await secondary.getDoc(col, id);
@@ -1253,7 +2093,7 @@ export default {
               existingData = ovSet.data;
               existingCreatedAt = ovSet.createdAt;
             } else if (ovSet !== 'deleted') {
-              const existingSet = await readD1Doc(env.DB, col, id).catch(() => null);
+              const existingSet = await readD1Doc(readDb, col, id).catch(() => null);
               if (existingSet) {
                 existingData = existingSet.data;
                 existingCreatedAt = existingSet.createdAt;
@@ -1283,21 +2123,28 @@ export default {
               breaker: circuitBreaker,
               label: `POST /v1/doc ${col}/${id}`,
               primaryFn: async () => {
-                await env.DB.batch([
-                  env.DB.prepare(
-                    `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?)
-                     ON CONFLICT(col_path, doc_id) DO UPDATE SET
-                       data = excluded.data,
-                       updated_at = excluded.updated_at`
-                  ).bind(col, id, jsonStr, existingCreatedAt, nowMs),
-                  buildBumpMetaStmt(env.DB, col, nowMs),
-                ]);
-                await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
-                invalidateStaffProfileCacheForCol(col);
-                if (col === 'clients') {
-                  await syncClientFtsBestEffort(env.DB, [{ type: 'upsert', id, data: nextData }]);
+                const writeStmts: D1PreparedStatement[] = [
+                  readDb
+                    .prepare(
+                      `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT(col_path, doc_id) DO UPDATE SET
+                         data = excluded.data,
+                         updated_at = excluded.updated_at`
+                    )
+                    .bind(col, id, jsonStr, existingCreatedAt, nowMs),
+                  buildBumpMetaStmt(readDb, col, nowMs),
+                  ...(isProjectionTrackedCol(col)
+                    ? buildSyncProjectionStmts(readDb, [
+                        { type: 'upsert', col, id, data: nextData, updatedAt: nowMs },
+                      ])
+                    : []),
+                ];
+                await readDb.batch(writeStmts);
+                if (overlayIndex.cols[col]) {
+                  await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
                 }
+                invalidateStaffProfileCacheForCol(col);
                 return { data: nextData };
               },
               secondaryFn: secondary
@@ -1310,8 +2157,15 @@ export default {
               nowMs,
             });
 
-            if (writeRes.source === 'primary' && secondary) {
-              scheduleBackground(mirrorOpsToSecondary(secondary, [opForSecondary], nowMs));
+            if (writeRes.source === 'primary') {
+              if (col === 'clients') {
+                scheduleBackground(
+                  syncClientFtsBestEffort(env.DB, [{ type: 'upsert', id, data: nextData }])
+                );
+              }
+              if (secondary || env.ASYNC_QUEUE) {
+                dispatchAsyncMirror(secondary, activeTenantId, [opForSecondary], nowMs);
+              }
             } else if (writeRes.source === 'secondary') {
               await mirrorSecondaryWriteToOverlay(
                 env.WRITE_OVERLAY,
@@ -1378,6 +2232,58 @@ export default {
             return jsonResponse(request, { error: perm.reason || 'Forbidden' }, perm.status);
           }
 
+          if (primaryBackend === 'postgres' && !overlayIndex.cols[col]) {
+            const pgNowMs = Date.now();
+            try {
+              const pgPatch = await pgApplyMutations(
+                env,
+                activeTenantId,
+                [{ type: 'update', col, id, data: body.data }],
+                pgNowMs,
+                {
+                  beforeApply: ({ existing, nextData: candData }) => {
+                    if (col !== 'payments') return { allowed: true };
+                    return validatePaymentMutation({
+                      op: 'update',
+                      existingData: existing?.data ?? null,
+                      existingCreatedAt: existing?.createdAt,
+                      nextData: candData,
+                      isAdmin: Boolean(profile?.isAdmin),
+                      nowMs: pgNowMs,
+                    });
+                  },
+                }
+              );
+              if (pgPatch.notFoundError) {
+                return jsonResponse(
+                  request,
+                  { error: pgPatch.notFoundError, code: 'not-found' },
+                  404
+                );
+              }
+              if (pgPatch.validationError) {
+                return jsonResponse(
+                  request,
+                  { error: pgPatch.validationError.reason },
+                  pgPatch.validationError.status
+                );
+              }
+              const updatedData = pgPatch.results[0]?.data ?? body.data;
+              invalidateStaffProfileCacheForCol(col);
+              scheduleD1BurnInMirror([{ type: 'upsert', col, id, data: updatedData }], pgNowMs);
+              return jsonResponse(request, {
+                ok: true,
+                id,
+                col,
+                data: updatedData,
+                updatedAt: pgNowMs,
+                source: 'postgres',
+              });
+            } catch (pgErr) {
+              if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+            }
+          }
+
           let existing: { data: Record<string, unknown>; createdAt: number } | null = null;
           const ov = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, col, id);
           if (ov && ov !== 'deleted') {
@@ -1386,7 +2292,7 @@ export default {
             const existingRes = await executeReadWithFailover({
               breaker: circuitBreaker,
               label: `PATCH read ${col}/${id}`,
-              primaryFn: () => readD1Doc(env.DB, col, id),
+              primaryFn: () => readD1Doc(readDb, col, id),
               secondaryFn: secondary
                 ? async () => {
                     const d = await secondary.getDoc(col, id);
@@ -1434,21 +2340,28 @@ export default {
               breaker: circuitBreaker,
               label: `PATCH /v1/doc ${col}/${id}`,
               primaryFn: async () => {
-                await env.DB.batch([
-                  env.DB.prepare(
-                    `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?)
-                     ON CONFLICT(col_path, doc_id) DO UPDATE SET
-                       data = excluded.data,
-                       updated_at = excluded.updated_at`
-                  ).bind(col, id, jsonStr, existing!.createdAt, nowMs),
-                  buildBumpMetaStmt(env.DB, col, nowMs),
-                ]);
-                await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
-                invalidateStaffProfileCacheForCol(col);
-                if (col === 'clients') {
-                  await syncClientFtsBestEffort(env.DB, [{ type: 'upsert', id, data: nextData }]);
+                const writeStmts: D1PreparedStatement[] = [
+                  readDb
+                    .prepare(
+                      `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT(col_path, doc_id) DO UPDATE SET
+                         data = excluded.data,
+                         updated_at = excluded.updated_at`
+                    )
+                    .bind(col, id, jsonStr, existing!.createdAt, nowMs),
+                  buildBumpMetaStmt(readDb, col, nowMs),
+                  ...(isProjectionTrackedCol(col)
+                    ? buildSyncProjectionStmts(readDb, [
+                        { type: 'upsert', col, id, data: nextData, updatedAt: nowMs },
+                      ])
+                    : []),
+                ];
+                await readDb.batch(writeStmts);
+                if (overlayIndex.cols[col]) {
+                  await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
                 }
+                invalidateStaffProfileCacheForCol(col);
                 return { data: nextData };
               },
               secondaryFn: secondary
@@ -1466,8 +2379,15 @@ export default {
               nowMs,
             });
 
-            if (writeRes.source === 'primary' && secondary) {
-              scheduleBackground(mirrorOpsToSecondary(secondary, [opForSecondary], nowMs));
+            if (writeRes.source === 'primary') {
+              if (col === 'clients') {
+                scheduleBackground(
+                  syncClientFtsBestEffort(env.DB, [{ type: 'upsert', id, data: nextData }])
+                );
+              }
+              if (secondary || env.ASYNC_QUEUE) {
+                dispatchAsyncMirror(secondary, activeTenantId, [opForSecondary], nowMs);
+              }
             } else if (writeRes.source === 'secondary') {
               await mirrorSecondaryWriteToOverlay(
                 env.WRITE_OVERLAY,
@@ -1542,13 +2462,53 @@ export default {
           }
 
           const nowMs = Date.now();
+          if (primaryBackend === 'postgres' && !overlayIndex.cols[col]) {
+            try {
+              const pgDel = await pgApplyMutations(
+                env,
+                activeTenantId,
+                [{ type: 'delete', col, id }],
+                nowMs,
+                {
+                  beforeApply: ({ existing }) => {
+                    if (col !== 'payments' || profile?.isAdmin) return { allowed: true };
+                    return validatePaymentMutation({
+                      op: 'delete',
+                      existingData: existing?.data ?? null,
+                      existingCreatedAt: existing?.createdAt,
+                      nextData: {},
+                      isAdmin: false,
+                      nowMs,
+                    });
+                  },
+                }
+              );
+              if (pgDel.validationError) {
+                return jsonResponse(
+                  request,
+                  { error: pgDel.validationError.reason },
+                  pgDel.validationError.status
+                );
+              }
+              invalidateStaffProfileCacheForCol(col);
+              scheduleD1BurnInMirror([{ type: 'delete', col, id }], nowMs);
+              return jsonResponse(request, {
+                ok: true,
+                id,
+                col,
+                source: 'postgres',
+              });
+            } catch (pgErr) {
+              if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+            }
+          }
           if (col === 'payments' && !profile?.isAdmin) {
             let existingDel: { data: Record<string, unknown>; createdAt: number } | null = null;
             const ovDel = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, col, id);
             if (ovDel && ovDel !== 'deleted') {
               existingDel = { data: ovDel.data, createdAt: ovDel.createdAt };
             } else if (ovDel !== 'deleted') {
-              existingDel = await readD1Doc(env.DB, col, id).catch(() => null);
+              existingDel = await readD1Doc(readDb, col, id).catch(() => null);
             }
             const guard = validatePaymentMutation({
               op: 'delete',
@@ -1569,15 +2529,20 @@ export default {
               breaker: circuitBreaker,
               label: `DELETE /v1/doc ${col}/${id}`,
               primaryFn: async () => {
-                await env.DB.batch([
-                  env.DB.prepare(`DELETE FROM fs_docs WHERE col_path = ? AND doc_id = ?`).bind(col, id),
-                  buildBumpMetaStmt(env.DB, col, nowMs),
-                ]);
-                await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
-                invalidateStaffProfileCacheForCol(col);
-                if (col === 'clients') {
-                  await syncClientFtsBestEffort(env.DB, [{ type: 'delete', id }]);
+                const delStmts: D1PreparedStatement[] = [
+                  readDb
+                    .prepare(`DELETE FROM fs_docs WHERE col_path = ? AND doc_id = ?`)
+                    .bind(col, id),
+                  buildBumpMetaStmt(readDb, col, nowMs),
+                  ...(isProjectionTrackedCol(col)
+                    ? buildSyncProjectionStmts(readDb, [{ type: 'delete', col, id }])
+                    : []),
+                ];
+                await readDb.batch(delStmts);
+                if (overlayIndex.cols[col]) {
+                  await clearSyncedKeysFromShardedOverlay(env.WRITE_OVERLAY, overlayIndex, [{ col, id }]);
                 }
+                invalidateStaffProfileCacheForCol(col);
                 return true;
               },
               secondaryFn: secondary
@@ -1589,8 +2554,13 @@ export default {
               nowMs,
             });
 
-            if (writeRes.source === 'primary' && secondary) {
-              scheduleBackground(mirrorOpsToSecondary(secondary, [opForSecondary], nowMs));
+            if (writeRes.source === 'primary') {
+              if (col === 'clients') {
+                scheduleBackground(syncClientFtsBestEffort(env.DB, [{ type: 'delete', id }]));
+              }
+              if (secondary || env.ASYNC_QUEUE) {
+                dispatchAsyncMirror(secondary, activeTenantId, [opForSecondary], nowMs);
+              }
             } else if (writeRes.source === 'secondary') {
               await mirrorSecondaryWriteToOverlay(
                 env.WRITE_OVERLAY,
@@ -1628,7 +2598,7 @@ export default {
 
       // 4. Collection query endpoint
       if (pathname === '/v1/query' && request.method === 'POST') {
-        const body = (await request.json()) as SerializedQuery & { sinceUpdatedAt?: number };
+        const body = (await request.json()) as SerializedQuery & { sinceUpdatedAt?: number; slimList?: boolean };
         const col = normalizePath(body?.colPath || '');
         if (!col) {
           return jsonResponse(request, { error: 'Missing colPath' }, 400);
@@ -1652,8 +2622,128 @@ export default {
           ];
         }
 
-        const sqlClauses: string[] = ['col_path = ?'];
-        const sqlBinds: unknown[] = [col];
+        if (primaryBackend === 'postgres' && !overlayIndex.cols[col]) {
+          try {
+            const isFullCacheable =
+              typeof body.sinceUpdatedAt !== 'number' || body.sinceUpdatedAt <= 0;
+            const cacheStorage =
+              typeof caches !== 'undefined' && (caches as { default?: Cache }).default
+                ? (caches as { default: Cache }).default
+                : null;
+            let cacheReq: Request | null = null;
+            if (isFullCacheable && cacheStorage) {
+              const verKey = `${activeTenantId}|${col}`;
+              const nowVerMs = Date.now();
+              let cachedVerEntry = pgColVersionCache.get(verKey);
+              if (!cachedVerEntry || cachedVerEntry.expiresAt <= nowVerMs) {
+                const verMap = await pgSyncVersions(env, activeTenantId, [col]);
+                cachedVerEntry = {
+                  version: verMap[col] ?? 0,
+                  expiresAt: nowVerMs + PG_COL_VERSION_CACHE_TTL_MS,
+                };
+                pgColVersionCache.set(verKey, cachedVerEntry);
+              }
+              const sig = fnv1aHash(
+                JSON.stringify({
+                  f: body.filters ?? null,
+                  o: body.orderBy ?? null,
+                  l: body.limit ?? null,
+                  ltl: body.limitToLast ?? null,
+                  sb: body.startBound ?? null,
+                  eb: body.endBound ?? null,
+                  slim: body.slimList ?? false,
+                })
+              );
+              const cacheUrl = `https://edge-cache.inzan.internal/v1/query/${encodeURIComponent(
+                activeTenantId
+              )}/${encodeURIComponent(col)}/v${cachedVerEntry.version}/${
+                profile?.isStaff ? 'staff' : 'pub'
+              }/${sig}`;
+              cacheReq = new Request(cacheUrl, { method: 'GET' });
+              const edgeHit = await cacheStorage.match(cacheReq);
+              if (edgeHit) {
+                const cachedText = await edgeHit.text();
+                return new Response(cachedText, {
+                  status: 200,
+                  headers: {
+                    ...corsHeaders(request),
+                    'Content-Type': 'application/json; charset=utf-8',
+                    'X-Edge-Cache': 'HIT',
+                  },
+                });
+              }
+            }
+
+            const pgRes = await pgQueryCollection(env, activeTenantId, {
+              query: { ...body, colPath: col },
+              sinceUpdatedAt: body.sinceUpdatedAt,
+              slimList: body.slimList,
+              publicSettingsOnly: col === 'settings' && !profile?.isStaff,
+              publicSettingsDocs: PUBLIC_SETTINGS_DOCS,
+            });
+            const payload = {
+              col,
+              version: pgRes.version,
+              mode: pgRes.mode,
+              maxUpdatedAt: pgRes.maxUpdatedAt,
+              docs: pgRes.docs,
+              ...(pgRes.activeIds ? { activeIds: pgRes.activeIds } : {}),
+              source: 'postgres',
+            };
+            pgColVersionCache.set(`${activeTenantId}|${col}`, {
+              version: pgRes.version,
+              expiresAt: Date.now() + PG_COL_VERSION_CACHE_TTL_MS,
+            });
+
+            if (isFullCacheable && cacheStorage && cacheReq) {
+              const serialized = JSON.stringify(payload);
+              // Rebuild Request cleanly scoped to exact returned version so caches.default never serves stale data
+              const exactCacheUrl = `https://edge-cache.inzan.internal/v1/query/${encodeURIComponent(
+                activeTenantId
+              )}/${encodeURIComponent(col)}/v${pgRes.version}/${
+                profile?.isStaff ? 'staff' : 'pub'
+              }/${fnv1aHash(
+                JSON.stringify({
+                  f: body.filters ?? null,
+                  o: body.orderBy ?? null,
+                  l: body.limit ?? null,
+                  ltl: body.limitToLast ?? null,
+                  sb: body.startBound ?? null,
+                  eb: body.endBound ?? null,
+                  slim: body.slimList ?? false,
+                })
+              )}`;
+              scheduleBackground(
+                cacheStorage.put(
+                  new Request(exactCacheUrl, { method: 'GET' }),
+                  new Response(serialized, {
+                    status: 200,
+                    headers: {
+                      'Content-Type': 'application/json; charset=utf-8',
+                      'Cache-Control': 'public, max-age=120',
+                    },
+                  })
+                )
+              );
+              return new Response(serialized, {
+                status: 200,
+                headers: {
+                  ...corsHeaders(request),
+                  'Content-Type': 'application/json; charset=utf-8',
+                  'X-Edge-Cache': 'MISS',
+                },
+              });
+            }
+
+            return jsonResponse(request, payload, 200, { 'X-Edge-Cache': 'BYPASS' });
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+          }
+        }
+
+        const useInlineColLiteral = INLINE_PARTIAL_INDEX_COLS.has(col);
+        const sqlClauses: string[] = [useInlineColLiteral ? `col_path = '${col}'` : 'col_path = ?'];
+        const sqlBinds: unknown[] = useInlineColLiteral ? [] : [col];
         let allFiltersPushedToSql = !(col === 'settings' && !profile?.isStaff);
 
         for (const f of body.filters ?? []) {
@@ -1727,26 +2817,32 @@ export default {
           primaryFn: async () => {
             const whereClause = sqlClauses.join(' AND ');
             if (canUseDelta) {
-              const batchResults = await env.DB.batch([
-                env.DB.prepare(`SELECT doc_id, updated_at FROM fs_docs WHERE ${whereClause}`).bind(
-                  ...sqlBinds
-                ),
-                env.DB.prepare(
+              // Cheap indexed lookups first (version + rows changed since watermark); the expensive
+              // full id scan only runs when the per-version cache misses.
+              const batchResults = await readDb.batch([
+                readDb.prepare(
                   `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE ${whereClause} AND updated_at > ?`
                 ).bind(...sqlBinds, sinceUpdatedAt),
-                env.DB.prepare(`SELECT version FROM fs_meta WHERE col_path = ? LIMIT 1`).bind(col),
+                readDb.prepare(`SELECT version FROM fs_meta WHERE col_path = ? LIMIT 1`).bind(col),
               ]);
-              const metaRows =
-                (batchResults[0]?.results as Array<{ doc_id: string; updated_at: number }> | undefined) ??
-                [];
               const changedRows =
-                (batchResults[1]?.results as
+                (batchResults[0]?.results as
                   | Array<{ doc_id: string; data: string; created_at: number; updated_at: number }>
                   | undefined) ?? [];
-              const verRow = batchResults[2]?.results?.[0] as { version?: number } | undefined;
+              const verRow = batchResults[1]?.results?.[0] as { version?: number } | undefined;
               const d1Version = typeof verRow?.version === 'number' ? verRow.version : 0;
 
               if (changedRows.length <= 500) {
+                const idsCacheKey = `${col}|${whereClause}|${JSON.stringify(sqlBinds)}`;
+                let metaRows = d1Version > 0 ? getQueryIdsCached(idsCacheKey, d1Version) : null;
+                if (!metaRows) {
+                  const idsRes = await readDb
+                    .prepare(`SELECT doc_id, updated_at FROM fs_docs WHERE ${whereClause}`)
+                    .bind(...sqlBinds)
+                    .all<{ doc_id: string; updated_at: number }>();
+                  metaRows = idsRes.results ?? [];
+                  if (d1Version > 0) setQueryIdsCached(idsCacheKey, d1Version, metaRows);
+                }
                 const activeIds: string[] = [];
                 let maxUpdatedAt = sinceUpdatedAt;
                 for (const m of metaRows) {
@@ -1779,14 +2875,58 @@ export default {
               }
             }
 
-            const rows = await env.DB.prepare(
-              `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE ${whereClause}`
-            )
-              .bind(...sqlBinds)
-              .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+            const hasValidSqlOrderBy =
+              !Array.isArray(body.orderBy) ||
+              body.orderBy.length === 0 ||
+              body.orderBy.every(
+                (o) =>
+                  o &&
+                  typeof o.field === 'string' &&
+                  /^[a-zA-Z_][a-zA-Z0-9_.]*$/.test(o.field) &&
+                  (o.dir === 'asc' || o.dir === 'desc')
+              );
+            const canPushLimitToSql =
+              allFiltersPushedToSql &&
+              typeof body.limit === 'number' &&
+              body.limit > 0 &&
+              !body.limitToLast &&
+              hasValidSqlOrderBy &&
+              !body.startBound &&
+              !body.endBound &&
+              !overlayIndex.cols[col];
+
+            let sqlOrderSuffix = '';
+            if (canPushLimitToSql && Array.isArray(body.orderBy) && body.orderBy.length > 0) {
+              const orderParts = body.orderBy.map((o) => {
+                const dirSql = o.dir === 'desc' ? 'DESC NULLS LAST' : 'ASC NULLS FIRST';
+                return `json_extract(data, '$.${o.field}') ${dirSql}`;
+              });
+              sqlOrderSuffix = ` ORDER BY ${orderParts.join(', ')}`;
+            }
+
+            const maxPushedLimit = col === 'clients' && body.slimList === true ? 10000 : 6500;
+            const sqlLimitSuffix = canPushLimitToSql
+              ? ` LIMIT ${Math.min(maxPushedLimit, Math.max(1, Math.floor(body.limit ?? 1)))}`
+              : '';
+
+            const fullBatch = await readDb.batch([
+              readDb
+                .prepare(
+                  `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE ${whereClause}${sqlOrderSuffix}${sqlLimitSuffix}`
+                )
+                .bind(...sqlBinds),
+              readDb.prepare(`SELECT version FROM fs_meta WHERE col_path = ? LIMIT 1`).bind(col),
+            ]);
+
+            const rawFullRows =
+              (fullBatch[0]?.results as
+                | Array<{ doc_id: string; data: string; created_at: number; updated_at: number }>
+                | undefined) ?? [];
+            const fullVerRow = fullBatch[1]?.results?.[0] as { version?: number } | undefined;
+            const d1Version = typeof fullVerRow?.version === 'number' ? fullVerRow.version : 0;
 
             const list: StoredDoc[] = [];
-            for (const r of rows.results ?? []) {
+            for (const r of rawFullRows) {
               if (col === 'settings' && !profile?.isStaff && !PUBLIC_SETTINGS_DOCS.has(r.doc_id)) {
                 continue;
               }
@@ -1801,7 +2941,6 @@ export default {
                 // Skip malformed JSON row gracefully
               }
             }
-            const d1Version = await getColVersion(env.DB, col);
             return { mode: 'full' as const, docs: list, dbVersion: d1Version };
           },
           secondaryFn: secondary
@@ -1818,12 +2957,17 @@ export default {
             : null,
         });
 
+        const projectQueryDocs = (docs: StoredDoc[]): StoredDoc[] => {
+          if (!(col === 'clients' && body.slimList === true)) return docs;
+          return docs.map(projectSlimClientDoc);
+        };
+
         if (readRes.value.mode === 'delta' && !overlayIndex.cols[col]) {
           return jsonResponse(request, {
             col,
             version: readRes.value.dbVersion,
             mode: 'delta',
-            docs: readRes.value.docs,
+            docs: projectQueryDocs(readRes.value.docs),
             activeIds: readRes.value.activeIds,
             maxUpdatedAt: readRes.value.maxUpdatedAt,
             source: readRes.source,
@@ -1852,7 +2996,7 @@ export default {
           version,
           mode: 'full',
           maxUpdatedAt,
-          docs: matched,
+          docs: projectQueryDocs(matched),
           source: readRes.source,
           ...(readRes.failoverUsed ? { secondaryFallback: true } : {}),
         });
@@ -1874,6 +3018,20 @@ export default {
           return jsonResponse(request, { docs: [], total: 0, source: 'primary' });
         }
 
+        if (primaryBackend === 'postgres' && !overlayIndex.cols.clients) {
+          try {
+            const pgSearch = await pgSearchClients(env, activeTenantId, {
+              q: rawQ,
+              scope,
+              limit,
+              includeFull: url.searchParams.get('full') === '1',
+            });
+            return jsonResponse(request, pgSearch);
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+          }
+        }
+
         const { whereClause, binds } = buildClientSearchSql(parsed);
         const ftsMatchQuery = buildFtsMatchQuery(parsed, scope);
 
@@ -1885,7 +3043,7 @@ export default {
 
             if (ftsMatchQuery) {
               try {
-                const ftsRes = await env.DB.prepare(
+                const ftsRes = await readDb.prepare(
                   `SELECT d.doc_id, d.data, d.created_at, d.updated_at
                    FROM clients_search_fts f
                    JOIN fs_docs d ON d.col_path = 'clients' AND d.doc_id = f.doc_id
@@ -1903,7 +3061,7 @@ export default {
             }
 
             if (rowResults.length === 0) {
-              const rows = await env.DB.prepare(
+              const rows = await readDb.prepare(
                 `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE ${whereClause} LIMIT 160`
               )
                 .bind(...binds)
@@ -1948,13 +3106,2829 @@ export default {
           return (b.doc.updatedAt ?? 0) - (a.doc.updatedAt ?? 0);
         });
 
-        const top = scored.slice(0, limit).map((item) => item.doc);
+        const includeFull = url.searchParams.get('full') === '1';
+        const top = scored
+          .slice(0, limit)
+          .map((item) => (includeFull ? item.doc : projectSlimClientDoc(item.doc)));
         return jsonResponse(request, {
           docs: top,
           total: scored.length,
           source: readRes.source,
           ...(readRes.failoverUsed ? { secondaryFallback: true } : {}),
         });
+      }
+
+      // 4b-2. RedGITS-speed Server-Side Paginated Members Directory (/v1/clients/page — relational clients_idx)
+      if (pathname === '/v1/clients/page' && request.method === 'GET') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(
+            request,
+            { error: 'Staff authentication required' },
+            !user ? 401 : 403
+          );
+        }
+
+        const statusParam = (url.searchParams.get('status') || 'all').trim().toLowerCase();
+        const bucketParam = (url.searchParams.get('bucket') || '').trim().toLowerCase();
+        const pageRaw = parseInt(url.searchParams.get('page') || '1', 10);
+        const pageSizeRaw = parseInt(url.searchParams.get('pageSize') || '25', 10);
+        const page = Number.isFinite(pageRaw) ? Math.max(1, pageRaw) : 1;
+        const pageSize = Number.isFinite(pageSizeRaw) ? Math.min(Math.max(pageSizeRaw, 10), 100) : 25;
+        const rawQ = (url.searchParams.get('q') || '').trim();
+        const branchParam = (url.searchParams.get('branch') || '').trim();
+        const salesRepParam = (url.searchParams.get('salesRep') || '').trim().toLowerCase();
+        const categoryParam = (url.searchParams.get('category') || '').trim().toLowerCase();
+        const genderParam = (url.searchParams.get('gender') || '').trim().toLowerCase();
+        const coachParam = (url.searchParams.get('coach') || '').trim().toLowerCase();
+
+        const hasBranchFilter = Boolean(branchParam && branchParam.toLowerCase() !== 'all' && branchParam.toLowerCase() !== 'all branches');
+        const hasSalesFilter = Boolean(salesRepParam && salesRepParam !== 'all');
+        const hasCategoryFilter = Boolean(categoryParam && categoryParam !== 'all');
+        const hasGenderFilter = Boolean(genderParam && genderParam !== 'all');
+        const hasCoachFilter = Boolean(coachParam && coachParam !== 'all');
+
+        if (primaryBackend === 'postgres' && !overlayIndex.cols.clients) {
+          try {
+            const pgPage = await pgGetClientsPage(env, activeTenantId, {
+              status: statusParam,
+              bucket: bucketParam || undefined,
+              today: getCairoTodayIso(),
+              page,
+              pageSize,
+              q: rawQ,
+              branch: branchParam,
+              salesRep: salesRepParam,
+              category: categoryParam,
+              gender: genderParam,
+              coach: coachParam,
+            });
+            return jsonResponse(request, pgPage);
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+          }
+        }
+
+        const matchesFilters = (d: Record<string, unknown>): boolean => {
+          if (d.isDeleted || d.mergedInto || String(d.status || '').toLowerCase() === 'merged') return false;
+          if (hasBranchFilter && String(d.branch || '').trim() !== branchParam) return false;
+          if (hasSalesFilter) {
+            const rep = String(d.salesName || d.salesRep || d.assignedTo || '').trim().toLowerCase();
+            if (rep !== salesRepParam) return false;
+          }
+          if (hasCategoryFilter && String(d.category || '').trim().toLowerCase() !== categoryParam) return false;
+          if (hasGenderFilter && String(d.gender || '').trim().toLowerCase() !== genderParam) return false;
+          if (hasCoachFilter && String(d.coachName || d.coach || '').trim().toLowerCase() !== coachParam) return false;
+
+          const s = String(d.status || '').trim().toLowerCase();
+          if (statusParam === 'expired') return s === 'expired';
+          if (statusParam === 'active') return s === 'active' || s === 'nearly expired' || s === 'nearly_expired';
+          if (statusParam === 'nearly_expired') return s === 'nearly expired' || s === 'nearly_expired' || d.isNearlyExpired === true;
+          if (statusParam === 'hold') return s === 'hold' || s === 'frozen';
+          if (statusParam === 'leads') return s === 'lead';
+          if (statusParam === 'unconfirmed') {
+            return Array.isArray(d.packages) && d.packages.some((p: any) => p?.isPendingConfirmation === true);
+          }
+          return true;
+        };
+
+        if (rawQ) {
+          const parsed = normalizeClientSearchQuery(rawQ);
+          const { whereClause, binds } = buildClientSearchSql(parsed);
+          const ftsMatchQuery = buildFtsMatchQuery(parsed, 'all');
+          let rowResults: Array<{ doc_id: string; data: string; created_at: number; updated_at: number }> = [];
+
+          if (ftsMatchQuery) {
+            try {
+              const ftsRes = await readDb.prepare(
+                `SELECT d.doc_id, d.data, d.created_at, d.updated_at
+                 FROM clients_search_fts f
+                 JOIN fs_docs d ON d.col_path = 'clients' AND d.doc_id = f.doc_id
+                 WHERE clients_search_fts MATCH ?
+                 ORDER BY bm25(clients_search_fts)
+                 LIMIT 240`
+              )
+                .bind(ftsMatchQuery)
+                .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+              rowResults = ftsRes.results ?? [];
+            } catch {
+              rowResults = [];
+            }
+          }
+
+          if (rowResults.length === 0) {
+            const rows = await readDb.prepare(
+              `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE ${whereClause} LIMIT 240`
+            )
+              .bind(...binds)
+              .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+            rowResults = rows.results ?? [];
+          }
+
+          const list: StoredDoc[] = [];
+          for (const r of rowResults) {
+            try {
+              list.push({
+                id: r.doc_id,
+                data: JSON.parse(r.data) as Record<string, unknown>,
+                createdAt: r.created_at,
+                updatedAt: r.updated_at,
+              });
+            } catch {}
+          }
+
+          const overlayShards = await loadOverlayShardsForCollection(env.WRITE_OVERLAY, overlayIndex, 'clients');
+          const merged = mergeOverlayShardsIntoDocs(overlayShards, list);
+          const scored: Array<{ doc: StoredDoc; score: number }> = [];
+          for (const docItem of merged) {
+            if (!matchesFilters(docItem.data)) continue;
+            const s = scoreClientDocMatch(docItem, parsed, 'all');
+            if (s > 0) scored.push({ doc: docItem, score: s });
+          }
+          scored.sort((a, b) => {
+            if (b.score !== a.score) return b.score - a.score;
+            return (b.doc.updatedAt ?? 0) - (a.doc.updatedAt ?? 0);
+          });
+
+          const total = scored.length;
+          const totalPages = Math.max(1, Math.ceil(total / pageSize));
+          const offset = (page - 1) * pageSize;
+          const docs = scored.slice(offset, offset + pageSize).map((item) => projectSlimClientDoc(item.doc));
+          return jsonResponse(request, {
+            docs,
+            page,
+            pageSize,
+            total,
+            totalPages,
+            source: 'primary',
+          });
+        }
+
+        const idxClauses: string[] = [
+          'c.is_deleted = 0',
+          "c.status_lower != 'merged'",
+          'c.merged_into IS NULL',
+        ];
+        const idxBinds: unknown[] = [];
+        if (statusParam === 'expired') {
+          idxClauses.push("c.status_lower = 'expired'");
+        } else if (statusParam === 'active') {
+          idxClauses.push("c.status_lower IN ('active', 'nearly expired', 'nearly_expired')");
+        } else if (statusParam === 'nearly_expired') {
+          idxClauses.push("(c.status_lower IN ('nearly expired', 'nearly_expired') OR c.is_nearly_expired = 1)");
+        } else if (statusParam === 'hold') {
+          idxClauses.push("c.status_lower IN ('hold', 'frozen')");
+        } else if (statusParam === 'leads') {
+          idxClauses.push("c.status_lower = 'lead'");
+        } else if (statusParam === 'unconfirmed') {
+          idxClauses.push('c.has_pending_confirmation = 1');
+        }
+        if (hasBranchFilter) {
+          idxClauses.push('c.branch = ?');
+          idxBinds.push(branchParam);
+        }
+        if (hasSalesFilter) {
+          idxClauses.push('c.sales_name_lower = ?');
+          idxBinds.push(salesRepParam);
+        }
+        if (hasCategoryFilter) {
+          idxClauses.push('c.category = ?');
+          idxBinds.push(categoryParam);
+        }
+        if (hasGenderFilter) {
+          idxClauses.push('c.gender_lower = ?');
+          idxBinds.push(genderParam);
+        }
+        if (hasCoachFilter) {
+          idxClauses.push('c.coach_name_lower = ?');
+          idxBinds.push(coachParam);
+        }
+
+        const whereSql = idxClauses.join(' AND ');
+        const offset = (page - 1) * pageSize;
+        const orderBySql =
+          statusParam === 'leads'
+            ? `COALESCE(c.created_at_iso, '') DESC, c.updated_at DESC`
+            : statusParam === 'expired'
+              ? `COALESCE(c.membership_expiry, '') DESC, c.updated_at DESC`
+              : 'c.updated_at DESC';
+
+        const batchResults = await readDb.batch([
+          readDb.prepare(`SELECT COUNT(*) AS cnt FROM clients_idx c WHERE ${whereSql}`).bind(...idxBinds),
+          readDb.prepare(
+            `SELECT f.doc_id, f.data, f.created_at, f.updated_at
+             FROM clients_idx c
+             JOIN fs_docs f ON f.col_path = 'clients' AND f.doc_id = c.doc_id
+             WHERE ${whereSql}
+             ORDER BY ${orderBySql}
+             LIMIT ? OFFSET ?`
+          ).bind(...idxBinds, pageSize, offset),
+        ]);
+
+        const countRow = (batchResults[0]?.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0;
+        const pageRows = (batchResults[1]?.results ?? []) as Array<{
+          doc_id: string;
+          data: string;
+          created_at: number;
+          updated_at: number;
+        }>;
+
+        const docs: StoredDoc[] = [];
+        for (const r of pageRows) {
+          try {
+            docs.push(
+              projectSlimClientDoc({
+                id: r.doc_id,
+                data: JSON.parse(r.data) as Record<string, unknown>,
+                createdAt: r.created_at,
+                updatedAt: r.updated_at,
+              })
+            );
+          } catch {}
+        }
+
+        const total = Number(countRow) || docs.length;
+        const totalPages = Math.max(1, Math.ceil(total / pageSize));
+        return jsonResponse(request, {
+          docs,
+          page,
+          pageSize,
+          total,
+          totalPages,
+          source: 'primary',
+        });
+      }
+
+      // 4b-2b. Server-Side Full-History Transfer Filter (/v1/clients/transfer-filter)
+      if (pathname === '/v1/clients/transfer-filter' && request.method === 'POST') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(request, { error: 'Staff authentication required' }, !user ? 401 : 403);
+        }
+        const userDoc = await readD1Doc(readDb, 'users', user.uid).catch(() => null);
+        if (!hasWorkerFeaturePermission(userDoc, profile, 'leads.transfer', 'can_transfer_leads')) {
+          return jsonResponse(request, { error: 'Forbidden: Transfer Lead permission required' }, 403);
+        }
+
+        const body = (await request.json().catch(() => ({}))) as {
+          criteria?: WorkerTransferFilterCriteria;
+          repAliasLookup?: Record<string, string[]>;
+          limit?: number;
+          page?: number;
+          pageSize?: number;
+          tableSearch?: string;
+        };
+        const criteria = body?.criteria || {};
+        const repAliasLookup = body?.repAliasLookup || {};
+        const maxMatches = Math.min(Math.max(Number(body?.limit) || 5000, 50), 5000);
+        const pageSize = Math.min(Math.max(Number(body?.pageSize) || 25, 10), 100);
+        const requestedPage = Math.max(1, Math.floor(Number(body?.page) || 1));
+        const tableSearch = String(body?.tableSearch || '').trim().toLowerCase();
+
+        const idxClauses: string[] = ['c.is_deleted = 0', 'c.merged_into IS NULL'];
+        const idxBinds: unknown[] = [];
+
+        const types = (criteria.types || []).map((t) => String(t).toLowerCase()).filter(Boolean);
+        if (types.length > 0 && !types.includes('all')) {
+          const statusOrs: string[] = [];
+          for (const t of types) {
+            if (t === 'blacklisted' || t === 'out_of_selection_unblacklisted') statusOrs.push('1=1');
+            else if (t === 'expired_followup_60d') statusOrs.push("c.status_lower = 'lead'");
+            else if (t === 'active') statusOrs.push("c.status_lower IN ('active', 'nearly expired', 'nearly_expired')");
+            else if (t === 'expired') statusOrs.push("c.status_lower = 'expired'");
+            else if (t === 'lead') statusOrs.push("c.status_lower = 'lead'");
+            else if (t === 'hold') statusOrs.push("c.status_lower IN ('hold', 'frozen')");
+            else if (t === 'nearly_expired') {
+              statusOrs.push("(c.status_lower IN ('nearly expired', 'nearly_expired') OR c.is_nearly_expired = 1)");
+            } else {
+              statusOrs.push('c.status_lower = ?');
+              idxBinds.push(t);
+            }
+          }
+          if (statusOrs.length > 0 && !statusOrs.includes('1=1')) {
+            idxClauses.push(`(${statusOrs.join(' OR ')})`);
+          }
+        }
+
+        const genders = (criteria.genders || []).map((g) => String(g).trim().toLowerCase()).filter(Boolean);
+        if (genders.length > 0 && !genders.includes('all')) {
+          idxClauses.push(`c.gender_lower IN (${genders.map(() => '?').join(', ')})`);
+          idxBinds.push(...genders);
+        }
+
+        const cFrom = String(criteria.createDateFrom || '').trim().slice(0, 10);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(cFrom)) {
+          idxClauses.push("substr(COALESCE(c.created_at_iso, ''), 1, 10) >= ?");
+          idxBinds.push(cFrom);
+        }
+        const cTo = String(criteria.createDateTo || '').trim().slice(0, 10);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(cTo)) {
+          idxClauses.push("substr(COALESCE(c.created_at_iso, ''), 1, 10) <= ?");
+          idxBinds.push(cTo);
+        }
+
+        const eFrom = String(criteria.expireDateFrom || '').trim().slice(0, 10);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(eFrom)) {
+          idxClauses.push("substr(COALESCE(c.membership_expiry, ''), 1, 10) >= ?");
+          idxBinds.push(eFrom);
+        }
+        const eTo = String(criteria.expireDateTo || '').trim().slice(0, 10);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(eTo)) {
+          idxClauses.push("substr(COALESCE(c.membership_expiry, ''), 1, 10) <= ?");
+          idxBinds.push(eTo);
+        }
+
+        const whereSql = idxClauses.join(' AND ');
+        const matchedIds: string[] = [];
+        const preview: StoredDoc[] = [];
+        const repCounts = new Map<string, number>();
+        const startIdx = (requestedPage - 1) * pageSize;
+        const endIdx = startIdx + pageSize;
+        const CHUNK_SIZE = 6000;
+
+        // Server-side subcollection comment/interaction keyword pre-scan (prevents browser OOM across 25k+ leads)
+        const subcollectionMatchedIds = new Set<string>();
+        const subcollectionMatchedCommentMap = new Map<
+          string,
+          { text: string; author?: string; date?: string }
+        >();
+        const commentNeedle = String(criteria.commentQuery || '').trim().toLowerCase();
+        const isOosSweep = types.includes('out_of_selection_unblacklisted');
+        if (commentNeedle.length >= 2 || isOosSweep) {
+          const likePatterns: string[] = [];
+          if (isOosSweep) {
+            likePatterns.push('%out of selection%', '%out-of-selection%', '%outofselection%', '%out_of_selection%');
+          }
+          if (commentNeedle.length >= 2 && (!isOosSweep || !commentNeedle.includes('out of selection'))) {
+            likePatterns.push(`%${commentNeedle}%`);
+          }
+          if (likePatterns.length > 0) {
+            const likeSql = likePatterns.map(() => 'LOWER(data) LIKE ?').join(' OR ');
+            for (let subOffset = 0; subOffset < 20000; subOffset += 5000) {
+              const subRes = await readDb.prepare(
+                `SELECT col_path, data, updated_at
+                 FROM fs_docs
+                 WHERE col_path >= 'clients/' AND col_path < 'clients0'
+                   AND (col_path LIKE 'clients/%/comments' OR col_path LIKE 'clients/%/interactions')
+                   AND (${likeSql})
+                 ORDER BY updated_at DESC
+                 LIMIT 5000 OFFSET ?`
+              )
+                .bind(...likePatterns, subOffset)
+                .all<{ col_path: string; data: string; updated_at: number }>();
+
+              const subRows = subRes.results ?? [];
+              for (const sr of subRows) {
+                const parts = String(sr.col_path || '').split('/');
+                const cid = parts[1];
+                if (!cid) continue;
+                subcollectionMatchedIds.add(cid);
+                if (!subcollectionMatchedCommentMap.has(cid)) {
+                  try {
+                    const cData = JSON.parse(sr.data) as Record<string, unknown>;
+                    const text = String(
+                      cData.text || cData.comment || cData.notes || cData.note || cData.summary || cData.outcome || ''
+                    ).trim();
+                    if (text) {
+                      const author = String(
+                        cData.author || cData.createdByName || cData.staffName || cData.salesName || ''
+                      ).trim();
+                      const rawDate = cData.createdAt || cData.date || cData.timestamp;
+                      const date =
+                        typeof rawDate === 'string' && rawDate.trim()
+                          ? rawDate.trim()
+                          : new Date(sr.updated_at).toISOString();
+                      subcollectionMatchedCommentMap.set(cid, {
+                        text,
+                        ...(author ? { author } : {}),
+                        date,
+                      });
+                    }
+                  } catch {
+                    // Ignore malformed comment JSON
+                  }
+                }
+              }
+              if (subRows.length < 5000) break;
+            }
+          }
+        }
+
+        const extractInlineLastComment = (
+          data: Record<string, unknown>
+        ): { text: string; author?: string; date?: string } | null => {
+          const toIso = (v: unknown): string | undefined => {
+            if (!v) return undefined;
+            if (typeof v === 'object' && typeof (v as { seconds?: number }).seconds === 'number') {
+              return new Date((v as { seconds: number }).seconds * 1000).toISOString();
+            }
+            const s = String(v).trim();
+            return s || undefined;
+          };
+          const lc = data.lastComment as Record<string, unknown> | string | undefined;
+          if (lc && typeof lc === 'object' && typeof lc.text === 'string' && lc.text.trim()) {
+            return {
+              text: lc.text.trim(),
+              author: typeof lc.author === 'string' ? lc.author.trim() : typeof lc.staffName === 'string' ? lc.staffName.trim() : undefined,
+              date: toIso(lc.createdAt || lc.date || lc.timestamp),
+            };
+          }
+          if (typeof lc === 'string' && lc.trim()) {
+            return { text: lc.trim() };
+          }
+          const lcall = data.lastCall as Record<string, unknown> | undefined;
+          if (lcall && typeof lcall === 'object' && typeof lcall.text === 'string' && lcall.text.trim()) {
+            return {
+              text: lcall.text.trim(),
+              author: typeof lcall.author === 'string' ? lcall.author.trim() : typeof lcall.staffName === 'string' ? lcall.staffName.trim() : undefined,
+              date: toIso(lcall.createdAt || lcall.date || lcall.timestamp),
+            };
+          }
+          if (typeof data.lastCallText === 'string' && data.lastCallText.trim()) {
+            return {
+              text: data.lastCallText.trim(),
+              date: toIso(data.lastContactDate || data.lastCalledAt),
+            };
+          }
+          if (Array.isArray(data.comments) && data.comments.length > 0) {
+            const valid = (data.comments as Array<Record<string, unknown>>)
+              .filter((c) => c && typeof (c.text || c.comment || c.note) === 'string' && String(c.text || c.comment || c.note).trim());
+            if (valid.length > 0) {
+              const latest = [...valid].sort((a, b) =>
+                String(toIso(b.createdAt || b.date || b.timestamp) || '').localeCompare(
+                  String(toIso(a.createdAt || a.date || a.timestamp) || '')
+                )
+              )[0];
+              if (latest) {
+                return {
+                  text: String(latest.text || latest.comment || latest.note).trim(),
+                  author: String(latest.author || latest.createdByName || latest.staffName || '').trim() || undefined,
+                  date: toIso(latest.createdAt || latest.date || latest.timestamp),
+                };
+              }
+            }
+          }
+          if (Array.isArray(data.interactions) && data.interactions.length > 0) {
+            const valid = (data.interactions as Array<Record<string, unknown>>)
+              .filter((c) => c && typeof (c.notes || c.summary || c.text || c.outcome) === 'string' && String(c.notes || c.summary || c.text || c.outcome).trim());
+            if (valid.length > 0) {
+              const latest = [...valid].sort((a, b) =>
+                String(toIso(b.createdAt || b.date || b.timestamp) || '').localeCompare(
+                  String(toIso(a.createdAt || a.date || a.timestamp) || '')
+                )
+              )[0];
+              if (latest) {
+                return {
+                  text: String(latest.notes || latest.summary || latest.text || latest.outcome).trim(),
+                  author: String(latest.author || latest.staffName || latest.salesName || '').trim() || undefined,
+                  date: toIso(latest.createdAt || latest.date || latest.timestamp),
+                };
+              }
+            }
+          }
+          const fallbackNote = String(data.notes || data.frontDeskNote || '').trim();
+          if (fallbackNote) return { text: fallbackNote };
+          return null;
+        };
+
+        for (let offset = 0; offset < 42000; offset += CHUNK_SIZE) {
+          const rowsRes = await readDb.prepare(
+            `SELECT f.doc_id, f.data, f.created_at, f.updated_at
+             FROM clients_idx c
+             JOIN fs_docs f ON f.col_path = 'clients' AND f.doc_id = c.doc_id
+             WHERE ${whereSql}
+             ORDER BY COALESCE(c.created_at_iso, '') DESC, c.updated_at DESC
+             LIMIT ? OFFSET ?`
+          )
+            .bind(...idxBinds, CHUNK_SIZE, offset)
+            .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+
+          const rows = rowsRes.results ?? [];
+          for (const r of rows) {
+            try {
+              const parsedData = JSON.parse(r.data) as Record<string, unknown>;
+              parsedData.id = parsedData.id || r.doc_id;
+              if (!docMatchesWorkerTransferCriteria(parsedData, criteria, repAliasLookup, subcollectionMatchedIds)) continue;
+              const inlineSummary = extractInlineLastComment(parsedData);
+              const subMatchedSummary = subcollectionMatchedCommentMap.get(r.doc_id) || null;
+              const bestSummary = subMatchedSummary || inlineSummary;
+              if (tableSearch) {
+                const hay = [
+                  parsedData.name,
+                  parsedData.phone,
+                  parsedData.memberId,
+                  parsedData.leadId,
+                  parsedData.redgitsId,
+                  parsedData.barcode,
+                  parsedData.accountNumber,
+                  parsedData.email,
+                  parsedData.salesName,
+                  parsedData.salesRep,
+                  parsedData.trainerName,
+                  parsedData.coachName,
+                  parsedData.packageType,
+                  parsedData.primaryPackageName,
+                  parsedData.source,
+                  parsedData.advertisingSource,
+                  parsedData.comeFromType,
+                  parsedData.status,
+                  parsedData.lastCallText,
+                  (parsedData.lastComment as Record<string, unknown> | undefined)?.text,
+                  (parsedData.lastCall as Record<string, unknown> | undefined)?.text,
+                  parsedData.notes,
+                  parsedData.frontDeskNote,
+                  bestSummary?.text,
+                ]
+                  .map((v) => String(v || '').toLowerCase())
+                  .join(' ');
+                if (!hay.includes(tableSearch)) continue;
+              }
+              const repLabelKey =
+                String(parsedData.salesName || parsedData.salesRep || parsedData.assignedTo || 'Unassigned').trim() ||
+                'Unassigned';
+              repCounts.set(repLabelKey, (repCounts.get(repLabelKey) || 0) + 1);
+              const idxPos = matchedIds.length;
+              matchedIds.push(r.doc_id);
+              if (idxPos >= startIdx && idxPos < endIdx) {
+                const slimDoc = projectSlimClientDoc({
+                  id: r.doc_id,
+                  data: parsedData,
+                  createdAt: r.created_at,
+                  updatedAt: r.updated_at,
+                });
+                if (bestSummary) {
+                  slimDoc.data.lastCommentSummary = bestSummary;
+                }
+                preview.push(slimDoc);
+              }
+              if (matchedIds.length >= maxMatches) break;
+            } catch {
+              // Skip malformed doc
+            }
+          }
+          if (matchedIds.length >= maxMatches || rows.length < CHUNK_SIZE) break;
+        }
+
+        const missingCommentItems = preview.filter((item) => !item.data?.lastCommentSummary);
+        if (missingCommentItems.length > 0) {
+          const stmtBatchChunk = 50;
+          for (let b = 0; b < missingCommentItems.length; b += stmtBatchChunk) {
+            const slice = missingCommentItems.slice(b, b + stmtBatchChunk);
+            const stmts = slice.map((item) =>
+              readDb.prepare(
+                `SELECT col_path, data, created_at, updated_at
+                 FROM fs_docs
+                 WHERE col_path IN (?, ?)
+                 ORDER BY updated_at DESC
+                 LIMIT 1`
+              ).bind(`clients/${item.id}/comments`, `clients/${item.id}/interactions`)
+            );
+            const batchResults = await readDb.batch<{
+              col_path: string;
+              data: string;
+              created_at: number;
+              updated_at: number;
+            }>(stmts);
+            slice.forEach((item, sIdx) => {
+              const firstRow = batchResults[sIdx]?.results?.[0];
+              if (!firstRow) return;
+              try {
+                const cData = JSON.parse(firstRow.data) as Record<string, unknown>;
+                const text = String(
+                  cData.text || cData.comment || cData.notes || cData.note || cData.summary || cData.outcome || ''
+                ).trim();
+                if (!text) return;
+                const author = String(
+                  cData.author || cData.createdByName || cData.staffName || cData.salesName || ''
+                ).trim();
+                const rawDate = cData.createdAt || cData.date || cData.timestamp;
+                const date =
+                  typeof rawDate === 'string' && rawDate.trim()
+                    ? rawDate.trim()
+                    : new Date(firstRow.updated_at).toISOString();
+                item.data.lastCommentSummary = {
+                  text,
+                  ...(author ? { author } : {}),
+                  date,
+                };
+              } catch {
+                // Ignore malformed subcollection comment
+              }
+            });
+          }
+        }
+
+        const repBreakdown = Array.from(repCounts.entries())
+          .map(([rep, count]) => ({ rep, count }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 20);
+
+        const totalPages = Math.max(1, Math.ceil(matchedIds.length / pageSize));
+        return jsonResponse(request, {
+          ok: true,
+          total: matchedIds.length,
+          page: Math.min(requestedPage, totalPages),
+          pageSize,
+          totalPages,
+          capped: matchedIds.length >= maxMatches,
+          matchedIds: matchedIds.slice(0, 5000),
+          repBreakdown,
+          preview,
+        });
+      }
+
+      // 4b-2c. Server-Side Atomic Bulk Lead/Member Portfolio Transfer (/v1/clients/transfer-execute)
+      if (pathname === '/v1/clients/transfer-execute' && request.method === 'POST') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(request, { error: 'Staff authentication required' }, !user ? 401 : 403);
+        }
+        const userDoc = await readD1Doc(readDb, 'users', user.uid).catch(() => null);
+        if (!hasWorkerFeaturePermission(userDoc, profile, 'leads.transfer', 'can_transfer_leads')) {
+          return jsonResponse(request, { error: 'Forbidden: Transfer Lead permission required' }, 403);
+        }
+
+        const body = (await request.json().catch(() => ({}))) as {
+          clientIds?: string[];
+          targets?: Array<{ assignedTo: string; salesName: string; salesRep: string; count?: number }>;
+          sourceLabel?: string;
+        };
+        const rawIds = Array.isArray(body?.clientIds)
+          ? body.clientIds.map((id) => String(id || '').trim()).filter(Boolean)
+          : [];
+        const clientIds = Array.from(new Set(rawIds)).slice(0, 2000);
+        const targets = Array.isArray(body?.targets)
+          ? body.targets.filter((t) => t && (t.assignedTo || t.salesName))
+          : [];
+
+        if (clientIds.length === 0 || targets.length === 0) {
+          return jsonResponse(request, { error: 'clientIds and targets are required' }, 400);
+        }
+
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const assignerName = String(
+          userDoc?.data?.name || user.name || user.email || 'Manager'
+        ).trim();
+
+        const targetByClientId = new Map<string, { assignedTo: string; salesName: string; salesRep: string }>();
+        const hasQuotaCounts = targets.some(
+          (t) => typeof t.count === 'number' && Number.isFinite(t.count) && t.count > 0
+        );
+        if (hasQuotaCounts) {
+          let cursor = 0;
+          const quotaTargets = targets.filter((t) => Math.max(0, Math.floor(Number(t.count) || 0)) > 0);
+          for (const tgt of quotaTargets) {
+            const quota = Math.max(0, Math.floor(Number(tgt.count) || 0));
+            const end = Math.min(clientIds.length, cursor + quota);
+            for (let i = cursor; i < end; i++) {
+              targetByClientId.set(clientIds[i], tgt);
+            }
+            cursor = end;
+            if (cursor >= clientIds.length) break;
+          }
+          const fallbackList = quotaTargets.length > 0 ? quotaTargets : targets;
+          while (cursor < clientIds.length) {
+            const tgt = fallbackList[cursor % fallbackList.length];
+            if (tgt) targetByClientId.set(clientIds[cursor], tgt);
+            cursor++;
+          }
+        } else {
+          clientIds.forEach((cid, i) => {
+            const tgt = targets[i % targets.length];
+            if (tgt) targetByClientId.set(cid, tgt);
+          });
+        }
+
+        const existingMap = new Map<string, { data: Record<string, unknown>; createdAt: number }>();
+        for (let i = 0; i < clientIds.length; i += 80) {
+          const chunk = clientIds.slice(i, i + 80);
+          const ph = chunk.map(() => '?').join(', ');
+          const rowsRes = await readDb.prepare(
+            `SELECT doc_id, data, created_at FROM fs_docs WHERE col_path = 'clients' AND doc_id IN (${ph})`
+          )
+            .bind(...chunk)
+            .all<{ doc_id: string; data: string; created_at: number }>();
+          for (const row of rowsRes.results ?? []) {
+            try {
+              existingMap.set(row.doc_id, {
+                data: JSON.parse(row.data) as Record<string, unknown>,
+                createdAt: row.created_at,
+              });
+            } catch {}
+          }
+        }
+
+        const updateStmts: D1PreparedStatement[] = [];
+        const projectionOps: ProjectionWriteOp[] = [];
+        const secondaryOps: SecondaryMutationOp[] = [];
+        let transferred = 0;
+
+        for (const cid of clientIds) {
+          const existing = existingMap.get(cid);
+          const tgt = targetByClientId.get(cid);
+          if (!existing || !tgt) continue;
+          const prevAssigned = String(
+            existing.data.salesName || existing.data.assignedTo || body?.sourceLabel || ''
+          );
+          const updatedDoc: Record<string, unknown> = {
+            ...existing.data,
+            id: cid,
+            assignedTo: tgt.assignedTo,
+            salesName: tgt.salesName,
+            salesRep: tgt.salesRep,
+            assignedAt: nowIso,
+            transferredAt: nowIso,
+            assignedBy: assignerName,
+            previousAssignedTo: prevAssigned || undefined,
+            updatedAt: nowIso,
+          };
+          updateStmts.push(
+            readDb.prepare(
+              `UPDATE fs_docs SET data = ?, updated_at = ? WHERE col_path = 'clients' AND doc_id = ?`
+            ).bind(JSON.stringify(updatedDoc), nowMs, cid)
+          );
+          projectionOps.push({
+            type: 'upsert',
+            col: 'clients',
+            id: cid,
+            data: updatedDoc,
+            updatedAt: nowMs,
+          });
+          secondaryOps.push({ type: 'set', col: 'clients', id: cid, data: updatedDoc });
+          transferred += 1;
+        }
+
+        for (let i = 0; i < updateStmts.length; i += 40) {
+          await readDb.batch(updateStmts.slice(i, i + 40));
+        }
+        if (updateStmts.length > 0) {
+          await readDb.batch([buildBumpMetaStmt(readDb, 'clients', nowMs)]);
+        }
+        if (projectionOps.length > 0) {
+          await syncProjectionsBestEffort(readDb, projectionOps);
+        }
+        if (primaryBackend === 'postgres' && secondaryOps.length > 0) {
+          for (let i = 0; i < secondaryOps.length; i += 200) {
+            await pgApplyMutations(
+              env,
+              activeTenantId,
+              secondaryOps.slice(i, i + 200),
+              nowMs
+            ).catch((pgErr) => {
+              if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+            });
+          }
+          invalidateStaffProfileCacheForCol('clients');
+        } else if (secondary && secondaryOps.length > 0) {
+          scheduleBackground(mirrorOpsToSecondary(secondary, secondaryOps, nowMs));
+        }
+
+        return jsonResponse(request, { ok: true, transferred });
+      }
+
+      // 4b-2d. Reject / Blacklist or Unblacklist Members & Leads (/v1/clients/blacklist)
+      if (pathname === '/v1/clients/blacklist' && request.method === 'POST') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(request, { error: 'Staff authentication required' }, !user ? 401 : 403);
+        }
+        const userDoc = await readD1Doc(readDb, 'users', user.uid).catch(() => null);
+        if (!hasWorkerFeaturePermission(userDoc, profile, 'members.blacklist', 'can_blacklist_members')) {
+          return jsonResponse(request, { error: 'Forbidden: Blacklist permission required' }, 403);
+        }
+
+        const body = (await request.json().catch(() => ({}))) as {
+          clientIds?: string[];
+          blacklisted?: boolean;
+          reason?: string;
+        };
+        const rawIds = Array.isArray(body?.clientIds)
+          ? body.clientIds.map((id) => String(id || '').trim()).filter(Boolean)
+          : [];
+        const clientIds = Array.from(new Set(rawIds)).slice(0, 2000);
+        const blacklisted = body?.blacklisted !== false;
+        const reason = String(body?.reason || '').trim();
+
+        if (clientIds.length === 0) {
+          return jsonResponse(request, { error: 'clientIds is required' }, 400);
+        }
+
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const actorName = String(userDoc?.data?.name || user.name || user.email || 'Manager').trim();
+
+        const existingMap = new Map<string, Record<string, unknown>>();
+        for (let i = 0; i < clientIds.length; i += 80) {
+          const chunk = clientIds.slice(i, i + 80);
+          const ph = chunk.map(() => '?').join(', ');
+          const rowsRes = await readDb.prepare(
+            `SELECT doc_id, data FROM fs_docs WHERE col_path = 'clients' AND doc_id IN (${ph})`
+          )
+            .bind(...chunk)
+            .all<{ doc_id: string; data: string }>();
+          for (const row of rowsRes.results ?? []) {
+            try {
+              existingMap.set(row.doc_id, JSON.parse(row.data) as Record<string, unknown>);
+            } catch {}
+          }
+        }
+
+        const updateStmts: D1PreparedStatement[] = [];
+        const projectionOps: ProjectionWriteOp[] = [];
+        const secondaryOps: SecondaryMutationOp[] = [];
+        let updated = 0;
+
+        for (const cid of clientIds) {
+          const existing = existingMap.get(cid);
+          if (!existing) continue;
+          const prevRep = String(existing.salesName || existing.assignedTo || '');
+          const isPrevBlack =
+            prevRep.toLowerCase() === 'redgits-rep-black-list' || /^black[\s_-]*list$/i.test(prevRep.trim());
+          const updatedDoc: Record<string, unknown> = {
+            ...existing,
+            id: cid,
+            isBlacklisted: blacklisted,
+            outOfSelection: blacklisted,
+            blacklistedAt: blacklisted ? nowIso : null,
+            blacklistedBy: blacklisted ? actorName : null,
+            blacklistReason: blacklisted ? reason || String(existing.blacklistReason || 'Rejected / Blacklisted') : null,
+            assignedTo: blacklisted ? 'redgits-rep-black-list' : isPrevBlack ? '' : existing.assignedTo,
+            salesName: blacklisted ? 'Black-List' : isPrevBlack ? '' : existing.salesName,
+            salesRep: blacklisted ? 'redgits-rep-black-list' : isPrevBlack ? '' : existing.salesRep,
+            updatedAt: nowIso,
+          };
+          updateStmts.push(
+            readDb.prepare(
+              `UPDATE fs_docs SET data = ?, updated_at = ? WHERE col_path = 'clients' AND doc_id = ?`
+            ).bind(JSON.stringify(updatedDoc), nowMs, cid)
+          );
+          projectionOps.push({
+            type: 'upsert',
+            col: 'clients',
+            id: cid,
+            data: updatedDoc,
+            updatedAt: nowMs,
+          });
+          secondaryOps.push({ type: 'set', col: 'clients', id: cid, data: updatedDoc });
+          updated += 1;
+        }
+
+        for (let i = 0; i < updateStmts.length; i += 40) {
+          await readDb.batch(updateStmts.slice(i, i + 40));
+        }
+        if (updateStmts.length > 0) {
+          await readDb.batch([buildBumpMetaStmt(readDb, 'clients', nowMs)]);
+        }
+        if (projectionOps.length > 0) {
+          await syncProjectionsBestEffort(readDb, projectionOps);
+        }
+        if (primaryBackend === 'postgres' && secondaryOps.length > 0) {
+          for (let i = 0; i < secondaryOps.length; i += 200) {
+            await pgApplyMutations(
+              env,
+              activeTenantId,
+              secondaryOps.slice(i, i + 200),
+              nowMs
+            ).catch((pgErr) => {
+              if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+            });
+          }
+          invalidateStaffProfileCacheForCol('clients');
+        } else if (secondary && secondaryOps.length > 0) {
+          scheduleBackground(mirrorOpsToSecondary(secondary, secondaryOps, nowMs));
+        }
+
+        return jsonResponse(request, { ok: true, updated, blacklisted });
+      }
+
+      // 4b-2e. Backfill & Transfer Legacy RedGITS "Black-List" Account Records (/v1/clients/blacklist/sync-redgits)
+      if (pathname === '/v1/clients/blacklist/sync-redgits' && request.method === 'POST') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(request, { error: 'Staff authentication required' }, !user ? 401 : 403);
+        }
+        const userDoc = await readD1Doc(readDb, 'users', user.uid).catch(() => null);
+        if (!hasWorkerFeaturePermission(userDoc, profile, 'members.blacklist', 'can_blacklist_members')) {
+          return jsonResponse(request, { error: 'Forbidden: Blacklist permission required' }, 403);
+        }
+
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const missingRowsRes = await readDb.prepare(
+          `SELECT doc_id, data
+           FROM fs_docs
+           WHERE col_path = 'clients'
+             AND (
+               LOWER(COALESCE(json_extract(data, '$.salesName'), '')) IN ('black-list', 'blacklist', 'redgits-rep-black-list')
+               OR LOWER(COALESCE(json_extract(data, '$.salesRep'), '')) IN ('black-list', 'blacklist', 'redgits-rep-black-list')
+               OR LOWER(COALESCE(json_extract(data, '$.assignedTo'), '')) IN ('black-list', 'blacklist', 'redgits-rep-black-list')
+             )
+             AND COALESCE(json_extract(data, '$.isBlacklisted'), 0) != 1`
+        ).all<{ doc_id: string; data: string }>();
+
+        const rowsToUpdate = missingRowsRes.results ?? [];
+        const updateStmts: D1PreparedStatement[] = [];
+        const projectionOps: ProjectionWriteOp[] = [];
+        const secondaryOps: SecondaryMutationOp[] = [];
+
+        for (const r of rowsToUpdate) {
+          try {
+            const parsed = JSON.parse(r.data) as Record<string, unknown>;
+            const updatedDoc: Record<string, unknown> = {
+              ...parsed,
+              id: r.doc_id,
+              isBlacklisted: true,
+              outOfSelection: true,
+              salesName: 'Black-List',
+              assignedTo: 'redgits-rep-black-list',
+              salesRep: 'redgits-rep-black-list',
+              blacklistedAt: parsed.blacklistedAt || nowIso,
+              blacklistedBy: parsed.blacklistedBy || 'RedGITS Sync',
+              blacklistReason: parsed.blacklistReason || 'Transferred from RedGITS Black-List account',
+              updatedAt: nowIso,
+            };
+            updateStmts.push(
+              readDb.prepare(
+                `UPDATE fs_docs SET data = ?, updated_at = ? WHERE col_path = 'clients' AND doc_id = ?`
+              ).bind(JSON.stringify(updatedDoc), nowMs, r.doc_id)
+            );
+            projectionOps.push({
+              type: 'upsert',
+              col: 'clients',
+              id: r.doc_id,
+              data: updatedDoc,
+              updatedAt: nowMs,
+            });
+            secondaryOps.push({ type: 'set', col: 'clients', id: r.doc_id, data: updatedDoc });
+          } catch {}
+        }
+
+        for (let i = 0; i < updateStmts.length; i += 50) {
+          await readDb.batch(updateStmts.slice(i, i + 50));
+        }
+        if (updateStmts.length > 0) {
+          await readDb.batch([buildBumpMetaStmt(readDb, 'clients', nowMs)]);
+          await syncProjectionsBestEffort(readDb, projectionOps);
+          if (secondary && secondaryOps.length > 0) {
+            scheduleBackground(mirrorOpsToSecondary(secondary, secondaryOps, nowMs));
+          }
+        }
+
+        const totalRow = await readDb.prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM fs_docs
+           WHERE col_path = 'clients'
+             AND (
+               json_extract(data, '$.isBlacklisted') = 1
+               OR LOWER(COALESCE(json_extract(data, '$.status'), '')) = 'blacklisted'
+               OR LOWER(COALESCE(json_extract(data, '$.salesName'), '')) IN ('black-list', 'blacklist', 'redgits-rep-black-list')
+               OR LOWER(COALESCE(json_extract(data, '$.assignedTo'), '')) IN ('black-list', 'blacklist', 'redgits-rep-black-list')
+             )`
+        ).first<{ cnt: number }>();
+
+        return jsonResponse(request, {
+          ok: true,
+          backfilled: updateStmts.length,
+          totalBlacklisted: Number(totalRow?.cnt || 0),
+        });
+      }
+
+      // 4b-2f. Unified Push Notification Relay (/v1/push/send)
+      // Enables Expo Push (native iOS APNs & Android FCM) AND RFC 8291 Web Push (Android/iOS Home Screen PWAs)
+      if (pathname === '/v1/push/send' && request.method === 'POST') {
+        if (!user) {
+          return jsonResponse(request, { error: 'Authentication required' }, 401);
+        }
+
+        const body = (await request.json().catch(() => ({}))) as {
+          messages?: Array<Record<string, unknown>>;
+          webPushSubscriptions?: unknown[];
+          webPushPayload?: Record<string, unknown>;
+          userId?: string;
+          title?: string;
+          body?: string;
+          data?: Record<string, unknown>;
+          tag?: string;
+          url?: string;
+          categoryId?: string;
+          channelId?: string;
+          interruptionLevel?: string;
+          ttl?: number;
+        };
+
+        const isValidExpoToken = (val: unknown): val is string =>
+          typeof val === 'string' && /^Expo(nent)?PushToken\[.+\]$/.test(val.trim());
+
+        let rawMessages: Array<Record<string, unknown>> = Array.isArray(body?.messages)
+          ? body.messages
+          : [];
+        const explicitWebSubs = extractValidWebPushSubscriptions(body?.webPushSubscriptions);
+        let targetWebSubs = explicitWebSubs;
+
+        const targetUid = typeof body?.userId === 'string' ? body.userId.trim() : '';
+        const shouldLookupUserDocs =
+          Boolean(targetUid) && (rawMessages.length === 0 || targetWebSubs.length === 0);
+
+        let lookedUpUserDoc: Record<string, unknown> | null = null;
+        let lookedUpClientDoc: Record<string, unknown> | null = null;
+
+        if (shouldLookupUserDocs && targetUid) {
+          const resolveDocWithOverlay = async (col: string, id: string) => {
+            const ov = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, col, id).catch(() => null);
+            if (ov === 'deleted') return null;
+            if (ov && ov.data) return ov.data;
+            const d1 = await readD1Doc(readDb, col, id).catch(() => null);
+            return d1?.data ?? null;
+          };
+
+          [lookedUpUserDoc, lookedUpClientDoc] = await Promise.all([
+            resolveDocWithOverlay('users', targetUid),
+            resolveDocWithOverlay('clients', targetUid),
+          ]);
+
+          if (rawMessages.length === 0 && body?.title) {
+            const tokenSet = new Set<string>();
+            for (const docData of [lookedUpUserDoc, lookedUpClientDoc]) {
+              if (!docData) continue;
+              for (const candidate of [docData.expoPushToken, docData.fcmToken]) {
+                if (isValidExpoToken(candidate)) tokenSet.add(candidate.trim());
+              }
+              if (Array.isArray(docData.expoPushTokens)) {
+                for (const t of docData.expoPushTokens) {
+                  if (isValidExpoToken(t)) tokenSet.add(t.trim());
+                }
+              }
+            }
+            rawMessages = Array.from(tokenSet).map((to) => ({
+              to,
+              title: String(body.title),
+              body: String(body.body || ''),
+              data: body.data || {},
+              ...(body.categoryId ? { categoryId: body.categoryId } : {}),
+              ...(body.channelId ? { channelId: body.channelId } : {}),
+              ...(body.interruptionLevel ? { interruptionLevel: body.interruptionLevel } : {}),
+              ...(body.ttl !== undefined ? { ttl: body.ttl } : {}),
+            }));
+          }
+
+          if (targetWebSubs.length === 0) {
+            targetWebSubs = extractValidWebPushSubscriptions(
+              lookedUpUserDoc?.webPushSubscriptions,
+              lookedUpClientDoc?.webPushSubscriptions
+            );
+          }
+        }
+
+        if (rawMessages.length > 100 || targetWebSubs.length > 500) {
+          return jsonResponse(request, { error: 'Too many push recipients' }, 400);
+        }
+
+        const normalized = rawMessages
+          .filter((msg) => msg && isValidExpoToken(msg.to))
+          .map((msg) => {
+            const msgData =
+              msg.data && typeof msg.data === 'object' ? (msg.data as Record<string, unknown>) : {};
+            const isClickToCall = msgData.type === 'CLICK_TO_CALL';
+            const channelId =
+              typeof msg.channelId === 'string' && msg.channelId.trim()
+                ? msg.channelId.trim()
+                : 'member-alerts';
+            const sound =
+              typeof msg.sound === 'string' && msg.sound.trim() ? msg.sound.trim() : 'default';
+            const categoryId =
+              typeof msg.categoryId === 'string' && msg.categoryId.trim()
+                ? msg.categoryId.trim()
+                : typeof msgData.categoryId === 'string' && msgData.categoryId.trim()
+                ? msgData.categoryId.trim()
+                : isClickToCall
+                ? 'click_to_call'
+                : undefined;
+
+            return {
+              ...msg,
+              to: String(msg.to).trim(),
+              priority: 'high',
+              sound,
+              channelId,
+              interruptionLevel:
+                msg.interruptionLevel === 'passive' ? 'passive' : 'active',
+              ttl: typeof msg.ttl === 'number' ? msg.ttl : isClickToCall ? 120 : 86400,
+              ...(categoryId ? { categoryId } : {}),
+              data: {
+                ...msgData,
+                channelId,
+                sound,
+              },
+            };
+          });
+
+        const firstExpo = normalized[0] as Record<string, unknown> | undefined;
+        const wpRaw =
+          body.webPushPayload && typeof body.webPushPayload === 'object'
+            ? body.webPushPayload
+            : {};
+        const wpData =
+          wpRaw.data && typeof wpRaw.data === 'object'
+            ? (wpRaw.data as Record<string, unknown>)
+            : body.data && typeof body.data === 'object'
+            ? body.data
+            : firstExpo?.data && typeof firstExpo.data === 'object'
+            ? (firstExpo.data as Record<string, unknown>)
+            : {};
+        const wpIsClickToCall = wpData.type === 'CLICK_TO_CALL';
+        const wpTitle = String(
+          wpRaw.title || body.title || firstExpo?.title || 'INZAN Athletics'
+        );
+        const wpBody = String(wpRaw.body || body.body || firstExpo?.body || '');
+        const webPushPayload: WebPushPayload = {
+          title: wpTitle,
+          body: wpBody,
+          icon: typeof wpRaw.icon === 'string' ? wpRaw.icon : '/inzan-pwa-icon.png',
+          badge: typeof wpRaw.badge === 'string' ? wpRaw.badge : '/inzan-favicon.png',
+          ...(typeof wpRaw.tag === 'string' || typeof body.tag === 'string'
+            ? { tag: String(wpRaw.tag || body.tag) }
+            : {}),
+          ...(typeof wpRaw.url === 'string' || typeof body.url === 'string'
+            ? { url: String(wpRaw.url || body.url) }
+            : {}),
+          requireInteraction: wpIsClickToCall || Boolean(wpRaw.requireInteraction),
+          renotify: true,
+          vibrate: wpIsClickToCall ? [280, 100, 280, 100, 280] : [180, 80, 180],
+          ...(wpIsClickToCall
+            ? {
+                actions: [
+                  { action: 'dial_now', title: 'Call Now' },
+                  { action: 'dismiss', title: 'Dismiss' },
+                ],
+              }
+            : {}),
+          data: wpData,
+        };
+
+        const vapidPublicKey = (env.VAPID_PUBLIC_KEY || '').trim();
+        const vapidPrivateKey = (env.VAPID_PRIVATE_KEY || '').trim();
+        const canSendWebPush =
+          targetWebSubs.length > 0 && Boolean(vapidPublicKey) && Boolean(vapidPrivateKey);
+
+        if (normalized.length === 0 && !canSendWebPush) {
+          return jsonResponse(request, {
+            ok: true,
+            sentCount: 0,
+            expoSentCount: 0,
+            webPushSentCount: 0,
+            skipped: true,
+            data: [],
+          });
+        }
+
+        if (url.searchParams.get('queued') === '1' && env.ASYNC_QUEUE && normalized.length > 0 && !canSendWebPush) {
+          await env.ASYNC_QUEUE.send({ kind: 'expo_push', expoMessages: normalized });
+          return jsonResponse(request, {
+            ok: true,
+            queued: true,
+            expoQueuedCount: normalized.length,
+          }, 202);
+        }
+
+        try {
+          const expoPromise =
+            normalized.length > 0
+              ? fetch('https://exp.host/--/api/v2/push/send', {
+                  method: 'POST',
+                  headers: {
+                    Accept: 'application/json',
+                    'Accept-encoding': 'gzip, deflate',
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify(normalized),
+                })
+                  .then(async (expoRes) => {
+                    const expoJson = (await expoRes.json().catch(() => ({}))) as {
+                      data?: Array<{
+                        status?: string;
+                        id?: string;
+                        message?: string;
+                        details?: { error?: string };
+                      }>;
+                    };
+                    const tickets = Array.isArray(expoJson?.data) ? expoJson.data : [];
+                    return { expoResOk: expoRes.ok, status: expoRes.status, tickets, expoJson };
+                  })
+                  .catch((err) => ({
+                    expoResOk: false,
+                    status: 502,
+                    tickets: [] as Array<{
+                      status?: string;
+                      id?: string;
+                      message?: string;
+                      details?: { error?: string };
+                    }>,
+                    expoJson: { error: err instanceof Error ? err.message : String(err) },
+                  }))
+              : Promise.resolve({
+                  expoResOk: true,
+                  status: 200,
+                  tickets: [],
+                  expoJson: {},
+                });
+
+          const webPushPromise = canSendWebPush
+            ? sendWebPushBatch(
+                targetWebSubs,
+                webPushPayload,
+                {
+                  publicKey: vapidPublicKey,
+                  privateKey: vapidPrivateKey,
+                  subject: (env.VAPID_SUBJECT || 'mailto:admin@inzanathletics.com').trim(),
+                },
+                {
+                  ttl: typeof body.ttl === 'number' ? body.ttl : wpIsClickToCall ? 120 : 86400,
+                  urgency: 'high',
+                }
+              )
+            : Promise.resolve({
+                sentCount: 0,
+                failedCount: 0,
+                expiredEndpoints: [] as string[],
+                errors: [] as Array<{ endpoint: string; status: number; message: string; error: string }>,
+                results: [],
+              });
+
+          const [expoOutcome, webPushOutcome] = await Promise.all([expoPromise, webPushPromise]);
+
+          const tickets = expoOutcome.tickets;
+          const ticketIds = tickets
+            .filter((t) => t?.status === 'ok' && typeof t?.id === 'string')
+            .map((t) => t.id as string);
+          const expoErrors = tickets
+            .filter((t) => t?.status === 'error')
+            .map((t) => ({
+              message: t.message || 'Expo push delivery error',
+              error: t.details?.error || 'PushTicketError',
+            }));
+          const expoDeliveredCount = tickets.filter((t) => t?.status === 'ok').length;
+          const webPushDeliveredCount = webPushOutcome.sentCount;
+          const totalSent = expoDeliveredCount + webPushDeliveredCount;
+          const allErrors = [...expoErrors, ...webPushOutcome.errors];
+
+          // Prune expired Web Push endpoints (HTTP 404/410) from user/client docs in background
+          if (webPushOutcome.expiredEndpoints.length > 0 && targetUid) {
+            const deadSet = new Set(webPushOutcome.expiredEndpoints);
+            const pruneDoc = async (col: string, docId: string) => {
+              const existing = await readD1Doc(env.DB, col, docId).catch(() => null);
+              if (!existing || !Array.isArray(existing.data?.webPushSubscriptions)) return;
+              const filtered = existing.data.webPushSubscriptions.filter(
+                (item: unknown) =>
+                  !(
+                    item &&
+                    typeof item === 'object' &&
+                    typeof (item as { endpoint?: unknown }).endpoint === 'string' &&
+                    deadSet.has((item as { endpoint: string }).endpoint.trim())
+                  )
+              );
+              if (filtered.length === existing.data.webPushSubscriptions.length) return;
+              const updatedData = {
+                ...existing.data,
+                webPushSubscriptions: filtered,
+                lastWebPushPruneAt: new Date().toISOString(),
+              };
+              const nowMs = Date.now();
+              await env.DB.batch([
+                env.DB.prepare(
+                  `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(col_path, doc_id) DO UPDATE SET
+                     data = excluded.data,
+                     updated_at = excluded.updated_at`
+                ).bind(col, docId, JSON.stringify(updatedData), existing.createdAt, nowMs),
+                buildBumpMetaStmt(env.DB, col, nowMs),
+              ]);
+            };
+            scheduleBackground(
+              Promise.all([pruneDoc('users', targetUid), pruneDoc('clients', targetUid)]).catch(() => {})
+            );
+          }
+
+          return jsonResponse(
+            request,
+            {
+              ok: totalSent > 0,
+              status: expoOutcome.status,
+              sentCount: totalSent,
+              expoSentCount: expoDeliveredCount,
+              webPushSentCount: webPushDeliveredCount,
+              failedCount: allErrors.length,
+              prunedWebPushCount: webPushOutcome.expiredEndpoints.length,
+              ticketIds,
+              errors: allErrors,
+              data: tickets.length > 0 ? tickets : expoOutcome.expoJson,
+            },
+            200
+          );
+        } catch (pushErr) {
+          console.error('[inzan-db] Unified push relay failed:', pushErr);
+          return jsonResponse(
+            request,
+            {
+              ok: false,
+              sentCount: 0,
+              expoSentCount: 0,
+              webPushSentCount: 0,
+              error: pushErr instanceof Error ? pushErr.message : 'Push relay failed',
+            },
+            502
+          );
+        }
+      }
+
+      // 4b-3. Single-Hop Full Member Profile Bundle (/v1/clients/:id/bundle)
+      if (pathname.startsWith('/v1/clients/') && pathname.endsWith('/bundle') && request.method === 'GET') {
+        const encodedId = pathname.slice('/v1/clients/'.length, -'/bundle'.length);
+        const clientId = decodeURIComponent(encodedId || '').trim();
+        if (!clientId) {
+          return jsonResponse(request, { error: 'Missing clientId' }, 400);
+        }
+        const perm = canReadDoc('clients', clientId, user, profile);
+        if (!perm.allowed) {
+          return jsonResponse(request, { error: perm.reason || 'Forbidden' }, perm.status);
+        }
+
+        const commentsCol = `clients/${clientId}/comments`;
+        const interactionsCol = `clients/${clientId}/interactions`;
+        const batchResults = await readDb.batch([
+          readDb.prepare(
+            `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE col_path = 'clients' AND doc_id = ? LIMIT 1`
+          ).bind(clientId),
+          readDb.prepare(
+            `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE col_path = ? ORDER BY updated_at DESC LIMIT 200`
+          ).bind(commentsCol),
+          readDb.prepare(
+            `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE col_path = ? ORDER BY updated_at DESC LIMIT 200`
+          ).bind(interactionsCol),
+          readDb.prepare(
+            `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE col_path = 'callCenterLog' AND json_extract(data, '$.clientDocId') = ? ORDER BY updated_at DESC LIMIT 200`
+          ).bind(clientId),
+        ]);
+
+        const parseRows = (idx: number): StoredDoc[] => {
+          const rows = (batchResults[idx]?.results ?? []) as Array<{
+            doc_id: string;
+            data: string;
+            created_at: number;
+            updated_at: number;
+          }>;
+          const out: StoredDoc[] = [];
+          for (const r of rows) {
+            try {
+              out.push({
+                id: r.doc_id,
+                data: JSON.parse(r.data) as Record<string, unknown>,
+                createdAt: r.created_at,
+                updatedAt: r.updated_at,
+              });
+            } catch {}
+          }
+          return out;
+        };
+
+        let clientDoc: StoredDoc | null = parseRows(0)[0] ?? null;
+        if (overlayIndex.cols['clients']) {
+          const overlayClient = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, 'clients', clientId);
+          if (overlayClient === 'deleted') {
+            clientDoc = null;
+          } else if (overlayClient) {
+            clientDoc = {
+              id: clientId,
+              data: overlayClient.data,
+              createdAt: overlayClient.createdAt,
+              updatedAt: overlayClient.updatedAt,
+            };
+          }
+        }
+
+        return jsonResponse(request, {
+          client: clientDoc,
+          comments: parseRows(1),
+          interactions: parseRows(2),
+          callCenterLogs: parseRows(3),
+          source: 'primary',
+        });
+      }
+
+      // 4b-4. Server-Side Dashboard KPI Summary (/v1/dashboard/summary — relational clients_idx/payments_idx/attendance_idx)
+      if (pathname === '/v1/dashboard/summary' && request.method === 'GET') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(
+            request,
+            { error: 'Staff authentication required' },
+            !user ? 401 : 403
+          );
+        }
+
+        const defaultToday = getCairoTodayIso();
+        const todayRaw = (url.searchParams.get('today') || '').trim().slice(0, 10);
+        const today = /^\d{4}-\d{2}-\d{2}$/.test(todayRaw) ? todayRaw : defaultToday;
+        const monthRaw = (url.searchParams.get('monthPrefix') || '').trim().slice(0, 7);
+        const monthPrefix = /^\d{4}-\d{2}$/.test(monthRaw) ? monthRaw : today.slice(0, 7);
+
+        const dashCacheKey = `dash:${today}:${monthPrefix}`;
+        const dashCached =
+          !overlayIndex.cols.clients &&
+          !overlayIndex.cols.payments &&
+          !overlayIndex.cols.attendance
+            ? getEdgeSummaryCached(dashCacheKey)
+            : null;
+        if (dashCached) {
+          return jsonResponse(request, dashCached);
+        }
+
+        if (
+          primaryBackend === 'postgres' &&
+          !overlayIndex.cols.clients &&
+          !overlayIndex.cols.payments &&
+          !overlayIndex.cols.attendance
+        ) {
+          try {
+            const pgDash = await pgGetDashboardSummary(env, activeTenantId, { today, monthPrefix });
+            setEdgeSummaryCached(dashCacheKey, pgDash);
+            return jsonResponse(request, pgDash);
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+          }
+        }
+
+        const batchResults = await readDb.batch([
+          readDb.prepare(
+            `SELECT
+              SUM(CASE WHEN status_lower = 'active' THEN 1 ELSE 0 END) AS activeMembers,
+              SUM(CASE WHEN status_lower IN ('nearly expired', 'nearly_expired') OR is_nearly_expired = 1 THEN 1 ELSE 0 END) AS nearlyExpiredMembers,
+              SUM(CASE WHEN status_lower IN ('hold', 'frozen') THEN 1 ELSE 0 END) AS holdMembers,
+              SUM(CASE WHEN status_lower = 'expired' THEN 1 ELSE 0 END) AS expiredMembers,
+              SUM(CASE WHEN status_lower = 'lead' THEN 1 ELSE 0 END) AS totalLeads,
+              COUNT(*) AS totalClients
+             FROM clients_idx
+             WHERE is_deleted = 0
+               AND status_lower != 'merged'
+               AND merged_into IS NULL`
+          ),
+          readDb.prepare(
+            `SELECT COUNT(*) AS todayCheckIns
+             FROM attendance_idx
+             WHERE date_iso = ?`
+          ).bind(today),
+          readDb.prepare(
+            `SELECT
+              COALESCE(SUM(CASE WHEN month_prefix = ? THEN collected ELSE 0 END), 0) AS monthRevenue,
+              SUM(CASE WHEN month_prefix = ? THEN 1 ELSE 0 END) AS monthPaymentsCount,
+              COALESCE(SUM(CASE WHEN date_iso = ? THEN collected ELSE 0 END), 0) AS todayRevenue,
+              SUM(CASE WHEN date_iso = ? THEN 1 ELSE 0 END) AS todayPaymentsCount
+             FROM payments_idx
+             WHERE is_deleted = 0
+               AND status_lower = 'paid'
+               AND month_prefix >= ?`
+          ).bind(monthPrefix, monthPrefix, today, today, monthPrefix),
+        ]);
+
+        const clientCounts = (batchResults[0]?.results?.[0] ?? {}) as Record<string, number | null>;
+        const attendanceCounts = (batchResults[1]?.results?.[0] ?? {}) as Record<string, number | null>;
+        const paymentTotals = (batchResults[2]?.results?.[0] ?? {}) as Record<string, number | null>;
+
+        const dashPayload = {
+          activeMembers: Number(clientCounts.activeMembers ?? 0),
+          nearlyExpiredMembers: Number(clientCounts.nearlyExpiredMembers ?? 0),
+          holdMembers: Number(clientCounts.holdMembers ?? 0),
+          expiredMembers: Number(clientCounts.expiredMembers ?? 0),
+          totalLeads: Number(clientCounts.totalLeads ?? 0),
+          totalClients: Number(clientCounts.totalClients ?? 0),
+          todayCheckIns: Number(attendanceCounts.todayCheckIns ?? 0),
+          todayRevenue: Number(paymentTotals.todayRevenue ?? 0),
+          todayPaymentsCount: Number(paymentTotals.todayPaymentsCount ?? 0),
+          monthRevenue: Number(paymentTotals.monthRevenue ?? 0),
+          monthPaymentsCount: Number(paymentTotals.monthPaymentsCount ?? 0),
+          today,
+          monthPrefix,
+          source: 'primary',
+        };
+        setEdgeSummaryCached(dashCacheKey, dashPayload);
+        return jsonResponse(request, dashPayload);
+      }
+
+      // 4b-4b. Full-Database Sales Hub Bucket Summary (/v1/sales/hub-summary — Edge-cached Postgres aggregate)
+      if (pathname === '/v1/sales/hub-summary' && request.method === 'GET') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(
+            request,
+            { error: 'Staff authentication required' },
+            !user ? 401 : 403
+          );
+        }
+
+        const today = getCairoTodayIso();
+        const canViewAllSales = Boolean(
+          profile.isAdmin ||
+            ['manager', 'branch_manager', 'sales_manager', 'crm_admin', 'super_admin', 'admin', 'owner'].includes(
+              profile.role || ''
+            ) ||
+            ['sys-sales-manager', 'sys-assistant-sales-manager', 'sys-sales-team-leader'].includes(
+              profile.permissionTemplateId || ''
+            )
+        );
+        const requestedRepId = (url.searchParams.get('repId') || '').trim();
+        const requestedRepName = (url.searchParams.get('repName') || '').trim();
+        const effectiveRepId = canViewAllSales ? requestedRepId : user.uid;
+        const effectiveRepName = canViewAllSales ? requestedRepName : profile.name || user.name || '';
+        const scopeCacheKey = `salesHub:${today}:${effectiveRepId.toLowerCase()}:${effectiveRepName.toLowerCase()}`;
+
+        const cacheStorage =
+          typeof caches !== 'undefined' && (caches as { default?: Cache }).default
+            ? (caches as { default: Cache }).default
+            : null;
+        if (
+          primaryBackend === 'postgres' &&
+          !overlayIndex.cols.clients &&
+          cacheStorage
+        ) {
+          const verKey = `${activeTenantId}|clients`;
+          const nowVerMs = Date.now();
+          let cachedVerEntry = pgColVersionCache.get(verKey);
+          if (!cachedVerEntry || cachedVerEntry.expiresAt <= nowVerMs) {
+            const verMap = await pgSyncVersions(env, activeTenantId, ['clients']);
+            cachedVerEntry = {
+              version: verMap.clients ?? 0,
+              expiresAt: nowVerMs + PG_COL_VERSION_CACHE_TTL_MS,
+            };
+            pgColVersionCache.set(verKey, cachedVerEntry);
+          }
+          const cacheUrl = `https://edge-cache.inzan.internal/v1/sales/hub-summary/${encodeURIComponent(
+            activeTenantId
+          )}/v${cachedVerEntry.version}/${fnv1aHash(scopeCacheKey)}`;
+          const cacheReq = new Request(cacheUrl, { method: 'GET' });
+          const edgeHit = await cacheStorage.match(cacheReq);
+          if (edgeHit) {
+            return new Response(await edgeHit.text(), {
+              status: 200,
+              headers: {
+                ...corsHeaders(request),
+                'Content-Type': 'application/json; charset=utf-8',
+                'X-Edge-Cache': 'HIT',
+              },
+            });
+          }
+
+          try {
+            const pgSummary = await pgGetSalesHubSummary(env, activeTenantId, {
+              today,
+              repId: effectiveRepId || undefined,
+              repName: effectiveRepName || undefined,
+            });
+            const serialized = JSON.stringify(pgSummary);
+            scheduleBackground(
+              cacheStorage.put(
+                cacheReq,
+                new Response(serialized, {
+                  status: 200,
+                  headers: {
+                    'Content-Type': 'application/json; charset=utf-8',
+                    'Cache-Control': 'public, max-age=30',
+                  },
+                })
+              )
+            );
+            return new Response(serialized, {
+              status: 200,
+              headers: {
+                ...corsHeaders(request),
+                'Content-Type': 'application/json; charset=utf-8',
+                'X-Edge-Cache': 'MISS',
+              },
+            });
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+          }
+        } else if (primaryBackend === 'postgres' && !overlayIndex.cols.clients) {
+          try {
+            const pgSummary = await pgGetSalesHubSummary(env, activeTenantId, {
+              today,
+              repId: effectiveRepId || undefined,
+              repName: effectiveRepName || undefined,
+            });
+            return jsonResponse(request, pgSummary);
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+          }
+        }
+
+        // D1 failover summary (lightweight aggregate on clients_idx)
+        const d1Clauses = ['is_deleted = 0', "status_lower != 'merged'", 'merged_into IS NULL'];
+        const d1Binds: unknown[] = [];
+        const repLower = (effectiveRepName || effectiveRepId).trim().toLowerCase();
+        if (repLower) {
+          d1Clauses.push('sales_name_lower = ?');
+          d1Binds.push(repLower);
+        }
+        const d1Res = await readDb
+          .prepare(
+            `SELECT
+               SUM(CASE WHEN status_lower = 'lead' THEN 1 ELSE 0 END) AS totalLeads,
+               SUM(CASE WHEN status_lower = 'expired' THEN 1 ELSE 0 END) AS totalExpired,
+               SUM(CASE WHEN status_lower IN ('active','nearly expired','nearly_expired','hold','frozen') THEN 1 ELSE 0 END) AS convertedCount
+             FROM clients_idx
+             WHERE ${d1Clauses.join(' AND ')}`
+          )
+          .bind(...d1Binds)
+          .first<{ totalLeads?: number; totalExpired?: number; convertedCount?: number }>();
+        const d1SyncDoc = await readD1Doc(readDb, 'settings', 'redgits_sync_status').catch(() => null);
+        const d1SyncData = d1SyncDoc?.data as Record<string, unknown> | undefined;
+
+        return jsonResponse(request, {
+          bucketCounts: {
+            fresh: 0,
+            walkin: 0,
+            rotated: 0,
+            assigned_by_manager: 0,
+            following: 0,
+            no_answer: 0,
+            expired_members: Number(d1Res?.totalExpired ?? 0),
+            out_of_selection: 0,
+            converted: Number(d1Res?.convertedCount ?? 0),
+          },
+          totalLeads: Number(d1Res?.totalLeads ?? 0),
+          totalExpired: Number(d1Res?.totalExpired ?? 0),
+          callsToday: 0,
+          followUpsDueToday: 0,
+          today,
+          lastRedgitsSyncAt:
+            typeof d1SyncData?.lastSyncAt === 'string' ? d1SyncData.lastSyncAt : null,
+          lastRedgitsSyncStatus:
+            typeof d1SyncData?.status === 'string' ? d1SyncData.status : null,
+          lastRedgitsSyncError:
+            typeof d1SyncData?.error === 'string' ? d1SyncData.error : null,
+          source: 'd1-fallback',
+        });
+      }
+
+      // 4b-5. Server-Side Paginated Payments Directory (/v1/payments/page — relational payments_idx)
+      if (pathname === '/v1/payments/page' && request.method === 'GET') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(
+            request,
+            { error: 'Staff authentication required' },
+            !user ? 401 : 403
+          );
+        }
+
+        const pageRaw = parseInt(url.searchParams.get('page') || '1', 10);
+        const page = Number.isFinite(pageRaw) ? Math.max(1, pageRaw) : 1;
+        const pageSizeRaw = parseInt(url.searchParams.get('pageSize') || '25', 10);
+        const pageSize = Number.isFinite(pageSizeRaw) ? Math.min(Math.max(pageSizeRaw, 5), 100) : 25;
+        const offset = (page - 1) * pageSize;
+
+        const dateFrom = (url.searchParams.get('dateFrom') || '').trim().slice(0, 10);
+        const dateTo = (url.searchParams.get('dateTo') || '').trim().slice(0, 10);
+        const clientIdParam = (url.searchParams.get('clientId') || '').trim();
+        const branchParam = (url.searchParams.get('branch') || '').trim();
+        const methodParam = (url.searchParams.get('method') || '').trim().toLowerCase();
+        const statusParam = (url.searchParams.get('status') || '').trim().toLowerCase();
+        const packageTypeParam = (url.searchParams.get('packageType') || '').trim();
+        const coachParam = (url.searchParams.get('coach') || '').trim().toLowerCase();
+        const salesRepParam = (url.searchParams.get('salesRep') || '').trim().toLowerCase();
+        const onlyHeld = url.searchParams.get('onlyHeld') === '1';
+        const qParam = normalizeClientSearchQuery(url.searchParams.get('q') || '').normalized;
+
+        if (primaryBackend === 'postgres' && !overlayIndex.cols.payments) {
+          try {
+            const pgPayPage = await pgGetPaymentsPage(env, activeTenantId, {
+              page,
+              pageSize,
+              dateFrom,
+              dateTo,
+              clientId: clientIdParam,
+              branch: branchParam,
+              method: methodParam,
+              status: statusParam,
+              packageType: packageTypeParam,
+              coach: coachParam,
+              salesRep: salesRepParam,
+              onlyHeld,
+              q: qParam,
+            });
+            return jsonResponse(request, pgPayPage);
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+          }
+        }
+
+        const pClauses: string[] = ["(p.is_deleted = 0 OR p.status_lower = 'refunded')"];
+        const pBinds: unknown[] = [];
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dateFrom)) {
+          pClauses.push('p.date_iso >= ?');
+          pBinds.push(dateFrom);
+        }
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dateTo)) {
+          pClauses.push('p.date_iso <= ?');
+          pBinds.push(dateTo);
+        }
+        if (clientIdParam) {
+          pClauses.push('p.client_id = ?');
+          pBinds.push(clientIdParam);
+        }
+        if (branchParam && branchParam.toLowerCase() !== 'all') {
+          pClauses.push('p.branch = ?');
+          pBinds.push(branchParam);
+        }
+        if (methodParam && methodParam !== 'all') {
+          pClauses.push('p.method_lower LIKE ?');
+          pBinds.push(`%${methodParam}%`);
+        }
+        if (statusParam && statusParam !== 'all') {
+          pClauses.push('p.status_lower = ?');
+          pBinds.push(statusParam);
+        }
+        if (packageTypeParam && packageTypeParam.toLowerCase() !== 'all') {
+          pClauses.push('p.package_type = ?');
+          pBinds.push(packageTypeParam);
+        }
+        if (coachParam && coachParam !== 'all') {
+          pClauses.push('p.coach_name_lower = ?');
+          pBinds.push(coachParam);
+        }
+        if (salesRepParam && salesRepParam !== 'all') {
+          pClauses.push('p.sales_name_lower = ?');
+          pBinds.push(salesRepParam);
+        }
+        if (onlyHeld) {
+          pClauses.push('p.is_on_hold = 1');
+        }
+        if (qParam) {
+          const pat = `%${qParam}%`;
+          pClauses.push(
+            '(LOWER(p.client_name) LIKE ? OR LOWER(p.member_id) LIKE ? OR LOWER(p.package_type) LIKE ? OR LOWER(p.receipt_number) LIKE ? OR LOWER(p.doc_id) LIKE ?)'
+          );
+          pBinds.push(pat, pat, pat, pat, pat);
+        }
+
+        const pWhere = pClauses.join(' AND ');
+        const batchResults = await readDb.batch([
+          readDb.prepare(
+            `SELECT
+              COUNT(*) AS cnt,
+              COALESCE(SUM(CASE WHEN p.status_lower != 'refunded' THEN p.collected ELSE 0 END), 0) AS totalCollected,
+              COALESCE(SUM(CASE WHEN p.status_lower != 'refunded' AND p.method_lower LIKE '%cash%' THEN p.collected ELSE 0 END), 0) AS cashTotal,
+              COALESCE(SUM(CASE WHEN p.status_lower != 'refunded' AND (p.method_lower LIKE '%card%' OR p.method_lower LIKE '%visa%') THEN p.collected ELSE 0 END), 0) AS cardTotal,
+              COALESCE(SUM(CASE WHEN p.status_lower != 'refunded' AND p.method_lower LIKE '%instapay%' THEN p.collected ELSE 0 END), 0) AS instapayTotal
+             FROM payments_idx p
+             WHERE ${pWhere}`
+          ).bind(...pBinds),
+          readDb.prepare(
+            `SELECT f.doc_id, f.data, f.created_at, f.updated_at
+             FROM payments_idx p
+             JOIN fs_docs f ON f.col_path = 'payments' AND f.doc_id = p.doc_id
+             WHERE ${pWhere}
+             ORDER BY p.date_iso DESC, p.updated_at DESC
+             LIMIT ? OFFSET ?`
+          ).bind(...pBinds, pageSize, offset),
+        ]);
+
+        const aggRow = (batchResults[0]?.results?.[0] ?? {}) as Record<string, number | undefined>;
+        const pageRows = (batchResults[1]?.results ?? []) as Array<{
+          doc_id: string;
+          data: string;
+          created_at: number;
+          updated_at: number;
+        }>;
+
+        const list: StoredDoc[] = [];
+        for (const r of pageRows) {
+          try {
+            list.push({
+              id: r.doc_id,
+              data: JSON.parse(r.data) as Record<string, unknown>,
+              createdAt: r.created_at,
+              updatedAt: r.updated_at,
+            });
+          } catch {}
+        }
+
+        const overlayShards = overlayIndex.cols['payments']
+          ? await loadOverlayShardsForCollection(env.WRITE_OVERLAY, overlayIndex, 'payments')
+          : [];
+        const docs = overlayShards.length > 0 ? mergeOverlayShardsIntoDocs(overlayShards, list) : list;
+
+        const total = Number(aggRow.cnt ?? 0);
+        const totalCollected = Number(aggRow.totalCollected ?? 0);
+        const cash = Number(aggRow.cashTotal ?? 0);
+        const card = Number(aggRow.cardTotal ?? 0);
+        const instapay = Number(aggRow.instapayTotal ?? 0);
+        const totalPages = Math.max(1, Math.ceil(total / pageSize));
+        return jsonResponse(request, {
+          docs,
+          page,
+          pageSize,
+          total,
+          totalPages,
+          totalCollected,
+          tenderBreakdown: {
+            cash,
+            card,
+            instapay,
+            other: Math.max(0, totalCollected - cash - card - instapay),
+          },
+          source: 'primary',
+        });
+      }
+
+      // 4b-5b. Server-Side Paginated Debtors Ledger (/v1/debtors/page)
+      if (pathname === '/v1/debtors/page' && request.method === 'GET') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(
+            request,
+            { error: 'Staff authentication required' },
+            !user ? 401 : 403
+          );
+        }
+
+        const pageRaw = parseInt(url.searchParams.get('page') || '1', 10);
+        const page = Number.isFinite(pageRaw) ? Math.max(1, pageRaw) : 1;
+        const pageSizeRaw = parseInt(url.searchParams.get('pageSize') || '50', 10);
+        const pageSize = Number.isFinite(pageSizeRaw) ? Math.min(Math.max(pageSizeRaw, 10), 100) : 50;
+        const offset = (page - 1) * pageSize;
+
+        const branchParam = (url.searchParams.get('branch') || '').trim();
+        const dateFrom = (url.searchParams.get('dateFrom') || '').trim().slice(0, 10);
+        const dateTo = (url.searchParams.get('dateTo') || '').trim().slice(0, 10);
+        const qParam = normalizeClientSearchQuery(url.searchParams.get('q') || '').normalized;
+
+        const dDateTo = dateTo;
+        if (primaryBackend === 'postgres' && !overlayIndex.cols.payments && !overlayIndex.cols.clients) {
+          try {
+            const pgDebtors = await pgGetDebtorsPage(env, activeTenantId, {
+              page,
+              pageSize,
+              branch: branchParam,
+              dateFrom,
+              dateTo: dDateTo,
+              q: qParam,
+            });
+            return jsonResponse(request, pgDebtors);
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+          }
+        }
+
+        const dClauses: string[] = [
+          'p.remaining > 0',
+          'p.is_deleted = 0',
+          "p.status_lower != 'refunded'",
+        ];
+        const dBinds: unknown[] = [];
+        if (branchParam && branchParam.toUpperCase() !== 'ALL') {
+          dClauses.push('(p.branch = ? OR COALESCE(c.branch, \'\') = ?)');
+          dBinds.push(branchParam, branchParam);
+        }
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dateFrom)) {
+          dClauses.push('p.date_iso >= ?');
+          dBinds.push(dateFrom);
+        }
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dateTo)) {
+          dClauses.push('p.date_iso <= ?');
+          dBinds.push(dateTo);
+        }
+        if (qParam) {
+          const pat = `%${qParam}%`;
+          dClauses.push(
+            '(LOWER(p.client_name) LIKE ? OR LOWER(p.package_type) LIKE ? OR LOWER(COALESCE(c.name_lower, \'\')) LIKE ? OR LOWER(COALESCE(c.phone, \'\')) LIKE ? OR LOWER(COALESCE(c.member_id, p.member_id)) LIKE ?)'
+          );
+          dBinds.push(pat, pat, pat, pat, pat);
+        }
+
+        const dWhere = dClauses.join(' AND ');
+        const batchResults = await readDb.batch([
+          readDb.prepare(
+            `SELECT COUNT(*) AS cnt, COALESCE(SUM(p.remaining), 0) AS totalOutstanding
+             FROM payments_idx p
+             LEFT JOIN clients_idx c ON c.doc_id = p.client_id
+             WHERE ${dWhere}`
+          ).bind(...dBinds),
+          readDb.prepare(
+            `SELECT f.doc_id, f.data, f.created_at, f.updated_at,
+                    c.name AS resolved_name, c.phone AS resolved_phone, c.member_id AS resolved_member_id, c.branch AS resolved_branch
+             FROM payments_idx p
+             JOIN fs_docs f ON f.col_path = 'payments' AND f.doc_id = p.doc_id
+             LEFT JOIN clients_idx c ON c.doc_id = p.client_id
+             WHERE ${dWhere}
+             ORDER BY p.date_iso DESC, p.remaining DESC
+             LIMIT ? OFFSET ?`
+          ).bind(...dBinds, pageSize, offset),
+        ]);
+
+        const aggRow = (batchResults[0]?.results?.[0] ?? {}) as { cnt?: number; totalOutstanding?: number };
+        const pageRows = (batchResults[1]?.results ?? []) as Array<{
+          doc_id: string;
+          data: string;
+          created_at: number;
+          updated_at: number;
+          resolved_name?: string;
+          resolved_phone?: string;
+          resolved_member_id?: string;
+          resolved_branch?: string;
+        }>;
+
+        const docs: Array<StoredDoc & { clientMeta?: { name?: string; phone?: string; memberId?: string; branch?: string } }> = [];
+        for (const r of pageRows) {
+          try {
+            docs.push({
+              id: r.doc_id,
+              data: JSON.parse(r.data) as Record<string, unknown>,
+              createdAt: r.created_at,
+              updatedAt: r.updated_at,
+              clientMeta: {
+                name: r.resolved_name || undefined,
+                phone: r.resolved_phone || undefined,
+                memberId: r.resolved_member_id || undefined,
+                branch: r.resolved_branch || undefined,
+              },
+            });
+          } catch {}
+        }
+
+        const total = Number(aggRow.cnt ?? 0);
+        const totalOutstanding = Number(aggRow.totalOutstanding ?? 0);
+        return jsonResponse(request, {
+          docs,
+          page,
+          pageSize,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / pageSize)),
+          totalOutstanding,
+          source: 'primary',
+        });
+      }
+
+      // 4b-5c. Server-Side SQL Reports Summary (/v1/reports/summary)
+      if (pathname === '/v1/reports/summary' && request.method === 'GET') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(
+            request,
+            { error: 'Staff authentication required' },
+            !user ? 401 : 403
+          );
+        }
+
+        const todayIso = getCairoTodayIso();
+        const allTime = url.searchParams.get('allTime') === '1';
+        const defaultFrom = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        const dateFromRaw = (url.searchParams.get('dateFrom') || '').trim().slice(0, 10);
+        const dateToRaw = (url.searchParams.get('dateTo') || '').trim().slice(0, 10);
+        const dateFrom = allTime ? '' : (/^\d{4}-\d{2}-\d{2}$/.test(dateFromRaw) ? dateFromRaw : defaultFrom);
+        const dateTo = /^\d{4}-\d{2}-\d{2}$/.test(dateToRaw) ? dateToRaw : todayIso;
+        const branchParam = (url.searchParams.get('branch') || '').trim();
+        const hasBranch = Boolean(branchParam && branchParam.toLowerCase() !== 'all');
+
+        const cClauses = ['is_deleted = 0', "status_lower != 'merged'", 'merged_into IS NULL'];
+        const cBinds: unknown[] = [];
+        if (hasBranch) {
+          cClauses.push('branch = ?');
+          cBinds.push(branchParam);
+        }
+
+        const pClauses = ['is_deleted = 0', "status_lower = 'paid'"];
+        const pBinds: unknown[] = [];
+        if (dateFrom) {
+          pClauses.push('date_iso >= ?');
+          pBinds.push(dateFrom);
+        }
+        if (dateTo) {
+          pClauses.push('date_iso <= ?');
+          pBinds.push(dateTo);
+        }
+        if (hasBranch) {
+          pClauses.push('branch = ?');
+          pBinds.push(branchParam);
+        }
+
+        const aClauses: string[] = [];
+        const aBinds: unknown[] = [];
+        if (dateFrom) {
+          aClauses.push('date_iso >= ?');
+          aBinds.push(dateFrom);
+        }
+        if (dateTo) {
+          aClauses.push('date_iso <= ?');
+          aBinds.push(dateTo);
+        }
+        if (hasBranch) {
+          aClauses.push('branch = ?');
+          aBinds.push(branchParam);
+        }
+        const aWhere = aClauses.length > 0 ? `WHERE ${aClauses.join(' AND ')}` : '';
+        const pWhere = pClauses.join(' AND ');
+
+        const repCacheKey = `repsummary:${dateFrom}:${dateTo}:${allTime ? 1 : 0}:${branchParam}`;
+        const repCached =
+          !overlayIndex.cols.clients &&
+          !overlayIndex.cols.payments &&
+          !overlayIndex.cols.attendance
+            ? getEdgeSummaryCached(repCacheKey)
+            : null;
+        if (repCached) {
+          return jsonResponse(request, repCached);
+        }
+
+        if (
+          primaryBackend === 'postgres' &&
+          !overlayIndex.cols.clients &&
+          !overlayIndex.cols.payments &&
+          !overlayIndex.cols.attendance
+        ) {
+          try {
+            const pgRep = await pgGetReportsSummary(env, activeTenantId, {
+              dateFrom,
+              dateTo,
+              allTime,
+              branch: branchParam,
+            });
+            setEdgeSummaryCached(repCacheKey, pgRep);
+            return jsonResponse(request, pgRep);
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+          }
+        }
+
+        const batchResults = await readDb.batch([
+          readDb.prepare(
+            `SELECT
+              SUM(CASE WHEN status_lower = 'active' THEN 1 ELSE 0 END) AS active,
+              SUM(CASE WHEN status_lower IN ('nearly expired', 'nearly_expired') OR is_nearly_expired = 1 THEN 1 ELSE 0 END) AS nearlyExpired,
+              SUM(CASE WHEN status_lower IN ('hold', 'frozen') THEN 1 ELSE 0 END) AS hold,
+              SUM(CASE WHEN status_lower = 'expired' THEN 1 ELSE 0 END) AS expired,
+              SUM(CASE WHEN status_lower = 'lead' THEN 1 ELSE 0 END) AS leads,
+              COUNT(*) AS total
+             FROM clients_idx WHERE ${cClauses.join(' AND ')}`
+          ).bind(...cBinds),
+          readDb.prepare(
+            `SELECT COALESCE(SUM(collected), 0) AS totalCollected, COUNT(*) AS totalTransactions
+             FROM payments_idx WHERE ${pWhere}`
+          ).bind(...pBinds),
+          readDb.prepare(
+            `SELECT month_prefix AS month, COALESCE(SUM(collected), 0) AS revenue, COUNT(*) AS count
+             FROM payments_idx WHERE ${pWhere} AND month_prefix != ''
+             GROUP BY month_prefix ORDER BY month_prefix ASC`
+          ).bind(...pBinds),
+          readDb.prepare(
+            `SELECT COALESCE(NULLIF(branch, ''), 'Unassigned') AS branch, COALESCE(SUM(collected), 0) AS revenue, COUNT(*) AS count
+             FROM payments_idx WHERE ${pWhere}
+             GROUP BY branch ORDER BY revenue DESC`
+          ).bind(...pBinds),
+          readDb.prepare(
+            `SELECT COALESCE(NULLIF(method_lower, ''), 'other') AS method, COALESCE(SUM(collected), 0) AS revenue, COUNT(*) AS count
+             FROM payments_idx WHERE ${pWhere}
+             GROUP BY method_lower ORDER BY revenue DESC`
+          ).bind(...pBinds),
+          readDb.prepare(
+            `SELECT COALESCE(NULLIF(package_category, ''), 'Other') AS category, COALESCE(SUM(collected), 0) AS revenue, COUNT(*) AS count
+             FROM payments_idx WHERE ${pWhere}
+             GROUP BY package_category ORDER BY revenue DESC`
+          ).bind(...pBinds),
+          readDb.prepare(
+            `SELECT COALESCE(NULLIF(sales_name_lower, ''), 'unassigned') AS salesRep, COALESCE(SUM(collected), 0) AS revenue, COUNT(*) AS count
+             FROM payments_idx WHERE ${pWhere}
+             GROUP BY sales_name_lower ORDER BY revenue DESC LIMIT 20`
+          ).bind(...pBinds),
+          readDb.prepare(
+            `SELECT COUNT(*) AS totalCheckIns, COUNT(DISTINCT client_id) AS uniqueMembers
+             FROM attendance_idx ${aWhere}`
+          ).bind(...aBinds),
+          readDb.prepare(
+            `SELECT date_iso AS date, COUNT(*) AS count
+             FROM attendance_idx ${aWhere}
+             GROUP BY date_iso ORDER BY date_iso DESC LIMIT 31`
+          ).bind(...aBinds),
+        ]);
+
+        const cs = (batchResults[0]?.results?.[0] ?? {}) as Record<string, number | undefined>;
+        const rs = (batchResults[1]?.results?.[0] ?? {}) as Record<string, number | undefined>;
+        const totalCollected = Number(rs.totalCollected ?? 0);
+        const totalTransactions = Number(rs.totalTransactions ?? 0);
+        const att = (batchResults[7]?.results?.[0] ?? {}) as Record<string, number | undefined>;
+
+        const repSummaryPayload = {
+          dateFrom,
+          dateTo,
+          allTime,
+          clientStats: {
+            active: Number(cs.active ?? 0),
+            nearlyExpired: Number(cs.nearlyExpired ?? 0),
+            hold: Number(cs.hold ?? 0),
+            expired: Number(cs.expired ?? 0),
+            leads: Number(cs.leads ?? 0),
+            total: Number(cs.total ?? 0),
+          },
+          revenueSummary: {
+            totalCollected,
+            totalTransactions,
+            avgTicket: totalTransactions > 0 ? Math.round(totalCollected / totalTransactions) : 0,
+          },
+          revenueByMonth: batchResults[2]?.results ?? [],
+          revenueByBranch: batchResults[3]?.results ?? [],
+          revenueByMethod: batchResults[4]?.results ?? [],
+          revenueByCategory: batchResults[5]?.results ?? [],
+          topSalesReps: batchResults[6]?.results ?? [],
+          attendanceSummary: {
+            totalCheckIns: Number(att.totalCheckIns ?? 0),
+            uniqueMembers: Number(att.uniqueMembers ?? 0),
+            byDay: (batchResults[8]?.results ?? []).reverse(),
+          },
+          source: 'primary',
+        };
+        setEdgeSummaryCached(repCacheKey, repSummaryPayload);
+        return jsonResponse(request, repSummaryPayload);
+      }
+
+      // 4b-5d. Single-Hop Reception Check-In Lookup (/v1/attendance/checkin-lookup)
+      if (pathname === '/v1/attendance/checkin-lookup' && request.method === 'GET') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(
+            request,
+            { error: 'Staff authentication required' },
+            !user ? 401 : 403
+          );
+        }
+
+        const rawCode = (url.searchParams.get('code') || '').trim();
+        if (!rawCode) {
+          return jsonResponse(request, { client: null, checkedInToday: false, todayCheckIns: [], unpaidDebtCount: 0, unpaidDebtTotal: 0 });
+        }
+
+        if (
+          primaryBackend === 'postgres' &&
+          !overlayIndex.cols.clients &&
+          !overlayIndex.cols.attendance &&
+          !overlayIndex.cols.payments
+        ) {
+          try {
+            const pgLookup = await pgCheckinLookup(env, activeTenantId, {
+              code: rawCode,
+              todayIso: getCairoTodayIso(),
+            });
+            return jsonResponse(request, pgLookup);
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+          }
+        }
+
+        const variants = getMemberCodeVariantsWorker(rawCode);
+        const variantsLower = variants.map((v) => v.toLowerCase());
+        const normPhone = normalizeEgyptPhoneWorker(rawCode);
+        const todayIso = getCairoTodayIso();
+
+        const ph = variantsLower.map(() => '?').join(', ');
+        const lookupClauses: string[] = [];
+        const lookupBinds: unknown[] = [];
+        if (variantsLower.length > 0) {
+          lookupClauses.push(`LOWER(c.member_id) IN (${ph})`);
+          lookupBinds.push(...variantsLower);
+          lookupClauses.push(`LOWER(c.barcode) IN (${ph})`);
+          lookupBinds.push(...variantsLower);
+          lookupClauses.push(`LOWER(c.card_id) IN (${ph})`);
+          lookupBinds.push(...variantsLower);
+          lookupClauses.push(`LOWER(c.redgits_id) IN (${ph})`);
+          lookupBinds.push(...variantsLower);
+          lookupClauses.push(`c.doc_id IN (${variants.map(() => '?').join(', ')})`);
+          lookupBinds.push(...variants);
+        }
+        if (normPhone) {
+          lookupClauses.push('c.normalized_phone = ?');
+          lookupBinds.push(normPhone);
+        }
+
+        let candidates: StoredDoc[] = [];
+        if (lookupClauses.length > 0) {
+          const rows = await readDb.prepare(
+            `SELECT f.doc_id, f.data, f.created_at, f.updated_at
+             FROM clients_idx c
+             JOIN fs_docs f ON f.col_path = 'clients' AND f.doc_id = c.doc_id
+             WHERE c.is_deleted = 0 AND c.merged_into IS NULL AND (${lookupClauses.join(' OR ')})
+             LIMIT 10`
+          )
+            .bind(...lookupBinds)
+            .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+
+          for (const r of rows.results ?? []) {
+            try {
+              candidates.push({
+                id: r.doc_id,
+                data: JSON.parse(r.data) as Record<string, unknown>,
+                createdAt: r.created_at,
+                updatedAt: r.updated_at,
+              });
+            } catch {}
+          }
+        }
+
+        const parsedQ = normalizeClientSearchQuery(rawCode);
+        candidates.sort((a, b) => scoreClientDocMatch(b, parsedQ, 'id') - scoreClientDocMatch(a, parsedQ, 'id'));
+        const matchedClient: StoredDoc | null = candidates[0] ?? null;
+
+        if (!matchedClient) {
+          return jsonResponse(request, {
+            client: null,
+            checkedInToday: false,
+            todayCheckIns: [],
+            unpaidDebtCount: 0,
+            unpaidDebtTotal: 0,
+            source: 'primary',
+          });
+        }
+
+        const extraBatch = await readDb.batch([
+          readDb.prepare(
+            `SELECT f.doc_id, f.data, f.created_at, f.updated_at
+             FROM attendance_idx a
+             JOIN fs_docs f ON f.col_path = 'attendance' AND f.doc_id = a.doc_id
+             WHERE a.client_id = ? AND a.date_iso = ?
+             ORDER BY a.updated_at DESC
+             LIMIT 10`
+          ).bind(matchedClient.id, todayIso),
+          readDb.prepare(
+            `SELECT COUNT(*) AS debtCount, COALESCE(SUM(remaining), 0) AS debtTotal
+             FROM payments_idx
+             WHERE client_id = ? AND remaining > 0 AND is_deleted = 0 AND status_lower != 'refunded'`
+          ).bind(matchedClient.id),
+        ]);
+
+        const todayCheckIns: StoredDoc[] = [];
+        for (const r of (extraBatch[0]?.results ?? []) as Array<{ doc_id: string; data: string; created_at: number; updated_at: number }>) {
+          try {
+            todayCheckIns.push({
+              id: r.doc_id,
+              data: JSON.parse(r.data) as Record<string, unknown>,
+              createdAt: r.created_at,
+              updatedAt: r.updated_at,
+            });
+          } catch {}
+        }
+        const debtRow = (extraBatch[1]?.results?.[0] ?? {}) as { debtCount?: number; debtTotal?: number };
+
+        return jsonResponse(request, {
+          client: matchedClient,
+          checkedInToday: todayCheckIns.length > 0,
+          todayCheckIns,
+          unpaidDebtCount: Number(debtRow.debtCount ?? 0),
+          unpaidDebtTotal: Number(debtRow.debtTotal ?? 0),
+          source: 'primary',
+        });
+      }
+
+      // 4b-6. Single-Hop Member Mobile App Bootstrap (/v1/member/bootstrap)
+      if (pathname === '/v1/member/bootstrap' && request.method === 'GET') {
+        if (!user) {
+          return jsonResponse(request, { error: 'Authentication required' }, 401);
+        }
+
+        if (
+          primaryBackend === 'postgres' &&
+          !overlayIndex.cols.users &&
+          !overlayIndex.cols.clients &&
+          !overlayIndex.cols.attendance
+        ) {
+          try {
+            const pgBoot = await pgGetMemberBootstrap(env, activeTenantId, {
+              userUid: user.uid,
+              userEmail: user.email,
+            });
+            return jsonResponse(request, pgBoot);
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+          }
+        }
+
+        // Resolve caller's own user document strictly by verified auth UID
+        let userDocData: Record<string, unknown> | null = null;
+        if (overlayIndex.cols['users']) {
+          const ovUser = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, 'users', user.uid);
+          if (ovUser && ovUser !== 'deleted') {
+            userDocData = ovUser.data;
+          }
+        }
+        if (!userDocData) {
+          const userRow = await readDb.prepare(
+            `SELECT data FROM fs_docs WHERE col_path = 'users' AND doc_id = ? LIMIT 1`
+          )
+            .bind(user.uid)
+            .first<{ data: string }>();
+          if (userRow?.data) {
+            try {
+              userDocData = JSON.parse(userRow.data) as Record<string, unknown>;
+            } catch {}
+          }
+        }
+
+        const clientDocId = typeof userDocData?.clientDocId === 'string' ? userDocData.clientDocId.trim() : '';
+        const clientRecordId = typeof userDocData?.clientRecordId === 'string' ? userDocData.clientRecordId.trim() : '';
+        const userPhone = typeof userDocData?.phone === 'string' ? userDocData.phone.trim() : '';
+        const userEmail = (
+          (typeof userDocData?.email === 'string' ? userDocData.email : '') ||
+          user.email ||
+          ''
+        )
+          .trim()
+          .toLowerCase();
+        const codeVariants = clientRecordId ? getMemberCodeVariantsWorker(clientRecordId) : [];
+        const normPhone = userPhone ? normalizeEgyptPhoneWorker(userPhone) : '';
+
+        const matchClauses: string[] = [];
+        const matchBinds: unknown[] = [];
+        if (clientDocId) {
+          matchClauses.push('doc_id = ?');
+          matchBinds.push(clientDocId);
+        }
+        matchClauses.push("json_extract(data, '$.portalUserId') = ?");
+        matchBinds.push(user.uid);
+        if (codeVariants.length > 0) {
+          const ph = codeVariants.map(() => '?').join(', ');
+          matchClauses.push(`json_extract(data, '$.memberId') IN (${ph})`);
+          matchBinds.push(...codeVariants);
+          matchClauses.push(`json_extract(data, '$.barcode') IN (${ph})`);
+          matchBinds.push(...codeVariants);
+        }
+        if (normPhone) {
+          matchClauses.push("json_extract(data, '$.normalized_phone') = ?");
+          matchBinds.push(normPhone);
+        }
+        if (userEmail) {
+          matchClauses.push("LOWER(json_extract(data, '$.email')) = ?");
+          matchBinds.push(userEmail);
+        }
+
+        const parseRawRows = (rows: Array<{ doc_id: string; data: string; created_at: number; updated_at: number }>): StoredDoc[] => {
+          const out: StoredDoc[] = [];
+          for (const r of rows) {
+            try {
+              out.push({
+                id: r.doc_id,
+                data: JSON.parse(r.data) as Record<string, unknown>,
+                createdAt: r.created_at,
+                updatedAt: r.updated_at,
+              });
+            } catch {}
+          }
+          return out;
+        };
+
+        let primaryClient: StoredDoc | null = null;
+        if (matchClauses.length > 0) {
+          const candidateRows = await readDb.prepare(
+            `SELECT doc_id, data, created_at, updated_at
+             FROM fs_docs
+             WHERE col_path = 'clients'
+               AND COALESCE(json_extract(data, '$.isDeleted'), 0) = 0
+               AND (${matchClauses.join(' OR ')})
+             LIMIT 10`
+          )
+            .bind(...matchBinds)
+            .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+
+          let candidates = parseRawRows(candidateRows.results ?? []);
+          if (overlayIndex.cols['clients']) {
+            const clientOverlay = await loadOverlayShardsForCollection(env.WRITE_OVERLAY, overlayIndex, 'clients');
+            candidates = mergeOverlayShardsIntoDocs(clientOverlay, candidates);
+          }
+
+          // Deterministic priority match: clientDocId -> portalUserId -> memberId -> barcode -> phone -> email
+          primaryClient =
+            (clientDocId ? candidates.find((c) => c.id === clientDocId) : undefined) ??
+            candidates.find((c) => c.data.portalUserId === user.uid) ??
+            (codeVariants.length > 0
+              ? candidates.find((c) => codeVariants.includes(String(c.data.memberId || '')))
+              : undefined) ??
+            (codeVariants.length > 0
+              ? candidates.find((c) => codeVariants.includes(String(c.data.barcode || '')))
+              : undefined) ??
+            (normPhone ? candidates.find((c) => String(c.data.normalized_phone || '') === normPhone) : undefined) ??
+            (userEmail
+              ? candidates.find((c) => String(c.data.email || '').trim().toLowerCase() === userEmail)
+              : undefined) ??
+            candidates[0] ??
+            null;
+        }
+
+        let linkedClients: StoredDoc[] = [];
+        let attendances: StoredDoc[] = [];
+        if (primaryClient) {
+          const pData = primaryClient.data || {};
+          const rawPhone = String(pData.phone || pData.parentPhone || '').trim();
+          const pNormPhone = String(pData.normalized_phone || (rawPhone ? normalizeEgyptPhoneWorker(rawPhone) : '')).trim();
+          const parentId = typeof pData.parentId === 'string' ? pData.parentId.trim() : '';
+          const linkedIds = Array.isArray(pData.linkedClientIds)
+            ? pData.linkedClientIds.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 10)
+            : [];
+
+          const sibClauses: string[] = [];
+          const sibBinds: unknown[] = [];
+          if (linkedIds.length > 0) {
+            sibClauses.push(`doc_id IN (${linkedIds.map(() => '?').join(', ')})`);
+            sibBinds.push(...linkedIds);
+          }
+          if (parentId) {
+            sibClauses.push("json_extract(data, '$.parentId') = ?");
+            sibBinds.push(parentId);
+          }
+          if (pNormPhone) {
+            sibClauses.push("json_extract(data, '$.normalized_phone') = ?");
+            sibBinds.push(pNormPhone);
+          }
+          if (rawPhone) {
+            sibClauses.push("json_extract(data, '$.phone') = ?");
+            sibBinds.push(rawPhone);
+          }
+
+          const batchStmts: D1PreparedStatement[] = [
+            readDb.prepare(
+              `SELECT doc_id, data, created_at, updated_at
+               FROM fs_docs
+               WHERE col_path = 'attendance' AND json_extract(data, '$.clientId') = ?
+               ORDER BY updated_at DESC
+               LIMIT 25`
+            ).bind(primaryClient.id),
+          ];
+          if (sibClauses.length > 0) {
+            batchStmts.push(
+              readDb.prepare(
+                `SELECT doc_id, data, created_at, updated_at
+                 FROM fs_docs
+                 WHERE col_path = 'clients'
+                   AND doc_id != ?
+                   AND COALESCE(json_extract(data, '$.isDeleted'), 0) = 0
+                   AND (${sibClauses.join(' OR ')})
+                 LIMIT 15`
+              ).bind(primaryClient.id, ...sibBinds)
+            );
+          }
+
+          const batchResults = await readDb.batch(batchStmts);
+          attendances = parseRawRows(
+            (batchResults[0]?.results ?? []) as Array<{ doc_id: string; data: string; created_at: number; updated_at: number }>
+          );
+          if (sibClauses.length > 0 && batchResults[1]) {
+            linkedClients = parseRawRows(
+              (batchResults[1]?.results ?? []) as Array<{ doc_id: string; data: string; created_at: number; updated_at: number }>
+            );
+          }
+        }
+
+        return jsonResponse(request, {
+          primaryClient: primaryClient ? projectSlimClientDoc(primaryClient) : null,
+          linkedClients: linkedClients.map((c) => projectSlimClientDoc(c)),
+          attendances,
+          source: 'primary',
+        });
+      }
+
+      // 4c. Server-side D1 Global Database Totals & RedGITS Guest Conversion Report (/v1/reports/guests)
+      if (pathname === '/v1/reports/guests' && request.method === 'GET') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(
+            request,
+            { error: 'Staff authentication required' },
+            !user ? 401 : 403
+          );
+        }
+
+        const dateFromRaw = (url.searchParams.get('dateFrom') || '').trim().slice(0, 10);
+        const dateToRaw = (url.searchParams.get('dateTo') || '').trim().slice(0, 10);
+        const dateFrom = /^\d{4}-\d{2}-\d{2}$/.test(dateFromRaw) ? dateFromRaw : '';
+        const dateTo = /^\d{4}-\d{2}-\d{2}$/.test(dateToRaw) ? dateToRaw : '';
+        const salesRep = (url.searchParams.get('salesRep') || '').trim();
+        const comeFrom = (url.searchParams.get('comeFrom') || '').trim();
+        const search = (url.searchParams.get('search') || '').trim().toLowerCase();
+        const onlyNoCall = url.searchParams.get('onlyNoCall') === '1';
+        const pageRaw = parseInt(url.searchParams.get('page') || '1', 10);
+        const page = Number.isFinite(pageRaw) ? Math.max(1, pageRaw) : 1;
+        const pageSizeRaw = parseInt(url.searchParams.get('pageSize') || '50', 10);
+        const pageSize = Number.isFinite(pageSizeRaw)
+          ? Math.min(Math.max(pageSizeRaw, 10), 2000)
+          : 50;
+        const offset = (page - 1) * pageSize;
+
+        const guestsCacheKey = `guests:${dateFrom}:${dateTo}:${salesRep}:${comeFrom}:${search}:${onlyNoCall ? 1 : 0}:${page}:${pageSize}`;
+        const guestsCached = !overlayIndex.cols.clients ? getEdgeSummaryCached(guestsCacheKey) : null;
+        if (guestsCached) {
+          return jsonResponse(request, guestsCached);
+        }
+
+        const baseWhere =
+          "col_path = 'clients' AND COALESCE(json_extract(data, '$.isDeleted'), 0) != 1 AND json_extract(data, '$.mergedInto') IS NULL";
+        const createdDateExpr =
+          "substr(COALESCE(NULLIF(json_extract(data,'$.createdAt'),''), NULLIF(json_extract(data,'$.startDate'),''), ''), 1, 10)";
+        const salesExpr =
+          "COALESCE(NULLIF(TRIM(json_extract(data,'$.salesName')),''), NULLIF(TRIM(json_extract(data,'$.salesRep')),''), 'Unassigned')";
+        const comeFromExpr =
+          "COALESCE(NULLIF(TRIM(json_extract(data,'$.comeFromType')),''), NULLIF(TRIM(json_extract(data,'$.category')),''), NULLIF(TRIM(json_extract(data,'$.source')),''), 'Other')";
+        const noCallExpr = "TRIM(COALESCE(json_extract(data,'$.lastCall.text'),'')) = ''";
+
+        const filterClauses = [baseWhere];
+        const filterBinds: unknown[] = [];
+        const idxClauses = ['is_deleted = 0', 'merged_into IS NULL'];
+        const idxBinds: unknown[] = [];
+
+        if (dateFrom) {
+          filterClauses.push(`${createdDateExpr} >= ?`);
+          filterBinds.push(dateFrom);
+          idxClauses.push('created_at_iso >= ?');
+          idxBinds.push(dateFrom);
+        }
+        if (dateTo) {
+          filterClauses.push(`${createdDateExpr} <= ?`);
+          filterBinds.push(dateTo);
+          idxClauses.push('created_at_iso <= ?');
+          idxBinds.push(dateTo);
+        }
+        if (salesRep && salesRep.toLowerCase() !== 'all') {
+          filterClauses.push(`LOWER(${salesExpr}) = LOWER(?)`);
+          filterBinds.push(salesRep);
+          idxClauses.push("COALESCE(NULLIF(sales_name_lower, ''), 'unassigned') = LOWER(?)");
+          idxBinds.push(salesRep);
+        }
+        if (comeFrom && comeFrom.toLowerCase() !== 'all') {
+          filterClauses.push(`LOWER(${comeFromExpr}) = LOWER(?)`);
+          filterBinds.push(comeFrom);
+          idxClauses.push("LOWER(COALESCE(NULLIF(come_from, ''), 'Other')) = LOWER(?)");
+          idxBinds.push(comeFrom);
+        }
+        if (search) {
+          filterClauses.push(
+            "LOWER(COALESCE(json_extract(data,'$.name'),'') || ' ' || COALESCE(json_extract(data,'$.phone'),'') || ' ' || COALESCE(json_extract(data,'$.redgitsId'),'') || ' ' || COALESCE(json_extract(data,'$.leadId'),'') || ' ' || COALESCE(json_extract(data,'$.lastCall.text'),'')) LIKE ?"
+          );
+          filterBinds.push(`%${search}%`);
+        }
+
+        const filterWhere = filterClauses.join(' AND ');
+        const idxWhere = idxClauses.join(' AND ');
+        const idxGuestRowsWhere = `${idxWhere} AND status_lower IN ('lead','new')${
+          onlyNoCall ? ' AND has_last_call = 0' : ''
+        }`;
+        const guestRowsWhere = `${filterWhere} AND json_extract(data,'$.status') IN ('Lead','New')${
+          onlyNoCall ? ` AND ${noCallExpr}` : ''
+        }`;
+
+        const reportRes = await executeReadWithFailover({
+          breaker: circuitBreaker,
+          label: 'GET /v1/reports/guests',
+          primaryFn: async () => {
+            const summaryStmt = search
+              ? readDb.prepare(
+                  `SELECT
+                    SUM(CASE WHEN json_extract(data,'$.status') IN ('Lead','New') THEN 1 ELSE 0 END) AS stillGuests,
+                    SUM(CASE WHEN json_extract(data,'$.status') IN ('Active','Expired','Hold') THEN 1 ELSE 0 END) AS becameMembers,
+                    SUM(CASE WHEN json_extract(data,'$.status') IN ('Lead','New') AND ${noCallExpr} THEN 1 ELSE 0 END) AS guestsNoCall
+                  FROM fs_docs
+                  WHERE ${filterWhere}`
+                ).bind(...filterBinds)
+              : readDb.prepare(
+                  `SELECT
+                    SUM(CASE WHEN status_lower IN ('lead','new') THEN 1 ELSE 0 END) AS stillGuests,
+                    SUM(CASE WHEN status_lower IN ('active','expired','hold') THEN 1 ELSE 0 END) AS becameMembers,
+                    SUM(CASE WHEN status_lower IN ('lead','new') AND has_last_call = 0 THEN 1 ELSE 0 END) AS guestsNoCall
+                  FROM clients_idx
+                  WHERE ${idxWhere}`
+                ).bind(...idxBinds);
+
+            const bySalesStmt = search
+              ? readDb.prepare(
+                  `SELECT
+                    ${salesExpr} AS salesRep,
+                    SUM(CASE WHEN json_extract(data,'$.status') IN ('Lead','New') THEN 1 ELSE 0 END) AS guests,
+                    SUM(CASE WHEN json_extract(data,'$.status') IN ('Active','Expired','Hold') THEN 1 ELSE 0 END) AS members
+                  FROM fs_docs
+                  WHERE ${filterWhere}
+                  GROUP BY ${salesExpr}
+                  HAVING (guests + members) > 0
+                  ORDER BY (guests + members) DESC
+                  LIMIT 40`
+                ).bind(...filterBinds)
+              : readDb.prepare(
+                  `SELECT
+                    COALESCE(NULLIF(sales_rep, ''), 'Unassigned') AS salesRep,
+                    SUM(CASE WHEN status_lower IN ('lead','new') THEN 1 ELSE 0 END) AS guests,
+                    SUM(CASE WHEN status_lower IN ('active','expired','hold') THEN 1 ELSE 0 END) AS members
+                  FROM clients_idx
+                  WHERE ${idxWhere}
+                  GROUP BY COALESCE(NULLIF(sales_rep, ''), 'Unassigned')
+                  HAVING (guests + members) > 0
+                  ORDER BY (guests + members) DESC
+                  LIMIT 40`
+                ).bind(...idxBinds);
+
+            const byComeFromStmt = search
+              ? readDb.prepare(
+                  `SELECT
+                    ${comeFromExpr} AS comeFrom,
+                    SUM(CASE WHEN json_extract(data,'$.status') IN ('Lead','New') THEN 1 ELSE 0 END) AS guests,
+                    SUM(CASE WHEN json_extract(data,'$.status') IN ('Active','Expired','Hold') THEN 1 ELSE 0 END) AS members
+                  FROM fs_docs
+                  WHERE ${filterWhere}
+                  GROUP BY ${comeFromExpr}
+                  HAVING (guests + members) > 0
+                  ORDER BY (guests + members) DESC
+                  LIMIT 25`
+                ).bind(...filterBinds)
+              : readDb.prepare(
+                  `SELECT
+                    COALESCE(NULLIF(come_from, ''), 'Other') AS comeFrom,
+                    SUM(CASE WHEN status_lower IN ('lead','new') THEN 1 ELSE 0 END) AS guests,
+                    SUM(CASE WHEN status_lower IN ('active','expired','hold') THEN 1 ELSE 0 END) AS members
+                  FROM clients_idx
+                  WHERE ${idxWhere}
+                  GROUP BY COALESCE(NULLIF(come_from, ''), 'Other')
+                  HAVING (guests + members) > 0
+                  ORDER BY (guests + members) DESC
+                  LIMIT 25`
+                ).bind(...idxBinds);
+
+            const noCallStmt = search
+              ? readDb.prepare(
+                  `SELECT
+                    doc_id AS id,
+                    COALESCE(NULLIF(json_extract(data,'$.leadId'),''), NULLIF(json_extract(data,'$.redgitsId'),''), doc_id) AS code,
+                    COALESCE(json_extract(data,'$.name'),'') AS name,
+                    COALESCE(json_extract(data,'$.phone'),'') AS phone,
+                    ${salesExpr} AS salesName,
+                    ${comeFromExpr} AS comeFrom,
+                    COALESCE(NULLIF(json_extract(data,'$.advertisingSource'),''), json_extract(data,'$.source'), '') AS source,
+                    COALESCE(NULLIF(json_extract(data,'$.createdAt'),''), json_extract(data,'$.startDate'), '') AS createdAt
+                  FROM fs_docs
+                  WHERE ${filterWhere} AND json_extract(data,'$.status') IN ('Lead','New') AND ${noCallExpr}
+                  ORDER BY COALESCE(json_extract(data,'$.createdAt'),'') DESC, rowid DESC
+                  LIMIT 25`
+                ).bind(...filterBinds)
+              : readDb.prepare(
+                  `SELECT
+                    f.doc_id AS id,
+                    COALESCE(NULLIF(c.lead_id,''), NULLIF(c.redgits_id,''), f.doc_id) AS code,
+                    c.name AS name,
+                    c.phone AS phone,
+                    COALESCE(NULLIF(c.sales_rep,''), 'Unassigned') AS salesName,
+                    COALESCE(NULLIF(c.come_from,''), 'Other') AS comeFrom,
+                    COALESCE(NULLIF(json_extract(f.data,'$.advertisingSource'),''), json_extract(f.data,'$.source'), '') AS source,
+                    COALESCE(NULLIF(json_extract(f.data,'$.createdAt'),''), json_extract(f.data,'$.startDate'), '') AS createdAt
+                  FROM clients_idx c
+                  JOIN fs_docs f ON f.col_path = 'clients' AND f.doc_id = c.doc_id
+                  WHERE ${idxWhere} AND c.status_lower IN ('lead','new') AND c.has_last_call = 0
+                  ORDER BY c.created_at_iso DESC, c.updated_at DESC
+                  LIMIT 25`
+                ).bind(...idxBinds);
+
+            const matchingCntStmt = search
+              ? readDb.prepare(`SELECT COUNT(*) AS cnt FROM fs_docs WHERE ${guestRowsWhere}`).bind(
+                  ...filterBinds
+                )
+              : readDb.prepare(`SELECT COUNT(*) AS cnt FROM clients_idx WHERE ${idxGuestRowsWhere}`).bind(
+                  ...idxBinds
+                );
+
+            const guestPageStmt = search
+              ? readDb.prepare(
+                  `SELECT
+                    doc_id AS id,
+                    COALESCE(NULLIF(json_extract(data,'$.leadId'),''), NULLIF(json_extract(data,'$.redgitsId'),''), doc_id) AS code,
+                    COALESCE(json_extract(data,'$.name'),'') AS name,
+                    COALESCE(json_extract(data,'$.phone'),'') AS phone,
+                    ${salesExpr} AS salesName,
+                    ${comeFromExpr} AS comeFrom,
+                    COALESCE(NULLIF(json_extract(data,'$.advertisingSource'),''), json_extract(data,'$.source'), '') AS source,
+                    COALESCE(NULLIF(json_extract(data,'$.createdAt'),''), json_extract(data,'$.startDate'), '') AS createdAt,
+                    COALESCE(json_extract(data,'$.lastCall.text'),'') AS lastCallText,
+                    COALESCE(json_extract(data,'$.lastCall.date'),'') AS lastCallDate,
+                    COALESCE(json_extract(data,'$.lastCall.author'),'') AS lastCallAuthor,
+                    COALESCE(json_extract(data,'$.lastCall.outcome'),'') AS lastCallOutcome
+                  FROM fs_docs
+                  WHERE ${guestRowsWhere}
+                  ORDER BY COALESCE(json_extract(data,'$.createdAt'),'') DESC, rowid DESC
+                  LIMIT ? OFFSET ?`
+                ).bind(...filterBinds, pageSize, offset)
+              : readDb.prepare(
+                  `SELECT
+                    f.doc_id AS id,
+                    COALESCE(NULLIF(c.lead_id,''), NULLIF(c.redgits_id,''), f.doc_id) AS code,
+                    c.name AS name,
+                    c.phone AS phone,
+                    COALESCE(NULLIF(c.sales_rep,''), 'Unassigned') AS salesName,
+                    COALESCE(NULLIF(c.come_from,''), 'Other') AS comeFrom,
+                    COALESCE(NULLIF(json_extract(f.data,'$.advertisingSource'),''), json_extract(f.data,'$.source'), '') AS source,
+                    COALESCE(NULLIF(json_extract(f.data,'$.createdAt'),''), json_extract(f.data,'$.startDate'), '') AS createdAt,
+                    COALESCE(json_extract(f.data,'$.lastCall.text'),'') AS lastCallText,
+                    COALESCE(json_extract(f.data,'$.lastCall.date'),'') AS lastCallDate,
+                    COALESCE(json_extract(f.data,'$.lastCall.author'),'') AS lastCallAuthor,
+                    COALESCE(json_extract(f.data,'$.lastCall.outcome'),'') AS lastCallOutcome
+                  FROM clients_idx c
+                  JOIN fs_docs f ON f.col_path = 'clients' AND f.doc_id = c.doc_id
+                  WHERE ${idxGuestRowsWhere}
+                  ORDER BY c.created_at_iso DESC, c.updated_at DESC
+                  LIMIT ? OFFSET ?`
+                ).bind(...idxBinds, pageSize, offset);
+
+            const batchRes = await readDb.batch([
+              readDb.prepare(
+                `SELECT
+                  COUNT(*) AS totalAccounts,
+                  SUM(CASE WHEN status_lower = 'active' THEN 1 ELSE 0 END) AS activeCount,
+                  SUM(CASE WHEN status_lower = 'expired' THEN 1 ELSE 0 END) AS expiredCount,
+                  SUM(CASE WHEN status_lower = 'hold' THEN 1 ELSE 0 END) AS holdCount,
+                  SUM(CASE WHEN status_lower IN ('lead','new') THEN 1 ELSE 0 END) AS leadCount
+                FROM clients_idx
+                WHERE is_deleted = 0 AND merged_into IS NULL`
+              ),
+              summaryStmt,
+              bySalesStmt,
+              byComeFromStmt,
+              noCallStmt,
+              matchingCntStmt,
+              guestPageStmt,
+              readDb.prepare(
+                `SELECT DISTINCT sales_rep AS val FROM clients_idx WHERE is_deleted = 0 AND merged_into IS NULL AND sales_rep != '' ORDER BY val ASC LIMIT 120`
+              ),
+              readDb.prepare(
+                `SELECT DISTINCT come_from AS val FROM clients_idx WHERE is_deleted = 0 AND merged_into IS NULL AND come_from != '' ORDER BY val ASC LIMIT 40`
+              ),
+            ]);
+
+            const tRow = (batchRes[0]?.results?.[0] as Record<string, unknown> | undefined) || {};
+            const sRow = (batchRes[1]?.results?.[0] as Record<string, unknown> | undefined) || {};
+            const stillGuests = Number(sRow.stillGuests || 0);
+            const becameMembers = Number(sRow.becameMembers || 0);
+            const guestsNoCall = Number(sRow.guestsNoCall || 0);
+            const totalInRange = stillGuests + becameMembers;
+
+            const bySalesperson = ((batchRes[2]?.results || []) as Array<Record<string, unknown>>).map(
+              (r) => {
+                const g = Number(r.guests || 0);
+                const m = Number(r.members || 0);
+                const tot = g + m;
+                return {
+                  salesRep: String(r.salesRep || 'Unassigned'),
+                  guests: g,
+                  members: m,
+                  conversionPct: tot > 0 ? Math.round((m / tot) * 100) : 0,
+                };
+              }
+            );
+
+            const byLeadSource = ((batchRes[3]?.results || []) as Array<Record<string, unknown>>).map(
+              (r) => {
+                const g = Number(r.guests || 0);
+                const m = Number(r.members || 0);
+                const tot = g + m;
+                return {
+                  comeFrom: String(r.comeFrom || 'Other'),
+                  guests: g,
+                  members: m,
+                  conversionPct: tot > 0 ? Math.round((m / tot) * 100) : 0,
+                };
+              }
+            );
+
+            const noCallNewest = (batchRes[4]?.results || []) as Array<Record<string, unknown>>;
+            const totalMatchingGuests = Number(
+              ((batchRes[5]?.results?.[0] as Record<string, unknown> | undefined)?.cnt) || 0
+            );
+            const rows = (batchRes[6]?.results || []) as Array<Record<string, unknown>>;
+            const salesOptions = ((batchRes[7]?.results || []) as Array<{ val?: string }>)
+              .map((r) => String(r.val || '').trim())
+              .filter(Boolean);
+            const comeFromOptions = ((batchRes[8]?.results || []) as Array<{ val?: string }>)
+              .map((r) => String(r.val || '').trim())
+              .filter(Boolean);
+
+            return {
+              dbTotals: {
+                totalAccounts: Number(tRow.totalAccounts || 0),
+                activeCount: Number(tRow.activeCount || 0),
+                expiredCount: Number(tRow.expiredCount || 0),
+                holdCount: Number(tRow.holdCount || 0),
+                leadCount: Number(tRow.leadCount || 0),
+              },
+              summary: {
+                stillGuests,
+                becameMembers,
+                conversionPct: totalInRange > 0 ? Math.round((becameMembers / totalInRange) * 100) : 0,
+                guestsNoCall,
+              },
+              bySalesperson,
+              byLeadSource,
+              noCallNewest,
+              rows,
+              totalMatchingGuests,
+              page,
+              pageSize,
+              salesOptions,
+              comeFromOptions,
+            };
+          },
+          secondaryFn: null,
+        });
+
+        const finalGuestsPayload = {
+          ...reportRes.value,
+          source: reportRes.source,
+        };
+        setEdgeSummaryCached(guestsCacheKey, finalGuestsPayload);
+        return jsonResponse(request, finalGuestsPayload);
       }
 
       // 5. Atomic batch write endpoint (for writeBatch & runTransaction)
@@ -1981,6 +5955,70 @@ export default {
           const perm = canWriteDoc(op.type, col, id, user, profile);
           if (!perm.allowed) {
             return jsonResponse(request, { error: perm.reason || 'Forbidden' }, perm.status);
+          }
+        }
+
+        if (primaryBackend === 'postgres') {
+          const pgNowMs = Date.now();
+          const pgOps: SecondaryMutationOp[] = ops.map((op) => ({
+            type: op.type,
+            col: normalizePath(op.col),
+            id: op.id.trim(),
+            data: op.data,
+          }));
+          try {
+            const pgBatchRes = await pgApplyMutations(env, activeTenantId, pgOps, pgNowMs, {
+              beforeApply: ({ op, existing, nextData: candData }) => {
+                if (op.col !== 'payments' || profile?.isAdmin) return { allowed: true };
+                return validatePaymentMutation({
+                  op: op.type,
+                  existingData: existing?.data ?? null,
+                  existingCreatedAt: existing?.createdAt,
+                  nextData: candData,
+                  isAdmin: false,
+                  nowMs: pgNowMs,
+                });
+              },
+            });
+            if (pgBatchRes.notFoundError) {
+              return jsonResponse(
+                request,
+                { error: pgBatchRes.notFoundError, code: 'not-found' },
+                404
+              );
+            }
+            if (pgBatchRes.validationError) {
+              return jsonResponse(
+                request,
+                { error: pgBatchRes.validationError.reason },
+                pgBatchRes.validationError.status
+              );
+            }
+            const touchedColsPg = new Set<string>(pgOps.map((o) => o.col));
+            if (Array.from(touchedColsPg).some((c) => Boolean(overlayIndex.cols[c]))) {
+              await clearSyncedKeysFromShardedOverlay(
+                env.WRITE_OVERLAY,
+                overlayIndex,
+                pgOps.map((o) => ({ col: o.col, id: o.id }))
+              );
+            }
+            for (const c of touchedColsPg) invalidateStaffProfileCacheForCol(c);
+            scheduleD1BurnInMirror(
+              pgBatchRes.results.map((r) =>
+                r.data === null
+                  ? { type: 'delete', col: r.col, id: r.id }
+                  : { type: 'upsert', col: r.col, id: r.id, data: r.data }
+              ),
+              pgNowMs
+            );
+            return jsonResponse(request, {
+              ok: true,
+              count: pgOps.length,
+              updatedAt: pgNowMs,
+              source: 'postgres',
+            });
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
           }
         }
 
@@ -2017,7 +6055,7 @@ export default {
             const batchRead = await executeReadWithFailover({
               breaker: circuitBreaker,
               label: `batch readMany ${col}`,
-              primaryFn: () => readManyD1Docs(env.DB, col, remainingIds),
+              primaryFn: () => readManyD1Docs(readDb, col, remainingIds),
               secondaryFn: secondary
                 ? async () => {
                     const secMap = await secondary.getManyDocs(col, remainingIds);
@@ -2039,6 +6077,7 @@ export default {
         const stmts: D1PreparedStatement[] = [];
         const touchedCols = new Set<string>();
         const clientFtsOps: Array<{ type: 'upsert' | 'delete'; id: string; data?: Record<string, unknown> }> = [];
+        const projectionOps: ProjectionWriteOp[] = [];
         const normalizedOps: SecondaryMutationOp[] = ops.map((op) => ({
           type: op.type,
           col: normalizePath(op.col),
@@ -2070,8 +6109,11 @@ export default {
             if (col === 'clients') {
               clientFtsOps.push({ type: 'delete', id });
             }
+            if (isProjectionTrackedCol(col)) {
+              projectionOps.push({ type: 'delete', col, id });
+            }
             stmts.push(
-              env.DB.prepare(`DELETE FROM fs_docs WHERE col_path = ? AND doc_id = ?`).bind(col, id)
+              readDb.prepare(`DELETE FROM fs_docs WHERE col_path = ? AND doc_id = ?`).bind(col, id)
             );
             continue;
           }
@@ -2103,8 +6145,11 @@ export default {
             if (col === 'clients') {
               clientFtsOps.push({ type: 'upsert', id, data: nextData });
             }
+            if (isProjectionTrackedCol(col)) {
+              projectionOps.push({ type: 'upsert', col, id, data: nextData, updatedAt: nowMs });
+            }
             stmts.push(
-              env.DB.prepare(
+              readDb.prepare(
                 `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
                  VALUES (?, ?, ?, ?, ?)
                  ON CONFLICT(col_path, doc_id) DO UPDATE SET
@@ -2140,8 +6185,11 @@ export default {
           if (col === 'clients') {
             clientFtsOps.push({ type: 'upsert', id, data: nextData });
           }
+          if (isProjectionTrackedCol(col)) {
+            projectionOps.push({ type: 'upsert', col, id, data: nextData, updatedAt: nowMs });
+          }
           stmts.push(
-            env.DB.prepare(
+            readDb.prepare(
               `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?)
                ON CONFLICT(col_path, doc_id) DO UPDATE SET
@@ -2152,20 +6200,33 @@ export default {
         }
 
         for (const col of touchedCols) {
-          stmts.push(buildBumpMetaStmt(env.DB, col, nowMs));
+          stmts.push(buildBumpMetaStmt(readDb, col, nowMs));
         }
+        if (projectionOps.length > 0) {
+          stmts.push(...buildSyncProjectionStmts(readDb, projectionOps));
+        }
+
+        const hasOverlayForTouched = Array.from(touchedCols).some((c) => Boolean(overlayIndex.cols[c]));
 
         try {
           const writeRes = await executeWriteWithFailover({
             breaker: circuitBreaker,
             label: `POST /v1/batch (${normalizedOps.length} ops)`,
             primaryFn: async () => {
-              await env.DB.batch(stmts);
-              await clearSyncedKeysFromShardedOverlay(
-                env.WRITE_OVERLAY,
-                overlayIndex,
-                normalizedOps.map((op) => ({ col: op.col, id: op.id }))
-              );
+              if (stmts.length <= 80) {
+                await readDb.batch(stmts);
+              } else {
+                for (let i = 0; i < stmts.length; i += 80) {
+                  await readDb.batch(stmts.slice(i, i + 80));
+                }
+              }
+              if (hasOverlayForTouched) {
+                await clearSyncedKeysFromShardedOverlay(
+                  env.WRITE_OVERLAY,
+                  overlayIndex,
+                  normalizedOps.map((op) => ({ col: op.col, id: op.id }))
+                );
+              }
               for (const col of touchedCols) {
                 invalidateStaffProfileCacheForCol(col);
               }
@@ -2185,8 +6246,13 @@ export default {
             nowMs,
           });
 
-          if (writeRes.source === 'primary' && secondary) {
-            scheduleBackground(mirrorOpsToSecondary(secondary, normalizedOps, nowMs));
+          if (writeRes.source === 'primary') {
+            if (clientFtsOps.length > 0) {
+              scheduleBackground(syncClientFtsBestEffort(env.DB, clientFtsOps));
+            }
+            if (secondary) {
+              scheduleBackground(mirrorOpsToSecondary(secondary, normalizedOps, nowMs));
+            }
           } else if (writeRes.source === 'secondary') {
             await mirrorSecondaryWriteToOverlay(
               env.WRITE_OVERLAY,
@@ -2196,10 +6262,6 @@ export default {
               nowMs,
               'BATCH'
             );
-          }
-
-          if (clientFtsOps.length > 0) {
-            await syncClientFtsBestEffort(env.DB, clientFtsOps);
           }
 
           return jsonResponse(request, {
@@ -2252,8 +6314,8 @@ export default {
         }
       }
 
-      // 2. Every 30 min: delta-only RedGITS sync (unless another sync is currently active)
-      if (controller.cron === '*/30 * * * *') {
+      // 2. Every 15 min: delta-only RedGITS leads/expired sync (:15/:45) and fast full-club sync (:00/:30)
+      if (controller.cron === '*/15 * * * *' || controller.cron === '*/30 * * * *') {
         try {
           const curStatus = await readD1Doc(env.DB, 'settings', 'redgits_sync_status').catch(() => null);
           const statusData = curStatus?.data as Record<string, unknown> | undefined;
@@ -2263,17 +6325,43 @@ export default {
             Date.now() - Date.parse(String(statusData.startedAt)) < 90_000;
 
           if (!alreadyRunning) {
+            const scheduledMin = new Date(controller.scheduledTime || Date.now()).getUTCMinutes();
+            const cronMode: 'fast' | 'leads' = scheduledMin % 30 === 0 ? 'fast' : 'leads';
             const result = await runWorkerRedgitsDiffSync({
               db: env.DB,
               secondary,
-              mode: 'fast',
+              mode: cronMode,
               caller: {
                 email: 'cron@inzanathletics.com',
                 name: 'Automated Cron Sync',
               },
             });
-            if (secondary && result.secondaryOps.length > 0) {
-              await mirrorOpsToSecondary(secondary, result.secondaryOps, Date.now()).catch(() => {});
+            if (result.secondaryOps.length > 0) {
+              if (resolvePrimaryBackend(env) === 'postgres') {
+                const nowCronMs = Date.now();
+                for (let i = 0; i < result.secondaryOps.length; i += 250) {
+                  await pgApplyMutations(
+                    env,
+                    'inzanathletics',
+                    result.secondaryOps.slice(i, i + 250),
+                    nowCronMs
+                  ).catch(() => {});
+                }
+                const syncDoc = await readD1Doc(env.DB, 'settings', 'redgits_sync_status').catch(() => null);
+                if (syncDoc?.data) {
+                  await pgApplyMutations(
+                    env,
+                    'inzanathletics',
+                    [{ type: 'set', col: 'settings', id: 'redgits_sync_status', data: syncDoc.data }],
+                    nowCronMs
+                  ).catch(() => {});
+                }
+                for (const col of ['clients', 'payments', 'attendance', 'packages', 'guestInvites', 'users', 'coaches', 'settings']) {
+                  invalidateStaffProfileCacheForCol(col);
+                }
+              } else if (secondary) {
+                await mirrorOpsToSecondary(secondary, result.secondaryOps, Date.now()).catch(() => {});
+              }
             }
           }
         } catch (err) {
@@ -2292,5 +6380,89 @@ export default {
     };
 
     ctx.waitUntil(runTask());
+  },
+
+  async queue(
+    batch: MessageBatch<AsyncQueueMessage>,
+    env: Env,
+    _ctx: ExecutionContext
+  ): Promise<void> {
+    for (const msg of batch.messages) {
+      const payload = msg.body;
+      try {
+        if (payload.kind === 'pg_mirror_ops') {
+          const store = createSecondaryStore(env, payload.tenantId || 'inzanathletics');
+          if (store && payload.ops.length > 0) {
+            await store.applyOps(payload.ops, payload.nowMs || Date.now());
+          }
+          msg.ack();
+        } else if (payload.kind === 'async_attendance') {
+          const store = createSecondaryStore(env, payload.tenantId || 'inzanathletics');
+          if (store) {
+            await store.applyOps(
+              [{ type: 'set', col: 'attendance', id: payload.docId, data: payload.data }],
+              payload.nowMs || Date.now()
+            );
+          }
+          msg.ack();
+        } else if (payload.kind === 'redgits_sync') {
+          const store = createSecondaryStore(env, 'inzanathletics');
+          const res = await runWorkerRedgitsDiffSync({
+            db: env.DB,
+            secondary: store,
+            mode: payload.mode || 'leads',
+            caller: {
+              email: payload.callerEmail || 'queue@inzanathletics.com',
+              name: payload.callerName || 'Async Queue RedGITS Sync',
+            },
+          });
+          if (res.secondaryOps.length > 0) {
+            if (resolvePrimaryBackend(env) === 'postgres') {
+              const nowQueueMs = Date.now();
+              for (let i = 0; i < res.secondaryOps.length; i += 250) {
+                await pgApplyMutations(
+                  env,
+                  'inzanathletics',
+                  res.secondaryOps.slice(i, i + 250),
+                  nowQueueMs
+                );
+              }
+              const syncDoc = await readD1Doc(env.DB, 'settings', 'redgits_sync_status').catch(() => null);
+              if (syncDoc?.data) {
+                await pgApplyMutations(
+                  env,
+                  'inzanathletics',
+                  [{ type: 'set', col: 'settings', id: 'redgits_sync_status', data: syncDoc.data }],
+                  nowQueueMs
+                ).catch(() => {});
+              }
+              for (const col of ['clients', 'payments', 'attendance', 'packages', 'guestInvites', 'users', 'coaches', 'settings']) {
+                invalidateStaffProfileCacheForCol(col);
+              }
+            } else if (store) {
+              await mirrorOpsToSecondary(store, res.secondaryOps, Date.now());
+            }
+          }
+          msg.ack();
+        } else if (payload.kind === 'expo_push') {
+          if (Array.isArray(payload.expoMessages) && payload.expoMessages.length > 0) {
+            await fetch('https://exp.host/--/api/v2/push/send', {
+              method: 'POST',
+              headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify(payload.expoMessages),
+            });
+          }
+          msg.ack();
+        } else {
+          msg.ack();
+        }
+      } catch (err) {
+        console.warn('[inzan-db queue] Retrying failed queue message:', err);
+        msg.retry();
+      }
+    }
   },
 };

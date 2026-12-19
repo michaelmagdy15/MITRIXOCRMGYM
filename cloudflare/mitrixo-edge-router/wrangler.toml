@@ -1,6 +1,12 @@
 name = "mitrixo-edge-router"
 main = "worker.mjs"
-compatibility_date = "2025-01-01"
+compatibility_date = "2025-12-01"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
 
 [vars]
 GATEWAY_ORIGIN = "https://mitrixo-gateway.onrender.com"
@@ -11,3 +17,8 @@ crons = ["*/5 * * * *", "01 22 * * *"]
 [[kv_namespaces]]
 binding = "QUOTA_BACKUPS"
 id = "f5c1425902a7479cad5b3c7809c477a2"
+
+[[d1_databases]]
+binding = "CRM_DB"
+database_name = "inzan-crm-db"
+database_id = "dcbdc110-609a-4d79-a225-f28b88b0fadf"

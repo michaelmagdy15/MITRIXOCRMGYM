@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Award,
   Bell,
+  Building2,
   CalendarClock,
   CheckSquare,
   ClipboardList,
@@ -61,6 +62,7 @@ export function AppShell({
 
   const navItems: NavItem[] = [
     { id: 'dashboard', label: 'Master Dashboard', shortLabel: 'Master', icon: LayoutDashboard },
+    { id: 'workspaces', label: 'Departments (8)', shortLabel: 'Depts', icon: Building2 },
     { id: 'ops_desk', label: 'Ops Desk', shortLabel: 'Ops', icon: ClipboardList },
     { id: 'tasks', label: 'Tasks & Eisenhower', shortLabel: 'Tasks', icon: CheckSquare },
     {
@@ -78,7 +80,7 @@ export function AppShell({
     { id: 'settings', label: 'Org & Settings', shortLabel: 'Org', icon: Settings },
   ];
 
-  const primaryBottomTabs: NavSection[] = ['dashboard', 'ops_desk', 'tasks', 'docs'];
+  const primaryBottomTabs: NavSection[] = ['dashboard', 'workspaces', 'ops_desk', 'tasks'];
   const isSecondarySection = !primaryBottomTabs.includes(activeSection);
 
   const handleSelectNav = (id: NavSection) => {

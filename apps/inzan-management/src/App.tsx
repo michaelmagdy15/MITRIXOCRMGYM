@@ -8,6 +8,7 @@ import { AuthProvider, type NavSection, useAuth } from './context/AuthContext';
 // Each screen is loaded on demand so the first visit only downloads the shell + current view.
 const ApprovalsView = lazy(() => import('./views/ApprovalsView').then((m) => ({ default: m.ApprovalsView })));
 const CoordinationView = lazy(() => import('./views/CoordinationView').then((m) => ({ default: m.CoordinationView })));
+const DepartmentWorkspaceView = lazy(() => import('./views/DepartmentWorkspaceView').then((m) => ({ default: m.DepartmentWorkspaceView })));
 const DocumentationView = lazy(() => import('./views/DocumentationView').then((m) => ({ default: m.DocumentationView })));
 const ExecutiveDashboard = lazy(() => import('./views/ExecutiveDashboard').then((m) => ({ default: m.ExecutiveDashboard })));
 const LoyaltyProgramView = lazy(() => import('./views/LoyaltyProgramView').then((m) => ({ default: m.LoyaltyProgramView })));
@@ -30,6 +31,15 @@ function ViewLoadingBar() {
 function ManagementWorkspace() {
   const { loading, user } = useAuth();
   const [section, setSection] = useState<NavSection>('dashboard');
+
+  useEffect(() => {
+    const onNav = (evt: Event) => {
+      const target = (evt as CustomEvent<NavSection>).detail;
+      if (target) setSection(target);
+    };
+    window.addEventListener('inzan:navigate', onNav as EventListener);
+    return () => window.removeEventListener('inzan:navigate', onNav as EventListener);
+  }, []);
   const [opsDeskTab, setOpsDeskTab] = useState<OpsDeskTab>('weekly_plans');
   const [quickTaskTrigger, setQuickTaskTrigger] = useState(0);
   const [spotlightOpen, setSpotlightOpen] = useState(false);
@@ -89,6 +99,7 @@ function ManagementWorkspace() {
         {section === 'ops_desk' && (
           <OpsDeskView activeTab={opsDeskTab} onTabChange={setOpsDeskTab} />
         )}
+        {section === 'workspaces' && <DepartmentWorkspaceView />}
         {section === 'approvals' && <ApprovalsView />}
         {section === 'docs' && <DocumentationView />}
         {section === 'loyalty' && <LoyaltyProgramView />}
