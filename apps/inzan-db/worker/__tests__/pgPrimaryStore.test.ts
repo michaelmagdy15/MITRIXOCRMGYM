@@ -115,7 +115,7 @@ describe('pgPrimaryStore', () => {
       monthPrefix: '2026-12',
       source: 'postgres',
     });
-    expect(mock.queries.some((q) => q.sql === 'SET LOCAL ROLE mitrixo_tenant_app')).toBe(true);
+    expect(mock.queries.some((q) => q.sql.includes('SET LOCAL ROLE mitrixo_tenant_app'))).toBe(true);
   });
 
   it('pgSearchClients scores and ranks matches and strips bulky fields unless includeFull=true', async () => {

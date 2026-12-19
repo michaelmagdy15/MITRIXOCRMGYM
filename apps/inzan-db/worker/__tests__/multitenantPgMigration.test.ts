@@ -60,11 +60,10 @@ describe('Phase 1 & 2 Multi-Tenant Postgres + Hyperdrive Migration', () => {
 
     expect(res).toBe('inzanathletics');
     expect(mock.connectedUrls[0]).toBe('postgres://hyperdrive.local:5432/inzan');
-    expect(mock.queries[0]!.sql).toBe('BEGIN');
-    expect(mock.queries[1]!.sql).toBe('SET LOCAL ROLE mitrixo_tenant_app');
-    expect(mock.queries[2]!.sql).toContain("set_config('app.current_tenant', $1, true)");
-    expect(mock.queries[2]!.params).toEqual(['inzanathletics']);
-    expect(mock.queries[4]!.sql).toBe('COMMIT');
+    expect(mock.queries[0]!.sql).toContain('BEGIN;');
+    expect(mock.queries[0]!.sql).toContain('SET LOCAL ROLE mitrixo_tenant_app;');
+    expect(mock.queries[0]!.sql).toContain("set_config('app.current_tenant', 'inzanathletics', true)");
+    expect(mock.queries[2]!.sql).toBe('COMMIT');
 
     // Rollback on failure
     const failMock = createMockPgPool();

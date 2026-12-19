@@ -82,11 +82,11 @@ export async function withTenantTx<T>(
 
   try {
     client = await pool.connect();
-    await client.query('BEGIN');
-    // Switch out of Neon's BYPASSRLS owner role into the NOBYPASSRLS tenant role for strict kernel RLS enforcement
-    await client.query('SET LOCAL ROLE mitrixo_tenant_app');
-    // Equivalent to `SET LOCAL app.current_tenant = $1`, using parameterized set_config(..., is_local=true)
-    await client.query(`SELECT set_config('app.current_tenant', $1, true)`, [safeTenantId]);
+    // Combine BEGIN + NOBYPASSRLS role switch + tenant RLS config into 1 network round-trip.
+    // safeTenantId is strictly validated against /^[a-z0-9][a-z0-9_-]{0,62}$/i above.
+    await client.query(
+      `BEGIN; SET LOCAL ROLE mitrixo_tenant_app; SELECT set_config('app.current_tenant', '${safeTenantId}', true);`
+    );
 
     const result = await fn(client, safeTenantId);
     await client.query('COMMIT');
