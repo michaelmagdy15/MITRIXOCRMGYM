@@ -313,10 +313,13 @@ async function getNeonNormalizedCounts(pool: Pool): Promise<Record<string, numbe
 
 async function main(): Promise<void> {
   const startedAt = Date.now();
+  const isLocalDb =
+    connectionString.includes('localhost') || connectionString.includes('127.0.0.1');
   const pool = new Pool({
     connectionString,
     max: 4,
     connectionTimeoutMillis: 20_000,
+    ...(isLocalDb ? {} : { ssl: { rejectUnauthorized: false } }),
   });
 
   const cumulative: NormalizedWriteCounts = {

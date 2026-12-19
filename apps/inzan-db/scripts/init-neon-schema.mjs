@@ -28,9 +28,13 @@ const migrationFiles = fs
   .filter((f) => f.endsWith('.sql'))
   .sort();
 
+const isLocalDb =
+  directUrl.includes('localhost') || directUrl.includes('127.0.0.1');
+
 const pool = new Pool({
   connectionString: directUrl,
   max: 2,
+  ...(isLocalDb ? {} : { ssl: { rejectUnauthorized: false } }),
 });
 
 try {
