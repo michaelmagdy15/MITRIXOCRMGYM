@@ -376,13 +376,16 @@ async function main(): Promise<void> {
     }
 
     // STAGE 1: Core priority collections (clients, payments, classSchedules, and all other non-log/non-attendance collections)
+    // Optional --since-ms=<epoch ms>: only copy rows changed in D1 after that time (incremental top-up).
+    const sinceMs = Number(parseArg('since-ms', '0')) || 0;
+    const sinceClause = sinceMs > 0 ? ` AND updated_at > ${sinceMs}` : '';
     const stage1Targets: Array<{ label: string; where: string; limit: number }> = [
-      { label: 'clients', where: `col_path = 'clients'`, limit: Math.min(batchSize, 1200) },
-      { label: 'payments', where: `col_path = 'payments'`, limit: batchSize },
-      { label: 'classSchedules', where: `col_path = 'classSchedules'`, limit: batchSize },
+      { label: 'clients', where: `col_path = 'clients'${sinceClause}`, limit: Math.min(batchSize, 1200) },
+      { label: 'payments', where: `col_path = 'payments'${sinceClause}`, limit: batchSize },
+      { label: 'classSchedules', where: `col_path = 'classSchedules'${sinceClause}`, limit: batchSize },
       {
         label: 'fs_docs_mt_stage1',
-        where: `col_path NOT IN ('clients','payments','classSchedules','callCenterLog','attendance') AND col_path NOT LIKE '%/comments' AND col_path NOT LIKE '%/interactions' AND col_path NOT LIKE '%/attendance_history'`,
+        where: `col_path NOT IN ('clients','payments','classSchedules','callCenterLog','attendance') AND col_path NOT LIKE '%/comments' AND col_path NOT LIKE '%/interactions' AND col_path NOT LIKE '%/attendance_history'${sinceClause}`,
         limit: batchSize,
       },
     ];

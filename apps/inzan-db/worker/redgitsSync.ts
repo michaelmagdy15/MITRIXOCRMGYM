@@ -5,6 +5,33 @@ import {
   type ProjectionWriteOp,
 } from './projectionSync';
 import { buildSyncClientFtsStmts } from './clientSearch';
+import { correctMembershipPackages, getLatestPackageEnd, parseDay, toIsoDay } from './membershipDates';
+
+/** Applies the owner-approved date correction (purchase date + length) to shifted membership packages. */
+function fixShiftedPackageDates(pkgs: Array<Record<string, any>>): Array<Record<string, any>> {
+  const out = pkgs.map((p) => ({ ...p }));
+  for (const f of correctMembershipPackages(out)) {
+    if (!f.changed) continue;
+    out[f.index]!.startDate = f.newStart;
+    out[f.index]!.endDate = f.newEnd;
+  }
+  return out;
+}
+
+/** RedGITS sometimes has renewals shifted 1-2 years ahead; never accept an expiry > 400 days away. */
+function clampImpossibleExpiry(
+  expiry: string | null | undefined,
+  pkgs: Array<Record<string, any>>,
+  todayStr: string
+): string | null {
+  if (!expiry) return expiry ?? null;
+  const exp = parseDay(expiry);
+  const today = parseDay(todayStr);
+  if (exp == null || today == null || exp - today <= 400 * 86_400_000) return expiry;
+  const fixed = getLatestPackageEnd({ packages: fixShiftedPackageDates(pkgs) });
+  if (fixed && fixed.getTime() - today <= 400 * 86_400_000) return toIsoDay(fixed.getTime());
+  return expiry;
+}
 
 const REDGITS_ORIGIN = 'https://inzan.redgits.com';
 const DEFAULT_REDGITS_USER = 'mi5a';
@@ -1245,7 +1272,7 @@ export function computeRedgitsDiff(
         primaryPackageName: resolvedPrimaryPkgName,
         secondaryPackageName: bestScrapedSecondary?.packageName ? String(bestScrapedSecondary.packageName) : undefined,
         startDate: resolvedPrimaryStart,
-        membershipExpiry: resolvedPrimaryExpiry || null,
+        membershipExpiry: clampImpossibleExpiry(resolvedPrimaryExpiry, scrapedPackages, todayStr) || null,
         daysRemaining: effectiveScrapedStatus === 'Active' || effectiveScrapedStatus === 'Hold' ? computedDays : 0,
         isNearlyExpired: effectiveScrapedStatus === 'Active' && computedDays > 0 && computedDays <= 7,
         sessionsRemaining: effectiveScrapedStatus === 'Active' ? computedDays || defaultSessions : 0,
@@ -1269,7 +1296,7 @@ export function computeRedgitsDiff(
         freeClassTrialsTotal: topFreeClassTotal,
         freeClassTrialsUsed: 0,
         freeClassTrialsRemaining: topFreeClassTotal,
-        packages: scrapedPackages.length > 0 ? scrapedPackages : undefined,
+        packages: scrapedPackages.length > 0 ? fixShiftedPackageDates(scrapedPackages) : undefined,
         assignedTo: isRedgitsBlacklisted ? 'redgits-rep-black-list' : repInfo?.id || undefined,
         salesRep: isRedgitsBlacklisted ? 'redgits-rep-black-list' : repInfo?.id || undefined,
         salesName: isRedgitsBlacklisted ? 'Black-List' : repInfo?.name || fallbackSalesName || undefined,
@@ -1358,22 +1385,37 @@ export function computeRedgitsDiff(
 
       // Append ONLY missing packages to cur.packages[]
       const existingPkgs = Array.isArray(cur.packages) ? (cur.packages as Array<Record<string, any>>) : [];
-      const existingPkgKeys = new Set(
-        existingPkgs
-          .filter((p) => p && p.packageName)
-          .map((p) => `${String(p.packageName).toLowerCase()}|${validYmd(p.startDate)}|${validYmd(p.endDate)}`)
-      );
+      // Match on name+dates AND name+purchase day, so a package whose dates we corrected
+      // (or a second copy of the same purchase) is never appended again.
+      const pkgDateKey = (p: Record<string, any>) =>
+        `${String(p.packageName || '').toLowerCase()}|${validYmd(p.startDate)}|${validYmd(p.endDate)}`;
+      const pkgPurchaseKey = (p: Record<string, any>) => {
+        const day = String(p.createdAt || '').slice(0, 10);
+        return /^\d{4}-\d{2}-\d{2}$/.test(day) ? `${String(p.packageName || '').toLowerCase()}|${day}` : '';
+      };
+      const existingPkgKeys = new Set<string>();
+      for (const p of existingPkgs) {
+        if (!p || !p.packageName) continue;
+        existingPkgKeys.add(pkgDateKey(p));
+        const pk = pkgPurchaseKey(p);
+        if (pk) existingPkgKeys.add(pk);
+      }
       const missingPkgs = scrapedPackages.filter((sp) => {
-        const key = `${String(sp.packageName || '').toLowerCase()}|${validYmd(sp.startDate)}|${validYmd(sp.endDate)}`;
-        return Boolean(sp.packageName) && !existingPkgKeys.has(key);
+        if (!sp.packageName) return false;
+        const pk = pkgPurchaseKey(sp);
+        return !existingPkgKeys.has(pkgDateKey(sp)) && !(pk && existingPkgKeys.has(pk));
       });
       if (missingPkgs.length > 0) {
-        patch.packages = [...existingPkgs, ...missingPkgs];
+        patch.packages = fixShiftedPackageDates([...existingPkgs, ...missingPkgs]);
       }
 
       // Advance membership expiry / status ONLY if RedGITS has a strictly newer endDate OR promoted Lead -> Active/Hold
       const curExpiry = validYmd(cur.membershipExpiry);
-      const nextExpiry = validYmd(resolvedPrimaryExpiry);
+      const nextExpiry = clampImpossibleExpiry(
+        validYmd(resolvedPrimaryExpiry),
+        (patch.packages as Array<Record<string, any>> | undefined) ?? existingPkgs,
+        todayStr
+      );
       const promotedFromLeadOrExpired =
         (String(cur.status || '') === 'Lead' || String(cur.status || '') === 'Expired') &&
         (effectiveScrapedStatus === 'Active' || effectiveScrapedStatus === 'Hold');
