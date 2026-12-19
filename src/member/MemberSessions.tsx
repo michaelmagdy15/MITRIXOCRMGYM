@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Client, User, SessionType, Session, CoachSchedule as CoachScheduleType } from '../types';
 import { auth, db, getTenantId } from '../firebase';
-import { collection, query, where, onSnapshot, doc, getDoc, getDocs } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, doc, getDoc, getDocs, updateDoc } from 'firebase/firestore';
 import { useSessions } from '../hooks/useSessions';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { format, parseISO, addDays, isAfter } from 'date-fns';
@@ -437,7 +437,6 @@ export default function MemberSessions({ client, onSwitchToStore }: { client: Cl
         throw new Error("Please select a future date and time.");
       }
       
-      const { updateDoc } = await import('firebase/firestore');
       if (Boolean(selectedRescheduleSession.id)) {
         // In Inzan Athletics, member reschedule sends an Edit Request to the Coach for confirmation
         await updateDoc(doc(db, 'sessions', selectedRescheduleSession.id), {

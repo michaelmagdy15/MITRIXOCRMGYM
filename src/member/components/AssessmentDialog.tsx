@@ -7,7 +7,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 import { db, getTenantId, auth } from '../../firebase';
-import { collection, addDoc, getDocs } from 'firebase/firestore';
+import { collection, addDoc, getDocs, doc, updateDoc } from 'firebase/firestore';
 import { toast } from 'sonner';
 import { Client, User, AssessmentTimePeriod, AssessmentAgeGroup, AssessmentMembershipType, AssessmentReferralSource } from '../../types';
 import { Clock, ShieldAlert, Sparkles, CheckCircle2, User as UserIcon, Phone, Mail, AlertCircle, Calendar, MessageSquare, Award } from 'lucide-react';
@@ -263,8 +263,7 @@ export function AssessmentDialog({ open, onOpenChange, client, coaches }: Assess
 
         if (isInzan && client.id && client.id !== 'guest') {
           try {
-            const { doc: fsDoc, updateDoc } = await import('firebase/firestore');
-            await updateDoc(fsDoc(db, 'clients', client.id), {
+            await updateDoc(doc(db, 'clients', client.id), {
               ptAssessmentStatus: 'PendingFitnessManager',
               ptAssessmentRequestedAt: new Date().toISOString(),
             });

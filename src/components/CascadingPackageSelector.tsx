@@ -2,8 +2,15 @@ import { getTenantId } from '../firebase';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Package } from '../types';
 import { MEMBER_CATEGORIES, MemberCategory, normalizeMemberCategory, isPackageMatchingFilter } from '../utils/memberCategories';
-import { getEffectivePackageHierarchy, getEffectivePackageCategory } from '../utils/membershipRules';
-import { rankPackagesForSearch } from '../utils/packageSearch';
+import { getEffectivePackageHierarchy, getEffectivePackageCategory, resolvePackageCategoryBucket } from '../utils/membershipRules';
+import { isSellableSalesPackage } from '../utils/sellablePackages';
+import {
+  rankPackagesForSearch,
+  PackageSubTypeFilter,
+  PackageTimeFilter,
+  matchesPackageSubTypeFilter,
+  matchesPackageTimeFilter,
+} from '../utils/packageSearch';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
@@ -21,9 +28,11 @@ export interface CascadingPackageSelectorProps {
   onCategoryChange?: (category: MemberCategory) => void;
   onBranchChange?: (branch: string) => void;
   showPtToggle?: boolean;
+  compact?: boolean;
   className?: string;
   readOnlyCategory?: boolean;
   readOnlyBranch?: boolean;
+  accountTypeHint?: string;
 }
 
 const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps> = ({
@@ -36,9 +45,11 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
   onCategoryChange,
   onBranchChange,
   showPtToggle = true,
+  compact = false,
   className = '',
   readOnlyCategory = false,
   readOnlyBranch = false,
+  accountTypeHint,
 }) => {
   // Step 1: Member Category
   const [category, setCategory] = useState<MemberCategory>(() => 
@@ -56,8 +67,10 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
   // Segmented package category filter (Inzan-only POS segmentation)
   const showCategoryTabs = getTenantId().toLowerCase().includes('inzan');
   const [packageTypeFilter, setPackageTypeFilter] = useState<
-    'ALL' | 'MEMBERSHIP' | 'PT' | 'CLASSES' | 'SGF' | 'GYMNASTICS' | 'NUTRITION' | 'PHYSIO' | 'DROPIN'
+    'ALL' | 'MEMBERSHIP' | 'PT' | 'CLASSES' | 'SGF' | 'MMA' | 'GYMNASTICS' | 'NUTRITION' | 'PHYSIO' | 'DROPIN'
   >('ALL');
+  const [pkgSubTypeFilter, setPkgSubTypeFilter] = useState<PackageSubTypeFilter>('ALL');
+  const [pkgTimeFilter, setPkgTimeFilter] = useState<PackageTimeFilter>('ALL');
 
   // Instant quick search query across all packages
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -277,6 +290,12 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
     }
   }, [initialBranch]);
 
+  useEffect(() => {
+    setPackageTypeFilter('ALL');
+    setPkgSubTypeFilter('ALL');
+    setPkgTimeFilter('ALL');
+  }, [accountTypeHint]);
+
   // Handle Category Change
   const handleCategoryChange = (newCat: MemberCategory) => {
     if (readOnlyCategory) return;
@@ -295,42 +314,40 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
     const cleanName = (pkg.name || '').trim();
     if (!cleanName || cleanName.toLowerCase() === 'package code') return false;
     if (/^\d+$/.test(cleanName) && !pkg.category) return false;
-    return pkg.status !== 'Hold' && (pkg.status as string) !== 'Inactive' && pkg.isActive !== false && pkg.is_active !== false && !pkg.archivedAt;
+    if (showCategoryTabs) {
+      return isSellableSalesPackage(pkg, {
+        allowZeroPrice: packageTypeFilter === 'DROPIN',
+        allowComplimentary: packageTypeFilter === 'DROPIN',
+      });
+    }
+    return (
+      pkg.status !== 'Hold' &&
+      (pkg.status as string) !== 'Inactive' &&
+      pkg.isActive !== false &&
+      (pkg.isActive as any) !== 0 &&
+      pkg.is_active !== false &&
+      (pkg.is_active as any) !== 0 &&
+      !pkg.archivedAt
+    );
   };
 
-  const activePackagesList = useMemo(() => packages.filter(isPackageActive), [packages]);
+  const activePackagesList = useMemo(() => packages.filter(isPackageActive), [packages, showCategoryTabs, packageTypeFilter]);
 
   const matchesInzanPackageBucket = (
     pkg: Package,
-    bucket: 'ALL' | 'MEMBERSHIP' | 'PT' | 'CLASSES' | 'SGF' | 'GYMNASTICS' | 'NUTRITION' | 'PHYSIO' | 'DROPIN'
+    bucket: 'ALL' | 'MEMBERSHIP' | 'PT' | 'CLASSES' | 'SGF' | 'MMA' | 'GYMNASTICS' | 'NUTRITION' | 'PHYSIO' | 'DROPIN'
   ): boolean => {
     if (bucket === 'ALL') return true;
-    const effCatLower = getEffectivePackageCategory(pkg).toLowerCase().trim();
-    const isPkgPt = isPtPackage(pkg);
-    if (bucket === 'MEMBERSHIP') {
-      return effCatLower ? effCatLower === 'membership' || effCatLower === 'memberships' : isMembershipPackage(pkg);
-    }
-    if (bucket === 'PT') {
-      return effCatLower ? effCatLower.includes('personal training') || effCatLower === 'pt' || isPkgPt : isPkgPt;
-    }
-    if (bucket === 'CLASSES') {
-      return effCatLower ? effCatLower === 'classes' || effCatLower === 'mma' || effCatLower.includes('class') : isClassesPackage(pkg);
-    }
-    if (bucket === 'SGF') {
-      return effCatLower ? effCatLower === 'sgf' || effCatLower.includes('sgf') : isSgfPackage(pkg);
-    }
-    if (bucket === 'GYMNASTICS') {
-      return effCatLower ? effCatLower.includes('gymnastic') : isGymnasticsPackage(pkg);
-    }
-    if (bucket === 'NUTRITION') {
-      return effCatLower ? effCatLower.includes('nutrition') : isNutritionPackage(pkg);
-    }
-    if (bucket === 'PHYSIO') {
-      return effCatLower ? effCatLower.includes('physio') : isPhysioPackage(pkg);
-    }
-    if (bucket === 'DROPIN') {
-      return effCatLower ? effCatLower === 'complimentary' || effCatLower.includes('drop') : isDropInPackage(pkg);
-    }
+    const resolved = resolvePackageCategoryBucket(pkg);
+    if (bucket === 'MEMBERSHIP') return resolved === 'Membership';
+    if (bucket === 'PT') return resolved === 'Personal Training';
+    if (bucket === 'CLASSES') return resolved === 'Classes';
+    if (bucket === 'SGF') return resolved === 'SGF';
+    if (bucket === 'MMA') return resolved === 'MMA';
+    if (bucket === 'GYMNASTICS') return resolved === 'Gymnastics';
+    if (bucket === 'NUTRITION') return resolved === 'Nutrition';
+    if (bucket === 'PHYSIO') return resolved === 'Physiotherapy';
+    if (bucket === 'DROPIN') return resolved === 'Complimentary';
     return true;
   };
 
@@ -341,6 +358,7 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
       PT: 0,
       CLASSES: 0,
       SGF: 0,
+      MMA: 0,
       GYMNASTICS: 0,
       NUTRITION: 0,
       PHYSIO: 0,
@@ -351,6 +369,7 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
       if (matchesInzanPackageBucket(p, 'PT')) counts.PT++;
       if (matchesInzanPackageBucket(p, 'CLASSES')) counts.CLASSES++;
       if (matchesInzanPackageBucket(p, 'SGF')) counts.SGF++;
+      if (matchesInzanPackageBucket(p, 'MMA')) counts.MMA++;
       if (matchesInzanPackageBucket(p, 'GYMNASTICS')) counts.GYMNASTICS++;
       if (matchesInzanPackageBucket(p, 'NUTRITION')) counts.NUTRITION++;
       if (matchesInzanPackageBucket(p, 'PHYSIO')) counts.PHYSIO++;
@@ -368,7 +387,16 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
         if (isPtSelected && packageTypeFilter === 'ALL' && !isPkgPt) {
           return false;
         }
-        return matchesInzanPackageBucket(pkg, packageTypeFilter);
+        if (!matchesInzanPackageBucket(pkg, packageTypeFilter)) {
+          return false;
+        }
+        if (!matchesPackageSubTypeFilter(pkg, pkgSubTypeFilter, getEffectivePackageHierarchy(pkg))) {
+          return false;
+        }
+        if (!matchesPackageTimeFilter(pkg, pkgTimeFilter)) {
+          return false;
+        }
+        return true;
       }
 
       const pkgForMatch = { ...pkg, type: (isPkgPt ? 'Private' : 'Group') as Package['type'] };
@@ -382,7 +410,7 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
       if (packageTypeFilter === 'CLASSES') return isClassesPackage(pkg);
       return true;
     });
-  }, [activePackagesList, category, branch, isPtSelected, packageTypeFilter, showCategoryTabs]);
+  }, [activePackagesList, category, branch, isPtSelected, packageTypeFilter, pkgSubTypeFilter, pkgTimeFilter, showCategoryTabs]);
 
   // Currently selected package object
   const activePackage = useMemo(() => {
@@ -432,19 +460,21 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
   }, [branches]);
 
   return (
-    <div className={`space-y-4 rounded-2xl border border-border dark:border-white/10 bg-card dark:bg-card/60 p-4 shadow-sm backdrop-blur-sm ${className}`}>
+    <div className={`${compact ? 'space-y-2.5 p-3' : 'space-y-4 p-4'} rounded-2xl border border-border dark:border-white/10 bg-card dark:bg-card/60 shadow-sm ${className}`}>
       {/* Header Banner */}
-      <div className="flex items-center justify-between border-b border-border/60 dark:border-border/30 pb-3">
-        <div className="flex items-center gap-2">
-          <Layers className="h-5 w-5 text-primary" />
-          <span className="text-sm font-bold uppercase tracking-wider text-foreground">
-            Dynamic Pricing & Package Filter
-          </span>
+      {!compact && (
+        <div className="flex items-center justify-between border-b border-border/60 dark:border-border/30 pb-3">
+          <div className="flex items-center gap-2">
+            <Layers className="h-5 w-5 text-primary" />
+            <span className="text-sm font-bold uppercase tracking-wider text-foreground">
+              Dynamic Pricing & Package Filter
+            </span>
+          </div>
+          <Badge variant="outline" className="text-xs bg-primary/10 text-primary border-primary/20">
+            POS Safe Guard
+          </Badge>
         </div>
-        <Badge variant="outline" className="text-xs bg-primary/10 text-primary border-primary/20">
-          POS Safe Guard
-        </Badge>
-      </div>
+      )}
 
       {/* Instant Smart Package Search Bar */}
       <div className="space-y-2 rounded-xl bg-muted/30 dark:bg-background/60 p-3 border border-border dark:border-white/10 shadow-xs">
@@ -520,6 +550,10 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
               { label: 'Morning', q: 'Morning' },
               { label: 'PT', q: 'PT' },
               { label: 'SGF', q: 'SGF' },
+              { label: 'MMA', q: 'MMA' },
+              { label: 'Youth', q: 'Youth' },
+              { label: 'Group', q: 'Group' },
+              { label: 'Partner', q: 'Partner' },
               { label: 'Classes', q: 'Classes' },
               { label: 'Nutrition', q: 'Nutrition' },
               { label: 'Drop-in', q: 'drop' },
@@ -648,7 +682,7 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5">
               {MEMBER_CATEGORIES.map((cat) => {
                 const isSelected = category === cat;
                 return (
@@ -731,37 +765,100 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
         </>
       )}
 
-      {/* Unified Inzan Category Filter Tabs */}
+      {/* Unified Inzan RedGITS Category + Type + Training Time Filters */}
       {showCategoryTabs && (
-        <div className="space-y-2 pt-1">
-          <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center justify-between gap-2 flex-wrap">
-            <span className="flex items-center gap-1.5">
-              <Layers className="h-3.5 w-3.5 text-primary" />
-              Step 1: Choose Category
-            </span>
-            <span className="text-[11px] font-normal text-muted-foreground">
-              {packageTypeFilter === 'ALL' && `Showing all ${categoryCounts.ALL} active packages`}
-              {packageTypeFilter === 'MEMBERSHIP' && 'Primary Gym Memberships'}
-              {packageTypeFilter === 'PT' && 'Personal Training (Requires Active Primary Membership for Adults)'}
-              {packageTypeFilter === 'CLASSES' && 'Group Classes & MMA'}
-              {packageTypeFilter === 'SGF' && 'Small Group Fitness (SGF)'}
-              {packageTypeFilter === 'GYMNASTICS' && 'Gymnastics Academy'}
-              {packageTypeFilter === 'NUTRITION' && 'Nutrition & Diet Plans'}
-              {packageTypeFilter === 'PHYSIO' && 'Physiotherapy & Recovery'}
-              {packageTypeFilter === 'DROPIN' && 'Drop-in & Complimentary Passes'}
-            </span>
-          </Label>
-          <div className="flex flex-wrap gap-1.5 bg-muted/40 p-2 rounded-xl border border-border/50">
+        <div className="space-y-2 pt-0.5">
+          {/* RedGITS 3-Dropdown Filter Bar (Category | Type | Training Time) */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="space-y-1">
+              <Label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                Package Category
+              </Label>
+              <select
+                value={packageTypeFilter}
+                onChange={(e) => {
+                  const val = e.target.value as typeof packageTypeFilter;
+                  setPackageTypeFilter(val);
+                  setSearchQuery('');
+                  setIsPtSelected(val === 'PT');
+                }}
+                className="w-full h-9 rounded-xl border border-border/60 bg-background px-2.5 text-xs font-semibold text-foreground"
+              >
+                <option value="ALL">All Categories ({categoryCounts.ALL})</option>
+                {categoryCounts.MEMBERSHIP > 0 && <option value="MEMBERSHIP">Membership ({categoryCounts.MEMBERSHIP})</option>}
+                {categoryCounts.PT > 0 && <option value="PT">Personal Training ({categoryCounts.PT})</option>}
+                {categoryCounts.SGF > 0 && <option value="SGF">SGF ({categoryCounts.SGF})</option>}
+                {categoryCounts.MMA > 0 && <option value="MMA">MMA ({categoryCounts.MMA})</option>}
+                {categoryCounts.CLASSES > 0 && <option value="CLASSES">Classes ({categoryCounts.CLASSES})</option>}
+                {categoryCounts.GYMNASTICS > 0 && <option value="GYMNASTICS">Gymnastics ({categoryCounts.GYMNASTICS})</option>}
+                {categoryCounts.NUTRITION > 0 && <option value="NUTRITION">Nutrition ({categoryCounts.NUTRITION})</option>}
+                {categoryCounts.PHYSIO > 0 && <option value="PHYSIO">Physiotherapy ({categoryCounts.PHYSIO})</option>}
+                {categoryCounts.DROPIN > 0 && <option value="DROPIN">Drop-in / Complimentary ({categoryCounts.DROPIN})</option>}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <Label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                Type Filter
+              </Label>
+              <select
+                value={pkgSubTypeFilter}
+                onChange={(e) => setPkgSubTypeFilter(e.target.value as PackageSubTypeFilter)}
+                className="w-full h-9 rounded-xl border border-border/60 bg-background px-2.5 text-xs font-semibold text-foreground"
+              >
+                <option value="ALL">All Types</option>
+                <option value="Primary">Primary (Membership)</option>
+                <option value="Secondary">Secondary (Add-on)</option>
+                <option value="Group">Group</option>
+                <option value="Partner">Partner</option>
+                <option value="Private">Private (1-on-1)</option>
+                <option value="Youth">Youth / Kids</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <Label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                  Training Time
+                </Label>
+                {(packageTypeFilter !== 'ALL' || pkgSubTypeFilter !== 'ALL' || pkgTimeFilter !== 'ALL') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPackageTypeFilter('ALL');
+                      setPkgSubTypeFilter('ALL');
+                      setPkgTimeFilter('ALL');
+                      setIsPtSelected(false);
+                    }}
+                    className="text-[10px] font-bold text-primary hover:underline cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+              <select
+                value={pkgTimeFilter}
+                onChange={(e) => setPkgTimeFilter(e.target.value as PackageTimeFilter)}
+                className="w-full h-9 rounded-xl border border-border/60 bg-background px-2.5 text-xs font-semibold text-foreground"
+              >
+                <option value="ALL">All Times</option>
+                <option value="AM">AM / Morning</option>
+                <option value="FULL_DAY">Full Day / Open</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Clickable Quick Category Pills */}
+          <div className={`flex flex-wrap gap-1 bg-muted/40 ${compact ? 'p-1.5' : 'p-2'} rounded-xl border border-border/50`}>
             {[
-              { id: 'ALL' as const, label: 'All Packages', count: categoryCounts.ALL },
+              { id: 'ALL' as const, label: 'All', count: categoryCounts.ALL },
               { id: 'MEMBERSHIP' as const, label: 'Membership', count: categoryCounts.MEMBERSHIP },
-              { id: 'PT' as const, label: 'Personal Training', count: categoryCounts.PT },
-              { id: 'CLASSES' as const, label: 'Classes & MMA', count: categoryCounts.CLASSES },
+              { id: 'PT' as const, label: 'PT', count: categoryCounts.PT },
               { id: 'SGF' as const, label: 'SGF', count: categoryCounts.SGF },
+              { id: 'MMA' as const, label: 'MMA', count: categoryCounts.MMA },
+              { id: 'CLASSES' as const, label: 'Classes', count: categoryCounts.CLASSES },
               { id: 'GYMNASTICS' as const, label: 'Gymnastics', count: categoryCounts.GYMNASTICS },
               { id: 'NUTRITION' as const, label: 'Nutrition', count: categoryCounts.NUTRITION },
-              { id: 'PHYSIO' as const, label: 'Physiotherapy', count: categoryCounts.PHYSIO },
-              { id: 'DROPIN' as const, label: 'Drop-in / Complimentary', count: categoryCounts.DROPIN },
+              { id: 'PHYSIO' as const, label: 'Physio', count: categoryCounts.PHYSIO },
+              { id: 'DROPIN' as const, label: 'Complimentary', count: categoryCounts.DROPIN },
             ]
               .filter((tab) => tab.id === 'ALL' || tab.count > 0)
               .map((tab) => {
@@ -775,7 +872,7 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
                       setSearchQuery('');
                       setIsPtSelected(tab.id === 'PT');
                     }}
-                    className={`py-1.5 px-3 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1.5 cursor-pointer ${
+                    className={`${compact ? 'py-1 px-2 text-[11px]' : 'py-1.5 px-3 text-xs'} rounded-lg font-semibold transition-all inline-flex items-center gap-1 cursor-pointer ${
                       isSel
                         ? 'bg-primary text-primary-foreground shadow-sm font-bold'
                         : 'bg-background/80 text-muted-foreground hover:text-foreground hover:bg-background border border-border/50'
@@ -783,7 +880,7 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
                   >
                     <span>{tab.label}</span>
                     <span
-                      className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${
+                      className={`text-[10px] font-mono px-1 rounded-full ${
                         isSel ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground'
                       }`}
                     >
@@ -883,7 +980,7 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
                           <span className="text-[11px] text-muted-foreground">
                             {pkg.sessions === -1 || pkg.sessions === 0 ? 'Unlimited' : `${pkg.sessions} ses`} • {pkg.expiryDays}d
                           </span>
-                          {!showCategoryTabs && (
+                          {pkg.price > 0 && (
                             <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
                               {pkg.price.toLocaleString()} LE
                             </span>
@@ -959,7 +1056,7 @@ const CascadingPackageSelectorComponent: React.FC<CascadingPackageSelectorProps>
                 </p>
               </div>
             </div>
-            {!showCategoryTabs && (
+            {activePackage.price > 0 && (
               <div className="text-right">
                 <span className="text-sm font-black text-emerald-600 dark:text-emerald-400">
                   {activePackage.price.toLocaleString()} LE

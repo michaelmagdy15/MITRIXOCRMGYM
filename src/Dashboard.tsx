@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { doc, updateDoc } from 'firebase/firestore';
+import { db } from './firebase';
 import ConversionFunnel from './components/ConversionFunnel';
 import TwilioBroadcastManager from './components/TwilioBroadcastManager';
 import { Card, CardContent, CardHeader, CardTitle, CardAction } from '@/components/ui/card';
@@ -8,13 +10,14 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { useAppContext } from './context';
+import { useAppData, useAppNavigationActions } from './context';
 import type { Payment } from './types';
 import { SALES_NAME_MAPPING } from './constants';
 import { resolveUserDisplay } from './utils/resolveUserDisplay';
 import { differenceInDays, isSameDay, parseISO, isAfter, isBefore, addDays, subDays, subMonths, startOfMonth, endOfMonth, isWithinInterval, format, getDay } from 'date-fns';
 import { safeFormatDate, toValidDate, getGymDateString } from './utils/dateUtils';
 import { getEffectivePaymentCollected } from './utils/pricing';
+import { getPaymentTenderColumns } from './utils/paymentTenders';
 import { resolvePaymentBranch } from './utils/branchUtils';
 import { resolvePaymentCategory } from './utils/paymentCategories';
 import { useLanguage } from './contexts/LanguageContext';
@@ -91,8 +94,17 @@ import { RetentionRadarCard } from './components/dashboard/RetentionRadarCard';
 import { MissingPhotosCard } from './components/MissingPhotosCard';
 import DashboardKpiDrilldownPage, { type DrilldownKpiKey } from './components/DashboardKpiDrilldownPage';
 import { isTenantInzan } from './utils/inzanOrg';
+import { isEligibleSalesLeaderboardUser } from './utils/inzanLeaderboardRules';
+import { InzanExecutiveRedFlags } from './components/dashboard/InzanExecutiveRedFlags';
 import { getTenantId } from './firebase';
-import { getRevenueScopeForUser, isPaymentInRevenueScope, isFrontDeskUser } from './utils/permissions';
+import { getRevenueScopeForUser, isPaymentInRevenueScope, isFrontDeskUser, canViewAllSalesRepNumbers, canViewFullGymAndTeamSalesRevenue, filterPaymentsToUser } from './utils/permissions';
+import {
+  fetchDashboardSummaryD1,
+  fetchReportsSummaryD1,
+  isD1AdapterActive,
+  type DashboardSummaryD1,
+  type ReportsSummaryD1,
+} from './lib/d1FirestoreAdapter';
 
 function PaginatedList({ items, renderItem, itemsPerPage = 5 }: { items: any[], renderItem: (item: any) => React.ReactNode, itemsPerPage?: number }) {
   const [currentPage, setCurrentPage] = useState(1);
@@ -247,7 +259,8 @@ const SalesTargetDialog = React.memo(function SalesTargetDialog({
 });
 
 function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
-  const { salesTarget, updateSalesTarget, updateUserTarget, currentUser, userTargets, users, canViewGlobalDashboard, canAccessSettings, can, branches, branding, allClients: contextClients, payments: contextPayments, attendances, features, setActiveTab, setActiveClientId, updateClient } = useAppContext();
+  const { salesTarget, updateSalesTarget, updateUserTarget, currentUser, previewRole, userTargets, users, canViewGlobalDashboard, canAccessSettings, can, branches, branding, allClients: contextClients, payments: contextPayments, loadingClients, loadingPayments, expiredLoaded, historicalPaymentsLoaded, attendances, features, updateClient } = useAppData();
+  const { setActiveTab, setActiveClientId } = useAppNavigationActions();
   const { t, language, isRtl } = useLanguage();
   // Use context data directly instead of creating duplicate Firestore listeners.
   // Context 'clients' and 'payments' are already filtered for the current user's visibility.
@@ -258,11 +271,13 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
   const hideFinancialTargetsForFrontDesk = isFrontDeskUser(currentUser);
   const isFrontDeskDashboard = isInzan && hideFinancialTargetsForFrontDesk;
   const canViewLeadsKpiCard = !isFrontDeskDashboard || can('leads.view_all') || can('leads.view_assigned_only') || can('leads.create');
+  const canViewFullGymRevenue = canViewFullGymAndTeamSalesRevenue(currentUser, previewRole);
   const revenueScope = React.useMemo(() => getRevenueScopeForUser(currentUser), [currentUser]);
   const allPayments = React.useMemo(() => {
+    if (!canViewFullGymRevenue) return filterPaymentsToUser(contextPayments, currentUser);
     if (!isInzan || revenueScope === 'all') return contextPayments;
     return contextPayments.filter(p => isPaymentInRevenueScope(p, revenueScope));
-  }, [contextPayments, isInzan, revenueScope]);
+  }, [canViewFullGymRevenue, currentUser, contextPayments, isInzan, revenueScope]);
 
   const { frozenMembers, frozenCount, unconfirmedClientsList, pendingConfirmationCount } = React.useMemo(() => {
     const frozen: typeof allClients = [];
@@ -305,8 +320,6 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
           await releasePayment(payment.id, clientId, clientName, currentUser?.id || 'system', currentUser?.name || 'Staff');
         }
       } else {
-        const { doc, updateDoc } = await import('firebase/firestore');
-        const { db } = await import('./firebase');
         await updateDoc(doc(db, 'clients', clientId), {
           status: 'Active'
         });
@@ -330,6 +343,8 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
   const [selectedRepId, setSelectedRepId] = useState<string>('all');
   const [selectedBranch, setSelectedBranch] = useState<string>('all');
   const [selectedMonthOffset, setSelectedMonthOffset] = useState(0);
+  const [d1Summary, setD1Summary] = React.useState<DashboardSummaryD1 | null>(null);
+  const [d1SixMonthSummary, setD1SixMonthSummary] = React.useState<ReportsSummaryD1 | null>(null);
   const [sortConfig, setSortConfig] = useState<{ key: string, direction: 'asc' | 'desc' }>({ key: 'revenue', direction: 'desc' });
   const [pushTitle, setPushTitle] = useState('');
   const [pushBody, setPushBody] = useState('');
@@ -615,6 +630,46 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
   // Filtered statistics for rep performance view
   const selectedMonth = React.useMemo(() => subMonths(new Date(), selectedMonthOffset), [selectedMonthOffset]);
   const currentMonthStr = format(selectedMonth, 'yyyy-MM');
+
+  React.useEffect(() => {
+    if (!isD1AdapterActive() || !currentUser || currentUser.role === 'client') return;
+    let cancelled = false;
+    fetchDashboardSummaryD1({ monthPrefix: currentMonthStr })
+      .then((res) => {
+        if (!cancelled && res) setD1Summary(res);
+      })
+      .catch(() => {});
+    if (canViewGlobalDashboard && canViewFullGymRevenue && revenueScope === 'all') {
+      const sixMonthsAgo = format(subMonths(new Date(), 5), 'yyyy-MM-01');
+      const todayIso = format(new Date(), 'yyyy-MM-dd');
+      fetchReportsSummaryD1({
+        dateFrom: sixMonthsAgo,
+        dateTo: todayIso,
+        branch: selectedBranch,
+      })
+        .then((res) => {
+          if (!cancelled && res) setD1SixMonthSummary(res);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, currentUser?.role, currentMonthStr, canViewGlobalDashboard, revenueScope, selectedBranch]);
+
+  const useGlobalD1Counts = Boolean(d1Summary && selectedBranch === 'all' && effectiveRepId === 'all' && canViewGlobalDashboard);
+  const displayTotalLeads = useGlobalD1Counts && !expiredLoaded && d1Summary
+    ? Math.max(totalLeads, d1Summary.totalLeads)
+    : totalLeads;
+  const displayExpired = useGlobalD1Counts && !expiredLoaded && d1Summary
+    ? d1Summary.expiredMembers
+    : expired;
+  const displayNearlyExpired = useGlobalD1Counts && loadingClients && d1Summary && nearlyExpired === 0
+    ? d1Summary.nearlyExpiredMembers
+    : nearlyExpired;
+  const displayFrozenCount = useGlobalD1Counts && loadingClients && d1Summary && frozenCount === 0
+    ? d1Summary.holdMembers
+    : frozenCount;
   // Stable reference: includes explicit sales roles, Sales department staff, and active reps credited this month.
   const currentMonthStrForReps = format(
     new Date(now.getFullYear(), now.getMonth() - selectedMonthOffset, 1),
@@ -625,6 +680,9 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
       p => isValidPayment(p) && !!p.date && getGymDateString(p.date).slice(0, 7) === currentMonthStrForReps
     );
     return users.filter(u => {
+      if (isInzan) {
+        return isEligibleSalesLeaderboardUser(u);
+      }
       if (u.role === 'client') return false;
       const roleStr = String(u.role || '').toLowerCase();
       if (
@@ -638,7 +696,7 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
       }
       return monthValidPayments.some(p => isPaymentAttributedToRep(p, u.id, u.name || ''));
     });
-  }, [users, payments, currentMonthStrForReps, isPaymentAttributedToRep]);
+  }, [users, payments, currentMonthStrForReps, isPaymentAttributedToRep, isInzan]);
 
   const handleSaveTarget = React.useCallback(async ({ targetAmount, ptTarget, classesTarget, membershipsTarget }: SalesTargetValues) => {
     if (canViewGlobalDashboard && effectiveRepId !== 'all') {
@@ -718,7 +776,20 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
       }
     }
 
-    const currentAmount = relevantPayments.reduce((acc, p) => acc + (getPaymentNet(p)), 0);
+    let currentAmount = relevantPayments.reduce((acc, p) => acc + (getPaymentNet(p)), 0);
+    if (
+      selectedBranch === 'all' &&
+      effectiveRepId === 'all' &&
+      canViewGlobalDashboard &&
+      canViewFullGymRevenue &&
+      loadingPayments &&
+      d1Summary &&
+      revenueScope === 'all' &&
+      d1Summary.monthPrefix === currentMonthStr &&
+      currentAmount === 0
+    ) {
+      currentAmount = d1Summary.monthRevenue;
+    }
     const nutritionPayments = relevantPayments.filter(p => isNutritionPayment(p));
     const privatePayments = relevantPayments.filter(p => !isNutritionPayment(p) && isPrivatePackage(p.packageType));
     const groupPayments = relevantPayments.filter(p => !isNutritionPayment(p) && isGroupPackage(p.packageType));
@@ -748,9 +819,15 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
       tierMap[tier].count += 1;
     }
     
-    const cash = relevantPayments.filter(p => p.method === 'Cash').reduce((acc, p) => acc + (getPaymentNet(p)), 0);
-    const visa = relevantPayments.filter(p => p.method === 'Credit Card').reduce((acc, p) => acc + (getPaymentNet(p)), 0);
-    const instapay = relevantPayments.filter(p => p.method === 'Instapay').reduce((acc, p) => acc + (getPaymentNet(p)), 0);
+    let cash = 0;
+    let visa = 0;
+    let instapay = 0;
+    for (const p of relevantPayments) {
+      const cols = getPaymentTenderColumns(p);
+      cash += cols.cash;
+      visa += cols.card;
+      instapay += cols.instapay;
+    }
 
     return {
       targetAmount,
@@ -773,7 +850,7 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
       instapay,
       percentage: targetAmount > 0 ? Math.round((currentAmount / targetAmount) * 100) : 0
     };
-  }, [payments, effectiveRepId, canViewGlobalDashboard, salesTarget, userTargets, currentMonthStr, clients]);
+  }, [payments, effectiveRepId, canViewGlobalDashboard, salesTarget, userTargets, currentMonthStr, clients, selectedBranch, loadingPayments, d1Summary, revenueScope]);
 
   const targetDialogInitial = React.useMemo<SalesTargetValues>(() => ({
     targetAmount: filteredSalesData.targetAmount,
@@ -836,9 +913,19 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
     });
   }, [userTargets, payments, clients, currentUser]);
 
-  // 6-month team revenue trend (global)
+  // 6-month team revenue trend (global — uses SQL revenueByMonth on D1 when full multi-year payments aren't loaded)
   const teamRevenueData = React.useMemo(() => {
     const months = Array.from({ length: 6 }).map((_, i) => subMonths(now, 5 - i));
+    if (d1SixMonthSummary && !historicalPaymentsLoaded && revenueScope === 'all' && d1SixMonthSummary.revenueByMonth.length > 0) {
+      const byMonth = new Map(d1SixMonthSummary.revenueByMonth.map((r) => [r.month, Number(r.revenue || 0)]));
+      return months.map((date) => {
+        const monthStr = format(date, 'yyyy-MM');
+        return {
+          month: format(date, 'MMM yy'),
+          Revenue: byMonth.get(monthStr) ?? 0,
+        };
+      });
+    }
     return months.map(date => {
       const monthStr = format(date, 'yyyy-MM');
       const mp = payments.filter(p => {
@@ -850,12 +937,17 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
         Revenue: mp.reduce((s, p) => s + getPaymentNet(p), 0),
       };
     });
-  }, [payments]);
+  }, [payments, d1SixMonthSummary, historicalPaymentsLoaded, revenueScope]);
+
+  const canSeeAllSalesNumbers = React.useMemo(
+    () => canViewAllSalesRepNumbers(currentUser),
+    [currentUser]
+  );
 
   // Per-rep revenue, target and conversion for the selected month — computed once and shared by
   // the comparison chart and the leaderboard (previously computed twice, each re-scanning all payments).
   const repStats = React.useMemo(() => {
-    if (!canViewGlobalDashboard) return [];
+    if (!canViewGlobalDashboard || !canSeeAllSalesNumbers) return [];
     return reps.map(rep => {
       const repName = rep.name || '';
       const repTarget = userTargets.find(t => t.userId === rep.id && t.month === currentMonthStr);
@@ -906,11 +998,20 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
         if (!isValidPayment(p)) return false;
         return Boolean(p.date && getGymDateString(p.date).slice(0, 7) === monthStr);
       });
+      let mCash = 0;
+      let mVisa = 0;
+      let mInstapay = 0;
+      for (const p of mp) {
+        const cols = getPaymentTenderColumns(p);
+        mCash += cols.cash;
+        mVisa += cols.card;
+        mInstapay += cols.instapay;
+      }
       return {
         month: format(date, 'MMM yy'),
-        Cash: mp.filter(p => p.method === 'Cash').reduce((s, p) => s + (getPaymentNet(p)), 0),
-        Visa: mp.filter(p => p.method === 'Credit Card').reduce((s, p) => s + (getPaymentNet(p)), 0),
-        Instapay: mp.filter(p => p.method === 'Instapay').reduce((s, p) => s + (getPaymentNet(p)), 0),
+        Cash: mCash,
+        Visa: mVisa,
+        Instapay: mInstapay,
       };
     });
   }, [payments]);
@@ -1350,7 +1451,7 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
             <Users className="h-4 w-4 sm:h-5 sm:w-5 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl sm:text-3xl font-extrabold tracking-tight">{totalLeads}</div>
+            <div className="text-2xl sm:text-3xl font-extrabold tracking-tight">{displayTotalLeads}</div>
             <p className="text-xs sm:text-sm font-medium text-muted-foreground mt-1">
               {t('dashboard.needs_follow_up')}
             </p>
@@ -1364,7 +1465,7 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
             <AlertTriangle className="h-4 w-4 sm:h-5 sm:w-5 text-amber-500" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl sm:text-3xl font-extrabold tracking-tight text-amber-600">{nearlyExpired}</div>
+            <div className="text-2xl sm:text-3xl font-extrabold tracking-tight text-amber-600">{displayNearlyExpired}</div>
             <p className="text-xs sm:text-sm font-medium text-muted-foreground mt-1">
               {t('dashboard.ending_30d')}
             </p>
@@ -1377,7 +1478,7 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
             <AlertTriangle className="h-4 w-4 sm:h-5 sm:w-5 text-destructive" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl sm:text-3xl font-extrabold tracking-tight text-destructive">{expired}</div>
+            <div className="text-2xl sm:text-3xl font-extrabold tracking-tight text-destructive">{displayExpired}</div>
             <p className="text-xs sm:text-sm font-medium text-muted-foreground mt-1">
               {t('dashboard.expired_memberships')}
             </p>
@@ -1424,7 +1525,7 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
               <Snowflake className="h-4 w-4 sm:h-5 sm:w-5 text-sky-500" />
             </CardHeader>
             <CardContent>
-              <div className="text-2xl sm:text-3xl font-extrabold tracking-tight text-sky-600">{frozenCount}</div>
+              <div className="text-2xl sm:text-3xl font-extrabold tracking-tight text-sky-600">{displayFrozenCount}</div>
               <p className="text-xs sm:text-sm font-medium text-muted-foreground mt-1">Currently paused packages</p>
             </CardContent>
           </Card>
@@ -1508,6 +1609,8 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
           </div>
         </div>
       )}
+
+      {isInzan && <InzanExecutiveRedFlags onNavigateTab={(tab) => setActiveTab(tab)} />}
 
       {isFrontDeskDashboard ? (
         <InzanDailyRevenueSummary
@@ -1844,7 +1947,7 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
       {isFrontDeskDashboard && kpiStatCardsSection}
 
       {/* ── Team Charts (managers see global, reps see personal) ── */}
-      {!hideFinancialTargetsForFrontDesk && (canViewGlobalDashboard ? (
+      {!hideFinancialTargetsForFrontDesk && (canViewGlobalDashboard && canSeeAllSalesNumbers ? (
         <div className="space-y-4">
           <h2 className="text-lg font-semibold tracking-tight">{t('dashboard.team_analytics')}</h2>
 

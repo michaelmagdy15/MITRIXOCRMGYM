@@ -2809,7 +2809,7 @@ function AppContent() {
           kind: 'sales',
           section: 'analytics',
         },
-        { id: 'sales-cockpit', label: 'Shift Cockpit', icon: Activity, kind: 'sales', section: 'cockpit' },
+        { id: 'sales-cockpit', label: 'Daily Summary', icon: Activity, kind: 'sales', section: 'cockpit' },
         ...(isSalesManagerScope
           ? ([
               { id: 'sales-templates', label: 'Templates & Rules', icon: ClipboardList, kind: 'sales', section: 'templates' },

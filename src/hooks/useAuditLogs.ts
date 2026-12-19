@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
-import { auth } from '../firebase';
+import { collection, query, where, orderBy, limit, getDocs } from 'firebase/firestore';
+import { auth, db } from '../firebase';
 import { AuditLog, User } from '../types';
 import { handleFirestoreError, OperationType } from '../utils/errorHandler';
 import { subYears, formatISO } from 'date-fns';
@@ -33,9 +34,6 @@ export const useAuditLogs = (currentUser: User | null, params: AuditLogQueryPara
         ? getGymDayBoundaryUtc(params.dateTo, true)
         : formatISO(new Date());
 
-      const { collection, query, where, orderBy, limit, getDocs } = await import('firebase/firestore');
-      const { db } = await import('../firebase');
-      
       let q = query(
         collection(db, 'auditLogs'),
         where('timestamp', '>=', fromISO),

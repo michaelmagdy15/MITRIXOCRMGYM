@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useMemo, useDeferredValue, memo } from 'react';
 import type { Html5Qrcode } from 'html5-qrcode';
-import { useAppContext } from './context';
+import { useAppData, useAppNavigationActions } from './context';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -20,6 +20,7 @@ import {
   Calendar, 
   AlertTriangle, 
   Clock,
+  KeyRound,
   ChevronLeft,
   ChevronRight,
   UserPlus,
@@ -55,9 +56,11 @@ import {
   safeFormatDistanceToNow 
 } from './utils/dateUtils';
 import { Branch } from './types';
+import { isClientBlacklisted } from './utils/blacklist';
 import { ActionProgressBar } from './components/ui/ActionProgressBar';
 import { useLanguage } from './contexts/LanguageContext';
 import { db, getTenantId, auth } from './firebase';
+import { lookupCheckinMemberD1 } from './lib/d1FirestoreAdapter';
 import { collection, query, where, getDoc, getDocs, limit, onSnapshot, doc, updateDoc, setDoc, arrayUnion, arrayRemove } from 'firebase/firestore';
 import { getPreferredMemberCode, getMemberCodeSearchVariants, getInzanMemberCodeMeta } from './constants';
 import { rankClientsForPicker } from './utils/memberSearch';
@@ -116,13 +119,24 @@ import {
 import { MemberPhotoCapture } from './components/member/MemberPhotoCapture';
 import { resolveMemberPhotoUrl, getMemberPhotoFallbackUrl } from './services/storageService';
 import { isSalesRepOnly } from './utils/permissions';
+import { resolveClientForCheckIn, PRIMARY_CHECKIN_MATCH_SCORE } from './utils/memberLookup';
+import { isD1AdapterActive } from './lib/d1FirestoreAdapter';
+import { assignInzanLockerCardless } from './utils/inzanLockerClient';
 
-function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
+function Attendance({
+  isKiosk = false,
+  isActiveTab = true,
+  quickCheckInClientId,
+  onConsumeQuickCheckIn,
+}: {
+  isKiosk?: boolean;
+  isActiveTab?: boolean;
+  quickCheckInClientId?: string | null;
+  onConsumeQuickCheckIn?: () => void;
+}) {
   const {
     currentUser,
     users,
-    setActiveTab,
-    setActiveClientId,
     branches,
     ptPackageRecords,
     branding,
@@ -137,9 +151,11 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
     resetClientPortalPassword,
     attendances,
     recordAttendance,
-  } = useAppContext();
+  } = useAppData();
+  const { setActiveTab, setActiveClientId } = useAppNavigationActions();
   const isInzan = getTenantId() === 'inzanathletics' || features?.shiftHandover === true || features?.commercialGymWorkspaces === true;
   const [isShiftHandoverOpen, setIsShiftHandoverOpen] = useState(false);
+  const [lockerComboBanner, setLockerComboBanner] = useState<{ memberName: string; lockerName: string; pin?: string; error?: string } | null>(null);
   const [isTurnstileConfigOpen, setIsTurnstileConfigOpen] = useState(false);
   const [isActivatingMemberPortal, setIsActivatingMemberPortal] = useState(false);
   const [isResettingMemberPassword, setIsResettingMemberPassword] = useState(false);
@@ -223,10 +239,11 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
   const [isReconcileModalOpen, setIsReconcileModalOpen] = useState(false);
 
   // O(1) lookup maps for clients and users to eliminate O(N*M) linear .find() scans during render
+  // Primary IDs (doc.id & memberId) are indexed first and never overwritten by legacy/secondary IDs.
   const clientLookupMap = useMemo(() => {
     const map = new Map<string, typeof clients[0]>();
     const pool = allClients && allClients.length > 0 ? allClients : clients;
-    const indexCode = (raw: unknown, c: typeof clients[0]) => {
+    const indexCode = (raw: unknown, c: typeof clients[0], overwrite = false) => {
       if (raw === null || raw === undefined || typeof raw === 'object') return;
       const clean = String(raw).replace(/^#/, '').trim();
       if (!clean || clean === '{}' || clean.includes('[object Object]') || clean === 'null' || clean === 'undefined') {
@@ -234,22 +251,30 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
       }
       const lower = clean.toLowerCase();
       const compact = lower.replace(/\s|-/g, '');
-      map.set(clean, c);
-      map.set(lower, c);
-      map.set(compact, c);
-      map.set(`#${clean}`, c);
-      map.set(`#${lower}`, c);
+      const setKey = (k: string) => {
+        if (overwrite || !map.has(k)) map.set(k, c);
+      };
+      setKey(clean);
+      setKey(lower);
+      setKey(compact);
+      setKey(`#${clean}`);
+      setKey(`#${lower}`);
     };
 
+    // Pass 1: primary identifiers (doc.id and memberId)
     for (const c of pool) {
       if (c.id) map.set(c.id, c);
-      indexCode(c.memberId, c);
-      indexCode((c as any).barcode, c);
-      indexCode((c as any).memberCode, c);
-      indexCode((c as any).cardId, c);
+      indexCode(c.memberId, c, true);
+    }
+
+    // Pass 2: secondary/legacy identifiers (never overwrite primary memberId / doc.id)
+    for (const c of pool) {
+      indexCode((c as any).barcode, c, false);
+      indexCode((c as any).memberCode, c, false);
+      indexCode((c as any).cardId, c, false);
       if (Array.isArray((c as any).secondaryBarcodes)) {
         for (const sec of (c as any).secondaryBarcodes) {
-          indexCode(sec, c);
+          indexCode(sec, c, false);
         }
       }
       if ((c as any).redgitsId && typeof (c as any).redgitsId !== 'object') {
@@ -1000,6 +1025,16 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
 
   const checkMemberStatus = (member: any) => {
     const isArabic = language === 'ar';
+    if (isClientBlacklisted(member)) {
+      const note = member.blacklistReason ? ` (${member.blacklistReason})` : '';
+      return {
+        valid: false,
+        reason: 'Blacklisted',
+        message: isArabic
+          ? `عضو محظور (القائمة السوداء) — ممنوع الدخول${note}. يرجى مراجعة الإدارة فوراً.`
+          : `ACCESS DENIED — Member is BLACKLISTED / Rejected${note}. Please alert management immediately.`,
+      };
+    }
     if (member.membershipExpiry) {
       const expiry = new Date(member.membershipExpiry);
       if (expiry < new Date()) {
@@ -1445,22 +1480,52 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
     if (focusInput) resetInputForNextCheckin();
   };
 
+  const assignLockerAfterCheckin = async (member: any) => {
+    try {
+      const g = String(member.gender || '').toLowerCase();
+      const groupId = g.startsWith('f') || g.includes('woman') || g.includes('female') ? 41 : 40;
+      const res = await assignInzanLockerCardless({
+        groupId,
+        clientId: member.id,
+        clientName: member.name,
+        phone: member.phone || undefined,
+        email: member.email || undefined,
+      });
+      const lockerName = res.locker?.name || (res.locker?.id ? `#${res.locker.id}` : 'Smart Locker');
+      setLockerComboBanner({ memberName: member.name, lockerName, pin: res.pin || undefined });
+      toast.success(`Check-in + Locker ${lockerName} assigned${res.pin ? ` · PIN: ${res.pin}` : ''}`);
+    } catch (err: any) {
+      const errMsg = err?.message || 'Could not auto-assign locker (assign manually in Lockers tab)';
+      setLockerComboBanner({ memberName: member.name, lockerName: 'Manual Locker Needed', error: errMsg });
+      toast.warning(`Checked in ✓, locker warning: ${errMsg}`);
+    }
+  };
+
   const confirmManualCheckIn = async (
     targetMember: any = lastScannedMember,
     targetEval: CheckinGatekeeperEvaluation | null = gatekeeperEval,
-    targetTurnstileEval: any = turnstileEval
+    targetTurnstileEval: any = turnstileEval,
+    alsoAssignLocker = false
   ) => {
     if (!targetMember || isRecordingRef.current) return;
     isRecordingRef.current = true;
     const displayCode = getPreferredMemberCode(targetMember, isInzan) || targetMember.id;
-    setProcessingLabel(`Checking in ${targetMember.name}…`);
+    setProcessingLabel(
+      alsoAssignLocker
+        ? `Checking in & assigning locker for ${targetMember.name}…`
+        : `Checking in ${targetMember.name}…`
+    );
     setIsRecording(true);
     setPendingCheckinConfirmation(false);
+    setLockerComboBanner(null);
     setError(null);
     try {
       await recordAttendance(targetMember.id, selectedBranch);
       if (turnstileConfig.enabled && targetTurnstileEval) {
         triggerTurnstileRelay(turnstileConfig, targetTurnstileEval, targetMember).catch(() => {});
+      }
+      if (isInzan && alsoAssignLocker) {
+        await assignLockerAfterCheckin(targetMember);
       }
       const doneMsg = `Check-in Done ✓ — ${targetMember.name} (#${displayCode})`;
       setSuccessMessage(doneMsg);
@@ -1540,102 +1605,95 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
     const lookupToken = parsedQr.tokenOrMemberId;
     if (!lookupToken) return;
 
-    const tokenLower = lookupToken.toLowerCase().trim();
-    const tokenCompact = tokenLower.replace(/\s|-/g, '');
-    const tokenDigits = tokenCompact.replace(/\D/g, '');
-    const tokenHasLetters = /[a-z]/i.test(lookupToken);
+    const tokenCompact = lookupToken.toLowerCase().trim().replace(/\s|-/g, '');
     const pool = allClients && allClients.length > 0 ? allClients : clients;
 
-    const matchesClientCode = (c: any) => {
-      const eq = (val: unknown) => {
-        if (val === null || val === undefined) return false;
-        const s = String(val).replace(/^#/, '').toLowerCase().trim();
-        if (!s) return false;
-        return s === tokenLower || s.replace(/\s|-/g, '') === tokenCompact;
-      };
-      const phoneMatches = (val: unknown) => {
-        if (!val) return false;
-        const raw = String(val).trim();
-        if (raw === lookupToken) return true;
-        if (!tokenHasLetters && tokenDigits.length >= 10) {
-          const valDigits = raw.replace(/\D/g, '');
-          return valDigits.length >= 10 && valDigits.slice(-10) === tokenDigits.slice(-10);
-        }
-        return false;
-      };
-      return (
-        c.id === lookupToken ||
-        eq(c.memberId) ||
-        eq(c.memberCode) ||
-        eq(c.redgitsId) ||
-        eq(c.barcode) ||
-        eq(c.cardId) ||
-        phoneMatches(c.phone) ||
-        phoneMatches(c.normalizedPhone) ||
-        (c.guestSerial && c.guestSerial === lookupToken) ||
-        (Array.isArray(c.secondaryBarcodes) && c.secondaryBarcodes.some(eq)) ||
-        (Array.isArray(c.packages) && c.packages.some((p: any) => eq(p?.barcode)))
-      );
-    };
+    // 1. Prioritized exact lookup in memory (doc_id / memberId / non-legacy barcode beat legacy redgitsId/cardId/secondary)
+    const memoryMatch = resolveClientForCheckIn(pool, lookupToken);
+    let member: any =
+      memoryMatch && memoryMatch.score >= PRIMARY_CHECKIN_MATCH_SCORE ? memoryMatch.client : null;
 
-    let member: any = pool.find(matchesClientCode);
-
-    // Fallback for letter-prefixed codes (P20, Q..., C..., O...) & Expired/uncached members not yet in memory
+    // 2. If not matched with primary confidence (e.g. Expired primary member not yet loaded or only legacy/secondary hit in memory),
+    // query local DB / D1 / Firestore for ALL matching candidates and re-run prioritized resolution.
     if (!member) {
-      try {
-        const localMatches = await searchMembersLocal(getTenantId(), lookupToken);
-        if (localMatches && localMatches.length > 0) {
-          // Require strict code/phone match so partial phone substring hits never hijacks letter-prefixed codes
-          member = localMatches.find(matchesClientCode);
+      const candidateById = new Map<string, any>();
+      const pushCandidate = (docObj: any) => {
+        if (docObj && typeof docObj === 'object' && docObj.id) {
+          candidateById.set(docObj.id, docObj);
         }
-      } catch {}
-    }
+      };
+      if (memoryMatch?.client) pushCandidate(memoryMatch.client);
 
-    if (!member && typeof navigator !== 'undefined' && navigator.onLine) {
-      try {
-        const idVariants = getMemberCodeSearchVariants(lookupToken);
-        const fsQueries: Promise<any>[] = [];
-        if (idVariants.length > 0) {
-          fsQueries.push(
-            getDocs(query(collection(db, 'clients'), where('barcode', 'in', idVariants), limit(2))),
-            getDocs(query(collection(db, 'clients'), where('memberId', 'in', idVariants), limit(2))),
-            getDocs(query(collection(db, 'clients'), where('secondaryBarcodes', 'array-contains-any', idVariants), limit(2)))
-          );
-        }
-        if (/^\d+$/.test(tokenCompact)) {
-          fsQueries.push(getDocs(query(collection(db, 'clients'), where('memberId', '==', Number(tokenCompact)), limit(2))));
-        }
-        if (tokenCompact.replace(/\D/g, '').length >= 8) {
-          const pv = getEgyptPhoneVariants(lookupToken).slice(0, 10);
-          if (pv.length > 0) {
-            fsQueries.push(getDocs(query(collection(db, 'clients'), where('phone', 'in', pv), limit(2))));
+      if (!isD1AdapterActive()) {
+        try {
+          const localMatches = await searchMembersLocal(getTenantId(), lookupToken);
+          if (Array.isArray(localMatches)) {
+            for (const lm of localMatches) pushCandidate(lm);
           }
-        }
-        if (fsQueries.length > 0) {
-          const snaps = (await Promise.race([
-            Promise.all(fsQueries),
-            new Promise<any[]>((_, reject) => setTimeout(() => reject(new Error('timeout')), 2500)),
-          ])) as any[];
-          for (const snap of snaps) {
-            if (snap && !snap.empty && snap.docs[0]) {
-              const docData = { id: snap.docs[0].id, ...(snap.docs[0].data() as any) };
-              if (docData.mergedInto) {
-                try {
-                  const targetSnap = await getDoc(doc(db, 'clients', docData.mergedInto));
-                  if (targetSnap.exists()) {
-                    member = { id: targetSnap.id, ...(targetSnap.data() as any) };
-                    break;
-                  }
-                } catch {}
-              }
-              member = docData;
-              break;
+        } catch {}
+      } else if (typeof navigator !== 'undefined' && navigator.onLine) {
+        try {
+          const fastLookup = await lookupCheckinMemberD1(lookupToken);
+          if (fastLookup?.client) {
+            pushCandidate(fastLookup.client);
+            member = fastLookup.client;
+          }
+        } catch {}
+      }
+
+      if (!member && typeof navigator !== 'undefined' && navigator.onLine) {
+        try {
+          const idVariants = getMemberCodeSearchVariants(lookupToken);
+          const fsQueries: Promise<any>[] = [];
+          if (idVariants.length > 0) {
+            fsQueries.push(
+              getDocs(query(collection(db, 'clients'), where('memberId', 'in', idVariants), limit(5)))
+            );
+            if (/^\d+$/.test(tokenCompact)) {
+              fsQueries.push(
+                getDocs(query(collection(db, 'clients'), where('memberId', '==', Number(tokenCompact)), limit(5)))
+              );
+            }
+            fsQueries.push(
+              getDocs(query(collection(db, 'clients'), where('barcode', 'in', idVariants), limit(5))),
+              getDocs(query(collection(db, 'clients'), where('secondaryBarcodes', 'array-contains-any', idVariants), limit(5)))
+            );
+          }
+          if (tokenCompact.replace(/\D/g, '').length >= 8) {
+            const pv = getEgyptPhoneVariants(lookupToken).slice(0, 10);
+            if (pv.length > 0) {
+              fsQueries.push(getDocs(query(collection(db, 'clients'), where('phone', 'in', pv), limit(5))));
             }
           }
+          if (fsQueries.length > 0) {
+            const snaps = (await Promise.race([
+              Promise.all(fsQueries),
+              new Promise<any[]>((_, reject) => setTimeout(() => reject(new Error('timeout')), 2500)),
+            ])) as any[];
+            for (const snap of snaps) {
+              if (!snap || snap.empty || !Array.isArray(snap.docs)) continue;
+              for (const d of snap.docs) {
+                const docData = { id: d.id, ...(d.data() as any) };
+                if (docData.mergedInto) {
+                  try {
+                    const targetSnap = await getDoc(doc(db, 'clients', docData.mergedInto));
+                    if (targetSnap.exists()) {
+                      pushCandidate({ id: targetSnap.id, ...(targetSnap.data() as any) });
+                      continue;
+                    }
+                  } catch {}
+                }
+                pushCandidate(docData);
+              }
+            }
+          }
+        } catch {
+          // Ignore lookup timeout/offline errors cleanly
         }
-      } catch {
-        // Ignore lookup timeout/offline errors cleanly
       }
+
+      const resolved = resolveClientForCheckIn(Array.from(candidateById.values()), lookupToken);
+      member = resolved?.client || null;
     }
 
     if (!member && typeof navigator !== 'undefined' && navigator.onLine) {
@@ -1818,6 +1876,15 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
     handleScanSuccessRef.current = handleScanSuccess;
   }, [handleScanSuccess, clients, selectedBranch, language]);
 
+  useEffect(() => {
+    if (!quickCheckInClientId || !isActiveTab) return;
+    if (handleScanSuccessRef.current) {
+      const targetId = quickCheckInClientId;
+      onConsumeQuickCheckIn?.();
+      handleScanSuccessRef.current(targetId);
+    }
+  }, [quickCheckInClientId, isActiveTab, onConsumeQuickCheckIn]);
+
   const pendingConfirmStateRef = useRef<{
     pending: boolean;
     allowed: boolean;
@@ -1839,8 +1906,16 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
     };
   });
 
+  // Automatically pause camera scanning when Check-In tab is backgrounded (keep-alive)
+  useEffect(() => {
+    if (!isActiveTab && isScanning) {
+      setIsScanning(false);
+    }
+  }, [isActiveTab, isScanning]);
+
   // Press "/" anywhere to focus ID input, "Escape" to clear the active check-in card, or 2nd "Enter" to confirm check-in
   useEffect(() => {
+    if (!isActiveTab) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         clearCurrentCheckinCard(true);
@@ -1865,7 +1940,7 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, []);
+  }, [isActiveTab]);
 
   useEffect(() => {
     // Expose native scan handler to window so WebView can inject results
@@ -2028,8 +2103,9 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isScanning]);
 
-  const handleRecordAttendance = async () => {
+  const handleRecordAttendance = async (assignLockerArg?: boolean | React.MouseEvent) => {
     if (!lastScannedMember || isRecordingRef.current) return;
+    const alsoAssignLocker = assignLockerArg === true;
     if (isInzan && !isKiosk && isSalesRepOnly(currentUser)) {
       const msg = 'Sales Representatives are not permitted to check in members. Only Front Desk, Sales Manager, Fitness Manager, GM, or CEO can perform check-in.';
       setError(msg);
@@ -2038,14 +2114,22 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
     }
 
     isRecordingRef.current = true;
-    setProcessingLabel(`Recording check-in for ${lastScannedMember.name}…`);
+    setProcessingLabel(
+      alsoAssignLocker
+        ? `Recording check-in + assigning locker for ${lastScannedMember.name}…`
+        : `Recording check-in for ${lastScannedMember.name}…`
+    );
     setIsRecording(true);
+    setLockerComboBanner(null);
     setError(null);
     setSuccessMessage(null);
     try {
       await recordAttendance(lastScannedMember.id, selectedBranch);
       if (turnstileConfig.enabled && turnstileEval) {
         triggerTurnstileRelay(turnstileConfig, turnstileEval, lastScannedMember).catch(() => {});
+      }
+      if (isInzan && alsoAssignLocker) {
+        await assignLockerAfterCheckin(lastScannedMember);
       }
       const displayCode = getPreferredMemberCode(lastScannedMember, isInzan) || lastScannedMember.id;
       const doneMsg = `Check-in Done ✓ — ${lastScannedMember.name} (#${displayCode})`;
@@ -2092,9 +2176,8 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
       setGuestInviteErrorClientId(null);
       setSuccessMessage(null);
       try {
-        const { getDocs: fsGetDocs, query: fsQuery, where: fsWhere } = await import('firebase/firestore');
-        const snap = await fsGetDocs(
-          fsQuery(collection(db, 'guestInvites'), fsWhere('inviteCode', '==', cleanCode))
+        const snap = await getDocs(
+          query(collection(db, 'guestInvites'), where('inviteCode', '==', cleanCode))
         );
         if (snap.empty) {
           throw new Error(`Invite Code "${cleanCode}" not found. Check the code or enter guest details below.`);
@@ -2479,6 +2562,50 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
             </div>
           )}
 
+          {lockerComboBanner && (
+            <div
+              className={`mt-2 rounded-xl border p-3.5 flex items-center justify-between gap-3 ${
+                lockerComboBanner.error
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                  : 'border-teal-500/40 bg-teal-500/10 text-teal-800 dark:text-teal-200'
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <KeyRound className="h-5 w-5 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-sm font-extrabold truncate">
+                    {lockerComboBanner.memberName} — {lockerComboBanner.lockerName}
+                    {lockerComboBanner.pin ? ` · PIN: ${lockerComboBanner.pin}` : ''}
+                  </p>
+                  {lockerComboBanner.error && (
+                    <p className="text-xs opacity-90">{lockerComboBanner.error}</p>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {!lockerComboBanner.error && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs font-bold"
+                    onClick={() => setActiveTab('lockers')}
+                  >
+                    Open Lockers
+                  </Button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLockerComboBanner(null)}
+                  className="h-7 w-7 rounded-lg hover:bg-black/10 text-xs font-bold"
+                  title="Dismiss"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Legacy non-Inzan Quick Photo Card */}
           {!isKiosk && !isInzan && lastScannedMember && (
             <div className="mt-2 pt-3 border-t border-border/70 flex flex-wrap items-center gap-4 bg-background/80 rounded-xl p-3.5 shadow-sm">
@@ -2543,6 +2670,50 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
               </div>
             </div>
           )}
+
+          {lockerComboBanner && (
+            <div
+              className={`mt-2 rounded-xl border p-3.5 flex items-center justify-between gap-3 ${
+                lockerComboBanner.error
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                  : 'border-teal-500/40 bg-teal-500/10 text-teal-800 dark:text-teal-200'
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <KeyRound className="h-5 w-5 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-sm font-extrabold truncate">
+                    {lockerComboBanner.memberName} — {lockerComboBanner.lockerName}
+                    {lockerComboBanner.pin ? ` · PIN: ${lockerComboBanner.pin}` : ''}
+                  </p>
+                  {lockerComboBanner.error && (
+                    <p className="text-xs opacity-90">{lockerComboBanner.error}</p>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {!lockerComboBanner.error && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs font-bold"
+                    onClick={() => setActiveTab('lockers')}
+                  >
+                    Open Lockers
+                  </Button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLockerComboBanner(null)}
+                  className="h-7 w-7 rounded-lg hover:bg-black/10 text-xs font-bold"
+                  title="Dismiss"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </Card>
 
@@ -2570,12 +2741,100 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
             </div>
           )}
 
+          {lockerComboBanner && (
+            <div
+              className={`mt-2 rounded-xl border p-3.5 flex items-center justify-between gap-3 ${
+                lockerComboBanner.error
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                  : 'border-teal-500/40 bg-teal-500/10 text-teal-800 dark:text-teal-200'
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <KeyRound className="h-5 w-5 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-sm font-extrabold truncate">
+                    {lockerComboBanner.memberName} — {lockerComboBanner.lockerName}
+                    {lockerComboBanner.pin ? ` · PIN: ${lockerComboBanner.pin}` : ''}
+                  </p>
+                  {lockerComboBanner.error && (
+                    <p className="text-xs opacity-90">{lockerComboBanner.error}</p>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {!lockerComboBanner.error && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs font-bold"
+                    onClick={() => setActiveTab('lockers')}
+                  >
+                    Open Lockers
+                  </Button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLockerComboBanner(null)}
+                  className="h-7 w-7 rounded-lg hover:bg-black/10 text-xs font-bold"
+                  title="Dismiss"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          )}
+
           {successMessage && (
             <div className="bg-green-600 border-2 border-green-700 text-white p-4 rounded-xl flex items-start gap-3 shadow-lg animate-in fade-in slide-in-from-top-2">
               <CheckCircle className="h-5 w-5 mt-0.5 shrink-0" />
               <div>
                 <p className="text-sm font-bold uppercase tracking-wide">Check-in Done</p>
                 <p className="text-sm font-medium text-white/95">{successMessage}</p>
+              </div>
+            </div>
+          )}
+
+          {lockerComboBanner && (
+            <div
+              className={`mt-2 rounded-xl border p-3.5 flex items-center justify-between gap-3 ${
+                lockerComboBanner.error
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                  : 'border-teal-500/40 bg-teal-500/10 text-teal-800 dark:text-teal-200'
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <KeyRound className="h-5 w-5 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-sm font-extrabold truncate">
+                    {lockerComboBanner.memberName} — {lockerComboBanner.lockerName}
+                    {lockerComboBanner.pin ? ` · PIN: ${lockerComboBanner.pin}` : ''}
+                  </p>
+                  {lockerComboBanner.error && (
+                    <p className="text-xs opacity-90">{lockerComboBanner.error}</p>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {!lockerComboBanner.error && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs font-bold"
+                    onClick={() => setActiveTab('lockers')}
+                  >
+                    Open Lockers
+                  </Button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLockerComboBanner(null)}
+                  className="h-7 w-7 rounded-lg hover:bg-black/10 text-xs font-bold"
+                  title="Dismiss"
+                >
+                  ✕
+                </button>
               </div>
             </div>
           )}
@@ -2638,16 +2897,30 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                   {!isKiosk && (
                     <div className="flex flex-wrap items-center gap-2">
                       {pendingCheckinConfirmation && gatekeeperEval?.allowed && !alreadyCheckedInToday && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={isRecording}
-                          onClick={() => void confirmManualCheckIn()}
-                          className="h-9 px-4 text-xs font-extrabold gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white shadow-md"
-                        >
-                          <CheckCircle className="h-4 w-4" />
-                          {isRecording ? 'Checking In...' : 'Confirm Check-In (Enter)'}
-                        </Button>
+                        <>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={isRecording}
+                            onClick={() => void confirmManualCheckIn(lastScannedMember, gatekeeperEval, turnstileEval, false)}
+                            className="h-9 px-4 text-xs font-extrabold gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white shadow-md"
+                          >
+                            <CheckCircle className="h-4 w-4" />
+                            {isRecording ? 'Checking In...' : 'Confirm Check-In (Enter)'}
+                          </Button>
+                          {isInzan && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={isRecording}
+                              onClick={() => void confirmManualCheckIn(lastScannedMember, gatekeeperEval, turnstileEval, true)}
+                              className="h-9 px-3.5 text-xs font-extrabold gap-1.5 bg-teal-600 hover:bg-teal-700 text-white shadow-md"
+                            >
+                              <KeyRound className="h-4 w-4" />
+                              Check In + Assign Locker
+                            </Button>
+                          )}
+                        </>
                       )}
                       <Button
                         type="button"
@@ -3713,13 +3986,26 @@ function Attendance({ isKiosk = false }: { isKiosk?: boolean }) {
                     sublabel="Please wait, do not double-click…"
                     compact
                   />
-                  <Button 
-                    className="w-full py-6 text-lg font-bold shadow-lg"
-                    onClick={handleRecordAttendance}
-                    disabled={isRecording}
-                  >
-                    {isRecording ? t('attendance.recording') : t('attendance.confirm_attendance')}
-                  </Button>
+                  <div className={`grid gap-2 ${isInzan && !isKiosk ? 'sm:grid-cols-2' : 'grid-cols-1'}`}>
+                    <Button
+                      className="w-full py-6 text-lg font-bold shadow-lg"
+                      onClick={() => void handleRecordAttendance(false)}
+                      disabled={isRecording}
+                    >
+                      {isRecording ? t('attendance.recording') : t('attendance.confirm_attendance')}
+                    </Button>
+                    {isInzan && !isKiosk && (
+                      <Button
+                        type="button"
+                        className="w-full py-6 text-base font-extrabold shadow-lg bg-teal-600 hover:bg-teal-700 text-white gap-2"
+                        onClick={() => void handleRecordAttendance(true)}
+                        disabled={isRecording}
+                      >
+                        <KeyRound className="h-5 w-5" />
+                        Check In + Assign Locker
+                      </Button>
+                    )}
+                  </div>
                   <Button 
                     variant="ghost" 
                     className="w-full text-muted-foreground"

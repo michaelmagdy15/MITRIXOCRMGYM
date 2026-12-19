@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { DEFAULT_SALES_POLICY_SETTINGS, SalesPolicySettings } from '../../utils/salesPolicyEngine';
+import { isSellableSalesPackage } from '../../utils/sellablePackages';
 
 interface SalesHubRateCardPanelProps {
   packages: Package[];
@@ -25,18 +26,7 @@ export const SalesHubRateCardPanel: React.FC<SalesHubRateCardPanelProps> = ({
     const q = queryText.trim().toLowerCase();
     return (packages || [])
       .filter((p) => {
-        if (!p || (p as any).isDeleted || p.isActive === false || p.is_active === false || p.archivedAt) {
-          return false;
-        }
-        // Exclude 0 LE, numeric-only RedGITS code names, CSV placeholders, and internal complimentary/invitation tiers
-        if (!(Number(p.price) > 0)) return false;
-        const trimmedName = String(p.name || '').trim();
-        if (!trimmedName || /^\d+$/.test(trimmedName) || /^package\s*code$/i.test(trimmedName)) {
-          return false;
-        }
-        if (/\b(complimentary|vip\s+invitation)\b/i.test(trimmedName)) {
-          return false;
-        }
+        if (!isSellableSalesPackage(p)) return false;
         const hay = `${p.name} ${p.category || ''} ${p.type || ''} ${p.benefitSubtitle || ''}`.toLowerCase();
         if (catFilter === 'pt' && !(p.type === 'Private' || hay.includes('pt') || hay.includes('private'))) return false;
         if (catFilter === 'classes' && !(hay.includes('class') || hay.includes('sgf') || hay.includes('boxing') || hay.includes('gymnastics'))) return false;

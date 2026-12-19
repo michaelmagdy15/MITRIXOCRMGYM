@@ -296,16 +296,30 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
     setWorkspaceTab(tab);
     setSalesHubSection(tab as SalesHubSection);
   };
+  const [previewRepId, setPreviewRepId] = useState<string>('');
   const [repFilter, setRepFilter] = useState<string>(() =>
     canSeeAllSalesNumbers ? 'all' : currentUser?.id || 'me'
   );
+  const effectiveRepUser = useMemo(
+    () =>
+      previewRole === 'rep' && previewRepId
+        ? users.find((u) => u.id === previewRepId) || currentUser
+        : currentUser,
+    [previewRole, previewRepId, users, currentUser]
+  );
+  const effectiveRepId = effectiveRepUser?.id;
 
   useEffect(() => {
+    if (previewRole === 'rep') {
+      const target = previewRepId || currentUser?.id || 'me';
+      if (repFilter !== target) setRepFilter(target);
+      return;
+    }
     const expectedSelf = currentUser?.id || 'me';
     if (!canSeeAllSalesNumbers && repFilter !== expectedSelf) {
       setRepFilter(expectedSelf);
     }
-  }, [canSeeAllSalesNumbers, currentUser?.id, repFilter]);
+  }, [canSeeAllSalesNumbers, currentUser?.id, repFilter, previewRole, previewRepId]);
   const [activeBucket, setActiveBucket] = useState<SalesBucketId>('fresh');
   const activeRepUser = useMemo(() => {
     if (repFilter === 'all') return isManagerView ? null : currentUser;
@@ -1334,7 +1348,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
         interest: 'Not Interested',
         outcome: 'Rejected',
         outOfSelection: true,
-        defaultNote: 'Out of Selection (Kanban)',
+        defaultNote: 'Archived / DNC (Kanban)',
       });
     }
   };
@@ -1448,7 +1462,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
       return;
     }
     const ok = window.confirm(
-      `Move ${targets.length} open lead(s) in this filtered segment to "Out of Selection"?`
+      `Move ${targets.length} open lead(s) in this filtered segment to "Archived / DNC"?`
     );
     if (!ok) return;
 
@@ -1461,12 +1475,12 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
           stage: 'Lost',
           interest: 'Not Interested',
           outOfSelection: true,
-          lastNote: 'Bulk marked Out of Selection',
+          lastNote: 'Bulk marked Archived / DNC',
           lastContactDate: nowIso,
         } as any);
         updated += 1;
       }
-      toast.success(`Moved ${updated} lead(s) to Out of Selection.`);
+      toast.success(`Moved ${updated} lead(s) to Archived / DNC.`);
     } catch (err: any) {
       toast.error(err?.message || `Partially updated ${updated} leads before error.`);
     } finally {
@@ -1803,7 +1817,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
           { id: 'tasks', label: 'Action Tasks & Notes' },
           { id: 'templates', label: 'Templates & Auto-Assign' },
           { id: 'kanban', label: 'Kanban Board' },
-          { id: 'cockpit', label: 'Shift Cockpit & Policy' },
+          { id: 'cockpit', label: 'Daily Summary & Policy' },
           { id: 'agenda', label: 'Follow-Up Agenda' },
           { id: 'analytics', label: 'Deep Analytics & ROI' },
           { id: 'members', label: 'My Members & Renewals' },
@@ -1905,8 +1919,25 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
       )}
 
       {previewRole === 'rep' && (
-        <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200">
-          Previewing as Sales Rep ({currentUser?.name || 'You'}): strict isolation is active, so counts only show leads assigned directly to your account. Real sales reps see their own assigned leads here.
+        <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            Previewing as Sales Rep (<strong>{effectiveRepUser?.name || currentUser?.name || 'You'}</strong>): strict isolation is active, so counts only show leads assigned to this rep.
+          </span>
+          <label className="inline-flex items-center gap-1.5 shrink-0">
+            <span className="text-[11px] font-semibold text-amber-300">Preview rep:</span>
+            <select
+              value={previewRepId}
+              onChange={(e) => setPreviewRepId(e.target.value)}
+              className="h-7 rounded-lg border border-amber-500/40 bg-background/90 px-2 text-[11px] font-semibold text-foreground outline-none"
+            >
+              <option value="">My Account ({currentUser?.name || 'Owner'})</option>
+              {users.filter(isAssignableSalesUser).map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name || u.email || u.id}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
       )}
 
@@ -1985,7 +2016,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
               {effectiveBucketCounts.fresh.toLocaleString()}
             </div>
             <div className="text-[11px] text-muted-foreground">
-              {effectiveBucketCounts.out_of_selection.toLocaleString()} Out of Selection
+              {effectiveBucketCounts.out_of_selection.toLocaleString()} Archived / DNC
             </div>
           </CardContent>
         </Card>
@@ -2133,7 +2164,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
               {workspaceTab === 'corporate' && <><Building2 className="h-3.5 w-3.5 text-purple-400" /> Corporate B2B</>}
               {workspaceTab === 'arena' && <><Trophy className="h-3.5 w-3.5 text-amber-400" /> {canSeeAllSalesNumbers ? 'Team Performance & Commission' : 'My Performance & Commission'}</>}
               {workspaceTab === 'analytics' && <><BarChart3 className="h-3.5 w-3.5 text-emerald-400" /> Performance Analytics</>}
-              {workspaceTab === 'cockpit' && <><Activity className="h-3.5 w-3.5 text-amber-400" /> Shift Cockpit &amp; Policy</>}
+              {workspaceTab === 'cockpit' && <><Activity className="h-3.5 w-3.5 text-amber-400" /> Daily Summary &amp; Policy</>}
               {workspaceTab === 'scripts' && <><ShieldQuestion className="h-3.5 w-3.5 text-sky-400" /> Objection Playbook</>}
               {workspaceTab === 'templates' && <><MessageSquarePlus className="h-3.5 w-3.5 text-emerald-400" /> Templates &amp; Auto-Assign</>}
               {workspaceTab === 'blacklist' && <><Ban className="h-3.5 w-3.5 text-rose-500" /> Blacklist</>}
@@ -2175,7 +2206,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
             }`}
           >
             <CalendarCheck2 className="h-3.5 w-3.5 text-sky-400" />
-            Tasks ({salesTasks.filter((t) => t.status !== 'done' && (canSeeAllSalesNumbers || t.assigneeId === currentUser?.id)).length})
+            Tasks ({salesTasks.filter((t) => t.status !== 'done' && (canSeeAllSalesNumbers || t.assigneeId === effectiveRepId)).length})
           </button>
           <button
             type="button"
@@ -2221,7 +2252,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                 [
                   { id: 'agenda', label: `Follow-Up Agenda${agendaSummary.overdue.length + agendaSummary.today.length > 0 ? ` (${agendaSummary.overdue.length + agendaSummary.today.length})` : ''}`, icon: CalendarClock },
                   { id: 'members', label: 'My Members & Renewals', icon: Users },
-                  { id: 'cockpit', label: 'Shift Cockpit & Policy', icon: Activity },
+                  { id: 'cockpit', label: 'Daily Summary & Policy', icon: Activity },
                   { id: 'rates', label: 'Packages & Rates', icon: Tag },
                   { id: 'quotes', label: 'Quotes', icon: FileText },
                   { id: 'corporate', label: 'Corporate B2B', icon: Building2 },
@@ -2674,8 +2705,8 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
             </CardHeader>
             <CardContent className="space-y-2.5">
               {(() => {
-                const myId = currentUser?.id;
-                const myNameLow = String(currentUser?.name || '').trim().toLowerCase();
+                const myId = effectiveRepId;
+                const myNameLow = String(effectiveRepUser?.name || '').trim().toLowerCase();
                 const visibleArenaEntries = canSeeAllSalesNumbers
                   ? leaderboard
                   : leaderboard.filter(
@@ -3120,7 +3151,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                       : 'border-border bg-background text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  Win-Back Vault ({manualCompliance.expiredInactiveLeads.length})
+                  Cold Leads ({manualCompliance.expiredInactiveLeads.length})
                 </button>
                 )}
                 {winBackVaultOnly && bucketedLeads.length > 0 && (
@@ -3139,7 +3170,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                           } as any)
                         )
                       );
-                      toast.success(`Reactivated ${batch.length} Win-Back Vault lead(s) & reset 60d clock.`);
+                      toast.success(`Reactivated ${batch.length} Cold Lead(s) & reset 60d clock.`);
                       setWinBackVaultOnly(false);
                     }}
                     className="h-9 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white"
@@ -3471,7 +3502,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                     onClick={() => void handleBulkOutOfSelection()}
                     className="h-7 text-[11px] border-slate-500/40 text-slate-300 hover:text-rose-400"
                   >
-                    <Ban className="h-3 w-3 mr-1" /> Bulk Out of Selection
+                    <Ban className="h-3 w-3 mr-1" /> Bulk Archive / DNC
                   </Button>
                 )}
 
@@ -3727,7 +3758,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                 resolveBucketLabel: (l) => {
                   const s = safeText(l.status, 'Lead');
                   if (isExpiredMemberForSales(l)) return 'Expired Members';
-                  if (isOutOfSelectionLead(l)) return 'Out of Selection';
+                  if (isOutOfSelectionLead(l)) return 'Archived / DNC';
                   const firstBucket = classifyLeadBuckets(l)[0] || 'fresh';
                   return SALES_BUCKET_META.find((m) => m.id === firstBucket)?.label || s;
                 },
@@ -4013,14 +4044,14 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                                       variant="ghost"
                                       disabled={isBusy}
                                       className="h-7 px-1.5 text-[10px] text-slate-400 hover:text-rose-400"
-                                      title="Mark Out of Selection"
+                                      title="Mark Archived / DNC"
                                       onClick={() =>
                                         void handleQuickOutcome(lead, {
                                           stage: 'Lost',
                                           interest: 'Not Interested',
                                           outcome: 'Rejected',
                                           outOfSelection: true,
-                                          defaultNote: 'Out of Selection',
+                                          defaultNote: 'Archived / DNC',
                                         })
                                       }
                                     >
@@ -4512,11 +4543,11 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                                     interest: 'Not Interested',
                                     outcome: 'Rejected',
                                     outOfSelection: true,
-                                    defaultNote: 'Out of Selection',
+                                    defaultNote: 'Archived / DNC',
                                   })
                                 }
                               >
-                                <Ban className="h-3 w-3 mr-1" /> Out of Selection
+                                <Ban className="h-3 w-3 mr-1" /> Archive / DNC
                               </Button>
                               <Button
                                 type="button"

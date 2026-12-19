@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from './contexts/AuthContext';
 import { useAppContext } from './context';
 import { getTenantId } from './firebase';
+import { isDedicatedSalesWorkspaceUser } from './utils/permissions';
 import { ShieldAlert, Loader2 } from 'lucide-react';
 
 // Authorized emails who have direct owner access across all tenants
@@ -13,7 +14,7 @@ const QUOTE_GENERATOR_ALLOWED_EMAILS = [
 
 export default function QuoteGenerator() {
   const { currentUser: authUser } = useAuth();
-  const { branding, branches, effectiveRole, currentUser } = useAppContext();
+  const { branding, branches, effectiveRole, currentUser, previewRole } = useAppContext();
   const tenantId = getTenantId();
   const isInzan = tenantId === 'inzanathletics' || tenantId === 'inzan';
 
@@ -29,7 +30,8 @@ export default function QuoteGenerator() {
     currentUser?.role === 'admin' ||
     currentUser?.role === 'crm_admin';
 
-  const hasAccess = Boolean(isAuthorizedEmail || isAdminRole);
+  const isSalesStaff = isDedicatedSalesWorkspaceUser(currentUser, previewRole);
+  const hasAccess = Boolean(isAuthorizedEmail || isAdminRole || isSalesStaff);
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [srcDoc, setSrcDoc] = useState<string | null>(null);

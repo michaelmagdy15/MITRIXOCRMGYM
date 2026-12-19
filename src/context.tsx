@@ -12,6 +12,10 @@ import {
 } from 'firebase/firestore';
 import { useAuth } from './contexts/AuthContext';
 import { useSettings } from './contexts/SettingsContext';
+import type { SalesPolicySettings } from './utils/salesPolicyEngine';
+import { useHeaderSearch, useHeaderSearchActions } from './contexts/HeaderSearchContext';
+import { useAppNavigation, useAppNavigationActions, useAppSelection } from './contexts/AppNavigationContext';
+import type { NavHistoryEntry } from './utils/navHistoryStack';
 import { useClients } from './hooks/useClients';
 import { usePayments } from './hooks/usePayments';
 import { useTasks } from './hooks/useTasks';
@@ -54,6 +58,7 @@ import {
   isFrontDeskUser,
   isSalesManagerUser,
   isFitnessManagerUser,
+  isFinanceOrAccountantUser,
   isGeneralManagerOrCEO
 } from './utils/permissions';
 import { 
@@ -62,7 +67,7 @@ import {
   updatePermissionTemplate as updatePermissionTemplateService, 
   deletePermissionTemplate as deletePermissionTemplateService 
 } from './services/permissionTemplateService';
-import { processPaymentTransaction, PaymentTransactionParams } from './services/transactionService';
+import type { PaymentTransactionParams } from './services/transactionService';
 
 export interface AppContextType {
   currentUser: User | null;
@@ -92,14 +97,24 @@ export interface AppContextType {
   userTargets: UserSalesTarget[];
   searchQuery: string;
   setSearchQuery: (query: string) => void;
+  setClientLookupQuery?: (query: string) => void;
   searchScope: HeaderSearchScope;
   setSearchScope: (scope: HeaderSearchScope) => void;
+  headerSearchResetNonce: number;
+  clearHeaderSearch: () => void;
   activeTab: string;
   setActiveTab: (tab: string) => void;
   activeClientId: string | null;
   setActiveClientId: (id: string | null) => void;
   prefilledLeadData: { name?: string; phone?: string } | null;
   setPrefilledLeadData: (data: { name?: string; phone?: string } | null) => void;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  previousNavEntry: NavHistoryEntry | null;
+  nextNavEntry: NavHistoryEntry | null;
+  goBack: () => void;
+  goForward: () => void;
+  registerScrollContainer: (el: HTMLElement | null) => void;
   addClient: (client: Client) => Promise<string>;
   bulkAddClients: (clients: Client[]) => Promise<{success: number, failed: number, errors: {row: number, reason: string}[]}>;
   updateClient: (id: string, updates: Partial<Client>) => Promise<void>;
@@ -169,9 +184,112 @@ export interface AppContextType {
   canAny: (permissionKeys: string[]) => boolean;
   canAll: (permissionKeys: string[]) => boolean;
   userPermissions: Record<string, boolean>;
+  salesPolicy: SalesPolicySettings;
+  updateSalesPolicy: (updates: Partial<SalesPolicySettings>) => Promise<void>;
 }
 
-const AppContext = createContext<AppContextType | undefined>(undefined);
+export interface AttendanceSliceValue {
+  attendances: Attendance[];
+  recordAttendance: (clientId: string, branch: Branch) => Promise<void>;
+}
+
+export interface ClientsSliceValue {
+  clients: Client[];
+  allClients: Client[];
+  loadingClients: boolean;
+  isSearchingClients: boolean;
+  loadingExpired: boolean;
+  expiredLoaded: boolean;
+  fetchExpiredMembers: () => Promise<void>;
+}
+
+export interface PaymentsSliceValue {
+  payments: Payment[];
+  loadingPayments: boolean;
+  historicalPaymentsLoaded: boolean;
+  loadingHistoricalPayments: boolean;
+  fetchHistoricalPayments: () => Promise<void>;
+  addPayment: (payment: Omit<Payment, 'id' | 'client_name' | 'amount_paid' | 'created_at' | 'package_category_type' | 'deleted_at'>) => Promise<void>;
+  updatePayment: (id: string, updates: Partial<Payment>) => Promise<void>;
+  deletePayment: (id: string) => Promise<void>;
+  processPaymentTransaction: (params: PaymentTransactionParams) => Promise<void>;
+}
+
+export type AppDataContextType = Omit<
+  AppContextType,
+  | 'searchQuery'
+  | 'setSearchQuery'
+  | 'searchScope'
+  | 'setSearchScope'
+  | 'headerSearchResetNonce'
+  | 'clearHeaderSearch'
+  | 'activeTab'
+  | 'setActiveTab'
+  | 'activeClientId'
+  | 'setActiveClientId'
+  | 'prefilledLeadData'
+  | 'setPrefilledLeadData'
+  | 'canGoBack'
+  | 'canGoForward'
+  | 'previousNavEntry'
+  | 'nextNavEntry'
+  | 'goBack'
+  | 'goForward'
+  | 'registerScrollContainer'
+>;
+
+export { useAppNavigation, useAppNavigationActions, useAppSelection, useHeaderSearch, useHeaderSearchActions };
+
+function getInitialUrlTab(): string {
+  if (typeof window === 'undefined') return 'dashboard';
+  const urlTab = new URLSearchParams(window.location.search).get('tab');
+  if (urlTab === 'advanced-reports') return 'reports';
+  return urlTab || 'dashboard';
+}
+
+const AppTabLatchObserver: React.FC<{
+  importBatchesLatched: boolean;
+  tasksLatched: boolean;
+  targetsLatched: boolean;
+  ptLatched: boolean;
+  onLatchImportBatches: () => void;
+  onLatchTasks: () => void;
+  onLatchTargets: () => void;
+  onLatchPt: () => void;
+}> = React.memo(({
+  importBatchesLatched,
+  tasksLatched,
+  targetsLatched,
+  ptLatched,
+  onLatchImportBatches,
+  onLatchTasks,
+  onLatchTargets,
+  onLatchPt,
+}) => {
+  const { activeTab } = useAppNavigation();
+  React.useEffect(() => {
+    const needImports = !importBatchesLatched && ['clients', 'leads', 'settings', 'audit'].includes(activeTab);
+    const needTasks = !tasksLatched && ['tasks', 'dashboard', 'operations', 'leads'].includes(activeTab);
+    const needTargets = !targetsLatched && ['dashboard', 'reports', 'leads', 'payments', 'settings', 'management-hub', 'sgf-academy'].includes(activeTab);
+    const needPt = !ptLatched && ['dashboard', 'attendance', 'calendar', 'coaches', 'reports', 'probation', 'operations', 'management'].includes(activeTab);
+    if (!needImports && !needTasks && !needTargets && !needPt) return;
+
+    // Defer secondary collection hydration slightly after paint so tab switches render in <16ms
+    const timer = window.setTimeout(() => {
+      if (needImports) onLatchImportBatches();
+      if (needTasks) onLatchTasks();
+      if (needTargets) onLatchTargets();
+      if (needPt) onLatchPt();
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [activeTab, importBatchesLatched, tasksLatched, targetsLatched, ptLatched, onLatchImportBatches, onLatchTasks, onLatchTargets, onLatchPt]);
+  return null;
+});
+
+const AppDataContext = createContext<AppDataContextType | undefined>(undefined);
+const ClientsSliceContext = createContext<ClientsSliceValue | undefined>(undefined);
+const AttendanceSliceContext = createContext<AttendanceSliceValue | undefined>(undefined);
+const PaymentsSliceContext = createContext<PaymentsSliceValue | undefined>(undefined);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { 
@@ -192,10 +310,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const { 
     branding, 
     updateBranding, 
-    searchQuery, 
-    setSearchQuery, 
-    searchScope,
-    setSearchScope,
     salesTarget, 
     updateSalesTarget,
     branches,
@@ -205,8 +319,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     defaultPayoutRates,
     updateDefaultPayoutRates,
     features,
-    updateFeatures
+    updateFeatures,
+    salesPolicy,
+    updateSalesPolicy
   } = useSettings();
+
+  const {
+    searchQuery,
+    searchScope,
+  } = useHeaderSearch();
+
+  const [clientLookupQuery, setClientLookupQuery] = useState('');
+
+  // Strict tab-gating latches: heavy secondary collections stay idle on login until staff visits a tab that needs them.
+  // Observed via AppTabLatchObserver so AppProvider never re-renders on activeTab transitions.
+  const [importBatchesLatched, setImportBatchesLatched] = useState<boolean>(() =>
+    ['clients', 'leads', 'settings', 'audit'].includes(getInitialUrlTab())
+  );
+  const [tasksLatched, setTasksLatched] = useState<boolean>(() =>
+    ['tasks', 'dashboard', 'operations', 'leads'].includes(getInitialUrlTab())
+  );
+  const [targetsLatched, setTargetsLatched] = useState<boolean>(() =>
+    ['dashboard', 'reports', 'leads', 'payments', 'settings', 'management-hub', 'sgf-academy'].includes(getInitialUrlTab())
+  );
+  const [ptLatched, setPtLatched] = useState<boolean>(() =>
+    ['dashboard', 'attendance', 'calendar', 'coaches', 'reports', 'probation', 'operations', 'management'].includes(getInitialUrlTab())
+  );
+  const latchImportBatches = useCallback(() => setImportBatchesLatched(true), []);
+  const latchTasks = useCallback(() => setTasksLatched(true), []);
+  const latchTargets = useCallback(() => setTargetsLatched(true), []);
+  const latchPt = useCallback(() => setPtLatched(true), []);
 
   const {
     clients,
@@ -223,7 +365,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addComment,
     addInteraction,
     fetchClientDetails
-  } = useClients(currentUser, searchQuery);
+  } = useClients(currentUser, searchQuery || clientLookupQuery);
 
   const { 
     payments, 
@@ -246,7 +388,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addTask, 
     updateTask, 
     deleteTask 
-  } = useTasks();
+  } = useTasks(tasksLatched);
 
   const { 
     packages, 
@@ -277,80 +419,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     importBatches, 
     addImportBatch, 
     rollbackImport 
-  } = useImportBatches(currentUser, clients, payments);
+  } = useImportBatches(currentUser, clients, payments, importBatchesLatched);
 
-  const { ptPackageRecords, addPTPackageRecord, updatePTPackageRecord } = usePTSessions(currentUser, clients);
-  const { userTargets, updateUserTarget } = useUserTargets(currentUser);
-
-  const [activeTab, setActiveTabState] = useState<string>(() => {
-    if (typeof window === 'undefined') return 'dashboard';
-    const params = new URLSearchParams(window.location.search);
-    const urlTab = params.get('tab');
-    if (urlTab === 'advanced-reports') return 'reports';
-    return urlTab || 'dashboard';
-  });
-  const [activeClientId, setActiveClientIdState] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return null;
-    const params = new URLSearchParams(window.location.search);
-    return params.get('member') || null;
-  });
-  const [prefilledLeadData, setPrefilledLeadData] = useState<{ name?: string; phone?: string } | null>(null);
-  const isPopStateNavRef = React.useRef(false);
-
-  const setActiveTab = useCallback((nextTab: string) => {
-    const normalized = nextTab === 'advanced-reports' ? 'reports' : nextTab;
-    React.startTransition(() => {
-      setActiveTabState(normalized);
-    });
-  }, []);
-
-  const setActiveClientId = useCallback((nextId: string | null) => {
-    setActiveClientIdState(nextId);
-  }, []);
-
-  React.useEffect(() => {
-    if (typeof window === 'undefined') return;
-    if (isPopStateNavRef.current) {
-      isPopStateNavRef.current = false;
-      return;
-    }
-    const params = new URLSearchParams(window.location.search);
-    const curTab = params.get('tab') || 'dashboard';
-    const curMember = params.get('member') || null;
-    if (curTab === activeTab && curMember === activeClientId) return;
-
-    params.set('tab', activeTab);
-    if (activeClientId) {
-      params.set('member', activeClientId);
-    } else {
-      params.delete('member');
-      params.delete('section');
-    }
-    if (activeTab !== 'dashboard') {
-      params.delete('kpi');
-    }
-    const nextSearch = `?${params.toString()}`;
-    window.history.pushState(
-      { activeTab, activeClientId, kpi: params.get('kpi'), section: params.get('section') },
-      '',
-      `${window.location.pathname}${nextSearch}`
-    );
-  }, [activeTab, activeClientId]);
-
-  React.useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const handlePopState = (e: PopStateEvent) => {
-      isPopStateNavRef.current = true;
-      const params = new URLSearchParams(window.location.search);
-      const nextTabRaw = e.state?.activeTab || params.get('tab') || 'dashboard';
-      const nextTab = nextTabRaw === 'advanced-reports' ? 'reports' : nextTabRaw;
-      const nextMember = e.state?.activeClientId !== undefined ? e.state.activeClientId : (params.get('member') || null);
-      setActiveTabState(nextTab);
-      setActiveClientIdState(nextMember);
-    };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+  const { ptPackageRecords, addPTPackageRecord, updatePTPackageRecord } = usePTSessions(currentUser, clients, ptLatched);
+  const { userTargets, updateUserTarget } = useUserTargets(currentUser, targetsLatched);
 
   // Permission Templates & Granular Permissions Engine
   const [permissionTemplates, setPermissionTemplates] = useState<PermissionTemplate[]>([]);
@@ -525,16 +597,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return filtered;
   }, [clients, currentUser, effectiveRole, can, isClientAssignedToRep]);
 
+  const deferredSearchQuery = React.useDeferredValue(searchQuery);
+  const deferredSearchScope = React.useDeferredValue(searchScope);
+
   const visibleClients = useMemo(() => {
     if (!currentUser) return [];
-    if (searchQuery) {
-      if (searchScope === 'id') {
-        return clients.filter(c => matchMemberIdOnly(c, searchQuery).matched);
+    if (deferredSearchQuery) {
+      if (deferredSearchScope === 'id') {
+        return clients.filter(c => matchMemberIdOnly(c, deferredSearchQuery).matched);
       }
-      if (searchScope === 'account') {
-        return clients.filter(c => matchMemberAccountInfo(c, searchQuery).matched);
+      if (deferredSearchScope === 'account') {
+        return clients.filter(c => matchMemberAccountInfo(c, deferredSearchQuery).matched);
       }
-      const q = searchQuery.toLowerCase().trim();
+      const q = deferredSearchQuery.toLowerCase().trim();
       const cleanId = q.replace(/^#/, '');
       const isPureIdQuery = /^\d{1,6}$/.test(cleanId) && !cleanId.startsWith('01');
 
@@ -598,7 +673,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       filtered = clients.filter(c => isClientAssignedToRep(c, currentUser.id, currentUser.name || ''));
     }
     return filtered;
-  }, [clients, currentUser, effectiveRole, searchQuery, searchScope, can, isClientAssignedToRep]);
+  }, [clients, currentUser, effectiveRole, deferredSearchQuery, deferredSearchScope, can, isClientAssignedToRep]);
 
   const visiblePayments = useMemo(() => {
     if (!currentUser) return [];
@@ -674,8 +749,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     console.warn('System wipe initiated!');
     const collections = ['clients', 'payments', 'attendance', 'tasks', 'interactions', 'importBatches'];
     for (const col of collections) {
-      const { getDocs, collection: col_ } = await import('firebase/firestore');
-      const snap = await getDocs(col_(db, col));
+      const snap = await getDocs(collection(db, col));
       if (snap.empty) continue;
       let batch = writeBatch(db);
       let count = 0;
@@ -709,8 +783,98 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (count > 0) await batch.commit();
   }, []);
 
-  const contextValue = useMemo<AppContextType>(() => ({
-    currentUser: currentUser ? { ...currentUser, role: effectiveRole as any } : null,
+  const effectiveCurrentUser = useMemo(
+    () =>
+      !currentUser
+        ? null
+        : currentUser.role === effectiveRole
+          ? currentUser
+          : ({ ...currentUser, role: effectiveRole as any } as User),
+    [currentUser, effectiveRole]
+  );
+
+  const processPaymentWithGuards = useCallback(
+    async (params: PaymentTransactionParams): Promise<void> => {
+      const isFinanceOrGm = Boolean(
+        effectiveCurrentUser &&
+          (isGeneralManagerOrCEO(effectiveCurrentUser) ||
+            isFinanceOrAccountantUser(effectiveCurrentUser) ||
+            effectiveCurrentUser.role === 'super_admin')
+      );
+      const isGm = Boolean(
+        effectiveCurrentUser &&
+          (isGeneralManagerOrCEO(effectiveCurrentUser) || effectiveCurrentUser.role === 'super_admin')
+      );
+      const { processPaymentTransaction } = await import('./services/transactionService');
+      return processPaymentTransaction({
+        ...params,
+        isFinanceOrGmActor: params.isFinanceOrGmActor ?? isFinanceOrGm,
+        ...(isGm && !params.discountApprovalStatus && Number(params.discountValue || 0) > 0
+          ? {
+              discountApprovalStatus: 'approved' as const,
+              discountApprovedBy: effectiveCurrentUser?.id,
+              discountApprovedByName: effectiveCurrentUser?.name || effectiveCurrentUser?.email,
+              discountApprovedAt: new Date().toISOString(),
+            }
+          : {}),
+      });
+    },
+    [effectiveCurrentUser]
+  );
+
+  const clientsSliceValue = useMemo<ClientsSliceValue>(
+    () => ({
+      clients: visibleClients,
+      allClients: roleScopedClients,
+      loadingClients,
+      isSearchingClients,
+      loadingExpired,
+      expiredLoaded,
+      fetchExpiredMembers,
+    }),
+    [
+      visibleClients,
+      roleScopedClients,
+      loadingClients,
+      isSearchingClients,
+      loadingExpired,
+      expiredLoaded,
+      fetchExpiredMembers,
+    ]
+  );
+
+  const attendanceSliceValue = useMemo<AttendanceSliceValue>(
+    () => ({ attendances, recordAttendance }),
+    [attendances, recordAttendance]
+  );
+
+  const paymentsSliceValue = useMemo<PaymentsSliceValue>(
+    () => ({
+      payments: visiblePayments,
+      loadingPayments,
+      historicalPaymentsLoaded,
+      loadingHistoricalPayments,
+      fetchHistoricalPayments,
+      addPayment,
+      updatePayment,
+      deletePayment,
+      processPaymentTransaction: processPaymentWithGuards,
+    }),
+    [
+      visiblePayments,
+      loadingPayments,
+      historicalPaymentsLoaded,
+      loadingHistoricalPayments,
+      fetchHistoricalPayments,
+      addPayment,
+      updatePayment,
+      deletePayment,
+      processPaymentWithGuards,
+    ]
+  );
+
+  const appDataValue = useMemo<AppDataContextType>(() => ({
+    currentUser: effectiveCurrentUser,
     users,
     logout,
     clients: visibleClients,
@@ -735,16 +899,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     coaches,
     importBatches,
     userTargets,
-    searchQuery,
-    setSearchQuery,
-    searchScope,
-    setSearchScope,
-    activeTab,
-    setActiveTab,
-    activeClientId,
-    setActiveClientId,
-    prefilledLeadData,
-    setPrefilledLeadData,
+    setClientLookupQuery,
     addClient,
     bulkAddClients,
     updateClient,
@@ -802,7 +957,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     isManagerOrSama: ['super_admin', 'crm_admin', 'manager'].includes(effectiveRole || ''),
     branches,
     updateBranches,
-    processPaymentTransaction,
+    processPaymentTransaction: processPaymentWithGuards,
     fetchClientDetails,
     createClientAccount,
     resetClientPortalPassword,
@@ -813,31 +968,90 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     can,
     canAny,
     canAll,
-    userPermissions
+    userPermissions,
+    salesPolicy,
+    updateSalesPolicy
   }), [
-    currentUser, effectiveRole, users, visibleClients, roleScopedClients, loadingClients, isSearchingClients,
+    effectiveCurrentUser, effectiveRole, users, visibleClients, roleScopedClients, loadingClients, isSearchingClients,
     loadingExpired, expiredLoaded, fetchExpiredMembers,
     salesStats, visiblePayments, loadingPayments, historicalPaymentsLoaded, loadingHistoricalPayments, fetchHistoricalPayments, ptPackageRecords,
     visibleTasks, allTasks, packages, loadingPackages,
-    coaches, importBatches, userTargets, searchQuery, searchScope, activeTab, activeClientId, prefilledLeadData, isAuthReady, branding,
+    coaches, importBatches, userTargets, isAuthReady, branding,
     features, updateFeatures, previewRole, attendances, canDeletePayments, canAccessSettings,
     canViewGlobalDashboard, canDeleteRecords, canAssignLeads,
     commissionRates, isManagerOrSama, branches, fetchClientDetails, createClientAccount,
     updatePayment, permissionTemplates, can, canAny, canAll, userPermissions,
-    createPermissionTemplate, updatePermissionTemplate, deletePermissionTemplate
+    createPermissionTemplate, updatePermissionTemplate, deletePermissionTemplate,
+    salesPolicy, updateSalesPolicy
   ]);
 
   return (
-    <AppContext.Provider value={contextValue}>
-      {children}
-    </AppContext.Provider>
+    <AppDataContext.Provider value={appDataValue}>
+      {(!importBatchesLatched || !tasksLatched || !targetsLatched || !ptLatched) && (
+        <AppTabLatchObserver
+          importBatchesLatched={importBatchesLatched}
+          tasksLatched={tasksLatched}
+          targetsLatched={targetsLatched}
+          ptLatched={ptLatched}
+          onLatchImportBatches={latchImportBatches}
+          onLatchTasks={latchTasks}
+          onLatchTargets={latchTargets}
+          onLatchPt={latchPt}
+        />
+      )}
+      <ClientsSliceContext.Provider value={clientsSliceValue}>
+        <AttendanceSliceContext.Provider value={attendanceSliceValue}>
+          <PaymentsSliceContext.Provider value={paymentsSliceValue}>
+            {children}
+          </PaymentsSliceContext.Provider>
+        </AttendanceSliceContext.Provider>
+      </ClientsSliceContext.Provider>
+    </AppDataContext.Provider>
   );
 };
 
-export const useAppContext = () => {
-  const context = useContext(AppContext);
-  if (context === undefined) {
-    throw new Error('useAppContext must be used within an AppProvider');
+export const useAppData = (): AppDataContextType => {
+  const ctx = useContext(AppDataContext);
+  if (ctx === undefined) {
+    throw new Error('useAppData must be used within an AppProvider');
   }
-  return context;
+  return ctx;
+};
+
+export const useClientsSlice = (): ClientsSliceValue => {
+  const ctx = useContext(ClientsSliceContext);
+  if (ctx === undefined) {
+    throw new Error('useClientsSlice must be used within an AppProvider');
+  }
+  return ctx;
+};
+
+export const useAttendanceSlice = (): AttendanceSliceValue => {
+  const ctx = useContext(AttendanceSliceContext);
+  if (ctx === undefined) {
+    throw new Error('useAttendanceSlice must be used within an AppProvider');
+  }
+  return ctx;
+};
+
+export const usePaymentsSlice = (): PaymentsSliceValue => {
+  const ctx = useContext(PaymentsSliceContext);
+  if (ctx === undefined) {
+    throw new Error('usePaymentsSlice must be used within an AppProvider');
+  }
+  return ctx;
+};
+
+export const useAppContext = (): AppContextType => {
+  const data = useAppData();
+  const nav = useAppNavigation();
+  const search = useHeaderSearch();
+  return useMemo<AppContextType>(
+    () => ({
+      ...data,
+      ...nav,
+      ...search,
+    }),
+    [data, nav, search]
+  );
 };
