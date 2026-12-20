@@ -3990,7 +3990,12 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
         </TableHeader>
         <TableBody>
           {clientList.map(client => {
-            const totalPaid = totalPaidByClientId.get(client.id) || 0;
+            const rowPkgPaid = Array.isArray(client.packages)
+              ? client.packages.reduce((s: number, pkg: any) => s + (Number(pkg?.pricePaid ?? pkg?.amountPaid ?? 0) || 0), 0)
+              : 0;
+            const totalPaid =
+              totalPaidByClientId.get(client.id) ||
+              (Number((client as any).totalPaid) > 0 ? Number((client as any).totalPaid) : rowPkgPaid);
             const lifecycle = (client as any)._lifecycle || computeMemberGlobalStatus(client);
             const latestNote = lifecycle.lastNote;
             const effectiveExpiry = lifecycle.latestPackageEndDate || client.membershipExpiry;

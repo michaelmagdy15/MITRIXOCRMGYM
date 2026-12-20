@@ -4241,13 +4241,62 @@ export function InzanMemberShow({
               </Button>
             </div>
 
+            {/* Totals strip: Paid / Paid This Year / Balance Due / Last Payment */}
+            {(() => {
+              const thisYear = new Date().getFullYear();
+              let totalPaidAll = 0;
+              let paidThisYear = 0;
+              let balanceDueAll = 0;
+              let lastPayDate = '';
+              let lastPayTs = 0;
+              for (const p of clientPayments) {
+                if ((p as any).deleted_at) continue;
+                const netDue = Number(p.amount ?? 0);
+                const paidAmt = Number(p.amount_paid ?? p.amount ?? 0);
+                const remBal = Math.max(0, Number((p as any).remainingBalance ?? Math.max(0, netDue - paidAmt)));
+                totalPaidAll += paidAmt;
+                balanceDueAll += remBal;
+                const dt = toValidDate((p as any).created_at || (p as any).createdAt || (p as any).date);
+                if (dt) {
+                  if (dt.getFullYear() === thisYear) paidThisYear += paidAmt;
+                  if (dt.getTime() > lastPayTs) {
+                    lastPayTs = dt.getTime();
+                    lastPayDate = safeFormatDate(dt, 'dd MMM yyyy');
+                  }
+                }
+              }
+              return (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="rounded-lg border border-border bg-muted/20 p-3">
+                    <div className="text-[10px] font-bold uppercase text-muted-foreground">Total Paid</div>
+                    <div className="text-lg font-black text-emerald-500 font-mono">{totalPaidAll.toLocaleString()} LE</div>
+                  </div>
+                  <div className="rounded-lg border border-border bg-muted/20 p-3">
+                    <div className="text-[10px] font-bold uppercase text-muted-foreground">Paid in {thisYear}</div>
+                    <div className="text-lg font-black text-foreground font-mono">{paidThisYear.toLocaleString()} LE</div>
+                  </div>
+                  <div className="rounded-lg border border-border bg-muted/20 p-3">
+                    <div className="text-[10px] font-bold uppercase text-muted-foreground">Balance Due</div>
+                    <div className={`text-lg font-black font-mono ${balanceDueAll > 0 ? 'text-rose-500' : 'text-muted-foreground'}`}>
+                      {balanceDueAll.toLocaleString()} LE
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-border bg-muted/20 p-3">
+                    <div className="text-[10px] font-bold uppercase text-muted-foreground">Last Payment</div>
+                    <div className="text-sm font-bold text-foreground mt-1">{lastPayDate || '—'}</div>
+                  </div>
+                </div>
+              );
+            })()}
+
             <div className="rounded-xl border border-border bg-background overflow-hidden overflow-x-auto shadow-sm">
-              <Table className="min-w-[780px]">
+              <Table className="min-w-[820px]">
                 <TableHeader className="bg-muted/20 border-b border-border">
                   <TableRow>
                     <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Date &amp; Time (Cairo)</TableHead>
                     <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Package / Pay For</TableHead>
-                    <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Paid / Balance</TableHead>
+                    <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Paid</TableHead>
+                    <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Balance</TableHead>
                     <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Discount</TableHead>
                     <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Method</TableHead>
                     <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Receipt / SN</TableHead>
@@ -4285,12 +4334,14 @@ export function InzanMemberShow({
                               {formatCairoDateTime(displayTimestamp)}
                             </TableCell>
                             <TableCell className="py-3 px-4 text-xs font-semibold text-foreground">{pAny.packageName || p.packageType || 'Membership'}</TableCell>
-                            <TableCell className="py-3 px-4 text-xs">
-                              <span className="font-bold text-emerald-500 block">{paidAmt.toLocaleString()} LE</span>
-                              {remBal > 0 && (
-                                <span className="text-[10px] font-bold text-rose-500 block">
-                                  Unpaid: {remBal.toLocaleString()} LE (of {netDue.toLocaleString()} LE)
-                                </span>
+                            <TableCell className="py-3 px-4 text-xs whitespace-nowrap">
+                              <span className="font-bold text-emerald-500">{paidAmt.toLocaleString()} LE</span>
+                            </TableCell>
+                            <TableCell className="py-3 px-4 text-xs whitespace-nowrap">
+                              {remBal > 0 ? (
+                                <span className="font-bold text-rose-500">{remBal.toLocaleString()} LE</span>
+                              ) : (
+                                <span className="text-muted-foreground">0 LE</span>
                               )}
                             </TableCell>
                             <TableCell className="py-3 px-4 text-xs">
