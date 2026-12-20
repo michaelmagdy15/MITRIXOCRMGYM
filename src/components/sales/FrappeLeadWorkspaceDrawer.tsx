@@ -83,6 +83,14 @@ export interface FrappeLeadWorkspaceDrawerProps {
   onFetchClientDetails?: (clientId: string) => Promise<{ comments?: CRMComment[]; interactions?: InteractionLog[] } | void>;
   /** Composer tab to show when the drawer opens (e.g. 'note' from the row "Add note" quick action). */
   initialComposerMode?: 'call' | 'note' | 'task' | 'template';
+  /** Optional handler to move straight to the next lead in the queue after saving. */
+  onNextLead?: () => void;
+  nextLeadName?: string;
+}
+
+function toLocalDateTimeInputValue(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 type TimelineFilter = 'all' | 'calls' | 'notes' | 'tasks' | 'payments' | 'checkins';
@@ -154,6 +162,8 @@ export const FrappeLeadWorkspaceDrawer: React.FC<FrappeLeadWorkspaceDrawerProps>
   onOpenMemberProfile,
   onFetchClientDetails,
   initialComposerMode,
+  onNextLead,
+  nextLeadName,
 }) => {
   const [timelineFilter, setTimelineFilter] = useState<TimelineFilter>('all');
   const [composerMode, setComposerMode] = useState<ComposerMode>('call');
@@ -417,8 +427,7 @@ export const FrappeLeadWorkspaceDrawer: React.FC<FrappeLeadWorkspaceDrawerProps>
     !lead.assignedTo ||
     lead.assignedTo === currentUser?.id;
 
-  const handleLogCallSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveCallActivity = async (advanceAfter: boolean) => {
     if (!callNotes.trim()) {
       toast.error('Please enter brief call or outcome notes');
       return;
@@ -443,12 +452,21 @@ export const FrappeLeadWorkspaceDrawer: React.FC<FrappeLeadWorkspaceDrawerProps>
         ...(callNextFollowUp ? { expectedVisitDate: new Date(callNextFollowUp).toISOString() } : {}),
       });
       setCallNotes('');
-      toast.success('Activity logged to timeline');
+      setCallNextFollowUp('');
+      toast.success(advanceAfter ? 'Saved — opening next person' : 'Activity logged to timeline');
+      if (advanceAfter && onNextLead) {
+        onNextLead();
+      }
     } catch {
       toast.error('Failed to log interaction');
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleLogCallSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveCallActivity(false);
   };
 
   const handleSaveNoteSubmit = async (e: React.FormEvent) => {
@@ -531,7 +549,7 @@ export const FrappeLeadWorkspaceDrawer: React.FC<FrappeLeadWorkspaceDrawerProps>
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-6xl w-[96vw] h-[90vh] max-h-[90vh] p-0 overflow-hidden flex flex-col bg-background border-border">
+      <DialogContent className="max-w-6xl w-[96vw] h-[92dvh] max-h-[92dvh] p-0 overflow-hidden flex flex-col bg-background border-border">
         <DialogHeader className="px-5 py-3.5 border-b border-border bg-muted/30 shrink-0">
           <div className="flex flex-wrap items-center justify-between gap-3 pr-8">
             <div className="flex items-center gap-3 min-w-0">
@@ -570,24 +588,46 @@ export const FrappeLeadWorkspaceDrawer: React.FC<FrappeLeadWorkspaceDrawerProps>
 
             <div className="flex flex-wrap items-center gap-1.5">
               {canRevealPhone && lead.phone && (
+                <>
+                  <Button
+                    size="sm"
+                    className="min-h-[40px] sm:h-9 px-3.5 gap-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white"
+                    onClick={() =>
+                      openClickToCallModal({
+                        clientId: lead.id,
+                        memberId: lead.memberId,
+                        name: lead.name || 'Lead',
+                        phone: lead.phone || '',
+                        branch: lead.branch,
+                        source: lead.source,
+                        status: lead.status,
+                      })
+                    }
+                  >
+                    <Phone className="h-3.5 w-3.5" />
+                    Call
+                  </Button>
+                  {toWaDigits(lead.phone) && (
+                    <a
+                      href={`https://wa.me/${toWaDigits(lead.phone)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 min-h-[40px] sm:h-9 px-3.5 rounded-md border border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10 text-xs font-bold transition-colors no-underline"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5" />
+                      WhatsApp
+                    </a>
+                  )}
+                </>
+              )}
+              {(lead.status === 'Lead' || lead.status === 'Expired') && (
                 <Button
                   size="sm"
-                  variant="outline"
-                  className="h-8 gap-1.5 text-xs"
-                  onClick={() =>
-                    openClickToCallModal({
-                      clientId: lead.id,
-                      memberId: lead.memberId,
-                      name: lead.name || 'Lead',
-                      phone: lead.phone || '',
-                      branch: lead.branch,
-                      source: lead.source,
-                      status: lead.status,
-                    })
-                  }
+                  className="min-h-[40px] sm:h-9 px-3.5 gap-1.5 text-xs font-bold bg-emerald-700 hover:bg-emerald-600 text-white"
+                  onClick={() => onConvertLead(lead)}
                 >
-                  <Phone className="h-3.5 w-3.5 text-emerald-400" />
-                  Call
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Sign Up (Convert)
                 </Button>
               )}
               <Button
@@ -608,16 +648,6 @@ export const FrappeLeadWorkspaceDrawer: React.FC<FrappeLeadWorkspaceDrawerProps>
                 <Footprints className="h-3.5 w-3.5 text-sky-400" />
                 3-Act Tour
               </Button>
-              {lead.status === 'Lead' && (
-                <Button
-                  size="sm"
-                  className="h-8 gap-1.5 text-xs bg-emerald-600 hover:bg-emerald-500 text-white"
-                  onClick={() => onConvertLead(lead)}
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Convert
-                </Button>
-              )}
               <a
                 href={profileHref}
                 onClick={(e) => handleSpaAnchorClick(e, () => onOpenMemberProfile(lead.id))}
@@ -683,7 +713,36 @@ export const FrappeLeadWorkspaceDrawer: React.FC<FrappeLeadWorkspaceDrawerProps>
               </div>
 
               {composerMode === 'call' && (
-                <form onSubmit={handleLogCallSubmit} className="space-y-2">
+                <form onSubmit={handleLogCallSubmit} className="space-y-2.5">
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                      What happened?
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { val: 'Interested', label: 'Interested', active: 'bg-emerald-600 text-white border-emerald-500' },
+                          { val: 'Scheduled Trial', label: 'Booked Trial', active: 'bg-sky-600 text-white border-sky-500' },
+                          { val: 'Not Answered', label: 'No Answer', active: 'bg-amber-500 text-black border-amber-400' },
+                          { val: 'Not Interested', label: 'Not Interested', active: 'bg-slate-600 text-white border-slate-500' },
+                          { val: 'Rejected', label: 'Rejected', active: 'bg-rose-600 text-white border-rose-500' },
+                        ] as Array<{ val: InteractionOutcome; label: string; active: string }>
+                      ).map((opt) => (
+                        <button
+                          key={opt.val}
+                          type="button"
+                          onClick={() => setCallOutcome(opt.val)}
+                          className={`min-h-[34px] px-3 py-1 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                            callOutcome === opt.val
+                              ? opt.active
+                              : 'bg-background border-border text-foreground hover:bg-muted'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <Select
                       value={callType}
@@ -711,7 +770,7 @@ export const FrappeLeadWorkspaceDrawer: React.FC<FrappeLeadWorkspaceDrawerProps>
                         <SelectItem value="Scheduled Trial">Scheduled Trial / Tour</SelectItem>
                         <SelectItem value="Not Answered">Not Answered</SelectItem>
                         <SelectItem value="Not Interested">Not Interested</SelectItem>
-                      <SelectItem value="Rejected">Rejected</SelectItem>
+                        <SelectItem value="Rejected">Rejected</SelectItem>
                         <SelectItem value="Other">Other</SelectItem>
                       </SelectContent>
                     </Select>
@@ -723,17 +782,85 @@ export const FrappeLeadWorkspaceDrawer: React.FC<FrappeLeadWorkspaceDrawerProps>
                       aria-label="Next follow-up"
                     />
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mr-0.5">
+                      Follow up:
+                    </span>
+                    {[
+                      {
+                        label: 'Later Today',
+                        getDate: () => new Date(Date.now() + 2 * 3600_000),
+                      },
+                      {
+                        label: 'Tomorrow 11am',
+                        getDate: () => {
+                          const d = new Date();
+                          d.setDate(d.getDate() + 1);
+                          d.setHours(11, 0, 0, 0);
+                          return d;
+                        },
+                      },
+                      {
+                        label: 'In 3 Days',
+                        getDate: () => {
+                          const d = new Date();
+                          d.setDate(d.getDate() + 3);
+                          d.setHours(11, 0, 0, 0);
+                          return d;
+                        },
+                      },
+                      {
+                        label: 'Next Week',
+                        getDate: () => {
+                          const d = new Date();
+                          d.setDate(d.getDate() + 7);
+                          d.setHours(11, 0, 0, 0);
+                          return d;
+                        },
+                      },
+                    ].map((chip) => (
+                      <button
+                        key={chip.label}
+                        type="button"
+                        onClick={() => setCallNextFollowUp(toLocalDateTimeInputValue(chip.getDate()))}
+                        className="px-2.5 py-1 rounded-full border border-border bg-background hover:bg-muted text-[11px] font-semibold text-foreground cursor-pointer"
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                    {callNextFollowUp && (
+                      <button
+                        type="button"
+                        onClick={() => setCallNextFollowUp('')}
+                        className="px-2 py-1 text-[11px] font-semibold text-rose-400 hover:underline cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
                     <Input
                       value={callNotes}
                       onChange={(e) => setCallNotes(e.target.value)}
-                      placeholder="Summary of call, objections raised, or next promise..."
-                      className="h-8 text-xs"
+                      placeholder="Short note (what did they say?)..."
+                      className="h-9 text-xs flex-1 min-w-[180px]"
                     />
-                    <Button type="submit" size="sm" className="h-8 px-3 text-xs" disabled={saving}>
+                    <Button type="submit" size="sm" variant="outline" className="h-9 px-3.5 text-xs font-bold" disabled={saving}>
                       <Send className="h-3.5 w-3.5 mr-1" />
-                      Log
+                      Save
                     </Button>
+                    {onNextLead && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="h-9 px-3.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white"
+                        disabled={saving}
+                        onClick={() => void saveCallActivity(true)}
+                        title={nextLeadName ? `Save & open ${nextLeadName}` : 'Save & open next person'}
+                      >
+                        Save &amp; Next Person →
+                      </Button>
+                    )}
                   </div>
                 </form>
               )}

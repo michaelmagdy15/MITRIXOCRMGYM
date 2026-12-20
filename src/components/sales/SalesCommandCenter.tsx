@@ -1859,6 +1859,23 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
         onConvertLead={onConvertLead}
         onOpenMemberProfile={onOpenMemberProfile}
         onFetchClientDetails={fetchClientDetails}
+        onNextLead={
+          workspaceLead && bucketedLeads.length > 1
+            ? () => {
+                const idx = bucketedLeads.findIndex((l) => l.id === workspaceLead.id);
+                const next = bucketedLeads[(idx + 1) % bucketedLeads.length];
+                if (next) setWorkspaceLead(next);
+              }
+            : undefined
+        }
+        nextLeadName={
+          workspaceLead && bucketedLeads.length > 1
+            ? bucketedLeads[
+                (bucketedLeads.findIndex((l) => l.id === workspaceLead.id) + 1) %
+                  bucketedLeads.length
+              ]?.name
+            : undefined
+        }
       />
 
       <SalesCommandPalette

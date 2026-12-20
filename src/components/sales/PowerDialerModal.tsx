@@ -38,6 +38,7 @@ import {
   INZAN_SALES_BENCHMARKS,
 } from '../../utils/salesManualEngine';
 import { getLatestLeadNote, isCalledToday } from '../../utils/salesPipelineBuckets';
+import { cairoDayKey } from '../../utils/noteMeta';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -437,7 +438,7 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
               </div>
               <div>
                 <DialogTitle className="text-base font-black">
-                  ⚡ Power-Dialer Zen Cockpit
+                  Guided Calling
                 </DialogTitle>
                 <div className="text-[11px] text-muted-foreground">
                   {safeQueue.length > 0 ? `${clampedIndex + 1} of ${safeQueue.length}` : '0 queued'} · Shortcuts:{' '}
@@ -830,6 +831,45 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
                       title="Next follow-up date"
                     />
                   </div>
+                </div>
+
+                {/* 1-Tap Follow-Up Preset Chips */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] uppercase tracking-wider font-bold text-muted-foreground mr-1">
+                    Follow Up:
+                  </span>
+                  {[
+                    { label: 'Today', days: 0 },
+                    { label: 'Tomorrow', days: 1 },
+                    { label: '+3 Days', days: 3 },
+                    { label: 'Next Week', days: 7 },
+                  ].map((chip) => {
+                    const target = cairoDayKey(Date.now() + chip.days * 86_400_000);
+                    const isActive = followUpDate === target;
+                    return (
+                      <button
+                        key={chip.label}
+                        type="button"
+                        onClick={() => setFollowUpDate(target)}
+                        className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold cursor-pointer transition-colors ${
+                          isActive
+                            ? 'bg-emerald-600 text-white border-emerald-500'
+                            : 'bg-background border-border text-foreground hover:bg-muted'
+                        }`}
+                      >
+                        {chip.label}
+                      </button>
+                    );
+                  })}
+                  {followUpDate && (
+                    <button
+                      type="button"
+                      onClick={() => setFollowUpDate('')}
+                      className="px-2 py-1 text-[11px] font-semibold text-rose-400 hover:underline cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
                 </div>
 
                 {/* Smart WhatsApp Quick Actions */}
