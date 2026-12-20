@@ -793,8 +793,12 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
     }
     const nutritionPayments = relevantPayments.filter(p => isNutritionPayment(p));
     const privatePayments = relevantPayments.filter(p => !isNutritionPayment(p) && isPrivatePackage(p.packageType));
-    const groupPayments = relevantPayments.filter(p => !isNutritionPayment(p) && isGroupPackage(p.packageType));
-    const membershipPayments = relevantPayments.filter(p => !isNutritionPayment(p) && !isPrivatePackage(p.packageType) && !isGroupPackage(p.packageType));
+    const groupPayments = isInzan
+      ? relevantPayments.filter(p => !isNutritionPayment(p) && isGroupPackage(p.packageType))
+      : relevantPayments.filter(p => !isNutritionPayment(p) && !isPrivatePackage(p.packageType));
+    const membershipPayments = isInzan
+      ? relevantPayments.filter(p => !isNutritionPayment(p) && !isPrivatePackage(p.packageType) && !isGroupPackage(p.packageType))
+      : [];
 
     const privateSessionsSold = privatePayments.length;
     const groupSessionsSold = groupPayments.length;
@@ -851,7 +855,7 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
       instapay,
       percentage: targetAmount > 0 ? Math.round((currentAmount / targetAmount) * 100) : 0
     };
-  }, [payments, effectiveRepId, canViewGlobalDashboard, salesTarget, userTargets, currentMonthStr, clients, selectedBranch, loadingPayments, d1Summary, revenueScope]);
+  }, [payments, effectiveRepId, canViewGlobalDashboard, salesTarget, userTargets, currentMonthStr, clients, selectedBranch, loadingPayments, d1Summary, revenueScope, isInzan]);
 
   const targetDialogInitial = React.useMemo<SalesTargetValues>(() => ({
     targetAmount: filteredSalesData.targetAmount,
@@ -1413,31 +1417,33 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
                     )}
                   </div>
 
-                  <div className="space-y-2">
-                    <div className="flex justify-between items-start">
-                      <div>
-                        <span className="text-muted-foreground block text-[11px] mb-0.5">Memberships</span>
-                        <span className="text-lg font-bold">
-                          {filteredSalesData.membershipsRevenue.toLocaleString()}
-                          {filteredSalesData.membershipsTarget > 0 && <span className="text-sm font-normal text-muted-foreground"> / {filteredSalesData.membershipsTarget.toLocaleString()}</span>}
-                          <span className="text-xs font-normal"> LE</span>
-                        </span>
+                  {isInzan && (
+                    <div className="space-y-2">
+                      <div className="flex justify-between items-start">
+                        <div>
+                          <span className="text-muted-foreground block text-[11px] mb-0.5">Memberships</span>
+                          <span className="text-lg font-bold">
+                            {filteredSalesData.membershipsRevenue.toLocaleString()}
+                            {filteredSalesData.membershipsTarget > 0 && <span className="text-sm font-normal text-muted-foreground"> / {filteredSalesData.membershipsTarget.toLocaleString()}</span>}
+                            <span className="text-xs font-normal"> LE</span>
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          <Badge variant="outline" className="font-semibold px-1.5 py-0 h-5 bg-purple-500/10 text-purple-500 border-purple-500/20">
+                            {filteredSalesData.membershipsSold} {t('dashboard.packages')}
+                          </Badge>
+                        </div>
                       </div>
-                      <div className="text-right">
-                        <Badge variant="outline" className="font-semibold px-1.5 py-0 h-5 bg-purple-500/10 text-purple-500 border-purple-500/20">
-                          {filteredSalesData.membershipsSold} {t('dashboard.packages')}
-                        </Badge>
-                      </div>
+                      {filteredSalesData.membershipsTarget > 0 && (
+                        <div className="h-1.5 w-full bg-secondary rounded-full overflow-hidden mt-1">
+                          <div 
+                            className="h-full bg-purple-500" 
+                            style={{ width: `${Math.min((filteredSalesData.membershipsRevenue / filteredSalesData.membershipsTarget) * 100, 100)}%` }}
+                          />
+                        </div>
+                      )}
                     </div>
-                    {filteredSalesData.membershipsTarget > 0 && (
-                      <div className="h-1.5 w-full bg-secondary rounded-full overflow-hidden mt-1">
-                        <div 
-                          className="h-full bg-purple-500" 
-                          style={{ width: `${Math.min((filteredSalesData.membershipsRevenue / filteredSalesData.membershipsTarget) * 100, 100)}%` }}
-                        />
-                      </div>
-                    )}
-                  </div>
+                  )}
                 </div>
               </div>
             </CardContent>
