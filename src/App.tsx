@@ -51,6 +51,12 @@ import { OfflineBanner } from './components/OfflineBanner';
 import { GlobalLoadingBar, InlineSearchLoadingBar } from './components/ui/GlobalLoadingBar';
 import { isD1AdapterActive, searchClientsFastD1 } from './lib/d1FirestoreAdapter';
 import { initGlobalErrorTelemetry } from './services/errorTelemetry';
+import {
+  canAccessLiveTelemetry,
+  initLiveTelemetry,
+  resolveTelemetryAudience,
+  stopLiveTelemetry,
+} from './services/liveTelemetryService';
 import { TenantInitScreen } from './components/TenantInitScreen';
 import { isKitchenUser, isNutritionistUser, isFitnessManagerUser, isSalesManagerUser, isSgfAcademyOwnerUser, isGeneralManagerOrCEO, isDedicatedSalesWorkspaceUser, SALES_WORKSPACE_ALLOWED_TABS } from './utils/permissions';
 import { canUserAccessAdvancedMode, resolveEffectiveUiMode } from './utils/uiMode';
@@ -182,6 +188,7 @@ const InzanEntranceKiosk = lazyRetry(() => import('./components/InzanEntranceKio
 const AccountingHub = lazyRetry(() => import('./components/accounting/AccountingHub'));
 const AdminSubdomainsManager = lazyRetry(() => import('./components/AdminSubdomainsManager'));
 const SgfOwnerDashboard = lazyRetry(() => import('./components/SgfOwnerDashboard'));
+const LiveTelemetryDashboard = lazyRetry(() => import('./components/LiveTelemetryDashboard'));
 const PostPaymentContractModal = lazyRetry(() => import('./components/PostPaymentContractModal'));
 const NotificationsPage = lazyRetry(() => import('./components/NotificationsPage'));
 const AppUpdateBanner = lazyRetry(() => import('./components/AppUpdateBanner').then(m => ({ default: m.AppUpdateBanner })));
@@ -999,6 +1006,37 @@ function AppContent() {
       }
     } catch {}
   }, [currentUser?.id]);
+
+  // Live Telemetry: tracks Members, Coaches, and Staff (Mobile App + PC) silently.
+  React.useEffect(() => {
+    if (!currentUser?.id) {
+      stopLiveTelemetry();
+      return;
+    }
+    const audience = resolveTelemetryAudience(currentUser.role);
+    const currentScreen =
+      audience === 'member'
+        ? `member-${memberPortalInitialTab || 'home'}`
+        : audience === 'coach'
+        ? 'coach-portal'
+        : String(activeTab || 'dashboard');
+    const ctx = {
+      userId: String(currentUser.id),
+      userName: String(currentUser.name || currentUser.email || currentUser.id),
+      email: String(currentUser.email || ''),
+      role: String(currentUser.role || 'staff'),
+      audience,
+      currentScreen,
+    };
+    initLiveTelemetry(ctx);
+  }, [
+    currentUser?.id,
+    currentUser?.name,
+    currentUser?.email,
+    currentUser?.role,
+    activeTab,
+    memberPortalInitialTab,
+  ]);
 
   const navigateToTab = React.useCallback((tabId: string) => {
     preloadTab(tabId);
@@ -2753,6 +2791,12 @@ function AppContent() {
       show: isInzan && (canAccessSettings || canAccessManagementHub || isManagerOrSama || isDevArchitect)
     },
     {
+      id: 'live-telemetry',
+      label: 'Live Telemetry',
+      icon: Activity,
+      show: isInzan && canAccessLiveTelemetry(currentUser?.email),
+    },
+    {
       id: 'admin-hub',
       label: isInzan ? 'Feature Admin Hub' : t('nav.admin-hub'),
       icon: ShieldAlert,
@@ -2886,7 +2930,7 @@ function AppContent() {
 
   // Calculator-simple primary hubs + expandable sub-tools for Simple Mode
   const SIMPLE_HUB_GROUPS = [
-    { id: 'dashboard', label: isInzan ? 'Home & Master' : 'Front Desk', icon: LayoutDashboard, tabs: ['dashboard', 'notifications'] },
+    { id: 'dashboard', label: isInzan ? 'Home & Master' : 'Front Desk', icon: LayoutDashboard, tabs: canAccessLiveTelemetry(currentUser?.email) ? ['dashboard', 'notifications', 'live-telemetry'] : ['dashboard', 'notifications'] },
     { id: 'attendance', label: 'Check-In', icon: Scan, tabs: ['attendance'] },
     { id: 'lockers', label: 'Smart Lockers', icon: Lock, tabs: ['lockers'] },
     { id: 'clients', label: 'Members & Sales', icon: Users, tabs: ['leads', 'clients', 'payments', 'packages', 'corporate-accounts', 'quotes'] },
@@ -4681,6 +4725,12 @@ function AppContent() {
             {features.complaints === true && (
               <TabsContent value="complaints" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
                 <Complaints />
+              </TabsContent>
+            )}
+
+            {isInzan && canAccessLiveTelemetry(currentUser?.email) && (
+              <TabsContent value="live-telemetry" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
+                <LiveTelemetryDashboard />
               </TabsContent>
             )}
 
