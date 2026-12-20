@@ -3165,7 +3165,7 @@ function AppContent() {
                     const targetTab = hub.allowedTabs.includes(activeTab) ? activeTab : hub.allowedTabs[0];
                     const isActive = hub.allowedTabs.includes(activeTab);
                     const badgeCount = hub.allowedTabs.reduce((s, tid) => s + (notificationTabCounts[tid] || 0), 0);
-                    const childItems = !isSidebarCollapsed && hub.allowedTabs.length > 1
+                    const childItems = !isSidebarCollapsed && isActive && hub.allowedTabs.length > 1
                       ? hub.allowedTabs
                           .map((tid) => visibleNavItems.find((vi) => vi.id === tid))
                           .filter((vi): vi is (typeof visibleNavItems)[number] => Boolean(vi))
