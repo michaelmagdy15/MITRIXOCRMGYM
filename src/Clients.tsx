@@ -1,5 +1,5 @@
 import React, { useState, useDeferredValue, useRef } from 'react';
-import { useAppContext } from './context';
+import { useAppData, useAppNavigationActions, useAppSelection, useHeaderSearch } from './context';
 import { useLanguage } from './contexts/LanguageContext';
 import {
   ASSIGNABLE_ROLES,
@@ -11,10 +11,21 @@ import {
   getMemberCodeSearchVariants,
   isShortMemberIdSearchTerm,
   INZAN_MEMBER_CODE_GROUPS,
+  getSafeDisplayLeadId,
+  isRawDatabaseDocId,
   InzanMemberCodePrefix,
 } from './constants';
 import { matchMemberAccountInfo, rankClientsForPicker } from './utils/memberSearch';
+import { convertArabicNumerals } from './utils/phoneUtils';
+import { getMembershipDaysLeft } from './utils/membershipDaysLeft';
+import { cairoCurrentMonthKey, formatCairoNoteDate, formatNoteMeta, monthBounds } from './utils/noteMeta';
 import { rankPackagesForSearch } from './utils/packageSearch';
+import {
+  MEMBER_CATEGORIES,
+  MemberCategory,
+  getMemberCategory as resolveCanonicalMemberCategory,
+  normalizeMemberCategory,
+} from './utils/memberCategories';
 import { useOperationId } from './hooks/useOperationId';
 import { ActionProgressBar } from './components/ui/ActionProgressBar';
 import CascadingPackageSelector from './components/CascadingPackageSelector';
@@ -27,27 +38,52 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { FileText, Trash2, ChevronLeft, ChevronRight, CheckCircle, AlertTriangle, Gift, Phone, Calendar, Download, Plus, Minus, Search, ArrowUpDown, QrCode, RefreshCw, User, Users, UserPlus, Copy, MessageSquare, Activity, X, Maximize2, Minimize2, TrendingUp, RotateCcw, ArrowLeft, History } from 'lucide-react';
-import { Client, InteractionType, InteractionOutcome, ClientPackage } from './types';
+import { FileText, Trash2, ChevronLeft, ChevronRight, CheckCircle, AlertTriangle, Gift, Phone, Calendar, Download, Plus, Minus, Search, ArrowUpDown, QrCode, RefreshCw, User, Users, UserPlus, Copy, MessageSquare, Activity, X, Maximize2, Minimize2, TrendingUp, RotateCcw, ArrowLeft, History, KeyRound, Sparkles, Ban } from 'lucide-react';
+import SimpleSaleWizardModal from './components/simple/SimpleSaleWizardModal';
+import { SplitTenderBuilder } from './components/SplitTenderBuilder';
+import { buildPaymentTenderPayload } from './utils/paymentTenders';
+import { splitInstallmentsEvenly } from './utils/installmentSplitter';
+import { buildAvailableCoachesList } from './utils/coachDirectory';
+import { resolveEffectiveUiMode } from './utils/uiMode';
+import {
+  resolveInzanPackagePrice,
+  inferRecommendedAccountPrefix,
+  filterPackagesForAccountType,
+  getAccountTypeFilterLabel,
+  isPrimaryGymMembershipPackage,
+  getUpgradableAccountPrefix,
+} from './utils/inzanPricingEngine';
+import { predictNextMemberId, type MemberCodePrefix } from './utils/memberIdPredictor';
+import { Client, InteractionType, InteractionOutcome, ClientPackage, PaymentTenderLeg } from './types';
 import { format, parseISO, isValid, isAfter, isBefore, addDays, subDays, differenceInDays } from 'date-fns';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/textarea';
 import { QRCodeSVG } from 'qrcode.react';
 import { toast } from 'sonner';
 import { ConfirmDialog } from './components/ConfirmDialog';
-import ImportData from './ImportData';
-import ImportHistory from './ImportHistory';
+const ImportData = React.lazy(() => import('./ImportData'));
+const ImportHistory = React.lazy(() => import('./ImportHistory'));
 import { WhatsAppDialog } from './components/WhatsAppDialog';
 import { MessageCircle, Tag } from 'lucide-react';
-import RenewalPipeline from './components/RenewalPipeline';
-import ResyncAssignments from './components/ResyncAssignments';
-import ResyncPayments from './components/ResyncPayments';
+const RenewalPipeline = React.lazy(() => import('./components/RenewalPipeline'));
+const ResyncAssignments = React.lazy(() => import('./components/ResyncAssignments'));
+const ResyncPayments = React.lazy(() => import('./components/ResyncPayments'));
 import { writeBatch, doc, collection, addDoc, getDoc, getDocs, query, where, limit } from 'firebase/firestore';
 import { db, getTenantId } from './firebase';
 import { cleanData } from './utils';
+import {
+  blacklistClientsD1,
+  fetchClientsPageD1,
+  fetchDashboardSummaryD1,
+  isD1AdapterActive,
+  prefetchClientBundleD1,
+  type DashboardSummaryD1,
+} from './lib/d1FirestoreAdapter';
+import { BLACKLIST_REP_ID, BLACKLIST_REP_NAME, isClientBlacklisted } from './utils/blacklist';
+import { BlacklistRestoreButton } from './components/sales/BlacklistRestoreControls';
 import { downloadFile } from './utils/download';
 import { resolvePaymentCategory } from './utils/paymentCategories';
-import { matchesPhoneSearch } from './utils/phoneUtils';
+import { matchesPhoneSearch, normalizeEgyptPhone } from './utils/phoneUtils';
 import { scoreNameMatch } from './utils/fuzzyNameSearch';
 import { resolveUserDisplay } from './utils/resolveUserDisplay';
 import {
@@ -70,7 +106,9 @@ import {
   getMemberNationalIdScanUrl,
 } from './utils/validationRules';
 import { Building2 } from 'lucide-react';
-import { InzanMemberShow } from './components/InzanMemberShow';
+const InzanMemberShow = React.lazy(() =>
+  import('./components/InzanMemberShow').then((m) => ({ default: m.InzanMemberShow }))
+);
 import { AdjustPackageDatesDialog, canOverridePackageDates } from './components/AdjustPackageDatesDialog';
 import { addAuditLog } from './services/auditService';
 import { resolveCoachAssignmentInfo, notifyCoachClientAssigned } from './services/transactionService';
@@ -86,7 +124,9 @@ import { getEffectivePackageHierarchy, getEffectivePackageCategory } from './uti
 import { createMemberReferralWithProfile } from './services/guestReferralService';
 import { MemberAttendanceHistoryTab } from './components/MemberAttendanceHistoryTab';
 import { MemberGuestInvitationsTab } from './components/member/MemberGuestInvitationsTab';
-import { MemberReferralsDirectory } from './components/MemberReferralsDirectory';
+const MemberReferralsDirectory = React.lazy(() =>
+  import('./components/MemberReferralsDirectory').then((m) => ({ default: m.MemberReferralsDirectory }))
+);
 import { buildReferralRelationships } from './utils/referralLinkHelpers';
 import { MemberDocumentUploader } from './components/member/MemberDocumentUploader';
 import { MemberBenefitsWallet } from './components/member/MemberBenefitsWallet';
@@ -113,6 +153,7 @@ export const getSafeCleanMemberId = (val: any): string | null => {
   if (!s || s.includes('[object Object]') || s === '{}' || s === 'null' || s === 'undefined' || /^code\s*\(/i.test(s)) {
     return null;
   }
+  if (isRawDatabaseDocId(s)) return null;
   return s;
 };
 
@@ -138,69 +179,31 @@ const migratePackageData = (client: Client, systemPackages: any[]): Partial<Clie
   };
 };
 
-export const getMemberCategory = (client: Client): 'Kids Only' | 'Kids Pro' | 'Junior Only' | 'Junior Advanced' | 'Adults' => {
-  if (client.memberCategory) return client.memberCategory;
-  const pkgStr = (client.packageType || '').toLowerCase();
-  if (pkgStr.includes('kids pro')) return 'Kids Pro';
-  if (pkgStr.includes('kids')) return 'Kids Only';
-  if (pkgStr.includes('junior advanced') || pkgStr.includes('juniors advanced') || pkgStr.includes('junior pro')) return 'Junior Advanced';
-  if (pkgStr.includes('junior')) return 'Junior Only';
-  if (pkgStr.includes('adult')) return 'Adults';
-  return 'Adults';
+export const getMemberCategory = (client: Client): MemberCategory => {
+  return resolveCanonicalMemberCategory(client);
 };
 
-function Clients() {
+export interface ClientsProps {
+  isSimpleMode?: boolean;
+  onOpenLockerForMember?: (clientId: string) => void;
+}
+
+function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: ClientsProps = {}) {
   const { t } = useLanguage();
-  const { currentUser, users, coaches, payments, clients, allClients, addClient, updateClient, deleteClient, deleteMultipleClients, addComment, addInteraction, canViewGlobalDashboard, canDeleteRecords, recalculateAllPackages, isManagerOrSama, branches, branding, processPaymentTransaction, fetchClientDetails, createClientAccount, resetClientPortalPassword, activeClientId, setActiveClientId, features, attendances, loadingClients, fetchExpiredMembers, loadingExpired, expiredLoaded, can, packages, searchQuery, setSearchQuery, searchScope, setSearchScope } = useAppContext();
+  const { currentUser, users, coaches, payments, clients, allClients, addClient, updateClient, deleteClient, deleteMultipleClients, addComment, addInteraction, canViewGlobalDashboard, canDeleteRecords, recalculateAllPackages, isManagerOrSama, branches, branding, processPaymentTransaction, fetchClientDetails, createClientAccount, resetClientPortalPassword, features, attendances, loadingClients, fetchExpiredMembers, loadingExpired, expiredLoaded, can, packages, setClientLookupQuery } = useAppData();
+  const { activeClientId } = useAppSelection();
+  const { setActiveClientId } = useAppNavigationActions();
+  const { searchQuery, setSearchQuery, searchScope, setSearchScope, clearHeaderSearch } = useHeaderSearch();
 
   const userByIdMap = React.useMemo(() => new Map(users.map(u => [u.id, u])), [users]);
+  const assignableSalesReps = React.useMemo(
+    () => users.filter(u => isAssignableSalesUser(u)),
+    [users]
+  );
 
   const availableCoaches = React.useMemo(() => {
-    const map = new Map<string, { id: string; userId?: string; coachDocId?: string; coachId?: string; name: string; branch?: string }>();
-    (coaches || []).forEach(c => {
-      if (c.active === false) return;
-      const name = (c.name || '').trim();
-      if (!name) return;
-      const key = name.toLowerCase();
-      map.set(key, {
-        id: c.userId || c.id,
-        userId: c.userId,
-        coachDocId: c.id,
-        coachId: c.coachId,
-        name,
-        branch: (c as any).branch,
-      });
-    });
-    (users || []).forEach(u => {
-      if (u.status === 'nonworking') return;
-      const role = (u.role || '').toLowerCase();
-      const dept = ((u as any).department || '').toLowerCase();
-      if (role !== 'coach' && role !== 'trainer' && role !== 'fitness_manager' && !u.isFitnessManager && dept !== 'fitness') {
-        return;
-      }
-      const name = (u.name || u.email || '').trim();
-      if (!name) return;
-      const key = name.toLowerCase();
-      const existing = map.get(key);
-      if (existing) {
-        map.set(key, {
-          ...existing,
-          id: u.id || existing.id,
-          userId: u.id || existing.userId,
-          coachId: u.coachId || existing.coachId,
-          branch: existing.branch || u.branch,
-        });
-      } else {
-        map.set(key, {
-          id: u.id,
-          userId: u.id,
-          coachId: u.coachId,
-          name,
-          branch: u.branch,
-        });
-      }
-    });
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+    const isInzanForCoaches = isTenantInzan() || getTenantId().toLowerCase().includes('inzan');
+    return buildAvailableCoachesList(coaches || [], users || [], isInzanForCoaches);
   }, [coaches, users]);
 
   const isPtPackageSelection = React.useCallback((pkgName: string, categoryFilter?: string) => {
@@ -247,21 +250,25 @@ function Clients() {
     const pool = allClients && allClients.length > 0 ? allClients : clients;
     const rawTarget = String(activeClientId).trim();
     const cleanTarget = rawTarget.replace(/^#/, '');
+    const cleanTargetLower = cleanTarget.toLowerCase();
     const rgTarget = rawTarget.replace(/^redgits-/, '');
-    const found =
-      pool.find(
+    const findPrioritized = (list: Client[]) =>
+      list.find(c => c.id === rawTarget) ||
+      list.find(
         c =>
-          c.id === rawTarget ||
-          String(c.memberId || '').replace(/^#/, '').trim() === cleanTarget ||
-          String((c as any).redgitsId || '').trim() === rgTarget
+          !(c as any).mergedInto &&
+          String((c as any).status || '').toLowerCase().trim() !== 'merged' &&
+          String(c.memberId || '').replace(/^#/, '').trim().toLowerCase() === cleanTargetLower
       ) ||
-      clients.find(
-        c =>
-          c.id === rawTarget ||
-          String(c.memberId || '').replace(/^#/, '').trim() === cleanTarget ||
-          String((c as any).redgitsId || '').trim() === rgTarget
-      );
-    if (found) return found;
+      list.find(c => String(c.memberId || '').replace(/^#/, '').trim().toLowerCase() === cleanTargetLower) ||
+      list.find(c => String((c as any).redgitsId || '').trim() === rgTarget);
+    const found = findPrioritized(pool) || findPrioritized(clients);
+    if (found) {
+      if (fetchedFallbackClient && fetchedFallbackClient.id === found.id) {
+        return fetchedFallbackClient;
+      }
+      return found;
+    }
     if (
       fetchedFallbackClient &&
       (fetchedFallbackClient.id === rawTarget ||
@@ -281,14 +288,33 @@ function Clients() {
     const pool = allClients && allClients.length > 0 ? allClients : clients;
     const rawTarget = String(activeClientId).trim();
     const cleanTarget = rawTarget.replace(/^#/, '');
+    const cleanTargetLower = cleanTarget.toLowerCase();
     const rgTarget = rawTarget.replace(/^redgits-/, '');
-    const alreadyInMemory = pool.some(
-      c =>
-        c.id === rawTarget ||
-        String(c.memberId || '').replace(/^#/, '').trim() === cleanTarget ||
-        String((c as any).redgitsId || '').trim() === rgTarget
-    );
-    if (alreadyInMemory) return;
+    const inMemoryMatch =
+      pool.find(c => c.id === rawTarget) ||
+      pool.find(
+        c =>
+          !(c as any).mergedInto &&
+          String((c as any).status || '').toLowerCase().trim() !== 'merged' &&
+          String(c.memberId || '').replace(/^#/, '').trim().toLowerCase() === cleanTargetLower
+      ) ||
+      pool.find(c => String((c as any).redgitsId || '').trim() === rgTarget);
+    const resolvedHydrateId = inMemoryMatch ? ((inMemoryMatch as any).mergedInto || inMemoryMatch.id) : null;
+    if (inMemoryMatch && resolvedHydrateId) {
+      const targetMem = pool.find(c => c.id === resolvedHydrateId) || inMemoryMatch;
+      if (!isD1AdapterActive() || (targetMem as any)._fullHydrated) return;
+      let cancelled = false;
+      getDoc(doc(db, 'clients', resolvedHydrateId))
+        .then((snap) => {
+          if (!cancelled && snap.exists()) {
+            setFetchedFallbackClient({ ...(snap.data() as any), id: snap.id, _fullHydrated: true } as Client);
+          }
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }
 
     let cancelled = false;
     (async () => {
@@ -338,6 +364,9 @@ function Clients() {
     if (!rawActiveClient) return null;
     const mergedIntoId = (rawActiveClient as any).mergedInto;
     if (mergedIntoId) {
+      if (fetchedFallbackClient && fetchedFallbackClient.id === mergedIntoId) {
+        return fetchedFallbackClient;
+      }
       return (allClients || clients).find(c => c.id === mergedIntoId) || clients.find(c => c.id === mergedIntoId) || rawActiveClient;
     }
     return rawActiveClient;
@@ -452,6 +481,23 @@ function Clients() {
   const [activeTab, setActiveTab] = useState('all');
   // Inzan-only: lifecycle view (leads + members), package date lock and delete confirmation
   const isInzanTenant = isTenantInzan() || getTenantId().toLowerCase().includes('inzan');
+  const [simpleWizardOpen, setSimpleWizardOpen] = useState(false);
+  const [simpleWizardClient, setSimpleWizardClient] = useState<Client | null>(null);
+  const [forceFullTableInSimple, setForceFullTableInSimple] = useState(false);
+  const resolvedSimpleMode = React.useMemo(() => {
+    if (typeof propSimpleMode === 'boolean') return propSimpleMode;
+    try {
+      const saved = currentUser?.id ? localStorage.getItem(`inzan_ui_mode_${currentUser.id}`) : null;
+      if (!isInzanTenant) {
+        const isAdminOrMgr = ['super_admin', 'crm_admin', 'admin', 'manager'].includes(currentUser?.role || '');
+        if (!isAdminOrMgr) return true;
+        return saved === 'simple';
+      }
+      return resolveEffectiveUiMode(currentUser, saved) === 'simple';
+    } catch {
+      return isInzanTenant ? resolveEffectiveUiMode(currentUser, null) === 'simple' : false;
+    }
+  }, [isInzanTenant, propSimpleMode, currentUser]);
   const canAdjustPackageDates = canOverridePackageDates(currentUser);
   const [pkgDeleteIdx, setPkgDeleteIdx] = useState<number | null>(null);
   const [dateAdjustIdx, setDateAdjustIdx] = useState<number | null>(null);
@@ -492,12 +538,6 @@ function Clients() {
   const [transferRecipientQuery, setTransferRecipientQuery] = useState('');
   const [isTransferringClientPkg, setIsTransferringClientPkg] = useState(false);
   const [pkgSelectSearch, setPkgSelectSearch] = useState('');
-  const [upgradePkgSearch, setUpgradePkgSearch] = useState('');
-  const [upgradeHierarchyFilter, setUpgradeHierarchyFilter] = useState<'ALL' | 'Primary' | 'Secondary'>('ALL');
-  const [upgradeCategoryFilter, setUpgradeCategoryFilter] = useState<string>('ALL');
-  const [addPkgSearch, setAddPkgSearch] = useState('');
-  const [addPkgHierarchyFilter, setAddPkgHierarchyFilter] = useState<'ALL' | 'Primary' | 'Secondary'>('ALL');
-  const [addPkgCategoryFilter, setAddPkgCategoryFilter] = useState<string>('ALL');
   const [bulkPkgSearch, setBulkPkgSearch] = useState('');
   const [memberFeedbackDraft, setMemberFeedbackDraft] = useState('');
   const [isSavingFeedback, setIsSavingFeedback] = useState(false);
@@ -535,7 +575,40 @@ function Clients() {
   const [newMemberAssignedTo, setNewMemberAssignedTo] = useState<string>('');
   const [newMemberLinked, setNewMemberLinked] = useState(false);
   const [newMemberGender, setNewMemberGender] = useState<'Male' | 'Female' | 'Other' | 'Prefer not to say'>('Male');
-  const [newMemberCategory, setNewMemberCategory] = useState<'Kids Only' | 'Kids Pro' | 'Junior Only' | 'Junior Advanced' | 'Adults'>('Adults');
+  const [newMemberCategory, setNewMemberCategory] = useState<MemberCategory>('Adults');
+  const [newMemberCodePrefix, setNewMemberCodePrefix] = useState<'' | 'Q' | 'O' | 'C' | 'P'>('');
+  const [overrideAccountPkgFilter, setOverrideAccountPkgFilter] = useState(false);
+
+  const enrollCandidatePackages = React.useMemo(() => {
+    if (!isInzanTenant || !newMemberCodePrefix || overrideAccountPkgFilter) {
+      return dedupedVisiblePackages;
+    }
+    return filterPackagesForAccountType(dedupedVisiblePackages, newMemberCodePrefix);
+  }, [isInzanTenant, newMemberCodePrefix, overrideAccountPkgFilter, dedupedVisiblePackages]);
+
+  const matchingFamilyByPhone = React.useMemo(() => {
+    const norm = normalizeEgyptPhone(newMemberPhone || '');
+    if (!norm || norm.length < 10) return [] as Client[];
+    const pool = (allClients && allClients.length > 0 ? allClients : clients) || [];
+    return pool.filter((c) => {
+      if (c.isDeleted || c.status === 'Merged' || (c as any).mergedInto) return false;
+      const cNorm = (c as any).normalized_phone || (c.phone ? normalizeEgyptPhone(c.phone) : '');
+      return cNorm === norm;
+    });
+  }, [newMemberPhone, allClients, clients]);
+
+  const exactSameNamePhoneMatch = React.useMemo(() => {
+    const trimmed = newMemberName.trim().toLowerCase();
+    if (!trimmed || matchingFamilyByPhone.length === 0) return null;
+    return matchingFamilyByPhone.find((c) => (c.name || '').trim().toLowerCase() === trimmed) || null;
+  }, [newMemberName, matchingFamilyByPhone]);
+
+  React.useEffect(() => {
+    if (!isNewMemberOpen) return;
+    if (matchingFamilyByPhone.length > 0 && !exactSameNamePhoneMatch) {
+      setNewMemberLinked(true);
+    }
+  }, [isNewMemberOpen, matchingFamilyByPhone.length, exactSameNamePhoneMatch]);
   const [newMemberReferredBy, setNewMemberReferredBy] = useState('');
   const [referredByDropdownOpen, setReferredByDropdownOpen] = useState(false);
   // Walk-in enrollment states
@@ -545,6 +618,9 @@ function Clients() {
   const [enrollAmount, setEnrollAmount] = useState('');
   const [enrollPaymentMethod, setEnrollPaymentMethod] = useState('Cash');
   const [enrollInstapayRef, setEnrollInstapayRef] = useState('');
+  const [enrollTenders, setEnrollTenders] = useState<PaymentTenderLeg[]>([{ method: 'Cash', amount: 0 }]);
+  const [enrollInstallmentCount, setEnrollInstallmentCount] = useState(2);
+  const [enrollFirstDueDate, setEnrollFirstDueDate] = useState(() => format(addDays(new Date(), 30), 'yyyy-MM-dd'));
   const [enrollCoachName, setEnrollCoachName] = useState('');
   const [enrollReceiptSerial, setEnrollReceiptSerial] = useState('');
   const [enrollNotes, setEnrollNotes] = useState('');
@@ -552,7 +628,33 @@ function Clients() {
   const [newMemberNationalId, setNewMemberNationalId] = useState('');
   const [newMemberIdScanUrl, setNewMemberIdScanUrl] = useState('');
   const [newMemberCorporateId, setNewMemberCorporateId] = useState('');
+  const [predictedMemberId, setPredictedMemberId] = useState('');
   const { companies: corporateCompanies } = useCorporateCompanies();
+
+  React.useEffect(() => {
+    if (!isNewMemberOpen) {
+      setPredictedMemberId('');
+      return;
+    }
+    const selPkg = enrollPackageName
+      ? dedupedVisiblePackages.find((p) => p.name === enrollPackageName)
+      : null;
+    const effectivePrefix = (
+      selPkg && isPrimaryGymMembershipPackage(selPkg) && newMemberCodePrefix !== 'P'
+        ? ''
+        : newMemberCodePrefix || (selPkg ? inferRecommendedAccountPrefix(selPkg) : '') || ''
+    ) as MemberCodePrefix;
+
+    let cancelled = false;
+    void predictNextMemberId(effectivePrefix, allClients && allClients.length > 0 ? allClients : clients).then(
+      (id) => {
+        if (!cancelled) setPredictedMemberId(id);
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [isNewMemberOpen, enrollPackageName, newMemberCodePrefix, dedupedVisiblePackages, allClients, clients]);
   const [isCorporateManagerOpen, setIsCorporateManagerOpen] = useState(false);
   const [filterCorporate, setFilterCorporate] = useState('All');
   const canApplyDiscount = can('payments.apply_discount') || isManagerOrSama || (isInzanTenant && (currentUser?.role === 'admin' || currentUser?.role === 'manager' || currentUser?.role === 'super_admin'));
@@ -562,6 +664,10 @@ function Clients() {
   const [upgradeStartDate, setUpgradeStartDate] = useState(format(new Date(), 'yyyy-MM-dd'));
   const [upgradePaymentMethod, setUpgradePaymentMethod] = useState('Cash');
   const [upgradeInstapayRef, setUpgradeInstapayRef] = useState('');
+  const [upgradeTenders, setUpgradeTenders] = useState<PaymentTenderLeg[]>([{ method: 'Cash', amount: 0 }]);
+  const [upgradeInstallmentCount, setUpgradeInstallmentCount] = useState(2);
+  const [upgradeFirstDueDate, setUpgradeFirstDueDate] = useState(() => format(addDays(new Date(), 30), 'yyyy-MM-dd'));
+  const [upgradeNotes, setUpgradeNotes] = useState('');
   const [upgradeSalesRep, setUpgradeSalesRep] = useState('unassigned');
   const [upgradePricing, setUpgradePricing] = useState<PricingControlsState>(DEFAULT_PRICING_STATE);
   const [upgradeNationalId, setUpgradeNationalId] = useState('');
@@ -580,6 +686,10 @@ function Clients() {
   const [renewNationalId, setRenewNationalId] = useState('');
   const [renewIdScanUrl, setRenewIdScanUrl] = useState('');
   const [renewCorporateId, setRenewCorporateId] = useState('');
+  const [renewTenders, setRenewTenders] = useState<PaymentTenderLeg[]>([{ method: 'Cash', amount: 0 }]);
+  const [renewInstallmentCount, setRenewInstallmentCount] = useState(2);
+  const [renewFirstDueDate, setRenewFirstDueDate] = useState(() => format(addDays(new Date(), 30), 'yyyy-MM-dd'));
+  const [renewNotes, setRenewNotes] = useState('');
 
   // Add Package & Record Payment dialog for existing members
   const [addPackageDialogClientId, setAddPackageDialogClientId] = useState<string | null>(null);
@@ -588,6 +698,9 @@ function Clients() {
   const [addPackageAmount, setAddPackageAmount] = useState('');
   const [addPackageMethod, setAddPackageMethod] = useState('Cash');
   const [addPackageInstapayRef, setAddPackageInstapayRef] = useState('');
+  const [addPackageTenders, setAddPackageTenders] = useState<PaymentTenderLeg[]>([{ method: 'Cash', amount: 0 }]);
+  const [addPackageInstallmentCount, setAddPackageInstallmentCount] = useState(2);
+  const [addPackageFirstDueDate, setAddPackageFirstDueDate] = useState(() => format(addDays(new Date(), 30), 'yyyy-MM-dd'));
   const [addPackageSalesRep, setAddPackageSalesRep] = useState('unassigned');
   const [addPackageCoachName, setAddPackageCoachName] = useState('');
   const [addPackageNotes, setAddPackageNotes] = useState('');
@@ -611,8 +724,64 @@ function Clients() {
       setUpgradeCustomCredit('');
     }
   }, [upgradeDialogClientId, resetUpgradeOperationId]);
-  React.useEffect(() => { if (renewDialogClientId) resetRenewOperationId(); }, [renewDialogClientId, resetRenewOperationId]);
-  React.useEffect(() => { if (addPackageDialogClientId) resetAddPackageOperationId(); }, [addPackageDialogClientId, resetAddPackageOperationId]);
+  const findMatchingPackage = (rawName?: string | null) => {
+    const clean = String(rawName || '').trim().toLowerCase();
+    if (!clean) return undefined;
+    const normClean = clean.replace(/[^a-z0-9]+/gi, ' ').trim();
+    const direct =
+      packages.find((p) => p.name === rawName) ||
+      packages.find((p) => String(p.name || '').trim().toLowerCase() === clean) ||
+      packages.find((p) => String((p as any).legacyName || '').trim().toLowerCase() === clean) ||
+      packages.find(
+        (p) =>
+          Array.isArray((p as any).searchAliases) &&
+          (p as any).searchAliases.some((a: any) => String(a || '').trim().toLowerCase() === clean)
+      ) ||
+      (normClean
+        ? packages.find((p) => String(p.name || '').toLowerCase().replace(/[^a-z0-9]+/gi, ' ').trim() === normClean)
+        : undefined);
+    if (direct) return direct;
+    const ranked = rankPackagesForSearch(packages, String(rawName || ''), 1)[0];
+    return ranked && ranked.score >= 700 ? ranked.pkg : undefined;
+  };
+
+  React.useEffect(() => {
+    if (renewDialogClientId) {
+      resetRenewOperationId();
+      const matchedPkg = findMatchingPackage(renewPkgName);
+      if (matchedPkg && matchedPkg.name !== renewPkgName) {
+        setRenewPkgName(matchedPkg.name);
+      }
+      setRenewPricing(DEFAULT_PRICING_STATE);
+      setRenewTenders([{ method: 'Cash', amount: Number(matchedPkg?.price || 0) }]);
+      setRenewInstallmentCount(2);
+      setRenewFirstDueDate(format(addDays(new Date(), 30), 'yyyy-MM-dd'));
+      setRenewNotes('');
+    }
+  }, [renewDialogClientId, resetRenewOperationId]);
+
+  React.useEffect(() => {
+    if (!renewDialogClientId || !renewPkgName) return;
+    const matchedPkg = findMatchingPackage(renewPkgName);
+    if (!matchedPkg) return;
+    if (matchedPkg.name !== renewPkgName) {
+      setRenewPkgName(matchedPkg.name);
+    }
+    if (renewTenders.length <= 1 && (!renewTenders[0]?.amount || renewTenders[0].amount === 0) && matchedPkg.price > 0) {
+      const renewClient = renewDialogClientId ? findMemberById(renewDialogClientId) : null;
+      const resolved = isInzanTenant
+        ? resolveInzanPackagePrice(matchedPkg, renewClient)
+        : { effectivePrice: matchedPkg.price };
+      setRenewTenders([{ method: renewTenders[0]?.method || 'Cash', amount: resolved.effectivePrice }]);
+    }
+  }, [renewDialogClientId, renewPkgName, packages]);
+  React.useEffect(() => {
+    if (addPackageDialogClientId) {
+      resetAddPackageOperationId();
+      setAddPackageTenders([{ method: 'Cash', amount: 0 }]);
+      setAddPackageInstallmentCount(2);
+    }
+  }, [addPackageDialogClientId, resetAddPackageOperationId]);
 
   const applyCorporateDealToPricing = (
     comp: { id: string; name: string; code: string; discountType: 'percentage' | 'amount'; discountValue: number } | null,
@@ -704,6 +873,7 @@ function Clients() {
   const [searchTerm, setSearchTerm] = useState('');
   const [idSearchTerm, setIdSearchTerm] = useState('');
   const [searchMode, setSearchMode] = useState<'general' | 'id'>('general');
+  const [partialIdMatch, setPartialIdMatch] = useState(false);
   const [fullPageView, setFullPageView] = useState(false);
   const [filterBranch, setFilterBranch] = useState('All');
   const [filterRep, setFilterRep] = useState('all');
@@ -712,6 +882,13 @@ function Clients() {
   const [filterGender, setFilterGender] = useState('All');
   const [filterCategory, setFilterCategory] = useState('All');
   const [filterCoach, setFilterCoach] = useState('All');
+  // Advanced criteria search (RedGITS-style): month + date range + lead from + source
+  const [filterMonth, setFilterMonth] = useState(() => cairoCurrentMonthKey());
+  const [filterFromDate, setFilterFromDate] = useState(() => monthBounds(cairoCurrentMonthKey())?.from || '');
+  const [filterToDate, setFilterToDate] = useState(() => monthBounds(cairoCurrentMonthKey())?.to || '');
+  const [filterLeadFrom, setFilterLeadFrom] = useState('All');
+  const [filterSource, setFilterSource] = useState('All');
+  const [filterDateField, setFilterDateField] = useState<'joined' | 'expiry'>('joined');
 
   // Interaction Logging State
   const [interactionType, setInteractionType] = useState<InteractionType>('Call');
@@ -761,34 +938,60 @@ function Clients() {
   const idSearchUserEditedRef = React.useRef(false);
   const searchUserEditedRef = React.useRef(false);
 
+  // Absorb a top header multi-match search into Clients local bottom search bar, then clear the top header bar
+  React.useEffect(() => {
+    const incoming = (searchQuery || '').trim();
+    if (!incoming) return;
+    if (searchScope === 'id') {
+      idSearchUserEditedRef.current = false;
+      setIdSearchTerm(incoming);
+      setSearchTerm('');
+      setSearchMode('id');
+    } else {
+      searchUserEditedRef.current = false;
+      setSearchTerm(incoming);
+      setIdSearchTerm('');
+    }
+    setClientLookupQuery?.(incoming);
+    clearHeaderSearch();
+  }, [searchQuery, searchScope, setClientLookupQuery, clearHeaderSearch]);
+
   React.useEffect(() => {
     if (!idSearchUserEditedRef.current) return;
     const timer = window.setTimeout(() => {
       idSearchUserEditedRef.current = false;
       if (!searchTerm.trim()) {
-        setSearchScope(idSearchTerm.trim() ? 'id' : 'default');
-        setSearchQuery(idSearchTerm);
+        if (setClientLookupQuery) {
+          setClientLookupQuery(idSearchTerm);
+        } else {
+          setSearchScope(idSearchTerm.trim() ? 'id' : 'default');
+          setSearchQuery(idSearchTerm);
+        }
       }
-    }, 200);
+    }, 300);
     return () => window.clearTimeout(timer);
-  }, [idSearchTerm, searchTerm, setSearchQuery, setSearchScope]);
+  }, [idSearchTerm, searchTerm, setClientLookupQuery, setSearchQuery, setSearchScope]);
 
   React.useEffect(() => {
     if (!searchUserEditedRef.current) return;
     const timer = window.setTimeout(() => {
       searchUserEditedRef.current = false;
-      setSearchScope(searchTerm.trim() ? (isInzanTenant ? 'account' : 'default') : 'default');
-      setSearchQuery(searchTerm);
-    }, 250);
+      if (setClientLookupQuery) {
+        setClientLookupQuery(searchTerm);
+      } else {
+        setSearchScope(searchTerm.trim() ? (isInzanTenant ? 'account' : 'default') : 'default');
+        setSearchQuery(searchTerm);
+      }
+    }, 300);
     return () => window.clearTimeout(timer);
-  }, [searchTerm, setSearchQuery, setSearchScope, isInzanTenant]);
+  }, [searchTerm, setClientLookupQuery, setSearchQuery, setSearchScope, isInzanTenant]);
 
   React.useEffect(() => {
     setFullPageView(false);
   }, [activeClientId]);
 
   React.useEffect(() => {
-    if (activeTab === 'expired' || activeTab === 'referrals') {
+    if (activeTab === 'referrals' || (activeTab === 'expired' && !isD1AdapterActive())) {
       fetchExpiredMembers();
     }
   }, [activeTab, fetchExpiredMembers]);
@@ -851,7 +1054,8 @@ function Clients() {
         alert('Please select a package or uncheck "Enroll in Package & Record Payment".');
         return;
       }
-      if (enrollPaymentMethod === 'Instapay' && enrollInstapayRef && !/^\d{12}$/.test(enrollInstapayRef)) {
+      const badEnrollIpn = enrollTenders.find((l) => l.method === 'Instapay' && l.instapayRef && !/^\d{12}$/.test(l.instapayRef));
+      if (badEnrollIpn || (enrollPaymentMethod === 'Instapay' && enrollInstapayRef && !/^\d{12}$/.test(enrollInstapayRef))) {
         alert('Please enter a valid 12-digit Instapay reference number.');
         return;
       }
@@ -869,6 +1073,13 @@ function Clients() {
         amountPaid: enrollPricing.amountPaid ? Number(enrollPricing.amountPaid) : undefined,
         discountReasonText: enrollPricing.discountReasonText || enrollPricing.discountExplanation,
       });
+      if (enrollTenders.length >= 2) {
+        const splitSum = enrollTenders.filter((l) => Number(l.amount) > 0).reduce((s, l) => s + Number(l.amount || 0), 0);
+        if (Math.abs(splitSum - enrollPreCalc.amountPaid) > 0.5) {
+          alert(`Split payment methods total (${splitSum.toLocaleString()} LE) must equal Paid Amount (${enrollPreCalc.amountPaid.toLocaleString()} LE).`);
+          return;
+        }
+      }
       const partialChoice = validatePartialOrDiscountChoice(enrollPricing, enrollPreCalc);
       if (!partialChoice.valid) {
         alert(partialChoice.error);
@@ -884,6 +1095,12 @@ function Clients() {
       const initialDocs = newMemberIdScanUrl
         ? [{ id: `doc-${Date.now()}`, name: 'National ID Scan', url: newMemberIdScanUrl, uploadDate: new Date().toISOString() }]
         : [];
+      const enrollPkgObj = enrollPackageName ? packages.find(p => p.name === enrollPackageName) : null;
+      const effectivePrefix = (
+        enrollPkgObj && isPrimaryGymMembershipPackage(enrollPkgObj) && newMemberCodePrefix !== 'P'
+          ? ''
+          : (newMemberCodePrefix || (enrollPkgObj ? inferRecommendedAccountPrefix(enrollPkgObj) : null) || '')
+      ) as '' | 'Q' | 'O' | 'C' | 'P';
       const targetClientId = await addClient({
         id: Math.random().toString(36).substr(2, 9),
         name: nameCheck.normalized || newMemberName.trim(),
@@ -897,7 +1114,9 @@ function Clients() {
         startDate: new Date().toISOString(),
         linkedAccount: newMemberLinked || undefined,
         gender: newMemberGender,
-        memberCategory: newMemberCategory,
+        memberCategory: effectivePrefix === 'O' && newMemberCategory === 'Adults' ? 'Junior Only' : newMemberCategory,
+        ...(effectivePrefix ? { memberCodePrefix: effectivePrefix } : {}),
+        ...(effectivePrefix === 'O' ? { isUnder16: true } : {}),
         referredBy: newMemberReferredBy.trim() || undefined,
         referredByName: newMemberReferredBy.trim() || undefined,
         nationalId: newMemberNationalId ? newMemberNationalId.trim() : undefined,
@@ -954,6 +1173,37 @@ function Clients() {
             ? (selectedEnrollCoach?.name || enrollCoachName)
             : undefined;
 
+        const effectiveEnrollLegs: PaymentTenderLeg[] =
+          enrollTenders.length >= 2
+            ? enrollTenders.filter((l) => Number(l.amount) > 0)
+            : [
+                {
+                  method: (enrollTenders[0]?.method || enrollPaymentMethod || 'Cash') as any,
+                  amount: enrollPricingResult.amountPaid,
+                  instapayRef: enrollTenders[0]?.instapayRef || enrollInstapayRef || undefined,
+                },
+              ];
+        const enrollTenderPayload = buildPaymentTenderPayload(
+          effectiveEnrollLegs,
+          (effectiveEnrollLegs[0]?.method || enrollPaymentMethod || 'Cash') as any,
+          enrollPricingResult.amountPaid,
+          enrollInstapayRef
+        );
+        const enrollGeneratedInstallments =
+          enrollPricingResult.remainingBalance > 0.5
+            ? splitInstallmentsEvenly(
+                enrollPricingResult.remainingBalance,
+                enrollInstallmentCount,
+                enrollFirstDueDate,
+                30
+              ).map((inst) => ({
+                id: `inst_${inst.index}_${Date.now()}`,
+                amount: inst.amount,
+                dueDate: inst.dueDate,
+                status: 'pending' as const,
+              }))
+            : undefined;
+
         await processPaymentTransaction({
           clientId: targetClientId,
           clientName: nameCheck.normalized || newMemberName.trim(),
@@ -962,13 +1212,18 @@ function Clients() {
           amount: enrollPricingResult.netAmount,
           originalAmount: grossAmount,
           amount_paid: enrollPricingResult.amountPaid,
-          method: enrollPaymentMethod as any,
-          instapayRef: enrollPaymentMethod === 'Instapay' ? enrollInstapayRef : undefined,
+          method: enrollTenderPayload.method,
+          secondaryMethod: enrollTenderPayload.secondaryMethod,
+          primaryTenderAmount: enrollTenderPayload.primaryTenderAmount,
+          secondaryTenderAmount: enrollTenderPayload.secondaryTenderAmount,
+          paymentTenders: enrollTenderPayload.paymentTenders,
+          instapayRef: enrollTenderPayload.instapayRef,
+          installments: enrollGeneratedInstallments,
           packageType: enrollPackageName,
           packageCategory: resolvePaymentCategory(enrollPackageName),
           coachId: selectedEnrollCoach?.id,
           coachName: cleanEnrollCoachName,
-          notes: enrollNotes || undefined,
+          notes: `${enrollNotes || ''}${enrollTenderPayload.splitNoteSuffix || ''}`.trim() || undefined,
           receiptSerial: enrollReceiptSerial.trim() || undefined,
           sales_rep_id: repId,
           salesName: repName,
@@ -1007,7 +1262,8 @@ function Clients() {
             amount: enrollPricingResult.netAmount,
             amount_paid: enrollPricingResult.amountPaid,
             discountedAmount: enrollPricingResult.netAmount,
-            method: enrollPaymentMethod as any,
+            method: enrollTenderPayload.method,
+            paymentTenders: enrollTenderPayload.paymentTenders,
             packageType: enrollPackageName,
             date: safeIsoDate(enrollStartDate, true),
             created_at: new Date().toISOString(),
@@ -1023,6 +1279,7 @@ function Clients() {
       setNewMemberLinked(false);
       setNewMemberGender('Male');
       setNewMemberCategory('Adults');
+      setNewMemberCodePrefix('');
       setNewMemberReferredBy('');
       setNewMemberNationalId('');
       setNewMemberIdScanUrl('');
@@ -1033,6 +1290,8 @@ function Clients() {
       setEnrollAmount('');
       setEnrollPaymentMethod('Cash');
       setEnrollInstapayRef('');
+      setEnrollTenders([{ method: 'Cash', amount: 0 }]);
+      setEnrollInstallmentCount(2);
       setEnrollCoachName('');
       setEnrollReceiptSerial('');
       setEnrollNotes('');
@@ -1103,7 +1362,10 @@ function Clients() {
       upgradeCreditMode,
       upgradeCustomCredit
     );
-    const grossAmount = pkg.price;
+    const resolvedGross = isInzanTenant
+      ? resolveInzanPackagePrice(pkg, client).effectivePrice
+      : pkg.price;
+    const grossAmount = resolvedGross;
 
     const resolvedClientRep = resolveClientSalesRep(client, users, currentUser);
     const isRepLocked = isInzanTenant && resolvedClientRep.hasAssignedRep;
@@ -1117,7 +1379,8 @@ function Clients() {
       (repId === resolvedClientRep.repId ? resolvedClientRep.repName : '') ||
       '';
 
-    if (upgradePaymentMethod === 'Instapay' && upgradeInstapayRef && !/^\d{12}$/.test(upgradeInstapayRef)) {
+    const badUpgradeIpn = upgradeTenders.find((l) => l.method === 'Instapay' && l.instapayRef && !/^\d{12}$/.test(l.instapayRef));
+    if (badUpgradeIpn || (upgradePaymentMethod === 'Instapay' && upgradeInstapayRef && !/^\d{12}$/.test(upgradeInstapayRef))) {
       alert('Please enter a valid 12-digit Instapay reference number.');
       return;
     }
@@ -1146,6 +1409,13 @@ function Clients() {
       amountPaid: upgradePricing.amountPaid ? Number(upgradePricing.amountPaid) : undefined,
       discountReasonText: upgradePricing.discountReasonText || upgradePricing.discountExplanation,
     });
+    if (upgradeTenders.length >= 2) {
+      const splitSum = upgradeTenders.filter((l) => Number(l.amount) > 0).reduce((s, l) => s + Number(l.amount || 0), 0);
+      if (Math.abs(splitSum - upgradePreCalc.amountPaid) > 0.5) {
+        alert(`Split payment methods total (${splitSum.toLocaleString()} LE) must equal Paid Amount (${upgradePreCalc.amountPaid.toLocaleString()} LE).`);
+        return;
+      }
+    }
     const upgradePartialCheck = validatePartialOrDiscountChoice(upgradePricing, upgradePreCalc);
     if (!upgradePartialCheck.valid) {
       alert(upgradePartialCheck.error);
@@ -1185,6 +1455,37 @@ function Clients() {
         throw new Error(upgradePricingResult.error || 'Invalid pricing');
       }
 
+      const effectiveUpgradeLegs: PaymentTenderLeg[] =
+        upgradeTenders.length >= 2
+          ? upgradeTenders.filter((l) => Number(l.amount) > 0)
+          : [
+              {
+                method: (upgradeTenders[0]?.method || upgradePaymentMethod || 'Cash') as any,
+                amount: upgradePricingResult.amountPaid,
+                instapayRef: upgradeTenders[0]?.instapayRef || upgradeInstapayRef || undefined,
+              },
+            ];
+      const upgradeTenderPayload = buildPaymentTenderPayload(
+        effectiveUpgradeLegs,
+        (effectiveUpgradeLegs[0]?.method || upgradePaymentMethod || 'Cash') as any,
+        upgradePricingResult.amountPaid,
+        upgradeInstapayRef
+      );
+      const upgradeGeneratedInstallments =
+        upgradePricingResult.remainingBalance > 0.5
+          ? splitInstallmentsEvenly(
+              upgradePricingResult.remainingBalance,
+              upgradeInstallmentCount,
+              upgradeFirstDueDate,
+              30
+            ).map((inst) => ({
+              id: `inst_${inst.index}_${Date.now()}`,
+              amount: inst.amount,
+              dueDate: inst.dueDate,
+              status: 'pending' as const,
+            }))
+          : undefined;
+
       await processPaymentTransaction({
         clientId: client.id,
         clientName: client.name,
@@ -1194,8 +1495,14 @@ function Clients() {
         amount: upgradePricingResult.netAmount,
         originalAmount: grossAmount,
         amount_paid: upgradePricingResult.amountPaid,
-        method: upgradePaymentMethod as any,
-        instapayRef: upgradePaymentMethod === 'Instapay' ? upgradeInstapayRef : undefined,
+        method: upgradeTenderPayload.method,
+        secondaryMethod: upgradeTenderPayload.secondaryMethod,
+        primaryTenderAmount: upgradeTenderPayload.primaryTenderAmount,
+        secondaryTenderAmount: upgradeTenderPayload.secondaryTenderAmount,
+        paymentTenders: upgradeTenderPayload.paymentTenders,
+        instapayRef: upgradeTenderPayload.instapayRef,
+        installments: upgradeGeneratedInstallments,
+        notes: `${upgradeNotes || ''}${upgradeTenderPayload.splitNoteSuffix || ''}`.trim() || undefined,
         packageType: pkg.name,
         packageCategory: resolvePaymentCategory(pkg.name),
         sales_rep_id: repId,
@@ -1232,7 +1539,12 @@ function Clients() {
           newPrice: grossAmount,
           priceDifference: upgradePricingResult.netAmount,
           amountPaid: upgradePricingResult.amountPaid,
-          method: upgradePaymentMethod,
+          method: upgradeTenderPayload.method,
+          secondaryMethod: upgradeTenderPayload.secondaryMethod,
+          paymentTenders: upgradeTenderPayload.paymentTenders,
+          cashAmount: upgradeTenderPayload.cashAmount,
+          cardAmount: upgradeTenderPayload.cardAmount,
+          instapayAmount: upgradeTenderPayload.instapayAmount,
           branch: client.branch || '',
           salesName: repName || currentUser?.name || 'Staff',
           createdBy: currentUser?.name || 'Staff',
@@ -1252,7 +1564,8 @@ function Clients() {
           amount: upgradePricingResult.netAmount,
           amount_paid: upgradePricingResult.amountPaid,
           discountedAmount: upgradePricingResult.netAmount,
-          method: upgradePaymentMethod as any,
+          method: upgradeTenderPayload.method,
+          paymentTenders: upgradeTenderPayload.paymentTenders,
           packageType: pkg.name,
           date: safeIsoDate(upgradeStartDate, true),
           created_at: new Date().toISOString(),
@@ -1269,6 +1582,9 @@ function Clients() {
       setUpgradeStartDate(format(new Date(), 'yyyy-MM-dd'));
       setUpgradePaymentMethod('Cash');
       setUpgradeInstapayRef('');
+      setUpgradeTenders([{ method: 'Cash', amount: 0 }]);
+      setUpgradeInstallmentCount(2);
+      setUpgradeNotes('');
       setUpgradeSalesRep('unassigned');
       setUpgradePricing(DEFAULT_PRICING_STATE);
       isSubmittingMemberActionRef.current = false;
@@ -1284,8 +1600,11 @@ function Clients() {
       toast.error('Member record is still loading — please close and reopen this dialog.');
       return;
     }
-    const pkg = packages.find(p => p.name === renewPkgName);
-    if (!pkg) return;
+    const pkg = findMatchingPackage(renewPkgName);
+    if (!pkg) {
+      toast.error('Please select a package to renew.');
+      return;
+    }
 
     const pkgNameLower = pkg.name.toLowerCase();
     const isKidsPackage = pkgNameLower.includes('kids') || pkgNameLower.includes('junior') || pkgNameLower.includes('welcome session') || pkgNameLower.includes('golden package') || pkgNameLower.includes('fighter team') || pkgNameLower.includes('extra ') || client.memberCategory?.toLowerCase().includes('kids') || client.memberCategory?.toLowerCase().includes('junior');
@@ -1294,7 +1613,10 @@ function Clients() {
       return;
     }
     
-    const grossAmount = pkg.price;
+    const resolvedGross = isInzanTenant
+      ? resolveInzanPackagePrice(pkg, client).effectivePrice
+      : pkg.price;
+    const grossAmount = resolvedGross;
 
     const resolvedClientRep = resolveClientSalesRep(client, users, currentUser);
     const isRepLocked = isInzanTenant && resolvedClientRep.hasAssignedRep;
@@ -1308,7 +1630,14 @@ function Clients() {
       (repId === resolvedClientRep.repId ? resolvedClientRep.repName : '') ||
       '';
 
-    if (renewPaymentMethod === 'Instapay' && renewInstapayRef && !/^\d{12}$/.test(renewInstapayRef)) {
+    if (renewTenders.length >= 2) {
+      for (const leg of renewTenders) {
+        if (leg.method === 'Instapay' && leg.instapayRef && !/^\d{12}$/.test(leg.instapayRef)) {
+          alert('Please enter a valid 12-digit Instapay reference number.');
+          return;
+        }
+      }
+    } else if (renewPaymentMethod === 'Instapay' && renewInstapayRef && !/^\d{12}$/.test(renewInstapayRef)) {
       alert('Please enter a valid 12-digit Instapay reference number.');
       return;
     }
@@ -1374,6 +1703,48 @@ function Clients() {
         throw new Error(renewPricingResult.error || 'Invalid pricing');
       }
 
+      const effectiveRenewLegs: PaymentTenderLeg[] =
+        renewTenders.length >= 2
+          ? renewTenders.filter((l) => Number(l.amount) > 0)
+          : [
+              {
+                method: (renewTenders[0]?.method || renewPaymentMethod || 'Cash') as any,
+                amount: renewPricingResult.amountPaid,
+                instapayRef: renewTenders[0]?.instapayRef || renewInstapayRef || undefined,
+              },
+            ];
+
+      if (renewTenders.length >= 2) {
+        const splitSum = effectiveRenewLegs.reduce((s, l) => s + Number(l.amount || 0), 0);
+        if (Math.abs(splitSum - renewPricingResult.amountPaid) > 0.5) {
+          throw new Error(
+            `Split payment methods total (${splitSum.toLocaleString()} LE) must equal Paid Amount (${renewPricingResult.amountPaid.toLocaleString()} LE).`
+          );
+        }
+      }
+
+      const renewTenderPayload = buildPaymentTenderPayload(
+        effectiveRenewLegs,
+        (effectiveRenewLegs[0]?.method || renewPaymentMethod || 'Cash') as any,
+        renewPricingResult.amountPaid,
+        renewInstapayRef
+      );
+
+      const renewGeneratedInstallments =
+        renewPricingResult.remainingBalance > 0.5
+          ? splitInstallmentsEvenly(
+              renewPricingResult.remainingBalance,
+              renewInstallmentCount,
+              renewFirstDueDate,
+              30
+            ).map((inst) => ({
+              id: `inst_${inst.index}_${Date.now()}`,
+              amount: inst.amount,
+              dueDate: inst.dueDate,
+              status: 'pending' as const,
+            }))
+          : undefined;
+
       await processPaymentTransaction({
         clientId: client.id,
         clientName: client.name,
@@ -1383,10 +1754,16 @@ function Clients() {
         amount: renewPricingResult.netAmount,
         originalAmount: grossAmount,
         amount_paid: renewPricingResult.amountPaid,
-        method: renewPaymentMethod as any,
-        instapayRef: renewPaymentMethod === 'Instapay' ? renewInstapayRef : undefined,
+        method: renewTenderPayload.method,
+        secondaryMethod: renewTenderPayload.secondaryMethod,
+        primaryTenderAmount: renewTenderPayload.primaryTenderAmount,
+        secondaryTenderAmount: renewTenderPayload.secondaryTenderAmount,
+        paymentTenders: renewTenderPayload.paymentTenders,
+        instapayRef: renewTenderPayload.instapayRef,
+        installments: renewGeneratedInstallments,
         packageType: pkg.name,
         packageCategory: resolvePaymentCategory(pkg.name),
+        notes: `${renewNotes || ''}${renewTenderPayload.splitNoteSuffix || ''}`.trim() || undefined,
         sales_rep_id: repId,
         salesName: repName,
         recordedBy: currentUser?.id || '',
@@ -1420,7 +1797,8 @@ function Clients() {
           amount: renewPricingResult.netAmount,
           amount_paid: renewPricingResult.amountPaid,
           discountedAmount: renewPricingResult.netAmount,
-          method: renewPaymentMethod as any,
+          method: renewTenderPayload.method,
+          paymentTenders: renewTenderPayload.paymentTenders,
           packageType: pkg.name,
           date: safeIsoDate(renewStartDate, true),
           created_at: new Date().toISOString(),
@@ -1435,6 +1813,9 @@ function Clients() {
       setRenewStartDate(format(new Date(), 'yyyy-MM-dd'));
       setRenewPaymentMethod('Cash');
       setRenewInstapayRef('');
+      setRenewTenders([{ method: 'Cash', amount: 0 }]);
+      setRenewInstallmentCount(2);
+      setRenewNotes('');
       setRenewSalesRep('unassigned');
       setRenewPricing(DEFAULT_PRICING_STATE);
       isSubmittingMemberActionRef.current = false;
@@ -1564,6 +1945,48 @@ function Clients() {
           throw new Error(addPackagePricingResult.error || 'Invalid pricing');
         }
 
+        const effectiveAddLegs: PaymentTenderLeg[] =
+          addPackageTenders.length >= 2
+            ? addPackageTenders.filter((l) => Number(l.amount) > 0)
+            : [
+                {
+                  method: (addPackageTenders[0]?.method || addPackageMethod || 'Cash') as any,
+                  amount: addPackagePricingResult.amountPaid,
+                  instapayRef: addPackageTenders[0]?.instapayRef || addPackageInstapayRef || undefined,
+                },
+              ];
+
+        if (addPackageTenders.length >= 2) {
+          const splitSum = effectiveAddLegs.reduce((s, l) => s + Number(l.amount || 0), 0);
+          if (Math.abs(splitSum - addPackagePricingResult.amountPaid) > 0.5) {
+            throw new Error(
+              `Split payment methods total (${splitSum.toLocaleString()} LE) must equal Amount Paid (${addPackagePricingResult.amountPaid.toLocaleString()} LE).`
+            );
+          }
+        }
+
+        const tenderPayload = buildPaymentTenderPayload(
+          effectiveAddLegs,
+          (effectiveAddLegs[0]?.method || addPackageMethod || 'Cash') as any,
+          addPackagePricingResult.amountPaid,
+          addPackageInstapayRef
+        );
+
+        const generatedInstallments =
+          addPackagePricingResult.remainingBalance > 0.5
+            ? splitInstallmentsEvenly(
+                addPackagePricingResult.remainingBalance,
+                addPackageInstallmentCount,
+                addPackageFirstDueDate,
+                30
+              ).map((inst) => ({
+                id: `inst_${inst.index}_${Date.now()}`,
+                amount: inst.amount,
+                dueDate: inst.dueDate,
+                status: 'pending' as const,
+              }))
+            : undefined;
+
         await processPaymentTransaction({
           clientId: client.id,
           clientName: client.name,
@@ -1573,13 +1996,18 @@ function Clients() {
           amount: addPackagePricingResult.netAmount,
           originalAmount: grossAmount,
           amount_paid: addPackagePricingResult.amountPaid,
-          method: addPackageMethod as any,
-          instapayRef: addPackageMethod === 'Instapay' ? addPackageInstapayRef : undefined,
+          method: tenderPayload.method,
+          secondaryMethod: tenderPayload.secondaryMethod,
+          primaryTenderAmount: tenderPayload.primaryTenderAmount,
+          secondaryTenderAmount: tenderPayload.secondaryTenderAmount,
+          paymentTenders: tenderPayload.paymentTenders,
+          instapayRef: tenderPayload.instapayRef,
+          installments: generatedInstallments,
           packageType: pkg.name,
           packageCategory: resolvePaymentCategory(pkg.name),
           coachId: selectedAddCoach?.id,
           coachName: cleanAddCoachName,
-          notes: addPackageNotes || undefined,
+          notes: `${addPackageNotes || ''}${tenderPayload.splitNoteSuffix || ''}`.trim() || undefined,
           sales_rep_id: repId,
           salesName: repName,
           recordedBy: currentUser?.id || '',
@@ -1613,7 +2041,8 @@ function Clients() {
             amount: addPackagePricingResult.netAmount,
             amount_paid: addPackagePricingResult.amountPaid,
             discountedAmount: addPackagePricingResult.netAmount,
-            method: addPackageMethod as any,
+            method: tenderPayload.method,
+            paymentTenders: tenderPayload.paymentTenders,
             packageType: pkg.name,
             date: safeIsoDate(addPackageStartDate, true),
             created_at: new Date().toISOString(),
@@ -2440,8 +2869,121 @@ function Clients() {
     };
   }, [allClients, clients, isInzanTenant]);
 
+  const [serverExpiredPage, setServerExpiredPage] = useState<{
+    docs: Client[];
+    total: number;
+    totalPages: number;
+    loading: boolean;
+  }>({ docs: [], total: 0, totalPages: 1, loading: false });
+  const [d1TabTotals, setD1TabTotals] = useState<DashboardSummaryD1 | null>(null);
+
   React.useEffect(() => {
-    if ((activeTab === 'expired' || activeTab === 'referrals') && !expiredLoaded && !loadingExpired && fetchExpiredMembers) {
+    if (!isD1AdapterActive() || !canViewGlobalDashboard) return;
+    let active = true;
+    fetchDashboardSummaryD1()
+      .then((res) => {
+        if (active && res) setD1TabTotals(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [canViewGlobalDashboard]);
+
+  const hasComplexServerUnsupportedFilters =
+    Boolean(deferredFilterRep && deferredFilterRep.toLowerCase() !== 'all') ||
+    deferredFilterDiscount === 'with-discount' ||
+    deferredFilterDiscount === 'no-discount' ||
+    Boolean(deferredFilterCorporate && deferredFilterCorporate.toLowerCase() !== 'all') ||
+    deferredSortBy !== 'newest';
+
+  const isServerPageableTab =
+    deferredActiveTab === 'expired' ||
+    deferredActiveTab === 'leads' ||
+    deferredActiveTab === 'hold' ||
+    deferredActiveTab === 'active' ||
+    deferredActiveTab === 'all';
+
+  const usePagedExpiredD1 =
+    isD1AdapterActive() &&
+    canViewGlobalDashboard &&
+    isServerPageableTab &&
+    !hasComplexServerUnsupportedFilters &&
+    (deferredActiveTab === 'expired'
+      ? !expiredLoaded
+      : deferredActiveTab === 'leads' || loadingClients || clients.length === 0);
+
+  React.useEffect(() => {
+    if (activeTab === 'expired' && isD1AdapterActive() && !expiredLoaded && hasComplexServerUnsupportedFilters && !loadingExpired) {
+      fetchExpiredMembers?.();
+    }
+  }, [activeTab, expiredLoaded, hasComplexServerUnsupportedFilters, loadingExpired, fetchExpiredMembers]);
+
+  React.useEffect(() => {
+    if (!usePagedExpiredD1) return;
+    let active = true;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const qStr = (deferredIdSearchTerm || deferredSearchTerm || deferredGlobalSearchQuery).trim();
+    const serverStatus: 'all' | 'active' | 'expired' | 'hold' | 'leads' =
+      deferredActiveTab === 'expired' ||
+      deferredActiveTab === 'leads' ||
+      deferredActiveTab === 'hold' ||
+      deferredActiveTab === 'active'
+        ? deferredActiveTab
+        : 'all';
+
+    setServerExpiredPage((prev) => ({ ...prev, loading: true }));
+    void fetchClientsPageD1<Client>(
+      {
+        status: serverStatus,
+        page: currentPage,
+        pageSize: itemsPerPage,
+        q: qStr || undefined,
+        branch: deferredFilterBranch !== 'All' ? deferredFilterBranch : undefined,
+        category: deferredFilterCategory !== 'All' ? deferredFilterCategory : undefined,
+        gender: deferredFilterGender !== 'All' ? deferredFilterGender : undefined,
+        coach: deferredFilterCoach !== 'All' ? deferredFilterCoach : undefined,
+      },
+      controller?.signal
+    )
+      .then((res) => {
+        if (!active) return;
+        setServerExpiredPage({
+          docs: res.docs,
+          total: res.total,
+          totalPages: res.totalPages,
+          loading: false,
+        });
+      })
+      .catch(() => {
+        if (!active) return;
+        setServerExpiredPage((prev) => ({ ...prev, loading: false }));
+      });
+
+    return () => {
+      active = false;
+      controller?.abort();
+    };
+  }, [
+    usePagedExpiredD1,
+    deferredActiveTab,
+    currentPage,
+    itemsPerPage,
+    deferredSearchTerm,
+    deferredIdSearchTerm,
+    deferredGlobalSearchQuery,
+    deferredFilterBranch,
+    deferredFilterCategory,
+    deferredFilterGender,
+    deferredFilterCoach,
+    filterFromDate,
+    filterToDate,
+    filterLeadFrom,
+    filterSource,
+    filterDateField,  ]);
+
+  React.useEffect(() => {
+    if ((activeTab === 'referrals' || (activeTab === 'expired' && !isD1AdapterActive())) && !expiredLoaded && !loadingExpired && fetchExpiredMembers) {
       fetchExpiredMembers();
     }
   }, [activeTab, expiredLoaded, loadingExpired, fetchExpiredMembers]);
@@ -2462,8 +3004,34 @@ function Clients() {
 
   // ⚡ Bolt Performance Optimization:
   // Wrapped getFilteredMembers logic in a useMemo hook to prevent expensive
+  const sharedPhoneCounts = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of clients) {
+      if (c.status === 'Merged' || (c as any).mergedInto) continue;
+      const p9 = String(c.phone || '').replace(/[^0-9]/g, '').slice(-9);
+      if (p9.length >= 8) {
+        counts.set(p9, (counts.get(p9) || 0) + 1);
+      }
+    }
+    return counts;
+  }, [clients]);
+
   // O(n) filtering and sorting on large member arrays during unrelated re-renders.
+  const isProfileOpen = Boolean(activeClientId);
+  const { leadFromOptions, sourceOptions } = React.useMemo(() => {
+    const lf = new Set<string>();
+    const src = new Set<string>();
+    for (const m of members as any[]) {
+      const a = String(m?.leadSource || m?.source || '').trim();
+      const b = String(m?.comeFrom || m?.come_from || '').trim();
+      if (a) lf.add(a);
+      if (b) src.add(b);
+    }
+    return { leadFromOptions: Array.from(lf).sort(), sourceOptions: Array.from(src).sort() };
+  }, [members]);
+
   const filteredMembers = React.useMemo(() => {
+    if (isProfileOpen) return [];
     const globalQueryTrim = deferredGlobalSearchQuery.trim();
     const localSearchTrim = deferredSearchTerm.trim();
     const localIdTrim = deferredIdSearchTerm.trim();
@@ -2509,21 +3077,66 @@ function Clients() {
       const cleanId = idQuery.toLowerCase().replace(/^#/, '').trim();
       if (!cleanId) return 0;
       const compactId = cleanId.replace(/\s|-/g, '');
-      const mId = (m.memberId || '').toString().toLowerCase().trim();
-      const accNum = ((m as any).accountNumber || '').toString().toLowerCase().trim();
-      const redId = ((m as any).redgitsId || '').toString().toLowerCase().trim();
-      const isLeadDoc = m.status === 'Lead' || !mId;
-      const lId = isLeadDoc ? ((m as any).leadId || '').toString().toLowerCase().trim() : '';
-      const bCode = (m.barcode || '').toString().toLowerCase().trim();
-      const secBarcodes = Array.isArray(m.secondaryBarcodes) ? m.secondaryBarcodes.map(b => String(b).toLowerCase().trim()) : [];
-      const pkgBarcodes = Array.isArray(m.packages) ? m.packages.map(p => String(p.barcode || '').toLowerCase().trim()).filter(Boolean) : [];
-      const allIds = [mId, accNum, redId, lId, bCode, ...secBarcodes, ...pkgBarcodes].filter(Boolean);
+      const idx = (m as any)._searchIndex as
+        | {
+            mIdL: string;
+            bCodeL: string;
+            secBarcodesL: string[];
+            allIdsLower: string[];
+            allIdsCompact: string[];
+          }
+        | undefined;
+      let mId: string;
+      let bCode: string;
+      let secBarcodes: string[];
+      let allIds: string[];
+      let allCompact: string[] | null = null;
+      if (idx) {
+        mId = idx.mIdL;
+        bCode = idx.bCodeL;
+        secBarcodes = idx.secBarcodesL;
+        allIds = idx.allIdsLower;
+        allCompact = idx.allIdsCompact;
+      } else {
+        mId = (m.memberId || '').toString().toLowerCase().trim();
+        const accNum = ((m as any).accountNumber || '').toString().toLowerCase().trim();
+        const redId = ((m as any).redgitsId || '').toString().toLowerCase().trim();
+        const isLeadDoc = m.status === 'Lead' || !mId;
+        const lId = isLeadDoc ? ((m as any).leadId || '').toString().toLowerCase().trim() : '';
+        bCode = (m.barcode || '').toString().toLowerCase().trim();
+        secBarcodes = Array.isArray(m.secondaryBarcodes) ? m.secondaryBarcodes.map(b => String(b).toLowerCase().trim()) : [];
+        const pkgBarcodes = Array.isArray(m.packages) ? m.packages.map(p => String(p.barcode || '').toLowerCase().trim()).filter(Boolean) : [];
+        allIds = [mId, accNum, redId, lId, bCode, ...secBarcodes, ...pkgBarcodes].filter(Boolean);
+      }
 
       // Single prefix letter search (Q, C, P, O) matches only members with that memberId prefix
       if (/^[qcpo]$/.test(compactId)) {
-        if (mId && new RegExp(`^${compactId}\\s*-?\\s*\\d+$`, 'i').test(mId)) return 900;
-        if (bCode && new RegExp(`^${compactId}\\s*-?\\s*\\d+$`, 'i').test(bCode)) return 850;
-        if (secBarcodes.some(id => new RegExp(`^${compactId}\\s*-?\\s*\\d+$`, 'i').test(id))) return 750;
+        const prefixRe = new RegExp(`^${compactId}\\s*-?\\s*\\d+$`, 'i');
+        if (mId && prefixRe.test(mId)) return 900;
+        if (bCode && prefixRe.test(bCode)) return 850;
+        if (secBarcodes.some(id => prefixRe.test(id))) return 750;
+        return 0;
+      }
+
+      if (!partialIdMatch) {
+        // Exact-only (default): "821" matches ID 821 only, never 1821 / 8210 / G821.
+        const compacts = allCompact || allIds.map(id => id.replace(/\s|-/g, ''));
+        for (let i = 0; i < allIds.length; i++) {
+          if (allIds[i] === cleanId || compacts[i] === compactId) return 1000;
+        }
+        return 0;
+      }
+
+      if (allCompact) {
+        for (let i = 0; i < allIds.length; i++) {
+          if (allIds[i] === cleanId || allCompact[i] === compactId) return 1000;
+        }
+        for (let i = 0; i < allIds.length; i++) {
+          if (allIds[i]!.startsWith(cleanId) || allCompact[i]!.startsWith(compactId)) return 500;
+        }
+        for (let i = 0; i < allIds.length; i++) {
+          if (allIds[i]!.includes(cleanId)) return 250;
+        }
         return 0;
       }
 
@@ -2569,6 +3182,35 @@ function Clients() {
           if (idScore === 1000) {
             searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + 1000);
             return true;
+          }
+          if (!partialIdMatch) {
+            // Exact mode (default): exact ID (above), exact phone, or whole-word name match only.
+            const qDigits = convertArabicNumerals(term).replace(/\D/g, '');
+            if (qDigits.length >= 7 && qDigits.length === term.replace(/[\s+\-()]/g, '').length) {
+              const tail = qDigits.slice(-10);
+              const phones = [m.phone, (m as any).normalized_phone, (m as any).mobile, (m as any).parentPhone];
+              if (phones.some(p => {
+                const d = String(p || '').replace(/\D/g, '');
+                return d.length >= 7 && (d === qDigits || d.slice(-10) === tail);
+              })) {
+                searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + 900);
+                return true;
+              }
+              return false;
+            }
+            const nameL = String(m.name || '').toLowerCase().trim();
+            if (!nameL || /^\d+$/.test(term)) return false;
+            if (nameL === term) {
+              searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + 950);
+              return true;
+            }
+            const nameWords = nameL.split(/\s+/);
+            const qWords = term.split(/\s+/).filter(Boolean);
+            if (qWords.length && qWords.every(w => nameWords.includes(w))) {
+              searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + 700);
+              return true;
+            }
+            return false;
           }
           // If searching a short Member ID like 3075 that matches an exact member ID, do not pollute results with phone substrings
           if (hasExactIdMatch) {
@@ -2651,7 +3293,13 @@ function Clients() {
     }
 
     if (deferredFilterCategory && deferredFilterCategory !== 'All') {
-      if (deferredFilterCategory.startsWith('PREFIX_')) {
+      if (deferredFilterCategory === 'SHARED_PHONE_FAMILY') {
+        filtered = filtered.filter((m) => {
+          if (Array.isArray(m.linkedClientIds) && m.linkedClientIds.length > 0) return true;
+          const p9 = String(m.phone || '').replace(/[^0-9]/g, '').slice(-9);
+          return p9.length >= 8 && (sharedPhoneCounts.get(p9) || 0) >= 2;
+        });
+      } else if (deferredFilterCategory.startsWith('PREFIX_')) {
         const prefix = deferredFilterCategory.replace('PREFIX_', '').toUpperCase();
         filtered = filtered.filter(m => getInzanMemberCodeMeta(m.memberId || m.barcode)?.prefix === prefix);
       } else {
@@ -2701,8 +3349,35 @@ function Clients() {
         : [];
     }
 
+    // Advanced criteria: date range (joined / expiry), lead from, source.
+    // Bypassed when actively searching by ID, name, or phone so matches from other months are never hidden.
+    if (!hasAnySearch && (filterFromDate || filterToDate)) {
+      const from = filterFromDate || '0000-01-01';
+      const to = filterToDate || '9999-12-31';
+      filtered = filtered.filter(m => {
+        const raw = filterDateField === 'expiry'
+          ? (m as any).membershipExpiry
+          : ((m as any).createdAt || (m as any).created_at || (m as any).joinDate || (m as any).startDate);
+        const day = String(raw || '').slice(0, 10);
+        return /^\d{4}-\d{2}-\d{2}$/.test(day) && day >= from && day <= to;
+      });
+    }
+    if (filterLeadFrom !== 'All') {
+      const want = filterLeadFrom.toLowerCase();
+      filtered = filtered.filter(m => String((m as any).leadSource || (m as any).source || '').trim().toLowerCase() === want);
+    }
+    if (filterSource !== 'All') {
+      const want = filterSource.toLowerCase();
+      filtered = filtered.filter(m => String((m as any).comeFrom || (m as any).come_from || '').trim().toLowerCase() === want);
+    }
+
     // Sort (when searching by name, prioritize exact > prefix > phonetic > fuzzy match score first)
     filtered = [...filtered].sort((a, b) => {
+      if (deferredFilterCategory === 'SHARED_PHONE_FAMILY' && searchScoreMap.size === 0) {
+        const pA = String(a.phone || '').replace(/[^0-9]/g, '').slice(-9);
+        const pB = String(b.phone || '').replace(/[^0-9]/g, '').slice(-9);
+        if (pA !== pB) return pA.localeCompare(pB);
+      }
       if (searchScoreMap.size > 0) {
         const scoreDiff = (searchScoreMap.get(b.id) || 0) - (searchScoreMap.get(a.id) || 0);
         if (scoreDiff !== 0) return scoreDiff;
@@ -2732,20 +3407,32 @@ function Clients() {
     deferredGlobalSearchQuery,
     searchScope,
     searchMode,
+    partialIdMatch,
     deferredFilterBranch,
     deferredFilterRep,
     userByIdMap,
     deferredFilterDiscount,
     deferredFilterGender,
     deferredFilterCategory,
+    sharedPhoneCounts,
     deferredFilterCoach,
-    deferredFilterCorporate,
+    filterFromDate,
+    filterToDate,
+    filterLeadFrom,
+    filterSource,
+    filterDateField,    deferredFilterCorporate,
     corporateCompanies,
-    deferredSortBy
+    deferredSortBy,
+    isProfileOpen
   ]);
 
-  const totalPages = Math.ceil(filteredMembers.length / itemsPerPage);
-  const paginatedMembers = filteredMembers.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
+  const displayedTotalCount = usePagedExpiredD1 ? serverExpiredPage.total : filteredMembers.length;
+  const totalPages = usePagedExpiredD1
+    ? serverExpiredPage.totalPages
+    : Math.ceil(filteredMembers.length / itemsPerPage);
+  const paginatedMembers = usePagedExpiredD1
+    ? serverExpiredPage.docs
+    : filteredMembers.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
 
   const handleSelectAll = (checked: boolean) => {
     if (checked) {
@@ -3035,8 +3722,128 @@ function Clients() {
     return <Badge variant="outline">{status}</Badge>;
   };
 
-  const renderClientTable = (clientList: Client[]) => (
+  const renderClientTable = (clientList: Client[]) => {
+    if (resolvedSimpleMode && !forceFullTableInSimple) {
+      return (
+        <div className="p-3 sm:p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+            <span className="text-xs font-bold text-muted-foreground">
+              Simple Members View ({clientList.length} shown) — 1-Tap Actions
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 text-xs"
+              onClick={() => setForceFullTableInSimple(true)}
+            >
+              Switch to Full Table
+            </Button>
+          </div>
+          {clientList.length === 0 ? (
+            <div className="py-12 text-center text-sm text-muted-foreground">{t('members.no_members')}</div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+              {clientList.map((client) => {
+                const prefCode = getPreferredMemberCode(client, isInzanTenant) || client.id;
+                const daysLeft = getMembershipDaysLeft(client);
+                return (
+                  <div
+                    key={client.id}
+                    onPointerEnter={() => { if (isD1AdapterActive()) prefetchClientBundleD1(client.id); }}
+                    onClick={() => setActiveClientId(client.id)}
+                    className="inzan-virtual-row p-4 rounded-2xl border bg-card hover:border-primary/40 shadow-xs transition cursor-pointer flex flex-col justify-between gap-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] font-mono text-muted-foreground font-bold">#{prefCode}</span>
+                          {getStatusBadge(client.status)}
+                        </div>
+                        <p className="text-base font-extrabold truncate mt-1">{client.name}</p>
+                        <p className="text-xs text-muted-foreground truncate">
+                          {client.packageType || 'No Active Package'}
+                          {daysLeft !== null
+                            ? daysLeft < 0
+                              ? ` · Expired ${Math.abs(daysLeft)}d ago`
+                              : ` · ${daysLeft}d left`
+                            : ''}
+                        </p>
+                        {(() => {
+                          const reg = formatCairoNoteDate(
+                            (client as any).createdAt || (client as any).created_at || (client as any).joinDate
+                          );
+                          const lastCall = (client as any).lastCall;
+                          const noteDate = lastCall?.date || (client as any).lastCallDate;
+                          const noteAuthor = lastCall?.author || (client as any).lastCallBy;
+                          const meta = formatNoteMeta({ date: noteDate, author: noteAuthor });
+                          const hasNote = Boolean(noteDate || (noteAuthor && String(noteAuthor).trim()));
+                          const line = [
+                            reg ? `Reg ${reg}` : '',
+                            hasNote ? meta.line : '—',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ');
+                          const title = [reg ? `Registered ${reg}` : '', hasNote ? `Latest note: ${meta.title}` : 'No note']
+                            .filter(Boolean)
+                            .join(' | ');
+                          return (
+                            <p className="text-[10px] text-muted-foreground/80 truncate mt-0.5" title={title}>
+                              {line}
+                            </p>
+                          );
+                        })()}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 pt-2 border-t" onClick={(e) => e.stopPropagation()}>
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="h-10 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
+                        onClick={() => {
+                          setSimpleWizardClient(client);
+                          setSimpleWizardOpen(true);
+                        }}
+                      >
+                        <Sparkles className="h-3.5 w-3.5 mr-1" /> Renew
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-10 text-xs font-bold"
+                        onClick={() => onOpenLockerForMember?.(client.id)}
+                      >
+                        <KeyRound className="h-3.5 w-3.5 mr-1" /> Locker
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        className="h-10 text-xs font-bold"
+                        onClick={() => setActiveClientId(client.id)}
+                      >
+                        <User className="h-3.5 w-3.5 mr-1" /> Profile
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    return (
     <div>
+      {resolvedSimpleMode && forceFullTableInSimple && (
+        <div className="px-4 py-2 border-b bg-muted/20 flex justify-end">
+          <Button type="button" size="sm" variant="outline" className="h-7 text-xs" onClick={() => setForceFullTableInSimple(false)}>
+            Back to Simple Cards View
+          </Button>
+        </div>
+      )}
       {/* ── Mobile card list (< md) ── */}
       <div className="md:hidden divide-y divide-border">
         {clientList.length === 0 ? (
@@ -3049,7 +3856,7 @@ function Clients() {
           })();
           const latestNote = resolveLatestMemberNote(client);
           return (
-            <div key={client.id} className="flex items-center gap-3 px-4 py-3 cursor-pointer hover:bg-muted/30 transition-colors" onClick={() => setActiveClientId(client.id)}>
+            <div key={client.id} className="inzan-virtual-row flex items-center gap-3 px-4 py-3 cursor-pointer hover:bg-muted/30 transition-colors" onPointerEnter={() => { if (isD1AdapterActive()) prefetchClientBundleD1(client.id); }} onClick={() => setActiveClientId(client.id)}>
               <div onClick={(e) => e.stopPropagation()}>
                 <Checkbox
                   checked={selectedClientIds.includes(client.id)}
@@ -3181,13 +3988,13 @@ function Clients() {
         <TableBody>
           {clientList.map(client => {
             const totalPaid = totalPaidByClientId.get(client.id) || 0;
-            const lifecycle = computeMemberGlobalStatus(client);
+            const lifecycle = (client as any)._lifecycle || computeMemberGlobalStatus(client);
             const latestNote = lifecycle.lastNote;
             const effectiveExpiry = lifecycle.latestPackageEndDate || client.membershipExpiry;
             const effectivePkgName = lifecycle.effectivePrimaryPackage?.packageName || client.packageType;
 
             return (
-            <TableRow key={client.id} className="cursor-pointer hover:bg-muted/40 transition-colors group" onClick={() => setActiveClientId(client.id)}>
+            <TableRow key={client.id} className="inzan-virtual-row cursor-pointer hover:bg-muted/40 transition-colors group" onPointerEnter={() => { if (isD1AdapterActive()) prefetchClientBundleD1(client.id); }} onClick={() => setActiveClientId(client.id)}>
               <TableCell className="pl-3 py-3 align-top" onClick={(e) => e.stopPropagation()}>
                 <Checkbox
                   checked={selectedClientIds.includes(client.id)}
@@ -3401,7 +4208,7 @@ function Clients() {
                         onChange={(e) => updateClient(client.id, { assignedTo: e.target.value === 'unassigned' ? '' : e.target.value })}
                       >
                         <option value="unassigned">{t('leads.tabs.unassigned')}</option>
-                        {users.filter(u => isAssignableSalesUser(u) && (u.status !== 'nonworking' || u.id === client.assignedTo)).map(rep => (
+                        {assignableSalesReps.filter(u => u.status !== 'nonworking' || u.id === client.assignedTo).map(rep => (
                           <option key={rep.id} value={rep.id}>{rep.name || rep.email || 'Unknown User'}</option>
                         ))}
                       </select>
@@ -3455,6 +4262,28 @@ function Clients() {
       </Table>
       </div>
     </div>
+    );
+  };
+
+  const memoizedClientTable = React.useMemo(
+    () => (isProfileOpen ? null : renderClientTable(paginatedMembers)),
+    [
+      isProfileOpen,
+      paginatedMembers,
+      selectedClientIds,
+      resolvedSimpleMode,
+      forceFullTableInSimple,
+      activeTab,
+      canDeleteRecords,
+      availableCoaches,
+      isBulkAssigningCoach,
+      birthdayClientIds,
+      sharedPhoneCounts,
+      totalPaidByClientId,
+      users,
+      isInzanTenant,
+      t,
+    ]
   );
 
   return (
@@ -3471,6 +4300,19 @@ function Clients() {
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5 w-full sm:w-auto">
+          {isInzanTenant && (
+            <Button
+              type="button"
+              size="sm"
+              className="font-bold shadow-sm bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5"
+              onClick={() => {
+                setSimpleWizardClient(null);
+                setSimpleWizardOpen(true);
+              }}
+            >
+              <Sparkles className="h-4 w-4" /> Guided Sale / Renewal
+            </Button>
+          )}
           {/* Primary Action: Add Member */}
           <Dialog open={isNewMemberOpen} onOpenChange={setIsNewMemberOpen}>
             <DialogTrigger render={<Button size="sm" className="font-semibold shadow-sm" />}>
@@ -3483,7 +4325,9 @@ function Clients() {
               <Download className="mr-1.5 h-4 w-4" />
               {t('leads.export_csv')}
             </Button>
-            <ImportData type="Active" />
+            <React.Suspense fallback={null}>
+              <ImportData type="Active" />
+            </React.Suspense>
           </div>
 
           {/* Data Maintenance & Sync Toolbar */}
@@ -3500,13 +4344,15 @@ function Clients() {
               <span className="hidden sm:inline">{t('members.recalculate_expiry')}</span>
               <span className="sm:hidden">Recalc</span>
             </Button>
-            <ImportHistory />
-            {isManagerOrSama && (
-              <>
-                <ResyncAssignments clients={clients} users={users} currentUser={currentUser} />
-                <ResyncPayments clients={clients} users={users} />
-              </>
-            )}
+            <React.Suspense fallback={null}>
+              <ImportHistory />
+              {isManagerOrSama && (
+                <>
+                  <ResyncAssignments clients={clients} users={users} currentUser={currentUser} />
+                  <ResyncPayments clients={clients} users={users} />
+                </>
+              )}
+            </React.Suspense>
           </div>
           <DialogContent className="!w-full !max-w-[1200px] max-h-[90vh] overflow-hidden flex flex-col p-0 border-none shadow-2xl rounded-3xl bg-background/95 backdrop-blur-xl">
             <DialogHeader className="p-10 pb-6 bg-muted/30 border-b">
@@ -3522,6 +4368,15 @@ function Clients() {
                   <div className="space-y-1">
                     <div className="font-semibold text-foreground text-sm">New Member Enrollment & Access Guide</div>
                     <div>Registering a new member assigns an authoritative Member ID and generates a digital QR check-in badge. If an initial package is selected, the financial transaction and service entitlements are generated atomically, unlocking mobile portal access immediately.</div>
+                  </div>
+                  <div className="ml-auto shrink-0 text-right rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2">
+                    <div className="text-[10px] font-bold uppercase tracking-widest text-emerald-600 dark:text-emerald-300">New Member ID</div>
+                    <div className="font-mono text-2xl font-extrabold text-foreground leading-tight">
+                      {predictedMemberId
+                        ? (/^[A-Za-z]/.test(predictedMemberId) ? predictedMemberId : `#${predictedMemberId}`)
+                        : '…'}
+                    </div>
+                    <div className="text-[10px] text-muted-foreground">Changes with account type / package</div>
                   </div>
                 </div>
 
@@ -3604,14 +4459,49 @@ function Clients() {
                       <SelectValue placeholder="Select Category" />
                     </SelectTrigger>
                     <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
-                      <SelectItem value="Kids Only" className="rounded-xl py-3 px-4">Kids Only</SelectItem>
-                      <SelectItem value="Kids Pro" className="rounded-xl py-3 px-4">Kids Pro</SelectItem>
-                      <SelectItem value="Junior Only" className="rounded-xl py-3 px-4">Junior Only</SelectItem>
-                      <SelectItem value="Junior Advanced" className="rounded-xl py-3 px-4">Junior Advanced</SelectItem>
-                      <SelectItem value="Adults" className="rounded-xl py-3 px-4">Adults</SelectItem>
+                      {MEMBER_CATEGORIES.map((cat) => (
+                        <SelectItem key={cat} value={cat} className="rounded-xl py-3 px-4">{cat}</SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>
+                {isInzanTenant && (
+                  <div className="space-y-3">
+                    <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">Account Type (Optional — Auto From Package)</Label>
+                    <Select
+                      value={newMemberCodePrefix || 'standard'}
+                      onValueChange={(v: any) => {
+                        const nextPfx = (v === 'standard' ? '' : v) as '' | 'Q' | 'O' | 'C' | 'P';
+                        setNewMemberCodePrefix(nextPfx);
+                        setOverrideAccountPkgFilter(false);
+                        if (nextPfx === 'O' && newMemberCategory === 'Adults') {
+                          setNewMemberCategory('Junior Only');
+                        }
+                        if (enrollPackageName && isInzanTenant) {
+                          const matchedPkg = dedupedVisiblePackages.find((p) => p.name === enrollPackageName);
+                          if (matchedPkg) {
+                            const forcedPfx = isPrimaryGymMembershipPackage(matchedPkg) && nextPfx !== 'P' ? null : (nextPfx || inferRecommendedAccountPrefix(matchedPkg));
+                            const resolved = resolveInzanPackagePrice(matchedPkg, null, {
+                              forcedPrefix: forcedPfx || null,
+                            });
+                            setEnrollAmount(String(resolved.effectivePrice));
+                          }
+                        }
+                      }}
+                    >
+                      <SelectTrigger className="h-14 rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-5 text-base">
+                        <SelectValue placeholder="Account Type" />
+                      </SelectTrigger>
+                      <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
+                        <SelectItem value="standard" className="rounded-xl py-3 px-4">Auto (From Selected Package — Recommended)</SelectItem>
+                        <SelectItem value="Q" className="rounded-xl py-3 px-4">SGF / Outsider (Auto Q-ID · Soft filter)</SelectItem>
+                        <SelectItem value="O" className="rounded-xl py-3 px-4">PT Youth / Kids (Auto O-ID · Soft filter)</SelectItem>
+                        <SelectItem value="C" className="rounded-xl py-3 px-4">Cure Clinic Physio (Auto C-ID · Soft filter)</SelectItem>
+                        <SelectItem value="P" className="rounded-xl py-3 px-4">Partner / Owner Family (Auto P-ID)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
                 <div className="space-y-3">
                   <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">Referred By (Optional)</Label>
                   {(() => {
@@ -3701,7 +4591,7 @@ function Clients() {
                 </div>
               )}
 
-              <div className="mt-8 p-5 rounded-2xl border border-dashed border-muted-foreground/30 bg-muted/10">
+              <div className="mt-8 p-5 rounded-2xl border border-dashed border-muted-foreground/30 bg-muted/10 space-y-3">
                 <label className="flex items-start gap-4 cursor-pointer">
                   <Checkbox
                     checked={newMemberLinked}
@@ -3715,6 +4605,36 @@ function Clients() {
                     </p>
                   </div>
                 </label>
+                {matchingFamilyByPhone.length > 0 && (
+                  <div
+                    className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+                      exactSameNamePhoneMatch
+                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                        : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                    }`}
+                  >
+                    <div className="font-bold">
+                      {exactSameNamePhoneMatch
+                        ? `Duplicate name & phone matched: ${exactSameNamePhoneMatch.name}${getPreferredMemberCode(exactSameNamePhoneMatch) ? ` (#${getPreferredMemberCode(exactSameNamePhoneMatch)})` : ''}`
+                        : `Shared phone detected (${matchingFamilyByPhone.length}) — will auto-link as Linked Family Account on save:`}
+                    </div>
+                    {!exactSameNamePhoneMatch && (
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        {matchingFamilyByPhone.slice(0, 5).map((fm) => {
+                          const code = getPreferredMemberCode(fm);
+                          return (
+                            <span
+                              key={fm.id}
+                              className="inline-flex items-center rounded-md border border-emerald-500/30 bg-background/60 px-2 py-0.5 text-[11px] font-medium text-foreground"
+                            >
+                              {fm.name}{code ? ` (#${code})` : ''}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
               <div className="mt-6 p-6 rounded-2xl border border-emerald-500/20 bg-emerald-500/5 space-y-4">
                 <label className="flex items-center gap-3 cursor-pointer">
@@ -3736,30 +4656,84 @@ function Clients() {
                 {enrollInPackage && (
                   <div className="pt-4 border-t border-emerald-500/20 space-y-4">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div className="space-y-2">
-                        <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Select Package *</Label>
-                        <Select
-                          value={enrollPackageName}
-                          onValueChange={(val) => {
-                            if (!val) return;
-                            setEnrollPackageName(val);
-                            const sysPkg = packages.find(p => p.name === val);
-                            if (sysPkg) {
-                              setEnrollAmount(sysPkg.price.toString());
+                      <div className="space-y-2 sm:col-span-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Select Package *</Label>
+                          {isInzanTenant && newMemberCodePrefix && (
+                            <div className="flex items-center gap-2 text-[11px]">
+                              <span
+                                className={`px-2 py-0.5 rounded-full font-semibold border ${
+                                  overrideAccountPkgFilter
+                                    ? 'border-border text-muted-foreground bg-muted/40'
+                                    : 'border-emerald-500/40 text-emerald-400 bg-emerald-500/10'
+                                }`}
+                              >
+                                {overrideAccountPkgFilter
+                                  ? `Showing all packages (${dedupedVisiblePackages.length})`
+                                  : `Filtered for ${getAccountTypeFilterLabel(newMemberCodePrefix)} (${enrollCandidatePackages.length})`}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setOverrideAccountPkgFilter((v) => !v)}
+                                className="font-bold text-primary hover:underline cursor-pointer"
+                              >
+                                {overrideAccountPkgFilter ? 'Apply account filter' : 'Show all packages'}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <CascadingPackageSelector
+                          compact
+                          packages={enrollCandidatePackages}
+                          accountTypeHint={newMemberCodePrefix}
+                          selectedPackageName={enrollPackageName}
+                          initialCategory={newMemberCodePrefix === 'O' ? 'Junior Only' : (newMemberCategory || 'Adults')}
+                          initialBranch={newMemberBranch || 'All Branches'}
+                          branches={branches}
+                          onPackageSelect={(pkg) => {
+                            if (pkg) {
+                              setEnrollPackageName(pkg.name);
+                              const effectivePreviewPrefix =
+                                isPrimaryGymMembershipPackage(pkg) && newMemberCodePrefix !== 'P'
+                                  ? null
+                                  : (newMemberCodePrefix || inferRecommendedAccountPrefix(pkg));
+                              const resolved = isInzanTenant
+                                ? resolveInzanPackagePrice(pkg, null, { forcedPrefix: effectivePreviewPrefix || null })
+                                : { effectivePrice: pkg.price };
+                              setEnrollAmount(String(resolved.effectivePrice));
+                            } else {
+                              setEnrollPackageName('');
                             }
                           }}
-                        >
-                          <SelectTrigger className="h-11 rounded-xl bg-background/80">
-                            <SelectValue placeholder="Select package..." />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {dedupedVisiblePackages.map(p => (
-                              <SelectItem key={p.id} value={p.name}>
-                                {isInzanTenant ? p.name : `${p.name} (${p.price.toLocaleString()} LE)`}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                        />
+                        {isInzanTenant && enrollPackageName && (() => {
+                          const selPkg = dedupedVisiblePackages.find((p) => p.name === enrollPackageName);
+                          if (!selPkg) return null;
+                          const previewPrefix =
+                            isPrimaryGymMembershipPackage(selPkg) && newMemberCodePrefix !== 'P'
+                              ? ''
+                              : (newMemberCodePrefix || inferRecommendedAccountPrefix(selPkg) || '');
+                          const autoIdLabel =
+                            previewPrefix === 'Q'
+                              ? 'Auto-ID: Q-ID (SGF / Outsider · Outsider Rate)'
+                              : previewPrefix === 'O'
+                                ? 'Auto-ID: O-ID (PT Youth / Kids)'
+                                : previewPrefix === 'C'
+                                  ? 'Auto-ID: C-ID (Cure Clinic Physio)'
+                                  : previewPrefix === 'P'
+                                    ? 'Auto-ID: P-ID (Partner / Owner Family)'
+                                    : 'Auto-ID: Regular Numeric #ID (Full Gym Member)';
+                          return (
+                            <div className="inline-flex flex-wrap items-center gap-1.5 px-3 py-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold mt-1">
+                              {predictedMemberId && (
+                                <span className="font-mono bg-emerald-500/20 px-2 py-0.5 rounded-full text-emerald-800 dark:text-emerald-200">
+                                  Predicted ID: {previewPrefix ? predictedMemberId : `#${predictedMemberId}`}
+                                </span>
+                              )}
+                              <span>{autoIdLabel}</span>
+                            </div>
+                          );
+                        })()}
                       </div>
 
                       <div className="space-y-2">
@@ -3771,9 +4745,7 @@ function Clients() {
                           onChange={(e) => setEnrollStartDate(e.target.value)}
                         />
                       </div>
-                    </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div className="space-y-2">
                         <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Applicable Charge (LE) *</Label>
                         <Input
@@ -3785,36 +4757,7 @@ function Clients() {
                         />
                         <p className="text-[10px] text-muted-foreground">Base price before discount. Defaults to the selected package price.</p>
                       </div>
-
-                      <div className="space-y-2">
-                        <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Payment Method</Label>
-                        <Select value={enrollPaymentMethod} onValueChange={(val) => val && setEnrollPaymentMethod(val)}>
-                          <SelectTrigger className="h-11 rounded-xl bg-background/80">
-                            <SelectValue placeholder="Payment Method" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="Cash">Cash</SelectItem>
-                            <SelectItem value="Credit Card">Credit Card / Visa</SelectItem>
-                            <SelectItem value="Bank Transfer">Bank Transfer</SelectItem>
-                            <SelectItem value="Instapay">Instapay</SelectItem>
-                            <SelectItem value="Other">Other</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
                     </div>
-
-                    {enrollPaymentMethod === 'Instapay' && (
-                      <div className="space-y-2">
-                        <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Instapay Ref (12 digits) *</Label>
-                        <Input
-                          placeholder="123456789012"
-                          maxLength={12}
-                          value={enrollInstapayRef}
-                          onChange={(e) => setEnrollInstapayRef(e.target.value.replace(/\D/g, ''))}
-                          className="h-11 rounded-xl bg-background/80 font-mono"
-                        />
-                      </div>
-                    )}
 
                     {enrollPackageName && isPtPackageSelection(enrollPackageName) && (
                       <div className="space-y-2">
@@ -3840,17 +4783,64 @@ function Clients() {
                       </div>
                     )}
 
-                    {enrollInPackage && (
-                      <PricingDiscountControls
-                        grossAmount={enrollAmount ? Number(enrollAmount) : (packages.find(p => p.name === enrollPackageName)?.price || 0)}
-                        value={enrollPricing}
-                        onChange={setEnrollPricing}
-                        canApplyDiscount={canApplyDiscount}
-                        showAmountPaid
-                        showReason
-                        idPrefix="enroll"
-                      />
-                    )}
+                    {enrollInPackage && (() => {
+                      const enrollGrossNum = enrollAmount ? Number(enrollAmount) : (packages.find(p => p.name === enrollPackageName)?.price || 0);
+                      const enrollCalc = calculatePricing({
+                        grossAmount: enrollGrossNum,
+                        discountType: enrollPricing.discountType,
+                        discountValue: enrollPricing.discountValue ? Number(enrollPricing.discountValue) : undefined,
+                        amountPaid: enrollPricing.amountPaid ? Number(enrollPricing.amountPaid) : undefined,
+                        discountReasonText: enrollPricing.discountReasonText || enrollPricing.discountExplanation,
+                      });
+                      const activeEnrollTenders: PaymentTenderLeg[] =
+                        enrollTenders.length >= 2
+                          ? enrollTenders
+                          : [
+                              {
+                                method: (enrollTenders[0]?.method || enrollPaymentMethod || 'Cash') as any,
+                                amount: enrollCalc.amountPaid,
+                                ...(enrollTenders[0]?.instapayRef || enrollInstapayRef
+                                  ? { instapayRef: enrollTenders[0]?.instapayRef || enrollInstapayRef }
+                                  : {}),
+                              },
+                            ];
+                      return (
+                        <div className="space-y-4">
+                          <SplitTenderBuilder
+                            totalDue={enrollCalc.netAmount}
+                            paidNow={enrollCalc.amountPaid}
+                            autoSyncPaidFromTenders
+                            onPaidNowChange={(nextPaid) =>
+                              setEnrollPricing((prev) => ({
+                                ...prev,
+                                amountPaid: String(nextPaid),
+                                allowPartialPayment: nextPaid < enrollCalc.netAmount,
+                              }))
+                            }
+                            tenders={activeEnrollTenders}
+                            onTendersChange={(nextLegs) => {
+                              setEnrollTenders(nextLegs);
+                              setEnrollPaymentMethod(nextLegs[0]?.method || 'Cash');
+                              setEnrollInstapayRef(nextLegs.find((l) => l.method === 'Instapay')?.instapayRef || '');
+                            }}
+                            installmentCount={enrollInstallmentCount}
+                            onInstallmentCountChange={setEnrollInstallmentCount}
+                            firstInstallmentDueDate={enrollFirstDueDate}
+                            onFirstInstallmentDueDateChange={setEnrollFirstDueDate}
+                            showInstallments
+                          />
+                          <PricingDiscountControls
+                            grossAmount={enrollGrossNum}
+                            value={enrollPricing}
+                            onChange={setEnrollPricing}
+                            canApplyDiscount={canApplyDiscount}
+                            showAmountPaid={false}
+                            showReason
+                            idPrefix="enroll"
+                          />
+                        </div>
+                      );
+                    })()}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div className="space-y-2">
@@ -3943,6 +4933,19 @@ function Clients() {
                 >
                   IDs Only
                 </button>
+                <button
+                  type="button"
+                  data-compact="true"
+                  onClick={() => setPartialIdMatch(v => !v)}
+                  title="Off: exact matches only. On: also show IDs, phones and names that contain what you typed."
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                    partialIdMatch
+                      ? 'bg-amber-500 text-black shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {partialIdMatch ? 'Partial: ON' : 'Exact'}
+                </button>
               </div>
             </div>
             <div className="relative flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
@@ -3951,18 +4954,25 @@ function Clients() {
                 <Input 
                   placeholder={searchMode === 'id' ? 'Enter Member ID, Account #, Barcode (e.g. 5615, P20, Q1496)...' : t('members.search_placeholder')} 
                   className="pl-9 pr-8 h-11 bg-muted/30 border-none focus-visible:ring-1"
-                  value={searchTerm || (searchScope === 'id' ? '' : searchQuery)}
+                  value={searchTerm}
+                  onFocus={() => clearHeaderSearch()}
                   onChange={(e) => {
                     searchUserEditedRef.current = true;
                     setSearchTerm(e.target.value);
+                    if (searchQuery) clearHeaderSearch();
                   }}
                   onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
                 />
-                {(searchTerm || (searchScope !== 'id' && searchQuery)) && (
+                {searchTerm && (
                   <button
                     type="button"
                     data-compact="true"
-                    onClick={() => { setSearchTerm(''); setSearchQuery(''); setSearchScope('default'); }}
+                    onClick={() => {
+                      searchUserEditedRef.current = false;
+                      setSearchTerm('');
+                      setClientLookupQuery?.('');
+                      clearHeaderSearch();
+                    }}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 h-6 w-6 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground"
                     title="Clear search"
                   >
@@ -3976,15 +4986,17 @@ function Clients() {
                   placeholder="ID # (3075, Q, C, P, O)"
                   title="Search by Member ID or Prefix Code: Q (SGF/Kickboxing), C (Cure Clinic), P (Partners/Family), O (Youth)"
                   className="pl-7 pr-8 h-11 bg-muted/30 border border-primary/20 focus-visible:ring-1 font-mono text-sm"
-                  value={idSearchTerm || (searchScope === 'id' ? searchQuery : '')}
+                  value={idSearchTerm}
+                  onFocus={() => clearHeaderSearch()}
                   onChange={(e) => {
                     const val = e.target.value;
                     idSearchUserEditedRef.current = true;
                     setIdSearchTerm(val);
+                    if (searchQuery) clearHeaderSearch();
                   }}
                   onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
                 />
-                {(idSearchTerm || (searchScope === 'id' && searchQuery)) && (
+                {idSearchTerm && (
                   <button
                     type="button"
                     data-compact="true"
@@ -3992,9 +5004,9 @@ function Clients() {
                       idSearchUserEditedRef.current = false;
                       setIdSearchTerm('');
                       if (!searchTerm.trim()) {
-                        setSearchQuery('');
-                        setSearchScope('default');
+                        setClientLookupQuery?.('');
                       }
+                      clearHeaderSearch();
                     }}
                     className="absolute right-2 top-1/2 -translate-y-1/2 h-6 w-6 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground"
                     title="Clear ID filter"
@@ -4006,19 +5018,21 @@ function Clients() {
             </div>
           </div>
           
-          <div className="w-full md:w-[180px] space-y-1.5">
-            <Label className="text-xs font-semibold text-muted-foreground ml-1">{t('leads.branch')}</Label>
-            <select 
-              className="flex h-11 w-full items-center justify-between rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 border-none"
-              value={filterBranch}
-              onChange={(e) => setFilterBranch(e.target.value)}
-            >
-              <option value="All">{t('dashboard.all_branches')}</option>
-              {branches.map(b => (
-                <option key={b} value={b}>{b}</option>
-              ))}
-            </select>
-          </div>
+          {!(isInzanTenant || branches.length <= 1) && (
+            <div className="w-full md:w-[180px] space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground ml-1">{t('leads.branch')}</Label>
+              <select 
+                className="flex h-11 w-full items-center justify-between rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 border-none"
+                value={filterBranch}
+                onChange={(e) => setFilterBranch(e.target.value)}
+              >
+                <option value="All">{t('dashboard.all_branches')}</option>
+                {branches.map(b => (
+                  <option key={b} value={b}>{b}</option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div className="w-full md:w-[180px] space-y-1.5">
             <Label className="text-xs font-semibold text-muted-foreground ml-1">{t('leads.sort_by')}</Label>
@@ -4059,6 +5073,7 @@ function Clients() {
               onChange={(e) => setFilterCategory(e.target.value)}
             >
               <option value="All">All Categories</option>
+              <option value="SHARED_PHONE_FAMILY">👨‍👩‍👧‍👦 Family &amp; Siblings (Shared Phone)</option>
               {isInzanTenant && (
                 <optgroup label="Member ID Prefix Codes">
                   <option value="PREFIX_Q">Q — SGF / Kickboxing</option>
@@ -4068,11 +5083,9 @@ function Clients() {
                 </optgroup>
               )}
               <optgroup label="Age / Tier Categories">
-                <option value="Kids Only">Kids Only</option>
-                <option value="Kids Pro">Kids Pro</option>
-                <option value="Junior Only">Junior Only</option>
-                <option value="Junior Advanced">Junior Advanced</option>
-                <option value="Adults">Adults</option>
+                {MEMBER_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
               </optgroup>
             </select>
           </div>
@@ -4095,7 +5108,7 @@ function Clients() {
           )}
 
           <div className="w-full md:w-[200px] space-y-1.5">
-            <Label className="text-xs font-semibold text-muted-foreground ml-1">Assigned Coach</Label>
+            <Label className="text-xs font-semibold text-muted-foreground ml-1">Trainer Name</Label>
             <select
               className="flex h-11 w-full items-center justify-between rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring border-none"
               value={filterCoach}
@@ -4137,24 +5150,134 @@ function Clients() {
           )}
         </div>
 
+        {/* Advanced criteria search: sales rep + coach above, plus month / date range / lead from / source */}
+        <div className="flex flex-col gap-3 mb-6 -mt-3 bg-card p-4 rounded-xl border shadow-sm">
+          <div className="flex flex-col md:flex-row items-end gap-3 flex-wrap">
+            <div className="w-full md:w-[165px] space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground ml-1">Month</Label>
+              <Input
+                type="month"
+                className="h-11 bg-muted/30 border-none"
+                value={filterMonth}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFilterMonth(val);
+                  const b = monthBounds(val);
+                  if (b) {
+                    setFilterFromDate(b.from);
+                    setFilterToDate(b.to);
+                  } else {
+                    setFilterFromDate('');
+                    setFilterToDate('');
+                  }
+                }}
+              />
+            </div>
+            <div className="w-full md:w-[150px] space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground ml-1">Date Type</Label>
+              <select
+                className="flex h-11 w-full rounded-md bg-muted/30 px-3 text-sm border-none focus:outline-none focus:ring-1 focus:ring-ring"
+                value={filterDateField}
+                onChange={(e) => setFilterDateField(e.target.value as 'joined' | 'expiry')}
+              >
+                <option value="joined">Joined / Added</option>
+                <option value="expiry">Membership Expiry</option>
+              </select>
+            </div>
+            <div className="w-full md:w-[160px] space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground ml-1">From Date</Label>
+              <Input
+                type="date"
+                className="h-11 bg-muted/30 border-none"
+                value={filterFromDate}
+                onChange={(e) => {
+                  setFilterMonth('');
+                  setFilterFromDate(e.target.value);
+                }}
+              />
+            </div>
+            <div className="w-full md:w-[160px] space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground ml-1">To Date</Label>
+              <Input
+                type="date"
+                className="h-11 bg-muted/30 border-none"
+                value={filterToDate}
+                onChange={(e) => {
+                  setFilterMonth('');
+                  setFilterToDate(e.target.value);
+                }}
+              />
+            </div>
+            <div className="w-full md:w-[180px] space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground ml-1">Lead From</Label>
+              <select
+                className="flex h-11 w-full rounded-md bg-muted/30 px-3 text-sm border-none focus:outline-none focus:ring-1 focus:ring-ring"
+                value={filterLeadFrom}
+                onChange={(e) => setFilterLeadFrom(e.target.value)}
+              >
+                <option value="All">All</option>
+                {leadFromOptions.map((v) => <option key={v} value={v}>{v}</option>)}
+              </select>
+            </div>
+            <div className="w-full md:w-[180px] space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground ml-1">Source</Label>
+              <select
+                className="flex h-11 w-full rounded-md bg-muted/30 px-3 text-sm border-none focus:outline-none focus:ring-1 focus:ring-ring"
+                value={filterSource}
+                onChange={(e) => setFilterSource(e.target.value)}
+              >
+                <option value="All">All</option>
+                {sourceOptions.map((v) => <option key={v} value={v}>{v}</option>)}
+              </select>
+            </div>
+            {(filterMonth || filterFromDate || filterToDate || filterLeadFrom !== 'All' || filterSource !== 'All') && (
+              <Button
+                type="button"
+                variant="ghost"
+                className="h-11"
+                onClick={() => {
+                  setFilterMonth('');
+                  setFilterFromDate('');
+                  setFilterToDate('');
+                  setFilterLeadFrom('All');
+                  setFilterSource('All');
+                }}
+              >
+                Clear
+              </Button>
+            )}
+          </div>
+          {(filterMonth || filterFromDate || filterToDate) && (() => {
+            const label = filterMonth ? (monthBounds(filterMonth)?.label || filterMonth) : `${filterFromDate || 'Start'} → ${filterToDate || 'Now'}`;
+            const paused = Boolean(deferredSearchTerm.trim() || deferredIdSearchTerm.trim() || deferredGlobalSearchQuery.trim());
+            return (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Badge variant="secondary" className="font-semibold">
+                  {label} · {filteredMembers.length} records{paused ? ' (paused while searching)' : ''}
+                </Badge>
+              </div>
+            );
+          })()}
+        </div>
+
         <div className="overflow-x-auto pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 no-scrollbar">
           <TabsList className="flex w-max sm:w-full bg-muted/50 rounded-lg p-1 justify-start sm:justify-center">
             <TabsTrigger value="all" className="px-4 text-xs sm:text-sm">
-              {isInzanTenant ? 'All Accounts' : 'All Current'} ({activeMembers.length + nearlyExpired.length + onHold.length + leadAccounts.length})
+              {isInzanTenant ? 'All Accounts' : 'All Current'} ({(d1TabTotals && !expiredLoaded ? d1TabTotals.totalClients : activeMembers.length + nearlyExpired.length + onHold.length + leadAccounts.length)})
             </TabsTrigger>
             <TabsTrigger value="active" className="px-4 text-xs sm:text-sm">
-              {isInzanTenant ? 'Active Members' : t('members.tabs.active')} ({activeMembers.length + nearlyExpired.length})
+              {isInzanTenant ? 'Active Members' : t('members.tabs.active')} ({loadingClients && d1TabTotals ? d1TabTotals.activeMembers + d1TabTotals.nearlyExpiredMembers : activeMembers.length + nearlyExpired.length})
             </TabsTrigger>
             {isInzanTenant && (
               <TabsTrigger value="leads" className="px-4 text-xs sm:text-sm">
-                Leads &amp; Prospects ({leadAccounts.length})
+                Leads &amp; Prospects ({d1TabTotals && d1TabTotals.totalLeads > leadAccounts.length ? d1TabTotals.totalLeads : leadAccounts.length})
               </TabsTrigger>
             )}
             <TabsTrigger value="hold" className="px-4 text-xs sm:text-sm">
-              {t('members.tabs.hold')} ({onHold.length})
+              {t('members.tabs.hold')} ({loadingClients && d1TabTotals ? d1TabTotals.holdMembers : onHold.length})
             </TabsTrigger>
             <TabsTrigger value="expired" className="px-4 text-xs sm:text-sm">
-              {isInzanTenant ? 'Expired / Inactive' : t('members.tabs.expired')} ({expired.length})
+              {isInzanTenant ? 'Expired / Inactive' : t('members.tabs.expired')} ({d1TabTotals && !expiredLoaded ? d1TabTotals.expiredMembers : usePagedExpiredD1 && serverExpiredPage.total > 0 ? serverExpiredPage.total : expired.length})
             </TabsTrigger>
             <TabsTrigger value="renewal" className="px-4 text-xs sm:text-sm bg-blue-500/10 text-blue-700 dark:text-blue-400 data-[state=active]:bg-blue-600 data-[state=active]:text-white transition-all">
               {t('members.tabs.renewal_pipeline')}
@@ -4166,14 +5289,18 @@ function Clients() {
         </div>
 
          {activeTab === 'renewal' ? (
-          <RenewalPipeline />
+          <React.Suspense fallback={<div className="py-12 text-center text-xs text-muted-foreground">Loading Renewal Pipeline...</div>}>
+            <RenewalPipeline />
+          </React.Suspense>
         ) : activeTab === 'referrals' ? (
           <div className="mt-4">
-            <MemberReferralsDirectory
-              clients={allClients}
-              branches={branches}
-              onOpenProfile={(id) => setActiveClientId(id)}
-            />
+            <React.Suspense fallback={<div className="py-12 text-center text-xs text-muted-foreground">Loading Referrals...</div>}>
+              <MemberReferralsDirectory
+                clients={allClients}
+                branches={branches}
+                onOpenProfile={(id) => setActiveClientId(id)}
+              />
+            </React.Suspense>
           </div>
         ) : (
           <>
@@ -4223,14 +5350,14 @@ function Clients() {
             
             <Card className="mt-4">
               <CardContent className="p-0">
-                {renderClientTable(paginatedMembers)}
+                {memoizedClientTable}
               </CardContent>
             </Card>
 
             {totalPages > 1 && (
               <div className="flex items-center justify-between mt-4">
                 <p className="text-sm text-muted-foreground">
-                  {t('common.showing')} {(currentPage - 1) * itemsPerPage + 1} {t('common.to')} {Math.min(currentPage * itemsPerPage, filteredMembers.length)} {t('common.of')} {filteredMembers.length} {t('common.entries')}
+                  {t('common.showing')} {(currentPage - 1) * itemsPerPage + 1} {t('common.to')} {Math.min(currentPage * itemsPerPage, displayedTotalCount)} {t('common.of')} {displayedTotalCount} {t('common.entries')}
                 </p>
                 <div className="flex items-center gap-2">
                   <Button 
@@ -4434,26 +5561,42 @@ function Clients() {
       {activeClient && (
         <div className="-m-4 md:-m-8 min-h-[calc(100vh-4.5rem)] flex flex-col bg-background overflow-hidden animate-in fade-in duration-200">
           {(features?.customMemberProfile === true || (isInzanTenant && features?.customMemberProfile !== false)) ? (
-            <InzanMemberShow
-              client={activeClient}
-              onClose={() => setActiveClientId(null)}
-              onUpdateClient={async (id, data) => {
-                await updateClient(id, data);
-                await refreshFallbackClientIfNeeded(id);
-              }}
-              payments={payments}
-              attendances={attendances}
-              users={users}
-              packages={packages}
-              currentUser={currentUser}
-              setUpgradeDialogClientId={setUpgradeDialogClientId}
-              setUpgradePkgName={setUpgradePkgName}
-              setUpgradeStartDate={setUpgradeStartDate}
-              setAddPackageDialogClientId={setAddPackageDialogClientId}
-              setRenewDialogClientId={setRenewDialogClientId}
-              setRenewPkgName={setRenewPkgName}
-              setRenewStartDate={setRenewStartDate}
-            />
+            <React.Suspense fallback={<div className="p-8 text-center text-xs text-muted-foreground">Opening member profile...</div>}>
+              <InzanMemberShow
+                client={activeClient}
+                onClose={() => setActiveClientId(null)}
+                onUpdateClient={async (id, data) => {
+                  await updateClient(id, data);
+                  await refreshFallbackClientIfNeeded(id);
+                }}
+                payments={payments}
+                attendances={attendances}
+                users={users}
+                packages={packages}
+                currentUser={currentUser}
+                setUpgradeDialogClientId={setUpgradeDialogClientId}
+                setUpgradePkgName={setUpgradePkgName}
+                setUpgradeStartDate={setUpgradeStartDate}
+                setAddPackageDialogClientId={(cid) => {
+                  if (!cid) {
+                    setAddPackageDialogClientId(null);
+                    return;
+                  }
+                  if (resolvedSimpleMode) {
+                    const target = findMemberById(cid);
+                    if (target) {
+                      setSimpleWizardClient(target);
+                      setSimpleWizardOpen(true);
+                      return;
+                    }
+                  }
+                  setAddPackageDialogClientId(cid);
+                }}
+                setRenewDialogClientId={setRenewDialogClientId}
+                setRenewPkgName={setRenewPkgName}
+                setRenewStartDate={setRenewStartDate}
+              />
+            </React.Suspense>
           ) : (
             <div className="w-full h-full flex flex-col overflow-hidden bg-background">
               {/* Header — mobile: row 1 identity + close, row 2 ID/category chips; sm+: single row */}
@@ -4477,12 +5620,24 @@ function Clients() {
                         <User className="h-5 w-5 text-primary" />
                       </div>
                       <div className="text-left min-w-0 flex-1">
-                        <h2 className="text-base sm:text-lg font-bold leading-tight flex items-center gap-2 min-w-0">
+                        <h2 className="text-base sm:text-lg font-bold leading-tight flex items-center gap-2 min-w-0 flex-wrap">
                           <span className="truncate">{activeClient.name}</span>
                           <span className={activeClient.status === 'Active' ? 'shrink-0 text-[10px] sm:text-xs px-2 py-0.5 rounded-full bg-green-500/10 text-green-600 font-semibold border border-green-500/20' : activeClient.status === 'Nearly Expired' ? 'shrink-0 text-[10px] sm:text-xs px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600 font-semibold border border-amber-500/20' : 'shrink-0 text-[10px] sm:text-xs px-2 py-0.5 rounded-full bg-red-500/10 text-red-500 font-semibold border border-red-500/20'}>
                             {activeClient.status}
                           </span>
+                          {isClientBlacklisted(activeClient) && (
+                            <span className="shrink-0 inline-flex items-center gap-1 text-[10px] sm:text-xs px-2 py-0.5 rounded-full bg-red-600 text-white font-bold uppercase tracking-wide shadow-xs">
+                              <Ban className="h-3 w-3" /> Blacklisted
+                            </span>
+                          )}
                         </h2>
+                        {isClientBlacklisted(activeClient) && (
+                          <div className="mt-1.5 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-[11px] font-medium text-red-600 dark:text-red-300">
+                            Blocked from check-in &amp; sales dialing
+                            {(activeClient as any).blacklistReason ? ` · Reason: ${(activeClient as any).blacklistReason}` : ''}
+                            {(activeClient as any).blacklistedBy ? ` · By: ${(activeClient as any).blacklistedBy}` : ''}
+                          </div>
+                        )}
                         <p className="text-xs text-muted-foreground truncate">
                           {activeClient.phone} · {activeClient.branch || 'No branch'}
                         </p>
@@ -4511,8 +5666,9 @@ function Clients() {
                     <div 
                       onClick={() => {
                         const cleanMid = getSafeCleanMemberId(activeClient.memberId);
+                        const safeLeadCode = getSafeDisplayLeadId(activeClient);
                         const rawId = activeClient.status === 'Lead' || !cleanMid
-                          ? (activeClient.leadId || activeClient.redgitsId || activeClient.id)
+                          ? safeLeadCode
                           : cleanMid;
                         const idToCopy = String(rawId || '').replace(/^#/, '');
                         if (idToCopy) {
@@ -4532,15 +5688,16 @@ function Clients() {
                           if (activeClient.status !== 'Lead' && cleanMid) {
                             return cleanMid.startsWith('#') ? cleanMid : `#${cleanMid}`;
                           }
-                          return `Lead #${activeClient.leadId || activeClient.redgitsId || activeClient.id || '—'}`;
+                          const safeLeadCode = getSafeDisplayLeadId(activeClient);
+                          return safeLeadCode ? `Lead #${safeLeadCode}` : 'Lead (Pending ID)';
                         })()}
                       </span>
                     </div>
-                    {activeClient.status !== 'Lead' && getSafeCleanMemberId(activeClient.memberId) && (activeClient.leadId || activeClient.redgitsId) && String(activeClient.leadId || activeClient.redgitsId) !== String(getSafeCleanMemberId(activeClient.memberId)) && (
+                    {activeClient.status !== 'Lead' && getSafeCleanMemberId(activeClient.memberId) && getSafeDisplayLeadId(activeClient) && getSafeDisplayLeadId(activeClient) !== String(getSafeCleanMemberId(activeClient.memberId)) && (
                       <div className="px-3 py-1.5 bg-muted/30 border border-border/50 rounded-xl flex flex-col items-start justify-center">
                         <span className="text-[9px] font-bold text-muted-foreground uppercase tracking-widest block">Origin Lead ID</span>
                         <span className="text-xs font-mono font-bold text-muted-foreground">
-                          #{activeClient.leadId || activeClient.redgitsId}
+                          #{getSafeDisplayLeadId(activeClient)}
                         </span>
                       </div>
                     )}
@@ -4681,6 +5838,55 @@ function Clients() {
                         >
                           <Gift className="h-3.5 w-3.5 mr-1" /> Member Benefits
                         </Button>
+                        {can('members.blacklist') && isClientBlacklisted(activeClient) && (
+                          <BlacklistRestoreButton client={activeClient} currentUser={currentUser} size="sm" />
+                        )}
+                        {can('members.blacklist') && !isClientBlacklisted(activeClient) && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className={`h-7 text-xs font-semibold px-2.5 ${
+                              isClientBlacklisted(activeClient)
+                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20'
+                                : 'border-red-500/40 bg-red-500/10 text-red-600 hover:bg-red-500/20'
+                            }`}
+                            onClick={async () => {
+                              const currentlyBlacklisted = isClientBlacklisted(activeClient);
+                              if (currentlyBlacklisted) {
+                                // Restores are approval-gated; handled by BlacklistRestoreButton.
+                                return;
+                              } else {
+                                const reason = window.prompt(`Reject & Blacklist ${activeClient.name}?\nEnter optional reason (Check-in & sales calling will be blocked):`, 'Rejected / Blacklisted');
+                                if (reason === null) return;
+                                const actorName = currentUser?.name || currentUser?.email || 'Manager';
+                                const cleanReason = reason.trim() || 'Rejected / Blacklisted';
+                                try {
+                                  if (isD1AdapterActive()) {
+                                    await blacklistClientsD1({ clientIds: [activeClient.id], blacklisted: true, reason: cleanReason });
+                                  }
+                                  await updateClient(activeClient.id, {
+                                    isBlacklisted: true,
+                                    outOfSelection: true,
+                                    blacklistedAt: new Date().toISOString(),
+                                    blacklistedBy: actorName,
+                                    blacklistedById: currentUser?.id || null,
+                                    blacklistReason: cleanReason,
+                                    assignedTo: BLACKLIST_REP_ID,
+                                    salesName: BLACKLIST_REP_NAME,
+                                    salesRep: BLACKLIST_REP_ID,
+                                  } as any);
+                                  await addAuditLog('UPDATE', 'CLIENT', activeClient.id, `Blacklisted ${activeClient.name}: ${cleanReason}`, actorName).catch(() => {});
+                                  toast.success(`${activeClient.name} moved to Black-List & blocked.`);
+                                } catch (err: any) {
+                                  toast.error(err?.message || 'Failed to blacklist member.');
+                                }
+                              }
+                            }}
+                          >
+                            <Ban className="h-3.5 w-3.5 mr-1" />
+                            {isClientBlacklisted(activeClient) ? 'Remove Blacklist' : 'Blacklist / Reject'}
+                          </Button>
+                        )}
                         {canDownloadContract && (
                           <Button
                             variant="outline"
@@ -4761,22 +5967,24 @@ function Clients() {
                             <option value="Hold">Hold</option>
                           </select>
                         </div>
-                        <div className="space-y-1">
-                          <Label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Branch</Label>
-                          <select
-                            className="flex h-9 w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary disabled:opacity-60"
-                            defaultValue={activeClient.branch || ''}
-                            disabled={getTenantId().toLowerCase().includes('inzan') && !isEditing}
-                            onChange={(e) => updateClient(activeClient.id, { branch: e.target.value as any })}
-                          >
-                            <option value="" disabled>Select Branch</option>
-                            {branches.map((b) => (
-                              <option key={b} value={b}>
-                                {b}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
+                        {!(isInzanTenant || branches.length <= 1) && (
+                          <div className="space-y-1">
+                            <Label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Branch</Label>
+                            <select
+                              className="flex h-9 w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary disabled:opacity-60"
+                              defaultValue={activeClient.branch || ''}
+                              disabled={getTenantId().toLowerCase().includes('inzan') && !isEditing}
+                              onChange={(e) => updateClient(activeClient.id, { branch: e.target.value as any })}
+                            >
+                              <option value="" disabled>Select Branch</option>
+                              {branches.map((b) => (
+                                <option key={b} value={b}>
+                                  {b}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
                         <div className="space-y-1">
                           <Label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Points</Label>
                           <Input
@@ -4820,16 +6028,14 @@ function Clients() {
                           <Label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Category</Label>
                           <select
                             className="flex h-9 w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary disabled:opacity-60"
-                            value={activeClient.memberCategory || ''}
+                            value={activeClient.memberCategory ? normalizeMemberCategory(activeClient.memberCategory) : ''}
                             disabled={getTenantId().toLowerCase().includes('inzan') && !isEditing}
                             onChange={(e) => updateClient(activeClient.id, { memberCategory: e.target.value as any })}
                           >
                             <option value="" disabled>Select Category</option>
-                            <option value="Kids Only">Kids Only</option>
-                            <option value="Kids Pro">Kids Pro</option>
-                            <option value="Junior Only">Junior Only</option>
-                            <option value="Junior Advanced">Junior Advanced</option>
-                            <option value="Adults">Adults</option>
+                            {MEMBER_CATEGORIES.map((cat) => (
+                              <option key={cat} value={cat}>{cat}</option>
+                            ))}
                           </select>
                         </div>
                         <div className="space-y-1 sm:col-span-2 lg:col-span-2">
@@ -4896,10 +6102,13 @@ function Clients() {
                           {/* Currently Linked */}
                           <div className="flex flex-wrap gap-2">
                             {(activeClient.linkedClientIds || []).map(linkedId => {
-                              const linkedC = clients.find(c => c.id === linkedId);
+                              const familyPool = (allClients && allClients.length > 0 ? allClients : clients) || [];
+                              const linkedC = familyPool.find(c => c.id === linkedId);
                               return (
                                 <div key={linkedId} className="flex items-center gap-1.5 bg-muted/40 border px-2.5 py-1 rounded-lg text-xs">
-                                  <span className="font-semibold">{linkedC?.name || linkedId}</span>
+                                  <span className="font-semibold">
+                                    {linkedC?.name || (isRawDatabaseDocId(linkedId) ? 'Linked Family Member' : linkedId)}
+                                  </span>
                                   {linkedC && (
                                     <span className="text-[10px] text-muted-foreground">({getMemberCategory(linkedC)})</span>
                                   )}
@@ -4932,9 +6141,10 @@ function Clients() {
                           {(() => {
                             const rawPhone = String(activeClient.phone || '').replace(/[^0-9]/g, '').slice(-9);
                             const rawParentPhone = String((activeClient as any).parentPhone || '').replace(/[^0-9]/g, '').slice(-9);
-                            const unlinkedSiblings = clients.filter(c => {
+                            const familyPool = (allClients && allClients.length > 0 ? allClients : clients) || [];
+                            const unlinkedSiblings = familyPool.filter(c => {
                               if (c.id === activeClient.id) return false;
-                              if (c.status === 'Merged' || (c as any).mergedInto) return false;
+                              if (c.isDeleted || c.status === 'Merged' || (c as any).mergedInto) return false;
                               if ((activeClient.linkedClientIds || []).includes(c.id)) return false;
                               const cPhone = String(c.phone || '').replace(/[^0-9]/g, '').slice(-9);
                               const cParentPhone = String((c as any).parentPhone || '').replace(/[^0-9]/g, '').slice(-9);
@@ -5070,22 +6280,23 @@ function Clients() {
                                 </div>
                                 <div className="flex flex-wrap gap-2">
                                   {unlinkedSiblings.map(sib => {
-                                    const isPtCode = /^q/i.test(sib.barcode || '');
-                                    const isSgfCode = /^o/i.test(sib.barcode || '');
+                                    const sibCode = sib.memberId || sib.barcode || '';
+                                    const isSgfCode = /^q/i.test(sibCode);
+                                    const isPtYouthCode = /^o/i.test(sibCode);
                                     const isSameName = (sib.name || '').trim().toLowerCase() === activeNormName;
 
                                     return (
                                       <div key={sib.id} className="flex items-center gap-2 bg-background/80 px-2.5 py-1.5 rounded-lg border text-[11px]">
                                         <div className="flex items-center gap-1.5">
                                           <span className="font-bold text-foreground">{sib.name}</span>
-                                          {isPtCode && (
-                                            <Badge className="bg-purple-500/15 text-purple-400 border border-purple-500/30 text-[9px] px-1 py-0 h-4 font-mono">
-                                              PT: {sib.barcode}
-                                            </Badge>
-                                          )}
                                           {isSgfCode && (
                                             <Badge className="bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] px-1 py-0 h-4 font-mono">
-                                              SGF: {sib.barcode}
+                                              SGF: {sibCode}
+                                            </Badge>
+                                          )}
+                                          {isPtYouthCode && (
+                                            <Badge className="bg-purple-500/15 text-purple-400 border border-purple-500/30 text-[9px] px-1 py-0 h-4 font-mono">
+                                              PT Youth: {sibCode}
                                             </Badge>
                                           )}
                                           <span className="text-[10px] text-muted-foreground">
@@ -5094,7 +6305,7 @@ function Clients() {
                                         </div>
 
                                         <div className="flex items-center gap-1">
-                                          {isSameName || isPtCode || isSgfCode ? (
+                                          {isSameName || isSgfCode || isPtYouthCode ? (
                                             <Button 
                                               size="sm" 
                                               variant="default" 
@@ -5111,9 +6322,9 @@ function Clients() {
                                             className="h-5 px-1.5 text-[10px]"
                                             onClick={() => {
                                               const currentLinked = activeClient.linkedClientIds || [];
-                                              updateClient(activeClient.id, { linkedClientIds: Array.from(new Set([...currentLinked, sib.id])) });
+                                              updateClient(activeClient.id, { linkedClientIds: Array.from(new Set([...currentLinked, sib.id])), linkedAccount: true });
                                               const sibLinked = sib.linkedClientIds || [];
-                                              updateClient(sib.id, { linkedClientIds: Array.from(new Set([...sibLinked, activeClient.id])) });
+                                              updateClient(sib.id, { linkedClientIds: Array.from(new Set([...sibLinked, activeClient.id])), linkedAccount: true });
                                             }}
                                             title="Link as a separate family member sharing phone"
                                           >
@@ -5133,16 +6344,27 @@ function Clients() {
                             className="flex h-9 w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
                             value=""
                             onChange={(e) => {
-                              if (e.target.value) {
-                                const newLinked = [...(activeClient.linkedClientIds || []), e.target.value];
-                                updateClient(activeClient.id, { linkedClientIds: Array.from(new Set(newLinked)) });
+                              const targetId = e.target.value;
+                              if (targetId) {
+                                const newLinked = [...(activeClient.linkedClientIds || []), targetId];
+                                updateClient(activeClient.id, { linkedClientIds: Array.from(new Set(newLinked)), linkedAccount: true });
+                                const pool = (allClients && allClients.length > 0 ? allClients : clients) || [];
+                                const targetObj = pool.find(c => c.id === targetId);
+                                if (targetObj) {
+                                  updateClient(targetId, {
+                                    linkedClientIds: Array.from(new Set([...(targetObj.linkedClientIds || []), activeClient.id])),
+                                    linkedAccount: true,
+                                  });
+                                }
                               }
                             }}
                           >
                             <option value="">+ Link another client manually...</option>
-                            {clients.filter(c => c.id !== activeClient.id && !(activeClient.linkedClientIds || []).includes(c.id)).map(c => (
-                              <option key={c.id} value={c.id}>{c.name} ({c.phone || 'No Phone'}) - {getMemberCategory(c)}</option>
-                            ))}
+                            {((allClients && allClients.length > 0 ? allClients : clients) || [])
+                              .filter(c => c.id !== activeClient.id && !c.isDeleted && c.status !== 'Merged' && !(activeClient.linkedClientIds || []).includes(c.id))
+                              .map(c => (
+                                <option key={c.id} value={c.id}>{c.name} ({c.phone || 'No Phone'}) - {getMemberCategory(c)}</option>
+                              ))}
                           </select>
                         </div>
                       </div>
@@ -5463,6 +6685,11 @@ function Clients() {
                                     size="sm"
                                     className="h-7 text-[10px] bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20 border-emerald-200 font-bold"
                                     onClick={() => {
+                                      if (resolvedSimpleMode) {
+                                        setSimpleWizardClient(activeClient);
+                                        setSimpleWizardOpen(true);
+                                        return;
+                                      }
                                       setAddPackageDialogClientId(activeClient.id);
                                       setAddPackageName('');
                                       setAddPackageStartDate(format(new Date(), 'yyyy-MM-dd'));
@@ -5745,9 +6972,13 @@ function Clients() {
                         size="sm"
                         className="h-8 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
                         onClick={() => {
+                          if (resolvedSimpleMode) {
+                            setSimpleWizardClient(activeClient);
+                            setSimpleWizardOpen(true);
+                            return;
+                          }
                           setAddPackageDialogClientId(activeClient.id);
                           setAddPackageName('');
-                          setAddPkgSearch('');
                           setAddPackageStartDate(format(new Date(), 'yyyy-MM-dd'));
                           setAddPackageAmount('');
                           setAddPackageMethod('Cash');
@@ -6186,7 +7417,6 @@ function Clients() {
                               onClick={() => {
                                 setUpgradeDialogClientId(activeClient.id);
                                 setUpgradePkgName(pkg.packageName);
-                                setUpgradePkgSearch('');
                                 setUpgradeStartDate(format(new Date(), 'yyyy-MM-dd'));
                               }}
                             >
@@ -6605,6 +7835,7 @@ function Clients() {
                                 <SelectItem value="Interested">Interested</SelectItem>
                                 <SelectItem value="Not Answered">Not Answered</SelectItem>
                                 <SelectItem value="Scheduled Trial">Scheduled Trial</SelectItem>
+                                <SelectItem value="Not Interested">Not Interested</SelectItem>
                                 <SelectItem value="Rejected">Rejected</SelectItem>
                                 <SelectItem value="Other">Other</SelectItem>
                               </SelectContent>
@@ -7579,7 +8810,7 @@ function Clients() {
       </div>
     )}
       
-      <Dialog open={!!upgradeDialogClientId} onOpenChange={(open) => { if (!open) { setUpgradeDialogClientId(null); setUpgradePkgName(''); setUpgradeStartDate(format(new Date(), 'yyyy-MM-dd')); setUpgradePaymentMethod('Cash'); setUpgradeInstapayRef(''); setUpgradeSalesRep('unassigned'); setUpgradePricing(DEFAULT_PRICING_STATE); setUpgradeCreditMode('full_paid'); setUpgradeCustomCredit(''); } }}>
+      <Dialog open={!!upgradeDialogClientId} onOpenChange={(open) => { if (!open) { setUpgradeDialogClientId(null); setUpgradePkgName(''); setUpgradeStartDate(format(new Date(), 'yyyy-MM-dd')); setUpgradePaymentMethod('Cash'); setUpgradeInstapayRef(''); setUpgradeTenders([{ method: 'Cash', amount: 0 }]); setUpgradeInstallmentCount(2); setUpgradeNotes(''); setUpgradeSalesRep('unassigned'); setUpgradePricing(DEFAULT_PRICING_STATE); setUpgradeCreditMode('full_paid'); setUpgradeCustomCredit(''); } }}>
         <DialogContent className="w-[95vw] sm:max-w-2xl md:max-w-3xl lg:max-w-4xl max-h-[90vh] overflow-y-auto rounded-3xl p-6 md:p-8">
           <DialogHeader>
             <DialogTitle className="text-xl md:text-2xl font-bold flex items-center gap-2.5">
@@ -7601,125 +8832,22 @@ function Clients() {
               <div className="space-y-4">
                 <div className="space-y-2">
                   <Label className="text-sm font-semibold">New Package</Label>
-                  {isInzanTenant && (
-                    <div className="space-y-2">
-                      <div className="flex flex-wrap gap-1">
-                        {(['ALL', 'Membership', 'Personal Training', 'Classes', 'SGF', 'Gymnastics', 'Nutrition', 'Physiotherapy', 'Complimentary'] as const).map((cat) => {
-                          const catCount =
-                            cat === 'ALL'
-                              ? dedupedVisiblePackages.length
-                              : dedupedVisiblePackages.filter(p => getEffectivePackageCategory(p).toLowerCase() === cat.toLowerCase()).length;
-                          if (cat !== 'ALL' && catCount === 0) return null;
-                          return (
-                            <button
-                              key={cat}
-                              type="button"
-                              onClick={() => {
-                                setUpgradeCategoryFilter(cat);
-                                setUpgradePkgSearch('');
-                              }}
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border transition-all ${
-                                upgradeCategoryFilter === cat
-                                  ? 'bg-primary text-primary-foreground border-primary'
-                                  : 'bg-background/60 text-muted-foreground border-border/60 hover:text-foreground'
-                              }`}
-                            >
-                              {cat === 'ALL' ? `All (${catCount})` : `${cat} (${catCount})`}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {(() => {
-                        const isSearchingUpgrade = upgradePkgSearch.trim().length > 0;
-                        const categoryPool = dedupedVisiblePackages.filter(p => {
-                          const effCat = getEffectivePackageCategory(p);
-                          if (upgradeCategoryFilter !== 'ALL' && effCat.toLowerCase() !== upgradeCategoryFilter.toLowerCase()) return false;
-                          return true;
-                        });
-                        // When actively typing a search query, search across ALL packages so a selected category pill never hides matches!
-                        const searchPool = isSearchingUpgrade ? dedupedVisiblePackages : categoryPool;
-                        const rankedUpgradePkgs = isSearchingUpgrade
-                          ? rankPackagesForSearch(searchPool, upgradePkgSearch, 30).map(m => m.pkg)
-                          : categoryPool;
-                        return (
-                          <div className="relative">
-                            <Input
-                              placeholder="🔍 Smart search any package (e.g. 6m, pt 16, 1on1, sgf, price)..."
-                              value={upgradePkgSearch}
-                              onChange={(e) => setUpgradePkgSearch(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' && isSearchingUpgrade) {
-                                  const topPkg = rankedUpgradePkgs[0];
-                                  if (topPkg) {
-                                    e.preventDefault();
-                                    setUpgradePkgName(topPkg.name);
-                                    setUpgradePkgSearch('');
-                                  }
-                                }
-                              }}
-                              className="h-9 rounded-xl text-xs"
-                            />
-                            {isSearchingUpgrade && rankedUpgradePkgs.length > 0 && (
-                              <div className="mt-1 rounded-xl border border-border bg-popover divide-y divide-border/50 max-h-60 overflow-y-auto shadow-md">
-                                {rankedUpgradePkgs.slice(0, 12).map(p => {
-                                  const effCat = getEffectivePackageCategory(p);
-                                  return (
-                                    <button
-                                      key={p.id}
-                                      type="button"
-                                      onClick={() => {
-                                        setUpgradePkgName(p.name);
-                                        setUpgradePkgSearch('');
-                                      }}
-                                      className="w-full px-3 py-2 text-left text-xs hover:bg-muted/60 flex items-center justify-between gap-2"
-                                    >
-                                      <span className="font-semibold truncate">{p.name}</span>
-                                      <span className="text-[10px] text-muted-foreground shrink-0">{effCat}</span>
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            )}
-                            {isSearchingUpgrade && rankedUpgradePkgs.length === 0 && (
-                              <div className="mt-1 p-2.5 rounded-xl border border-dashed text-center text-xs text-muted-foreground flex items-center justify-between gap-2">
-                                <span>No packages matched &ldquo;{upgradePkgSearch}&rdquo;</span>
-                                <button type="button" onClick={() => setUpgradePkgSearch('')} className="text-primary font-semibold hover:underline">
-                                  Clear
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
-                    </div>
-                  )}
-                  <Select value={upgradePkgName} onValueChange={v => v && setUpgradePkgName(v)}>
-                    <SelectTrigger className="h-11 rounded-xl">
-                      <SelectValue placeholder="Select package" />
-                    </SelectTrigger>
-                    <SelectContent className="max-h-72">
-                      {(() => {
-                        const isSearchingUpgrade = upgradePkgSearch.trim().length > 0;
-                        const categoryPool = dedupedVisiblePackages.filter(p => {
-                          if (!isInzanTenant) return true;
-                          const effCat = getEffectivePackageCategory(p);
-                          if (upgradeCategoryFilter !== 'ALL' && effCat.toLowerCase() !== upgradeCategoryFilter.toLowerCase()) return false;
-                          return true;
-                        });
-                        const list = isSearchingUpgrade
-                          ? rankPackagesForSearch(dedupedVisiblePackages, upgradePkgSearch, 40).map(m => m.pkg)
-                          : categoryPool;
-                        return list.map(p => {
-                          const effCat = getEffectivePackageCategory(p);
-                          return (
-                            <SelectItem key={p.id} value={p.name}>
-                              {isInzanTenant ? `[${effCat}] ${p.name}` : `[${effCat}] ${p.name} (${p.price.toLocaleString()} LE)`}
-                            </SelectItem>
-                          );
-                        });
-                      })()}
-                    </SelectContent>
-                  </Select>
+                  {(() => {
+                    const upgradeClient = upgradeDialogClientId ? findMemberById(upgradeDialogClientId) : null;
+                    return (
+                      <CascadingPackageSelector
+                        compact
+                        packages={dedupedVisiblePackages}
+                        selectedPackageName={upgradePkgName}
+                        initialCategory={upgradeClient?.memberCategory || upgradeClient?.category || 'Adults'}
+                        initialBranch={upgradeClient?.branch || 'All Branches'}
+                        branches={branches}
+                        onPackageSelect={(pkg) => {
+                          setUpgradePkgName(pkg ? pkg.name : '');
+                        }}
+                      />
+                    );
+                  })()}
                 </div>
 
                 <div className="space-y-2">
@@ -7971,83 +9099,196 @@ function Clients() {
                             )}
                           </div>
 
-                          <div className="space-y-3.5 pt-1">
-                            <div className="space-y-1.5">
-                              <Label className="text-sm font-semibold">Payment Method</Label>
-                              <Select value={upgradePaymentMethod} onValueChange={(val) => val && setUpgradePaymentMethod(val)}>
-                                <SelectTrigger className="h-11 rounded-xl">
-                                  <SelectValue placeholder="Select Method" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value="Cash">Cash</SelectItem>
-                                  <SelectItem value="Credit Card">Credit Card</SelectItem>
-                                  <SelectItem value="Bank Transfer">Bank Transfer</SelectItem>
-                                  <SelectItem value="Instapay">Instapay</SelectItem>
-                                  <SelectItem value="Other">Other</SelectItem>
-                                </SelectContent>
-                              </Select>
-                            </div>
+                          {(() => {
+                            const upgradeCalc = calculatePricing({
+                              grossAmount: pkg.price,
+                              upgradeCredit: appliedUpgradeCredit,
+                              discountType: upgradePricing.discountType,
+                              discountValue: upgradePricing.discountValue ? Number(upgradePricing.discountValue) : undefined,
+                              amountPaid: upgradePricing.amountPaid ? Number(upgradePricing.amountPaid) : undefined,
+                              discountReasonText: upgradePricing.discountReasonText || upgradePricing.discountExplanation,
+                            });
+                            const activeUpgradeTenders: PaymentTenderLeg[] =
+                              upgradeTenders.length >= 2
+                                ? upgradeTenders
+                                : [
+                                    {
+                                      method: (upgradeTenders[0]?.method || upgradePaymentMethod || 'Cash') as any,
+                                      amount: upgradeCalc.amountPaid,
+                                      ...(upgradeTenders[0]?.instapayRef || upgradeInstapayRef
+                                        ? { instapayRef: upgradeTenders[0]?.instapayRef || upgradeInstapayRef }
+                                        : {}),
+                                    },
+                                  ];
+                            return (
+                              <div className="space-y-3.5 pt-1">
+                                <div className="grid grid-cols-3 gap-2">
+                                  <div className="rounded-xl border border-border/60 bg-background/80 p-2.5">
+                                    <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block">
+                                      Difference Due
+                                    </span>
+                                    <div className="text-base font-black font-mono text-primary mt-0.5">
+                                      {upgradeCalc.netAmount.toLocaleString()} LE
+                                    </div>
+                                    <span className="text-[10px] text-muted-foreground font-mono">
+                                      After -{appliedUpgradeCredit.toLocaleString()} credit
+                                    </span>
+                                  </div>
 
-                            {upgradePaymentMethod === 'Instapay' && (
-                              <div className="space-y-1.5">
-                                <Label className="text-sm font-semibold">Instapay Ref (12 digits)</Label>
-                                <Input
-                                  placeholder="123456789012"
-                                  maxLength={12}
-                                  value={upgradeInstapayRef}
-                                  onChange={(e) => setUpgradeInstapayRef(e.target.value.replace(/\D/g, ''))}
-                                  className="h-11 rounded-xl font-mono"
+                                  <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-2.5">
+                                    <Label htmlFor="upgrade-paid-amount" className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 block">
+                                      Paid Amount
+                                    </Label>
+                                    <Input
+                                      id="upgrade-paid-amount"
+                                      type="number"
+                                      min={0}
+                                      max={upgradeCalc.netAmount}
+                                      value={upgradePricing.amountPaid !== '' ? upgradePricing.amountPaid : String(upgradeCalc.amountPaid)}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setUpgradePricing((prev) => ({
+                                          ...prev,
+                                          amountPaid: val,
+                                          allowPartialPayment: val !== '' && Number(val) < upgradeCalc.netAmount,
+                                        }));
+                                      }}
+                                      className="h-8 mt-0.5 font-mono text-sm font-black bg-background"
+                                    />
+                                    <div className="flex gap-1 mt-1">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setUpgradePricing((prev) => ({
+                                            ...prev,
+                                            amountPaid: String(upgradeCalc.netAmount),
+                                            allowPartialPayment: false,
+                                          }))
+                                        }
+                                        className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25"
+                                      >
+                                        Full
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const half = Math.round(upgradeCalc.netAmount / 2);
+                                          setUpgradePricing((prev) => ({
+                                            ...prev,
+                                            amountPaid: String(half),
+                                            allowPartialPayment: half < upgradeCalc.netAmount,
+                                          }));
+                                        }}
+                                        className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-muted text-muted-foreground hover:text-foreground"
+                                      >
+                                        50%
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  <div
+                                    className={`rounded-xl border p-2.5 ${
+                                      upgradeCalc.remainingBalance > 0.5
+                                        ? 'bg-rose-500/10 border-rose-500 text-rose-600 dark:text-rose-400'
+                                        : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+                                    }`}
+                                  >
+                                    <span className="text-[10px] font-bold uppercase tracking-wider block">
+                                      Unpaid
+                                    </span>
+                                    <div className="text-base font-black font-mono mt-0.5">
+                                      {upgradeCalc.remainingBalance.toLocaleString()} LE
+                                    </div>
+                                    <span className="text-[10px] font-semibold block">
+                                      {upgradeCalc.remainingBalance > 0.5 ? 'Balance Due' : 'Paid in Full'}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <SplitTenderBuilder
+                                  totalDue={upgradeCalc.netAmount}
+                                  paidNow={upgradeCalc.amountPaid}
+                                  autoSyncPaidFromTenders
+                                  onPaidNowChange={(nextPaid) =>
+                                    setUpgradePricing((prev) => ({
+                                      ...prev,
+                                      amountPaid: String(nextPaid),
+                                      allowPartialPayment: nextPaid < upgradeCalc.netAmount,
+                                    }))
+                                  }
+                                  tenders={activeUpgradeTenders}
+                                  onTendersChange={(nextLegs) => {
+                                    setUpgradeTenders(nextLegs);
+                                    setUpgradePaymentMethod(nextLegs[0]?.method || 'Cash');
+                                    setUpgradeInstapayRef(nextLegs.find((l) => l.method === 'Instapay')?.instapayRef || '');
+                                  }}
+                                  installmentCount={upgradeInstallmentCount}
+                                  onInstallmentCountChange={setUpgradeInstallmentCount}
+                                  firstInstallmentDueDate={upgradeFirstDueDate}
+                                  onFirstInstallmentDueDateChange={setUpgradeFirstDueDate}
+                                  showInstallments
+                                  walletBalance={Number(upgradeClient?.walletBalance || 0)}
                                 />
-                              </div>
-                            )}
 
-                            <div className="space-y-1.5">
-                              <div className="flex items-center justify-between">
-                                <Label className="text-sm font-semibold">Sales Representative</Label>
-                                {isRepLocked && (
-                                  <Badge variant="outline" className="text-[10px] text-amber-500 border-amber-500/30">
-                                    🔒 Locked to Assigned Rep
-                                  </Badge>
-                                )}
-                              </div>
-                              <Select
-                                value={upgradeSalesRep}
-                                disabled={isRepLocked && !canReassign}
-                                onValueChange={(val) => val && setUpgradeSalesRep(val)}
-                              >
-                                <SelectTrigger className="h-11 rounded-xl disabled:opacity-70 disabled:cursor-not-allowed">
-                                  <SelectValue placeholder="Select Sales Rep">
-                                    {selectedRepLabel}
-                                  </SelectValue>
-                                </SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value="unassigned">Unassigned</SelectItem>
-                                  {!hasSelectedUser && (
-                                    <SelectItem value={upgradeSalesRep}>{selectedRepLabel}</SelectItem>
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center justify-between">
+                                    <Label className="text-sm font-semibold">Sales Representative</Label>
+                                    {isRepLocked && (
+                                      <Badge variant="outline" className="text-[10px] text-amber-500 border-amber-500/30">
+                                        🔒 Locked to Assigned Rep
+                                      </Badge>
+                                    )}
+                                  </div>
+                                  <Select
+                                    value={upgradeSalesRep}
+                                    disabled={isRepLocked && !canReassign}
+                                    onValueChange={(val) => val && setUpgradeSalesRep(val)}
+                                  >
+                                    <SelectTrigger className="h-11 rounded-xl disabled:opacity-70 disabled:cursor-not-allowed">
+                                      <SelectValue placeholder="Select Sales Rep">
+                                        {selectedRepLabel}
+                                      </SelectValue>
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                      <SelectItem value="unassigned">Unassigned</SelectItem>
+                                      {!hasSelectedUser && (
+                                        <SelectItem value={upgradeSalesRep}>{selectedRepLabel}</SelectItem>
+                                      )}
+                                      {selectableReps.map(rep => (
+                                        <SelectItem key={rep.id} value={rep.id}>{rep.name || rep.email || 'Unknown User'}</SelectItem>
+                                      ))}
+                                    </SelectContent>
+                                  </Select>
+                                  {isRepLocked && !canReassign && (
+                                    <p className="text-[10px] text-muted-foreground">
+                                      Member is locked to assigned sales rep. Only the Sales Manager can reassign.
+                                    </p>
                                   )}
-                                  {selectableReps.map(rep => (
-                                    <SelectItem key={rep.id} value={rep.id}>{rep.name || rep.email || 'Unknown User'}</SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                              {isRepLocked && !canReassign && (
-                                <p className="text-[10px] text-muted-foreground">
-                                  Member is locked to assigned sales rep. Only the Sales Manager can reassign.
-                                </p>
-                              )}
-                            </div>
+                                </div>
 
-                            <PricingDiscountControls
-                              grossAmount={pkg.price}
-                              upgradeCredit={appliedUpgradeCredit}
-                              value={upgradePricing}
-                              onChange={setUpgradePricing}
-                              canApplyDiscount={canApplyDiscount}
-                              showAmountPaid
-                              showReason
-                              idPrefix="upgrade"
-                            />
-                          </div>
+                                <PricingDiscountControls
+                                  grossAmount={pkg.price}
+                                  upgradeCredit={appliedUpgradeCredit}
+                                  value={upgradePricing}
+                                  onChange={setUpgradePricing}
+                                  canApplyDiscount={canApplyDiscount}
+                                  showAmountPaid={false}
+                                  showReason
+                                  idPrefix="upgrade"
+                                />
+
+                                <div className="space-y-1.5">
+                                  <Label className="text-xs font-semibold">Receipt Serial / Upgrade Notes (Optional)</Label>
+                                  <Input
+                                    value={upgradeNotes}
+                                    onChange={(e) => setUpgradeNotes(e.target.value)}
+                                    placeholder="e.g. Receipt # or note"
+                                    className="h-10 rounded-xl text-xs"
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })()}
                         </>
                       )}
                     </>
@@ -8075,6 +9316,9 @@ function Clients() {
                 setUpgradeStartDate(format(new Date(), 'yyyy-MM-dd'));
                 setUpgradePaymentMethod('Cash');
                 setUpgradeInstapayRef('');
+                setUpgradeTenders([{ method: 'Cash', amount: 0 }]);
+                setUpgradeInstallmentCount(2);
+                setUpgradeNotes('');
                 setUpgradeSalesRep('unassigned');
                 setUpgradePricing(DEFAULT_PRICING_STATE);
                 setUpgradeCreditMode('full_paid');
@@ -8094,31 +9338,92 @@ function Clients() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!renewDialogClientId} onOpenChange={(open) => { if (!open) { setRenewDialogClientId(null); setRenewPkgName(''); setRenewStartDate(format(new Date(), 'yyyy-MM-dd')); setRenewPaymentMethod('Cash'); setRenewInstapayRef(''); setRenewSalesRep('unassigned'); setRenewPricing(DEFAULT_PRICING_STATE); } }}>
+      <Dialog open={!!renewDialogClientId} onOpenChange={(open) => { if (!open) { setRenewDialogClientId(null); setRenewPkgName(''); setRenewStartDate(format(new Date(), 'yyyy-MM-dd')); setRenewPaymentMethod('Cash'); setRenewInstapayRef(''); setRenewTenders([{ method: 'Cash', amount: 0 }]); setRenewInstallmentCount(2); setRenewNotes(''); setRenewSalesRep('unassigned'); setRenewPricing(DEFAULT_PRICING_STATE); } }}>
         <DialogContent className="w-[95vw] sm:max-w-2xl md:max-w-3xl lg:max-w-4xl max-h-[90vh] overflow-y-auto rounded-3xl p-6 md:p-8">
           <DialogHeader>
-            <DialogTitle className="text-xl md:text-2xl font-bold flex items-center gap-2.5">
-              <RotateCcw className="h-6 w-6 text-emerald-600" />
-              Renew Package
-            </DialogTitle>
+            <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
+              <DialogTitle className="text-xl md:text-2xl font-bold flex items-center gap-2.5">
+                <RotateCcw className="h-6 w-6 text-emerald-600" />
+                Renew Package
+              </DialogTitle>
+              {isInzanTenant && (
+                <div className="inline-flex rounded-lg border bg-muted/60 p-0.5 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = findMemberById(renewDialogClientId);
+                      setRenewDialogClientId(null);
+                      if (target) {
+                        setSimpleWizardClient(target);
+                        setSimpleWizardOpen(true);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-md text-muted-foreground hover:text-foreground cursor-pointer"
+                  >
+                    Simple Mode (Fast)
+                  </button>
+                  <span className="px-2.5 py-1 rounded-md bg-primary text-primary-foreground">Advanced Mode</span>
+                </div>
+              )}
+            </div>
           </DialogHeader>
 
           <div className="bg-emerald-500/5 border border-emerald-500/20 rounded-2xl p-3.5 my-2 text-xs text-muted-foreground flex items-start gap-2.5">
             <RotateCcw className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
             <div>
-              <span className="font-semibold text-foreground">How Renewals Work:</span> Renewing archives the existing package cycle, activates a fresh session quota and expiry window, and connects the payment receipt to the member's financial record without duplicate profile creation.
+              <span className="font-semibold text-foreground">How Renewals Work:</span> Renewing archives the existing package cycle, activates a fresh session quota and expiry window, and connects single or split payments directly to the member&apos;s financial record.
             </div>
           </div>
 
           <div className="py-3">
             {renewDialogClientId && (() => {
               const renewClient = findMemberById(renewDialogClientId);
-              return renewClient ? (
-                <div className="text-xs text-muted-foreground bg-muted/40 p-3 rounded-2xl flex flex-wrap items-center justify-between gap-2 mb-4 border border-border/40">
-                  <span>Member: <strong className="text-foreground font-semibold">{renewClient.name}</strong> (#{renewClient.memberId || 'N/A'})</span>
-                  <span>Branch: <strong className="text-foreground font-semibold">{renewClient.branch || 'All Branches'}</strong></span>
+              if (!renewClient) return null;
+              const resolvedRep = resolveClientSalesRep(renewClient, users, currentUser);
+              const currentMatchingPkg = renewClient.packageType
+                ? findMatchingPackage(renewClient.packageType)
+                : undefined;
+              const lastExpiryStr = renewClient.membershipExpiry
+                ? safeFormatDate(renewClient.membershipExpiry, 'dd MMM yyyy')
+                : 'N/A';
+              return (
+                <div className="text-xs bg-muted/40 p-3.5 rounded-2xl flex flex-wrap items-center justify-between gap-3 mb-4 border border-border/50">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                      <span>
+                        Account: <strong className="text-foreground font-bold">{renewClient.name}</strong> (#{renewClient.memberId || 'N/A'})
+                      </span>
+                      <span>
+                        Sales Rep: <strong className="text-foreground font-semibold">{resolvedRep.repName || 'Unassigned'}</strong>
+                      </span>
+                      <span>
+                        Last Expire Date: <strong className="text-rose-500 font-bold">{lastExpiryStr}</strong>
+                      </span>
+                    </div>
+                    {renewClient.packageType && (
+                      <div className="text-[11px] text-muted-foreground">
+                        Current Package: <strong className="text-foreground">{renewClient.packageType}</strong>
+                      </div>
+                    )}
+                  </div>
+                  {currentMatchingPkg && renewPkgName !== currentMatchingPkg.name && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setRenewPkgName(currentMatchingPkg.name);
+                        setRenewPricing((prev) => ({ ...prev, amountPaid: '', allowPartialPayment: false }));
+                        setRenewTenders([{ method: renewTenders[0]?.method || 'Cash', amount: currentMatchingPkg.price }]);
+                      }}
+                      className="h-8 text-xs font-bold border-emerald-500/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 rounded-xl shrink-0"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
+                      Quick Renew Same Package ({currentMatchingPkg.price.toLocaleString()} LE)
+                    </Button>
+                  )}
                 </div>
-              ) : null;
+              );
             })()}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -8136,7 +9441,14 @@ function Clients() {
                         initialBranch={renewClient?.branch || 'All Branches'}
                         branches={branches}
                         onPackageSelect={(pkg) => {
-                          if (pkg) setRenewPkgName(pkg.name);
+                          if (pkg) {
+                            setRenewPkgName(pkg.name);
+                            const resolved = isInzanTenant
+                              ? resolveInzanPackagePrice(pkg, renewClient)
+                              : { effectivePrice: pkg.price };
+                            setRenewPricing((prev) => ({ ...prev, amountPaid: '', allowPartialPayment: false }));
+                            setRenewTenders([{ method: renewTenders[0]?.method || 'Cash', amount: resolved.effectivePrice }]);
+                          }
                         }}
                       />
                     );
@@ -8144,7 +9456,43 @@ function Clients() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label className="text-sm font-semibold">Start Date</Label>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label className="text-sm font-semibold">Start Date</Label>
+                    {(() => {
+                      const renewClient = renewDialogClientId ? findMemberById(renewDialogClientId) : null;
+                      const todayStr = format(new Date(), 'yyyy-MM-dd');
+                      const expStr = renewClient?.membershipExpiry ? String(renewClient.membershipExpiry).slice(0, 10) : '';
+                      const isExpFuture = Boolean(expStr && expStr > todayStr);
+                      return (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setRenewStartDate(todayStr)}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer ${
+                              renewStartDate === todayStr
+                                ? 'bg-primary text-primary-foreground border-primary'
+                                : 'bg-muted/50 text-muted-foreground border-border hover:text-foreground'
+                            }`}
+                          >
+                            Today
+                          </button>
+                          {isExpFuture && (
+                            <button
+                              type="button"
+                              onClick={() => setRenewStartDate(expStr)}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer ${
+                                renewStartDate === expStr
+                                  ? 'bg-emerald-600 text-white border-emerald-600'
+                                  : 'bg-muted/50 text-muted-foreground border-border hover:text-foreground'
+                              }`}
+                            >
+                              After Expiry ({safeFormatDate(expStr, 'dd MMM')})
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
                   <Input
                     type="date"
                     className="h-11 rounded-xl"
@@ -8178,138 +9526,257 @@ function Clients() {
                 )}
               </div>
 
-              {/* Right Column: Price breakdown & Payment details */}
+              {/* Right Column: Package Cost / Paid / Unpaid Summary & Multi-Method Payments */}
               <div className="space-y-4">
-                {renewPkgName && renewStartDate && (() => {
-                  const pkg = packages.find(p => p.name === renewPkgName);
-                  if (!pkg) return null;
-                  const endDate = safeFormatDate(safeAddDays(renewStartDate, pkg.expiryDays), 'dd MMM yyyy');
+                {(() => {
+                  const pkg = findMatchingPackage(renewPkgName) || null;
+                  const renewClientObj = renewDialogClientId ? findMemberById(renewDialogClientId) : null;
+                  const effectiveGross = pkg
+                    ? (isInzanTenant ? resolveInzanPackagePrice(pkg, renewClientObj).effectivePrice : pkg.price)
+                    : 0;
+                  const endDate =
+                    pkg && renewStartDate
+                      ? safeFormatDate(safeAddDays(renewStartDate, pkg.expiryDays), 'dd MMM yyyy')
+                      : 'Select package';
+                  const renewCalc = calculatePricing({
+                    grossAmount: effectiveGross,
+                    discountType: renewPricing.discountType,
+                    discountValue: renewPricing.discountValue ? Number(renewPricing.discountValue) : undefined,
+                    amountPaid: renewPricing.amountPaid !== '' ? Number(renewPricing.amountPaid) : undefined,
+                  });
+                  const halfAmount = Math.round(renewCalc.netAmount / 2);
+                  const activeRenewTenders: PaymentTenderLeg[] =
+                    renewTenders.length >= 2
+                      ? renewTenders
+                      : [
+                          {
+                            method: (renewTenders[0]?.method || renewPaymentMethod || 'Cash') as any,
+                            amount: renewCalc.amountPaid,
+                            ...(renewTenders[0]?.instapayRef
+                              ? { instapayRef: renewTenders[0].instapayRef }
+                              : renewInstapayRef
+                                ? { instapayRef: renewInstapayRef }
+                                : {}),
+                          },
+                        ];
+
+                  const updatePaidNow = (nextPaid: number) => {
+                    const clamped = Math.max(0, Math.min(renewCalc.netAmount, Math.round(nextPaid * 100) / 100));
+                    setRenewPricing((prev) => ({
+                      ...prev,
+                      amountPaid: String(clamped),
+                      allowPartialPayment: clamped < renewCalc.netAmount,
+                    }));
+                    if (renewTenders.length < 2) {
+                      setRenewTenders((prev) => [{
+                        method: (prev[0]?.method || renewPaymentMethod || 'Cash') as any,
+                        amount: clamped,
+                        ...(prev[0]?.instapayRef ? { instapayRef: prev[0].instapayRef } : {}),
+                      }]);
+                    }
+                  };
+
                   return (
-                    <div className="rounded-2xl bg-muted/30 border border-border/50 p-4 text-sm space-y-2.5">
-                      <div className="flex justify-between">
-                        <span className="text-muted-foreground">Price:</span>
-                        <span className="font-semibold font-mono text-base text-emerald-600 dark:text-emerald-400">
-                          {pkg.price.toLocaleString()} LE
-                        </span>
-                      </div>
-                      <div className="flex justify-between text-xs">
-                        <span className="text-muted-foreground">Sessions:</span>
-                        <span className="font-semibold">{pkg.sessions === 0 ? 'Unlimited' : pkg.sessions}</span>
-                      </div>
-                      <div className="flex justify-between text-xs">
-                        <span className="text-muted-foreground">Expires:</span>
-                        <span className="font-semibold">{endDate}</span>
-                      </div>
-                    </div>
-                  );
-                })()}
+                    <>
+                      {!pkg && (
+                        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300 font-medium">
+                          Select a package on the left (or click <strong>Quick Renew Same Package</strong> above) to auto-fill Package Cost &amp; End Date.
+                        </div>
+                      )}
+                      {pkg && isInzanTenant && renewClientObj && getUpgradableAccountPrefix(renewClientObj) && isPrimaryGymMembershipPackage(pkg) && (
+                        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300 font-medium">
+                          ✨ <strong>Auto-Upgrade to Gym Member:</strong> Completing this renewal will assign a new Numeric Gym Member <strong>#ID</strong>, preserve <strong>#{getPreferredMemberCode(renewClientObj) || renewClientObj.memberId}</strong> in secondary barcodes, and unlock <strong>Member Rates</strong> on all future SGF &amp; Class packages.
+                        </div>
+                      )}
 
-                {renewPkgName && (
-                  <div className="space-y-3.5 pt-1">
-                    <div className="space-y-1.5">
-                      <Label className="text-sm font-semibold">Payment Method</Label>
-                      <Select value={renewPaymentMethod} onValueChange={(val) => val && setRenewPaymentMethod(val)}>
-                        <SelectTrigger className="h-11 rounded-xl">
-                          <SelectValue placeholder="Select Method" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="Cash">Cash</SelectItem>
-                          <SelectItem value="Credit Card">Credit Card</SelectItem>
-                          <SelectItem value="Bank Transfer">Bank Transfer</SelectItem>
-                          <SelectItem value="Instapay">Instapay</SelectItem>
-                          <SelectItem value="Other">Other</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    {renewPaymentMethod === 'Instapay' && (
-                      <div className="space-y-1.5">
-                        <Label className="text-sm font-semibold">Instapay Ref (12 digits)</Label>
-                        <Input
-                          placeholder="123456789012"
-                          maxLength={12}
-                          value={renewInstapayRef}
-                          onChange={(e) => setRenewInstapayRef(e.target.value.replace(/\D/g, ''))}
-                          className="h-11 rounded-xl font-mono"
-                        />
-                      </div>
-                    )}
-
-                    {(() => {
-                      const client = findMemberById(renewDialogClientId);
-                      const resolvedClientRep = resolveClientSalesRep(client, users, currentUser);
-                      const isRepLocked = isInzanTenant && resolvedClientRep.hasAssignedRep;
-                      const canReassign = isInzanTenant ? canReassignMemberSalesRep(currentUser) : true;
-                      const selectableReps = users.filter(
-                        u =>
-                          (isAssignableSalesUser(u) && u.status !== 'nonworking') ||
-                          u.id === renewSalesRep ||
-                          (currentUser && u.id === currentUser.id && u.role !== 'client')
-                      );
-                      const hasSelectedUser = renewSalesRep === 'unassigned' || selectableReps.some(u => u.id === renewSalesRep);
-                      const selectedRepLabel =
-                        renewSalesRep === 'unassigned'
-                          ? 'Unassigned'
-                          : (users.find(u => u.id === renewSalesRep)?.name ||
-                              users.find(u => u.id === renewSalesRep)?.email ||
-                              (renewSalesRep === resolvedClientRep.repId ? resolvedClientRep.repName : renewSalesRep));
-                      return (
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between">
-                            <Label className="text-sm font-semibold">Sales Representative</Label>
-                            {isRepLocked && (
-                              <Badge variant="outline" className="text-[10px] text-amber-500 border-amber-500/30">
-                                🔒 Locked to Assigned Rep
-                              </Badge>
+                      {/* Redgits-Style Cost / Paid / Unpaid Live Strip */}
+                      <div className="rounded-2xl bg-muted/30 border border-border/60 p-3.5 space-y-3">
+                        <div className="grid grid-cols-3 gap-2">
+                          <div className="rounded-xl bg-background border border-border/70 p-2.5">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block">
+                              Package Cost
+                            </span>
+                            <div className="text-base font-black font-mono text-foreground mt-0.5">
+                              {renewCalc.netAmount.toLocaleString()} LE
+                            </div>
+                            {renewCalc.discountAmount > 0 && pkg && (
+                              <span className="text-[10px] line-through text-muted-foreground font-mono">
+                                {pkg.price.toLocaleString()} LE
+                              </span>
                             )}
                           </div>
-                          <Select
-                            value={renewSalesRep}
-                            disabled={isRepLocked && !canReassign}
-                            onValueChange={(val) => val && setRenewSalesRep(val)}
+
+                          <div className="rounded-xl bg-background border border-emerald-500/40 p-2.5">
+                            <div className="flex items-center justify-between gap-1">
+                              <Label htmlFor="renew-paid-input" className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                                Paid Amount
+                              </Label>
+                            </div>
+                            <Input
+                              id="renew-paid-input"
+                              type="number"
+                              min={0}
+                              max={renewCalc.netAmount}
+                              step="any"
+                              value={renewPricing.amountPaid === '' ? renewCalc.netAmount : renewPricing.amountPaid}
+                              onChange={(e) => updatePaidNow(Number(e.target.value) || 0)}
+                              className="h-8 mt-1 font-mono text-sm font-black text-right px-2"
+                            />
+                            <div className="flex items-center gap-1 mt-1">
+                              <button
+                                type="button"
+                                onClick={() => updatePaidNow(renewCalc.netAmount)}
+                                className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25 cursor-pointer"
+                              >
+                                Full
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => updatePaidNow(halfAmount)}
+                                className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-muted text-muted-foreground hover:text-foreground cursor-pointer"
+                              >
+                                50%
+                              </button>
+                            </div>
+                          </div>
+
+                          <div
+                            className={`rounded-xl border p-2.5 ${
+                              renewCalc.remainingBalance > 0.5
+                                ? 'bg-rose-500/10 border-rose-500 text-rose-600 dark:text-rose-400'
+                                : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+                            }`}
                           >
-                            <SelectTrigger className="h-11 rounded-xl disabled:opacity-70 disabled:cursor-not-allowed">
-                              <SelectValue placeholder="Select Sales Rep">
-                                {selectedRepLabel}
-                              </SelectValue>
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="unassigned">Unassigned</SelectItem>
-                              {!hasSelectedUser && (
-                                <SelectItem value={renewSalesRep}>{selectedRepLabel}</SelectItem>
-                              )}
-                              {selectableReps.map(rep => (
-                                <SelectItem key={rep.id} value={rep.id}>{rep.name || rep.email || 'Unknown User'}</SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                          {isRepLocked && !canReassign && (
-                            <p className="text-[10px] text-muted-foreground">
-                              Member is locked to assigned sales rep. Only the Sales Manager can reassign.
-                            </p>
-                          )}
+                            <span className="text-[10px] font-bold uppercase tracking-wider block">
+                              Unpaid
+                            </span>
+                            <div className="text-base font-black font-mono mt-0.5">
+                              {renewCalc.remainingBalance.toLocaleString()} LE
+                            </div>
+                            <span className="text-[10px] font-semibold block">
+                              {renewCalc.remainingBalance > 0.5 ? 'Balance Due' : 'Paid in Full'}
+                            </span>
+                          </div>
                         </div>
-                      );
-                    })()}
 
-                    <PricingDiscountControls
-                      grossAmount={(() => {
-                        const pkg = packages.find(p => p.name === renewPkgName);
-                        return pkg?.price || 0;
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1 border-t border-border/40">
+                          <span>
+                            Sessions:{' '}
+                            <strong className="font-semibold">
+                              {pkg ? (pkg.sessions === 0 ? 'Unlimited' : pkg.sessions) : '—'}
+                            </strong>
+                          </span>
+                          <span>
+                            New End Date: <strong className="font-semibold">{endDate}</strong>
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Multi-Method Split Payment Builder (+ More button & 50/50 Cash + Visa) */}
+                      <SplitTenderBuilder
+                        totalDue={renewCalc.netAmount}
+                        paidNow={renewCalc.amountPaid}
+                        autoSyncPaidFromTenders
+                        onPaidNowChange={(nextPaid) =>
+                          setRenewPricing((prev) => ({
+                            ...prev,
+                            amountPaid: String(nextPaid),
+                            allowPartialPayment: nextPaid < renewCalc.netAmount,
+                          }))
+                        }
+                        tenders={activeRenewTenders}
+                        onTendersChange={(nextLegs) => {
+                          setRenewTenders(nextLegs);
+                          setRenewPaymentMethod(nextLegs[0]?.method || 'Cash');
+                          setRenewInstapayRef(nextLegs.find((l) => l.method === 'Instapay')?.instapayRef || '');
+                        }}
+                        installmentCount={renewInstallmentCount}
+                        onInstallmentCountChange={setRenewInstallmentCount}
+                        firstInstallmentDueDate={renewFirstDueDate}
+                        onFirstInstallmentDueDateChange={setRenewFirstDueDate}
+                        showInstallments
+                        walletBalance={Number((renewDialogClientId ? findMemberById(renewDialogClientId)?.walletBalance : 0) || 0)}
+                      />
+
+                      {(() => {
+                        const client = findMemberById(renewDialogClientId);
+                        const resolvedClientRep = resolveClientSalesRep(client, users, currentUser);
+                        const isRepLocked = isInzanTenant && resolvedClientRep.hasAssignedRep;
+                        const canReassign = isInzanTenant ? canReassignMemberSalesRep(currentUser) : true;
+                        const selectableReps = users.filter(
+                          u =>
+                            (isAssignableSalesUser(u) && u.status !== 'nonworking') ||
+                            u.id === renewSalesRep ||
+                            (currentUser && u.id === currentUser.id && u.role !== 'client')
+                        );
+                        const hasSelectedUser = renewSalesRep === 'unassigned' || selectableReps.some(u => u.id === renewSalesRep);
+                        const selectedRepLabel =
+                          renewSalesRep === 'unassigned'
+                            ? 'Unassigned'
+                            : (users.find(u => u.id === renewSalesRep)?.name ||
+                                users.find(u => u.id === renewSalesRep)?.email ||
+                                (renewSalesRep === resolvedClientRep.repId ? resolvedClientRep.repName : renewSalesRep));
+                        return (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between">
+                              <Label className="text-sm font-semibold">Sales Representative</Label>
+                              {isRepLocked && (
+                                <Badge variant="outline" className="text-[10px] text-amber-500 border-amber-500/30">
+                                  🔒 Locked to Assigned Rep
+                                </Badge>
+                              )}
+                            </div>
+                            <Select
+                              value={renewSalesRep}
+                              disabled={isRepLocked && !canReassign}
+                              onValueChange={(val) => val && setRenewSalesRep(val)}
+                            >
+                              <SelectTrigger className="h-11 rounded-xl disabled:opacity-70 disabled:cursor-not-allowed">
+                                <SelectValue placeholder="Select Sales Rep">
+                                  {selectedRepLabel}
+                                </SelectValue>
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="unassigned">Unassigned</SelectItem>
+                                {!hasSelectedUser && (
+                                  <SelectItem value={renewSalesRep}>{selectedRepLabel}</SelectItem>
+                                )}
+                                {selectableReps.map(rep => (
+                                  <SelectItem key={rep.id} value={rep.id}>{rep.name || rep.email || 'Unknown User'}</SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                            {isRepLocked && !canReassign && (
+                              <p className="text-[10px] text-muted-foreground">
+                                Member is locked to assigned sales rep. Only the Sales Manager can reassign.
+                              </p>
+                            )}
+                          </div>
+                        );
                       })()}
-                      value={renewPricing}
-                      onChange={setRenewPricing}
-                      canApplyDiscount={canApplyDiscount}
-                      showAmountPaid
-                      showReason
-                      idPrefix="renew"
-                    />
 
-                    <div className="p-3 bg-muted/20 border border-border/40 rounded-xl text-xs text-muted-foreground leading-relaxed">
-                      ℹ️ Renewal registers a new package and a corresponding payment record for the client.
-                    </div>
-                  </div>
-                )}
+                      <PricingDiscountControls
+                        grossAmount={effectiveGross}
+                        value={renewPricing}
+                        onChange={setRenewPricing}
+                        canApplyDiscount={canApplyDiscount}
+                        showAmountPaid={false}
+                        showReason
+                        idPrefix="renew"
+                      />
+
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold">Receipt Serial / Renewal Notes (Optional)</Label>
+                        <Input
+                          value={renewNotes}
+                          onChange={(e) => setRenewNotes(e.target.value)}
+                          placeholder="e.g. Receipt # or note"
+                          className="h-10 rounded-xl text-xs"
+                        />
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </div>
           </div>
@@ -8331,6 +9798,10 @@ function Clients() {
                 setRenewPkgName('');
                 setRenewStartDate(format(new Date(), 'yyyy-MM-dd'));
                 setRenewPaymentMethod('Cash');
+                setRenewInstapayRef('');
+                setRenewTenders([{ method: 'Cash', amount: 0 }]);
+                setRenewInstallmentCount(2);
+                setRenewNotes('');
                 setRenewSalesRep('unassigned');
                 setRenewPricing(DEFAULT_PRICING_STATE);
               }}
@@ -8365,10 +9836,31 @@ function Clients() {
       }}>
         <DialogContent className="w-[95vw] sm:max-w-2xl md:max-w-3xl lg:max-w-4xl max-h-[90vh] overflow-y-auto rounded-3xl p-6 md:p-8">
           <DialogHeader>
-            <DialogTitle className="text-xl md:text-2xl font-bold flex items-center gap-2.5">
-              <Plus className="h-6 w-6 text-emerald-600" />
-              Add Package & Record Payment
-            </DialogTitle>
+            <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
+              <DialogTitle className="text-xl md:text-2xl font-bold flex items-center gap-2.5">
+                <Plus className="h-6 w-6 text-emerald-600" />
+                Add Package & Record Payment
+              </DialogTitle>
+              {isInzanTenant && (
+                <div className="inline-flex rounded-lg border bg-muted/60 p-0.5 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = findMemberById(addPackageDialogClientId);
+                      setAddPackageDialogClientId(null);
+                      if (target) {
+                        setSimpleWizardClient(target);
+                        setSimpleWizardOpen(true);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-md text-muted-foreground hover:text-foreground cursor-pointer"
+                  >
+                    Simple Mode (Fast)
+                  </button>
+                  <span className="px-2.5 py-1 rounded-md bg-primary text-primary-foreground">Advanced Mode</span>
+                </div>
+              )}
+            </div>
           </DialogHeader>
 
           <div className="py-3">
@@ -8387,137 +9879,30 @@ function Clients() {
               <div className="space-y-4">
                 <div className="space-y-1.5">
                   <Label className="text-sm font-semibold">Select Package</Label>
-                  {isInzanTenant && (
-                    <div className="space-y-2">
-                      <div className="flex flex-wrap gap-1">
-                        {(['ALL', 'Membership', 'Personal Training', 'Classes', 'SGF', 'Gymnastics', 'Nutrition', 'Physiotherapy', 'Complimentary'] as const).map((cat) => {
-                          const catCount =
-                            cat === 'ALL'
-                              ? dedupedVisiblePackages.length
-                              : dedupedVisiblePackages.filter(p => getEffectivePackageCategory(p).toLowerCase() === cat.toLowerCase()).length;
-                          if (cat !== 'ALL' && catCount === 0) return null;
-                          return (
-                            <button
-                              key={cat}
-                              type="button"
-                              onClick={() => {
-                                setAddPkgCategoryFilter(cat);
-                                setAddPkgSearch('');
-                              }}
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border transition-all ${
-                                addPkgCategoryFilter === cat
-                                  ? 'bg-primary text-primary-foreground border-primary'
-                                  : 'bg-background/60 text-muted-foreground border-border/60 hover:text-foreground'
-                              }`}
-                            >
-                              {cat === 'ALL' ? `All (${catCount})` : `${cat} (${catCount})`}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {(() => {
-                        const isSearchingAdd = addPkgSearch.trim().length > 0;
-                        const categoryPool = dedupedVisiblePackages.filter(p => {
-                          const effCat = getEffectivePackageCategory(p);
-                          if (addPkgCategoryFilter !== 'ALL' && effCat.toLowerCase() !== addPkgCategoryFilter.toLowerCase()) return false;
-                          return true;
-                        });
-                        // When actively typing a search query, search across ALL packages so a selected category pill never hides matches!
-                        const searchPool = isSearchingAdd ? dedupedVisiblePackages : categoryPool;
-                        const rankedAddPkgs = isSearchingAdd
-                          ? rankPackagesForSearch(searchPool, addPkgSearch, 30).map(m => m.pkg)
-                          : categoryPool;
-                        return (
-                          <div className="relative">
-                            <Input
-                              placeholder="🔍 Smart search any package (e.g. 3m, pt 16, 1on1, sgf, price)..."
-                              value={addPkgSearch}
-                              onChange={(e) => setAddPkgSearch(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' && isSearchingAdd) {
-                                  const top = rankedAddPkgs[0];
-                                  if (top) {
-                                    e.preventDefault();
-                                    setAddPackageName(top.name);
-                                    setAddPackageAmount(top.price.toString());
-                                    setAddPkgSearch('');
-                                  }
-                                }
-                              }}
-                              className="h-9 rounded-xl text-xs"
-                            />
-                            {isSearchingAdd && rankedAddPkgs.length > 0 && (
-                              <div className="mt-1 rounded-xl border border-border bg-popover divide-y divide-border/50 max-h-60 overflow-y-auto shadow-md">
-                                {rankedAddPkgs.slice(0, 12).map(p => {
-                                  const effCat = getEffectivePackageCategory(p);
-                                  return (
-                                    <button
-                                      key={p.id}
-                                      type="button"
-                                      onClick={() => {
-                                        setAddPackageName(p.name);
-                                        setAddPackageAmount(p.price.toString());
-                                        setAddPkgSearch('');
-                                      }}
-                                      className="w-full px-3 py-2 text-left text-xs hover:bg-muted/60 flex items-center justify-between gap-2"
-                                    >
-                                      <span className="font-semibold truncate">{p.name}</span>
-                                      <span className="text-[10px] text-muted-foreground shrink-0">{effCat}</span>
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            )}
-                            {isSearchingAdd && rankedAddPkgs.length === 0 && (
-                              <div className="mt-1 p-2.5 rounded-xl border border-dashed text-center text-xs text-muted-foreground flex items-center justify-between gap-2">
-                                <span>No packages matched &ldquo;{addPkgSearch}&rdquo;</span>
-                                <button type="button" onClick={() => setAddPkgSearch('')} className="text-primary font-semibold hover:underline">
-                                  Clear
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
-                    </div>
-                  )}
-                  <Select 
-                    value={addPackageName} 
-                    onValueChange={v => {
-                      if (!v) return;
-                      setAddPackageName(v);
-                      const pkg = packages.find(p => p.name === v);
-                      if (pkg) {
-                        setAddPackageAmount(pkg.price.toString());
-                      }
-                    }}
-                  >
-                    <SelectTrigger className="h-11 rounded-xl">
-                      <SelectValue placeholder="Select package" />
-                    </SelectTrigger>
-                    <SelectContent className="max-h-72">
-                      {(() => {
-                        const isSearchingAdd = addPkgSearch.trim().length > 0;
-                        const categoryPool = dedupedVisiblePackages.filter(p => {
-                          if (!isInzanTenant) return true;
-                          const effCat = getEffectivePackageCategory(p);
-                          if (addPkgCategoryFilter !== 'ALL' && effCat.toLowerCase() !== addPkgCategoryFilter.toLowerCase()) return false;
-                          return true;
-                        });
-                        const list = isSearchingAdd
-                          ? rankPackagesForSearch(dedupedVisiblePackages, addPkgSearch, 40).map(m => m.pkg)
-                          : categoryPool;
-                        return list.map(p => {
-                          const effCat = getEffectivePackageCategory(p);
-                          return (
-                            <SelectItem key={p.id} value={p.name}>
-                              {isInzanTenant ? `[${effCat}] ${p.name}` : `[${effCat}] ${p.name} (${p.price.toLocaleString()} LE)`}
-                            </SelectItem>
-                          );
-                        });
-                      })()}
-                    </SelectContent>
-                  </Select>
+                  {(() => {
+                    const addClient = addPackageDialogClientId ? findMemberById(addPackageDialogClientId) : null;
+                    return (
+                      <CascadingPackageSelector
+                        compact
+                        packages={dedupedVisiblePackages}
+                        selectedPackageName={addPackageName}
+                        initialCategory={addClient?.memberCategory || addClient?.category || 'Adults'}
+                        initialBranch={addClient?.branch || 'All Branches'}
+                        branches={branches}
+                        onPackageSelect={(pkg) => {
+                          if (pkg) {
+                            setAddPackageName(pkg.name);
+                            const resolved = isInzanTenant
+                              ? resolveInzanPackagePrice(pkg, addClient)
+                              : { effectivePrice: pkg.price };
+                            setAddPackageAmount(String(resolved.effectivePrice));
+                          } else {
+                            setAddPackageName('');
+                          }
+                        }}
+                      />
+                    );
+                  })()}
                 </div>
 
                 <div className="space-y-1.5">
@@ -8571,6 +9956,11 @@ function Clients() {
                           ⚠️ <strong>Primary Membership Required:</strong> {eligibility.reason}
                         </div>
                       )}
+                      {isInzanTenant && client && getUpgradableAccountPrefix(client) && isPrimaryGymMembershipPackage(pkg) && (
+                        <div className="text-xs bg-emerald-500/10 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 p-2.5 rounded-xl font-medium mb-1">
+                          ✨ <strong>Auto-Upgrade to Gym Member:</strong> Completing this purchase will assign a new Numeric Gym Member <strong>#ID</strong>, preserve <strong>#{getPreferredMemberCode(client) || client.memberId}</strong> in secondary barcodes, and unlock <strong>Member Rates</strong> on all future SGF &amp; Class packages.
+                        </div>
+                      )}
                       {isAlreadyActive && (
                         <div className="text-xs bg-amber-500/10 text-amber-600 dark:text-amber-400 p-2.5 rounded-xl font-medium mb-1">
                           ℹ️ Note: Member already has an active cycle of this package. Adding this will register a Renewal and extend their membership.
@@ -8617,6 +10007,7 @@ function Clients() {
                     onChange={setAddPackagePricing}
                     canApplyDiscount={canApplyDiscount}
                     showAmountPaid
+                    hideSummaryCards
                     showReason
                     idPrefix="add-package"
                   />
@@ -8625,7 +10016,7 @@ function Clients() {
 
               {/* Right Column: Coach assignment & Payment settlement */}
               <div className="space-y-4">
-                {(addPackageName || addPkgCategoryFilter === 'Personal Training') && isPtPackageSelection(addPackageName, addPkgCategoryFilter) && (
+                {addPackageName && isPtPackageSelection(addPackageName) && (
                   <div className="space-y-1.5">
                     <Label className="text-sm font-semibold">Assigned Coach (PT)</Label>
                     <Select
@@ -8659,36 +10050,52 @@ function Clients() {
                     <span>Record Payment Document in Financials</span>
                   </label>
 
-                  {addPackageRecordPayment && (
+                  {addPackageRecordPayment && (() => {
+                    const grossBase = addPackageAmount ? Number(addPackageAmount) : (packages.find(p => p.name === addPackageName)?.price || 0);
+                    const pricingCalc = calculatePricing({
+                      grossAmount: grossBase,
+                      discountType: addPackagePricing.discountType,
+                      discountValue: addPackagePricing.discountValue ? Number(addPackagePricing.discountValue) : undefined,
+                      amountPaid: addPackagePricing.amountPaid ? Number(addPackagePricing.amountPaid) : undefined,
+                      discountReasonText: addPackagePricing.discountReasonText || addPackagePricing.discountExplanation,
+                    });
+                    const targetClientObj = findMemberById(addPackageDialogClientId);
+                    const syncedTenders: PaymentTenderLeg[] =
+                      addPackageTenders.length >= 2
+                        ? addPackageTenders
+                        : [
+                            {
+                              method: (addPackageTenders[0]?.method || addPackageMethod || 'Cash') as any,
+                              amount: pricingCalc.amountPaid,
+                              ...(addPackageTenders[0]?.instapayRef ? { instapayRef: addPackageTenders[0].instapayRef } : {}),
+                            },
+                          ];
+                    return (
                     <div className="space-y-3.5 pt-1">
-                      <div className="space-y-1.5">
-                        <Label className="text-sm font-semibold">Payment Method</Label>
-                        <Select value={addPackageMethod} onValueChange={(val) => val && setAddPackageMethod(val)}>
-                          <SelectTrigger className="h-11 rounded-xl">
-                            <SelectValue placeholder="Select Method" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="Cash">Cash</SelectItem>
-                            <SelectItem value="Credit Card">Credit Card / Visa</SelectItem>
-                            <SelectItem value="Bank Transfer">Bank Transfer</SelectItem>
-                            <SelectItem value="Instapay">Instapay</SelectItem>
-                            <SelectItem value="Other">Other</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-
-                      {addPackageMethod === 'Instapay' && (
-                        <div className="space-y-1.5">
-                          <Label className="text-sm font-semibold">Instapay Ref (12 digits)</Label>
-                          <Input
-                            placeholder="123456789012"
-                            maxLength={12}
-                            value={addPackageInstapayRef}
-                            onChange={(e) => setAddPackageInstapayRef(e.target.value.replace(/\D/g, ''))}
-                            className="h-11 rounded-xl font-mono"
-                          />
-                        </div>
-                      )}
+                      <SplitTenderBuilder
+                        totalDue={pricingCalc.netAmount}
+                        paidNow={pricingCalc.amountPaid}
+                        onPaidNowChange={(nextPaid) =>
+                          setAddPackagePricing((prev) => ({
+                            ...prev,
+                            amountPaid: nextPaid < pricingCalc.netAmount ? String(nextPaid) : '',
+                            allowPartialPayment: nextPaid < pricingCalc.netAmount,
+                          }))
+                        }
+                        tenders={syncedTenders}
+                        onTendersChange={(nextLegs) => {
+                          setAddPackageTenders(nextLegs);
+                          if (nextLegs[0]?.method) setAddPackageMethod(nextLegs[0].method);
+                          const ipnRef = nextLegs.find((l) => l.method === 'Instapay' && l.instapayRef)?.instapayRef;
+                          setAddPackageInstapayRef(ipnRef || '');
+                        }}
+                        installmentCount={addPackageInstallmentCount}
+                        onInstallmentCountChange={setAddPackageInstallmentCount}
+                        firstInstallmentDueDate={addPackageFirstDueDate}
+                        onFirstInstallmentDueDateChange={setAddPackageFirstDueDate}
+                        showInstallments
+                        walletBalance={Number((targetClientObj as any)?.walletBalance || 0)}
+                      />
 
                       {(() => {
                         const client = findMemberById(addPackageDialogClientId);
@@ -8757,7 +10164,8 @@ function Clients() {
                         />
                       </div>
                     </div>
-                  )}
+                    );
+                  })()}
                 </div>
               </div>
             </div>
@@ -8859,6 +10267,28 @@ function Clients() {
           </CardContent>
         </Card>
       )}
+
+      <SimpleSaleWizardModal
+        open={simpleWizardOpen}
+        onOpenChange={setSimpleWizardOpen}
+        initialClient={simpleWizardClient}
+        modeLabel={isInzanTenant ? 'Add Package & Payment (Simple Mode)' : 'Fast Sale & Enrollment (Simple Mode)'}
+        onSwitchToAdvanced={(cid) => {
+          setSimpleWizardOpen(false);
+          const targetId = cid || simpleWizardClient?.id;
+          if (targetId) {
+            setAddPackageDialogClientId(targetId);
+            setAddPackageName('');
+            setAddPackageStartDate(format(new Date(), 'yyyy-MM-dd'));
+            setAddPackageAmount('');
+            setAddPackageMethod('Cash');
+            setAddPackageRecordPayment(true);
+          } else {
+            setIsNewMemberOpen(true);
+          }
+        }}
+        onSuccess={(cid) => setActiveClientId(cid)}
+      />
     </div>
   );
 }

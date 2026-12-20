@@ -156,6 +156,7 @@ import {
   type SharedSalesCustomView,
 } from '../../utils/frappeSalesSuite';
 import { buildMemberProfileHref, handleSpaAnchorClick } from '../../utils/memberLink';
+import { cairoDayKey, formatCairoNoteDate, formatNoteMeta, monthBounds } from '../../utils/noteMeta';
 import { isLitePerfActive } from '../../utils/lowSpecPerf';
 import {
   canViewAllSalesRepNumbers,
@@ -327,6 +328,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
     return users.find((u) => u.id === repFilter) || null;
   }, [repFilter, isManagerView, currentUser, users]);
   const [radarMode, setRadarMode] = useState<RadarFilterMode>('none');
+  const [monthFilter, setMonthFilter] = useState<string>('');
   const [sortMode, setSortMode] = useState<'hot' | 'newest'>('hot');
   const [searchQuery, setSearchQuery] = useState('');
   const [hideCalledToday, setHideCalledToday] = useState(false);
@@ -975,6 +977,10 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
         if (notesFilter === 'has_notes' && !hasNote) return false;
         if (notesFilter === 'no_notes' && hasNote) return false;
       }
+      if (monthFilter && !q) {
+        const regDay = cairoDayKey(lead.createdAt || (lead as any).created_at || (lead as any).joinDate);
+        if (!regDay.startsWith(monthFilter)) return false;
+      }
       if (q) {
         const hay = `${lead.name || ''} ${lead.phone || ''} ${lead.source || ''} ${lead.leadId || ''} ${lead.memberId || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -1010,6 +1016,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
     scoreTierFilter,
     untouchedFilter,
     notesFilter,
+    monthFilter,
     searchQuery,
     sortMode,
     activeRepUser,
@@ -3247,6 +3254,31 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                     </Select>
                   )}
                 </div>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    type="month"
+                    value={monthFilter}
+                    onChange={(e) => setMonthFilter(e.target.value)}
+                    aria-label="Filter leads by registration month"
+                    className="h-9 w-[145px] text-xs"
+                  />
+                  {monthFilter && (
+                    <>
+                      <Badge variant="secondary" className="text-[10px] whitespace-nowrap">
+                        {monthBounds(monthFilter)?.label || monthFilter} · {bucketedLeads.length}
+                      </Badge>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setMonthFilter('')}
+                        className="h-9 px-2 text-xs"
+                      >
+                        Clear
+                      </Button>
+                    </>
+                  )}
+                </div>
                 <Button
                   type="button"
                   size="sm"
@@ -3934,6 +3966,10 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                               </a>
                               <div className="text-[11px] font-mono text-muted-foreground">
                                 {lead.phone || 'No phone'}
+                                {(() => {
+                                  const reg = formatCairoNoteDate(lead.createdAt || (lead as any).created_at);
+                                  return reg ? <span className="ml-1.5 font-sans text-[10px] text-muted-foreground/80">· Reg {reg}</span> : null;
+                                })()}
                               </div>
                             </TableCell>
                             <TableCell className="text-center">
@@ -3968,8 +4004,18 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                               {lead.source || '—'}
                             </TableCell>
                             <TableCell className="text-xs font-medium">{repLabel}</TableCell>
-                            <TableCell className="text-[11px] text-muted-foreground max-w-[260px] truncate">
-                              {latestNote?.text || 'No notes yet'}
+                            <TableCell className="text-[11px] text-muted-foreground max-w-[260px]">
+                              <div className="truncate" title={latestNote?.text || undefined}>
+                                {latestNote?.text || 'No notes yet'}
+                              </div>
+                              {(() => {
+                                const meta = formatNoteMeta({ date: latestNote?.date, author: latestNote?.author });
+                                return (
+                                  <div className="text-[10px] text-muted-foreground/80 truncate" title={meta.title}>
+                                    {meta.line}
+                                  </div>
+                                );
+                              })()}
                             </TableCell>
                             <TableCell className="text-right">
                               <div className="inline-flex items-center gap-1">
@@ -3978,8 +4024,12 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                                   size="sm"
                                   variant="outline"
                                   className="h-7 px-2 text-[10px] gap-1"
-                                  onClick={() => setWorkspaceLead(lead)}
-                                  title="Open All-in-One Split Workspace"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setWorkspaceLead(lead);
+                                  }}
+                                  title="Add note / open workspace"
+                                  aria-label={`Add note for ${lead.name || 'member'}`}
                                 >
                                   <PanelRightOpen className="h-3 w-3 text-sky-400" />
                                 </Button>
@@ -3987,7 +4037,10 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                                   type="button"
                                   size="sm"
                                   className="h-7 px-2 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold"
-                                  onClick={() => {
+                                  title={`Call ${lead.name || 'member'}`}
+                                  aria-label={`Call ${lead.name || 'member'}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
                                     recordLastWorked(lead);
                                     openClickToCallModal({
                                       clientId: lead.id,
@@ -4002,15 +4055,44 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                                 >
                                   <Phone className="h-3 w-3" />
                                 </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-7 px-2 text-[10px] text-emerald-400 border-emerald-500/40"
-                                  onClick={() => onOpenWhatsApp(lead)}
-                                >
-                                  <MessageCircle className="h-3 w-3" />
-                                </Button>
+                                {(() => {
+                                  const waHref = lead.phone
+                                    ? buildSmartSalesWhatsAppUrl({
+                                        lead,
+                                        templateId: isExpiredMember ? 'winback_expired' : 'intro',
+                                        repName: currentUser?.name || 'INZAN Team',
+                                        lang: waLang,
+                                      })
+                                    : '';
+                                  return waHref ? (
+                                    <a
+                                      href={waHref}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        recordLastWorked(lead);
+                                      }}
+                                      title={`WhatsApp ${lead.name || 'member'}`}
+                                      aria-label={`Open WhatsApp chat with ${lead.name || 'member'}`}
+                                      className="inline-flex items-center justify-center h-7 px-2 rounded-md border border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10 text-[10px]"
+                                    >
+                                      <MessageCircle className="h-3 w-3" />
+                                    </a>
+                                  ) : (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      disabled
+                                      title="No phone number"
+                                      aria-label="No phone number"
+                                      className="h-7 px-2 text-[10px] text-muted-foreground border-border/50"
+                                    >
+                                      <MessageCircle className="h-3 w-3" />
+                                    </Button>
+                                  );
+                                })()}
                                 {isExpiredMember && (
                                 <a
                                   href={buildMemberProfileHref(lead.id)}
@@ -4377,14 +4459,14 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                             {latestNote ? (
                               <span className="text-foreground/90">
                                 {safeText(latestNote.text)}
-                                {safeText(latestNote.author) && (
-                                  <span className="text-muted-foreground ml-2">
-                                    — {safeText(latestNote.author)}
-                                    {latestNote.date
-                                      ? ` (${safeFormatDate(latestNote.date, 'MMM d, h:mm a')})`
-                                      : ''}
-                                  </span>
-                                )}
+                                {(() => {
+                                  const meta = formatNoteMeta({ date: latestNote.date, author: latestNote.author });
+                                  return (
+                                    <span className="block text-[10px] text-muted-foreground mt-0.5 truncate" title={meta.title}>
+                                      {meta.line}
+                                    </span>
+                                  );
+                                })()}
                               </span>
                             ) : (
                               <span className="text-muted-foreground italic">
