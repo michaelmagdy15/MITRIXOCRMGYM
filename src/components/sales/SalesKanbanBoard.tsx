@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Phone,
   MessageCircle,
@@ -11,6 +11,7 @@ import {
   PanelRightOpen,
   Pin,
   CalendarCheck2,
+  GripVertical,
 } from 'lucide-react';
 import type { Client } from '../../types';
 import type { SalesPinnedNote, SalesTask } from '../../utils/frappeSalesSuite';
@@ -43,7 +44,7 @@ interface SalesKanbanBoardProps {
   busyLeadId: string | null;
   onAdvanceStage: (
     lead: Client,
-    targetStage: 'Follow Up' | 'Trial' | 'No Answer' | 'Out of Selection'
+    targetStage: 'New' | 'Follow Up' | 'Trial' | 'No Answer' | 'Out of Selection'
   ) => Promise<void>;
   onConvertLead: (lead: Client) => void;
   onCallLead: (lead: Client) => void;
@@ -189,6 +190,13 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
     converted: 20,
     out_of_selection: 20,
   });
+  const [draggingLeadId, setDraggingLeadId] = useState<string | null>(null);
+  const [draggingFromCol, setDraggingFromCol] = useState<KanbanColumnId | null>(null);
+  const [dragOverCol, setDragOverCol] = useState<KanbanColumnId | null>(null);
+  const [optimisticCols, setOptimisticCols] = useState<Record<string, KanbanColumnId>>({});
+  const [justDroppedId, setJustDroppedId] = useState<string | null>(null);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const dropHighlightTimerRef = useRef<number | null>(null);
 
   const assumedDealLe = avgDealSizeLe > 0 ? avgDealSizeLe : 6500;
 
@@ -201,13 +209,94 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
       converted: [],
       out_of_selection: [],
     };
+    const pinnedTop: Array<{ col: KanbanColumnId; lead: Client }> = [];
     for (const lead of leads) {
       if (!lead || lead.isDeleted) continue;
-      const col = classifyKanbanColumn(lead);
-      map[col].push(lead);
+      const optCol = optimisticCols[lead.id];
+      if (optCol) {
+        pinnedTop.push({ col: optCol, lead });
+      } else {
+        const col = classifyKanbanColumn(lead);
+        map[col].push(lead);
+      }
+    }
+    for (const { col, lead } of pinnedTop) {
+      map[col].unshift(lead);
     }
     return map;
-  }, [leads]);
+  }, [leads, optimisticCols]);
+
+  const mapColumnToTargetStage = (
+    colId: KanbanColumnId
+  ): 'New' | 'Follow Up' | 'Trial' | 'No Answer' | 'Out of Selection' | null => {
+    if (colId === 'fresh') return 'New';
+    if (colId === 'following') return 'Follow Up';
+    if (colId === 'trial') return 'Trial';
+    if (colId === 'no_answer') return 'No Answer';
+    if (colId === 'out_of_selection') return 'Out of Selection';
+    return null;
+  };
+
+  const resetDragState = () => {
+    setDraggingLeadId(null);
+    setDraggingFromCol(null);
+    setDragOverCol(null);
+  };
+
+  const handleScrollerAutoScroll = (clientX: number) => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const rect = scroller.getBoundingClientRect();
+    const edge = 80;
+    if (clientX < rect.left + edge) {
+      const intensity = Math.max(4, Math.round(((rect.left + edge - clientX) / edge) * 18));
+      scroller.scrollLeft -= intensity;
+    } else if (clientX > rect.right - edge) {
+      const intensity = Math.max(4, Math.round(((clientX - (rect.right - edge)) / edge) * 18));
+      scroller.scrollLeft += intensity;
+    }
+  };
+
+  const handleColumnDrop = async (e: React.DragEvent<HTMLDivElement>, targetColId: KanbanColumnId) => {
+    e.preventDefault();
+    const leadId = e.dataTransfer.getData('text/plain') || draggingLeadId;
+    const sourceCol = draggingFromCol;
+    resetDragState();
+    if (!leadId) return;
+
+    const lead = leads.find((l) => l.id === leadId);
+    if (!lead) return;
+
+    const effectiveSource = sourceCol || optimisticCols[lead.id] || classifyKanbanColumn(lead);
+    if (effectiveSource === targetColId) return;
+
+    if (targetColId === 'converted') {
+      onConvertLead(lead);
+      return;
+    }
+
+    const targetStage = mapColumnToTargetStage(targetColId);
+    if (!targetStage) return;
+
+    setOptimisticCols((prev) => ({ ...prev, [lead.id]: targetColId }));
+    setJustDroppedId(lead.id);
+    if (dropHighlightTimerRef.current) {
+      window.clearTimeout(dropHighlightTimerRef.current);
+    }
+    dropHighlightTimerRef.current = window.setTimeout(() => {
+      setJustDroppedId((curr) => (curr === lead.id ? null : curr));
+    }, 900);
+
+    try {
+      await onAdvanceStage(lead, targetStage);
+    } finally {
+      setOptimisticCols((prev) => {
+        const next = { ...prev };
+        delete next[lead.id];
+        return next;
+      });
+    }
+  };
 
   const openPipelineTotalLe = useMemo(() => {
     const openCount =
@@ -227,6 +316,9 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
           <Badge variant="outline" className="font-mono text-[10px]">
             {leads.length.toLocaleString()} total records
           </Badge>
+          <span className="hidden md:inline text-[11px] font-normal text-muted-foreground">
+            · Drag cards across stages to snap them in
+          </span>
         </div>
         <div className="flex items-center gap-3 text-muted-foreground">
           <span>
@@ -242,18 +334,47 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
       </div>
 
       {/* Single horizontal scroller across all 6 stages with sticky headers (no double scroll) */}
-      <div className="flex gap-3 overflow-x-auto pb-3 items-start snap-x snap-mandatory">
+      <div
+        ref={scrollerRef}
+        onDragOver={(e) => {
+          if (draggingLeadId) {
+            e.preventDefault();
+            handleScrollerAutoScroll(e.clientX);
+          }
+        }}
+        className="flex gap-3 overflow-x-auto pb-3 items-start snap-x snap-mandatory"
+      >
         {COLUMNS.map((col) => {
           const items = grouped[col.id] || [];
           const limit = columnLimits[col.id] || 10;
           const visible = items.slice(0, limit);
           const isOpenCol = col.id !== 'converted' && col.id !== 'out_of_selection';
           const colEstimatedLe = isOpenCol ? Math.round(items.length * assumedDealLe) : 0;
+          const isDropTarget = Boolean(
+            draggingLeadId && draggingFromCol !== col.id && dragOverCol === col.id
+          );
 
           return (
             <div
               key={col.id}
-              className={`w-[280px] sm:w-[300px] shrink-0 snap-start rounded-xl border ${col.accentBorder} bg-muted/20 flex flex-col min-h-[220px]`}
+              onDragOver={(e) => {
+                if (!draggingLeadId) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (draggingFromCol !== col.id && dragOverCol !== col.id) {
+                  setDragOverCol(col.id);
+                }
+                handleScrollerAutoScroll(e.clientX);
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                  setDragOverCol((curr) => (curr === col.id ? null : curr));
+                }
+              }}
+              onDrop={(e) => void handleColumnDrop(e, col.id)}
+              className={`w-[280px] sm:w-[300px] shrink-0 snap-start rounded-xl border ${col.accentBorder} bg-muted/20 flex flex-col min-h-[220px] transition-all duration-150 ${
+                isDropTarget ? 'ring-2 ring-primary/70 bg-primary/[0.06] scale-[1.01] shadow-lg' : ''
+              }`}
             >
               <div className={`h-1.5 w-full rounded-t-xl ${col.topStripClass}`} />
               <div className="p-2.5 space-y-2.5 flex-1">
@@ -279,7 +400,14 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
               </div>
 
               <div className="space-y-2 pr-0.5">
-                {visible.length === 0 ? (
+                {isDropTarget && (
+                  <div className="rounded-lg border-2 border-dashed border-primary/70 bg-primary/10 px-2.5 py-3 text-center text-[11px] font-bold text-primary transition-all">
+                    {col.id === 'converted'
+                      ? 'Drop to open Convert / Sell'
+                      : `Drop to snap into ${col.title}`}
+                  </div>
+                )}
+                {visible.length === 0 && !isDropTarget ? (
                   <div className="py-8 text-center text-[11px] text-muted-foreground italic">
                     No leads in {col.title}
                   </div>
@@ -288,12 +416,43 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
                     const note = getLatestLeadNote(lead);
                     const score = scoreLeadCloseProbability(lead);
                     const isBusy = busyLeadId === lead.id;
+                    const isDraggable = !isBusy && col.id !== 'converted';
+                    const isDragging = draggingLeadId === lead.id;
+                    const isJustDropped = justDroppedId === lead.id;
 
                     return (
-                      <Card key={lead.id} className="border-border/80 bg-background/90">
+                      <Card
+                        key={lead.id}
+                        draggable={isDraggable}
+                        onDragStart={(e) => {
+                          if (!isDraggable) return;
+                          const target = e.target as HTMLElement | null;
+                          if (target?.closest('button, select, option, input')) {
+                            e.preventDefault();
+                            return;
+                          }
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', lead.id);
+                          setDraggingLeadId(lead.id);
+                          setDraggingFromCol(col.id);
+                        }}
+                        onDragEnd={resetDragState}
+                        className={`border-border/80 bg-background/90 transition-all duration-200 ${
+                          isDraggable ? 'cursor-grab active:cursor-grabbing' : ''
+                        } ${isDragging ? 'opacity-50 scale-[0.98] ring-2 ring-primary/50' : ''} ${
+                          isJustDropped ? 'ring-2 ring-emerald-400/70' : ''
+                        }`}
+                      >
                         <CardContent className="p-2.5 space-y-2">
                           <div className="flex items-start justify-between gap-1.5">
-                            <div className="min-w-0">
+                            <div className="flex items-start gap-1 min-w-0">
+                              {isDraggable && (
+                                <GripVertical
+                                  className="h-3.5 w-3.5 mt-0.5 shrink-0 text-muted-foreground/60"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <div className="min-w-0">
                               {onOpenWorkspace || onOpenMemberProfile ? (
                                 <a
                                   href={buildMemberProfileHref(lead.id)}
@@ -316,6 +475,7 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
                               )}
                               <div className="text-[10px] font-mono text-muted-foreground">
                                 {lead.phone || 'No phone'}
+                              </div>
                               </div>
                             </div>
                             {col.id !== 'converted' && (
@@ -416,8 +576,9 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
                               aria-label={`Move ${lead.name || 'lead'} to stage`}
                               disabled={isBusy}
                               value=""
+                              onMouseDown={(e) => e.stopPropagation()}
                               onChange={(e) => {
-                                const val = e.target.value as 'Follow Up' | 'Trial' | 'No Answer' | 'Out of Selection' | 'CONVERT' | '';
+                                const val = e.target.value as 'New' | 'Follow Up' | 'Trial' | 'No Answer' | 'Out of Selection' | 'CONVERT' | '';
                                 if (!val) return;
                                 if (val === 'CONVERT') onConvertLead(lead);
                                 else void onAdvanceStage(lead, val);
@@ -425,6 +586,7 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
                               className="block h-7 max-w-[130px] rounded-md border border-border bg-background px-1.5 text-[10px] font-semibold text-foreground"
                             >
                               <option value="">Move to…</option>
+                              <option value="New">Fresh / New</option>
                               <option value="Follow Up">Follow Up</option>
                               <option value="Trial">Trial / Tour</option>
                               <option value="No Answer">No Answer</option>

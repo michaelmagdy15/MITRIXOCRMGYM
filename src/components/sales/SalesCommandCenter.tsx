@@ -1355,9 +1355,20 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
 
   const handleKanbanStageMove = async (
     lead: Client,
-    targetStage: 'Follow Up' | 'Trial' | 'No Answer' | 'Out of Selection'
+    targetStage: 'New' | 'Follow Up' | 'Trial' | 'No Answer' | 'Out of Selection'
   ) => {
-    if (targetStage === 'Follow Up') {
+    if (targetStage === 'New') {
+      try {
+        await updateClient(lead.id, {
+          stage: 'New',
+          status: 'Lead',
+        } as any);
+        toast.success(`Moved ${lead.name || 'lead'} to Fresh / New`);
+      } catch (err: any) {
+        toast.error(err?.message || 'Could not move lead to Fresh / New.');
+        throw err;
+      }
+    } else if (targetStage === 'Follow Up') {
       await handleQuickOutcome(lead, {
         stage: 'Follow Up',
         outcome: 'Interested',
