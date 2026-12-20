@@ -53,14 +53,24 @@ export interface SalesHubBlacklistPanelProps {
 const PAGE_SIZE = 25;
 
 function getBlacklistReason(c: any): string {
-  return (
-    c?.blacklistedReason ||
-    c?.blacklistReason ||
-    (Array.isArray(c?.comments) && c.comments.length > 0
-      ? String(c.comments[c.comments.length - 1]?.text || '')
-      : '') ||
-    (c?.outOfSelection ? 'Out of Selection / Rejected' : 'Blacklisted')
-  );
+  const direct = String(c?.blacklistedReason || c?.blacklistReason || '').trim();
+  if (direct && direct.toLowerCase() !== 'blacklisted') return direct;
+  if (Array.isArray(c?.comments) && c.comments.length > 0) {
+    const last = String(c.comments[c.comments.length - 1]?.text || '').trim();
+    if (last) return last;
+  }
+  const lc = String(c?.lastCall?.text || c?.lastCallText || '').trim();
+  if (lc) return lc;
+  return c?.outOfSelection ? 'Out of Selection / Rejected' : 'No reason recorded';
+}
+
+function normalizeDisplayPhone(raw?: string): string {
+  const d = String(raw || '').replace(/\D/g, '');
+  if (!d) return '—';
+  if (d.startsWith('01') && d.length === 11) return `+2${d}`;
+  if (d.startsWith('1') && d.length === 10) return `+20${d}`;
+  if (d.startsWith('20')) return `+${d}`;
+  return String(raw || '').trim();
 }
 
 export const SalesHubBlacklistPanel: React.FC<SalesHubBlacklistPanelProps> = ({
@@ -89,7 +99,9 @@ export const SalesHubBlacklistPanel: React.FC<SalesHubBlacklistPanelProps> = ({
     total: number;
     matchedIds: string[];
     repBreakdown: Array<{ rep: string; count: number }>;
+    sampleNames: string[];
   } | null>(null);
+  const [sweepReason, setSweepReason] = useState('');
   const [loadingSweep, setLoadingSweep] = useState(false);
 
   // Quick Add Search Bar state
@@ -283,6 +295,9 @@ export const SalesHubBlacklistPanel: React.FC<SalesHubBlacklistPanelProps> = ({
 
   const handleSyncRedgits = async () => {
     if (!canBlacklist || !d1Active) return;
+    if (!window.confirm('Sync the Black-List from RedGITS now? This will mark newly matched RedGITS Black-List accounts in the CRM.')) {
+      return;
+    }
     setSyncingRedgits(true);
     try {
       const res = await syncRedgitsBlacklistD1();
@@ -308,11 +323,16 @@ export const SalesHubBlacklistPanel: React.FC<SalesHubBlacklistPanelProps> = ({
         5000,
         { page: 1, pageSize: 25 }
       );
+      const sampleNames = Array.isArray((res as any).sampleDocs || (res as any).docs)
+        ? ((res as any).sampleDocs || (res as any).docs).slice(0, 10).map((d: any) => String(d?.name || d?.id || 'Unnamed'))
+        : [];
       setSweepPreview({
         total: Number(res.total || 0),
         matchedIds: Array.isArray(res.matchedIds) ? res.matchedIds : [],
         repBreakdown: Array.isArray(res.repBreakdown) ? res.repBreakdown : [],
+        sampleNames,
       });
+      setSweepReason('');
       if ((res.total || 0) === 0) {
         toast.info('Zero unblacklisted Out-of-Selection leads found — already clean.');
       }
@@ -325,12 +345,21 @@ export const SalesHubBlacklistPanel: React.FC<SalesHubBlacklistPanelProps> = ({
 
   const handleConfirmSweep = async () => {
     if (!sweepPreview || sweepPreview.matchedIds.length === 0) return;
+    if (sweepPreview.total > sweepPreview.matchedIds.length) {
+      toast.error(`Safety block: ${sweepPreview.total.toLocaleString()} matched exceeds the ${sweepPreview.matchedIds.length.toLocaleString()} batch cap. Filter down before moving.`);
+      return;
+    }
+    if (sweepReason.trim().length < 3) {
+      toast.error('Please enter a reason (at least 3 characters) before moving records to Black-List.');
+      return;
+    }
     await applyBlacklistChange(
       sweepPreview.matchedIds,
       true,
-      'Out of Selection — swept to Black-List'
+      sweepReason.trim()
     );
     setSweepPreview(null);
+    setSweepReason('');
   };
 
   const handleQuickAddSearch = async (e: React.FormEvent) => {
@@ -426,16 +455,17 @@ export const SalesHubBlacklistPanel: React.FC<SalesHubBlacklistPanelProps> = ({
                 <Button
                   type="button"
                   size="sm"
+                  variant="outline"
                   disabled={loadingSweep}
                   onClick={() => void handlePreviewSweepOutOfSelection()}
-                  className="h-8 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white gap-1.5"
+                  className="h-8 text-xs font-bold border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1.5"
                 >
                   {loadingSweep ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <ShieldAlert className="h-3.5 w-3.5" />
                   )}
-                  Sweep Out-of-Selection → Black-List
+                  Scan Out-of-Selection
                 </Button>
               </>
             )}
@@ -453,15 +483,20 @@ export const SalesHubBlacklistPanel: React.FC<SalesHubBlacklistPanelProps> = ({
         </CardContent>
       </Card>
 
-      {/* Out-of-Selection Sweep Confirmation Banner */}
+      {/* Out-of-Selection Sweep Confirmation Banner (pinned above the fold) */}
       {sweepPreview && sweepPreview.total > 0 && (
         <Card className="border-rose-500 bg-rose-500/10">
-          <CardContent className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <CardContent className="p-3.5 space-y-3 text-xs">
             <div className="space-y-1">
               <div className="font-black text-rose-400 flex items-center gap-1.5">
-                <AlertTriangle className="h-4 w-4" />
+                <AlertTriangle className="h-4 w-4 shrink-0" />
                 Found {sweepPreview.total.toLocaleString()} scattered &ldquo;Out of Selection&rdquo; lead(s) not yet blacklisted
               </div>
+              {sweepPreview.total > sweepPreview.matchedIds.length && (
+                <div className="text-[11px] font-bold text-amber-400">
+                  Safety block: {sweepPreview.total.toLocaleString()} matches exceed the {sweepPreview.matchedIds.length.toLocaleString()} scan cap. Narrow the filter before moving.
+                </div>
+              )}
               {sweepPreview.repBreakdown.length > 0 && (
                 <div className="text-[11px] text-muted-foreground flex flex-wrap gap-1.5">
                   <span>By Rep:</span>
@@ -472,27 +507,49 @@ export const SalesHubBlacklistPanel: React.FC<SalesHubBlacklistPanelProps> = ({
                   ))}
                 </div>
               )}
+              {sweepPreview.sampleNames.length > 0 && (
+                <div className="text-[11px] text-muted-foreground">
+                  <span className="font-semibold text-foreground/80">Sample ({sweepPreview.sampleNames.length}): </span>
+                  {sweepPreview.sampleNames.join(', ')}
+                </div>
+              )}
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setSweepPreview(null)}
-                className="h-8 text-xs"
-              >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                disabled={busyAction}
-                onClick={() => void handleConfirmSweep()}
-                className="h-8 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white gap-1"
-              >
-                <Check className="h-3.5 w-3.5" />
-                Move ALL {sweepPreview.matchedIds.length.toLocaleString()} → Black-List
-              </Button>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+              <Input
+                value={sweepReason}
+                onChange={(e) => setSweepReason(e.target.value)}
+                placeholder="Reason for blacklisting these records (required)"
+                aria-label="Sweep reason"
+                className="h-8 text-xs flex-1 bg-background"
+              />
+              <div className="flex items-center gap-2 shrink-0">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setSweepPreview(null);
+                    setSweepReason('');
+                  }}
+                  className="h-8 text-xs"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={
+                    busyAction ||
+                    sweepPreview.total > sweepPreview.matchedIds.length ||
+                    sweepReason.trim().length < 3
+                  }
+                  onClick={() => void handleConfirmSweep()}
+                  className="h-8 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white gap-1"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  Move ALL {sweepPreview.matchedIds.length.toLocaleString()} → Black-List
+                </Button>
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -698,11 +755,23 @@ export const SalesHubBlacklistPanel: React.FC<SalesHubBlacklistPanelProps> = ({
                   </TableCell>
                 </TableRow>
               ) : (
-                displayedRows.map((c) => {
+                (() => {
+                  const phoneCounts = new Map<string, number>();
+                  const deduped: Client[] = [];
+                  for (const row of displayedRows) {
+                    const norm = normalizeDisplayPhone(row.phone);
+                    const key = norm !== '—' ? norm.replace(/\D/g, '') : `id:${row.id}`;
+                    phoneCounts.set(key, (phoneCounts.get(key) || 0) + 1);
+                    if (phoneCounts.get(key) === 1) deduped.push(row);
+                  }
+                  return deduped.map((c) => {
                   const isChecked = selectedIds.includes(c.id);
                   const reason = getBlacklistReason(c);
                   const actor = (c as any).blacklistedBy || c.salesName || BLACKLIST_REP_NAME;
                   const dt = (c as any).blacklistedAt || c.updatedAt || c.createdAt;
+                  const normPhone = normalizeDisplayPhone(c.phone);
+                  const phoneKey = normPhone !== '—' ? normPhone.replace(/\D/g, '') : `id:${c.id}`;
+                  const dupCount = phoneCounts.get(phoneKey) || 1;
                   return (
                     <TableRow key={c.id}>
                       {canBlacklist && (
@@ -735,10 +804,15 @@ export const SalesHubBlacklistPanel: React.FC<SalesHubBlacklistPanelProps> = ({
                               #{c.memberId || c.leadId || c.id}
                             </Badge>
                           </a>
+                          {dupCount > 1 && (
+                            <Badge variant="outline" className="text-[9px] border-amber-500/40 text-amber-400">
+                              {dupCount} accounts
+                            </Badge>
+                          )}
                         </div>
                       </TableCell>
                       <TableCell className="text-xs font-mono text-muted-foreground">
-                        {c.phone || '—'}
+                        {normPhone}
                       </TableCell>
                       <TableCell className="text-xs max-w-[260px]">
                         <span className="text-rose-400 font-medium line-clamp-2">{reason}</span>
@@ -771,7 +845,8 @@ export const SalesHubBlacklistPanel: React.FC<SalesHubBlacklistPanelProps> = ({
                       </TableCell>
                     </TableRow>
                   );
-                })
+                });
+                })()
               )}
             </TableBody>
           </Table>
