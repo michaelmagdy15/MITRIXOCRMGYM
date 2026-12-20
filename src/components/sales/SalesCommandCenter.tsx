@@ -54,6 +54,7 @@ import {
   MessageSquarePlus,
   MoreHorizontal,
   Lock,
+  Trash2,
 } from 'lucide-react';
 import { collection, deleteDoc, doc, onSnapshot, setDoc } from 'firebase/firestore';
 import { db } from '../../firebase';
@@ -71,7 +72,7 @@ import {
 } from 'recharts';
 import { toast } from 'sonner';
 import { useAppData } from '../../context';
-import type { Client } from '../../types';
+import type { Client, LeadStage } from '../../types';
 import { isAssignableSalesUser } from '../../constants';
 import {
   fetchClientsPageD1,
@@ -140,6 +141,7 @@ import { DiagnoseFirstDrawer } from './DiagnoseFirstDrawer';
 import { FacilityTourModeModal } from './FacilityTourModeModal';
 import { ShiftCockpitAndManagerPanel } from './ShiftCockpitAndManagerPanel';
 import { SalesHubRateCardPanel } from './SalesHubRateCardPanel';
+import { ConfirmDialog } from '../ConfirmDialog';
 import { SalesHubInstantLookup } from './SalesHubInstantLookup';
 import { SalesHubBlacklistPanel } from './SalesHubBlacklistPanel';
 import { FrappeLeadWorkspaceDrawer } from './FrappeLeadWorkspaceDrawer';
@@ -271,6 +273,8 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
     loadingHistoricalPayments,
     fetchHistoricalPayments,
     canAssignLeads,
+    canDeleteRecords,
+    deleteMultipleClients,
     updateClient,
     addComment,
     addInteraction,
@@ -595,6 +599,8 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
   const [untouchedFilter, setUntouchedFilter] = useState<'all' | '24h' | '3d' | '7d'>('all');
   const [notesFilter, setNotesFilter] = useState<'all' | 'no_notes' | 'has_notes'>('all');
   const [bulkReassignRepId, setBulkReassignRepId] = useState<string>('');
+  const [bulkStageValue, setBulkStageValue] = useState<string>('');
+  const [isBulkDeleteDialogOpen, setIsBulkDeleteDialogOpen] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
 
   const savedViewsStorageKey = `inzan_sales_saved_views_${currentUser?.id || 'default'}`;
@@ -4936,7 +4942,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
 
       {/* Floating Multi-Select Bulk Action Bar */}
       {selectedLeadIds.length > 0 && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex flex-wrap items-center gap-2 rounded-2xl border border-primary/40 bg-background/95 backdrop-blur-md shadow-2xl px-4 py-2.5 text-xs">
+        <div className="fixed bottom-20 md:bottom-4 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-1rem)] flex flex-wrap items-center gap-2 rounded-2xl border border-primary/40 bg-background/95 backdrop-blur-md shadow-2xl px-4 py-2.5 text-xs">
           <Badge className="bg-primary text-primary-foreground font-mono">
             {selectedLeadIds.length} Selected
           </Badge>
@@ -4958,13 +4964,53 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
           >
             <CalendarCheck2 className="h-3.5 w-3.5 text-sky-400" /> Bulk Create Task
           </Button>
-          {canAssignLeads && salesReps.length > 0 && (
+          <div className="inline-flex items-center gap-1">
+            <Select value={bulkStageValue} onValueChange={setBulkStageValue}>
+              <SelectTrigger className="h-8 w-[135px] text-xs" aria-label="Bulk update stage">
+                <SelectValue placeholder="Update Stage..." />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="New">New</SelectItem>
+                <SelectItem value="Trial">Int. &amp; Trial</SelectItem>
+                <SelectItem value="Follow Up">Follow Up</SelectItem>
+                <SelectItem value="Lost">Lost</SelectItem>
+              </SelectContent>
+            </Select>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={bulkBusy || !bulkStageValue}
+              onClick={async () => {
+                if (!bulkStageValue || selectedLeadIds.length === 0) return;
+                setBulkBusy(true);
+                try {
+                  for (const id of selectedLeadIds) {
+                    await updateClient(id, { stage: bulkStageValue as LeadStage });
+                  }
+                  const stageLabel = bulkStageValue === 'Trial' ? 'Int. & Trial' : bulkStageValue;
+                  toast.success(`Updated stage to ${stageLabel} for ${selectedLeadIds.length} lead(s).`);
+                  setBulkStageValue('');
+                  setSelectedLeadIds([]);
+                } catch (err: any) {
+                  toast.error(err?.message || 'Failed to update stage for selected leads.');
+                } finally {
+                  setBulkBusy(false);
+                }
+              }}
+              className="h-8 text-xs border-sky-500/40 text-sky-300"
+            >
+              Apply Stage
+            </Button>
+          </div>
+          {canAssignLeads && (
             <div className="inline-flex items-center gap-1">
               <Select value={bulkReassignRepId} onValueChange={setBulkReassignRepId}>
-                <SelectTrigger className="h-8 w-[140px] text-xs">
-                  <SelectValue placeholder="Reassign rep..." />
+                <SelectTrigger className="h-8 w-[155px] text-xs" aria-label="Assign or transfer selected leads">
+                  <SelectValue placeholder="Assign / Transfer..." />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="max-h-72">
+                  <SelectItem value="unassigned">Unassigned</SelectItem>
                   {salesReps.map((r) => (
                     <SelectItem key={r.id} value={r.id}>
                       {r.name || r.email}
@@ -4978,31 +5024,70 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                 variant="outline"
                 disabled={bulkBusy || !bulkReassignRepId}
                 onClick={async () => {
-                  const targetRep = salesReps.find((r) => r.id === bulkReassignRepId);
-                  if (!targetRep || selectedLeadsList.length === 0) return;
+                  if (!bulkReassignRepId || selectedLeadIds.length === 0) return;
+                  const isRep = currentUser?.role === 'rep';
+                  const isUnassigned = bulkReassignRepId === 'unassigned';
+                  const targetRep = isUnassigned ? null : salesReps.find((r) => r.id === bulkReassignRepId);
+                  if (!isUnassigned && !targetRep) return;
                   setBulkBusy(true);
+                  let updated = 0;
                   try {
                     const nowIso = new Date().toISOString();
-                    for (const lead of selectedLeadsList.slice(0, 50)) {
-                      await updateClient(lead.id, {
-                        assignedTo: targetRep.id,
-                        salesRep: targetRep.id,
-                        salesName: targetRep.name || targetRep.email,
-                        assignedAt: nowIso,
-                        assignedBy: currentUser?.name || 'Manager',
-                      } as any);
+                    for (const id of selectedLeadIds) {
+                      const existing = selectedLeadsList.find((l) => l.id === id) || clients.find((c) => c.id === id);
+                      if (isRep && existing?.assignedTo) continue;
+                      if (isUnassigned) {
+                        await updateClient(id, {
+                          assignedTo: '',
+                          salesRep: undefined,
+                          salesName: undefined,
+                          assignedAt: undefined,
+                          transferredAt: undefined,
+                          assignedBy: currentUser?.name || currentUser?.id || 'Manager',
+                        } as any);
+                      } else if (targetRep) {
+                        const repDisplay = targetRep.name || targetRep.email;
+                        await updateClient(id, {
+                          assignedTo: targetRep.id,
+                          salesRep: repDisplay,
+                          salesName: repDisplay,
+                          assignedAt: nowIso,
+                          transferredAt: nowIso,
+                          assignedBy: currentUser?.name || currentUser?.id || 'Manager',
+                        } as any);
+                      }
+                      updated += 1;
                     }
-                    toast.success(`Reassigned ${Math.min(selectedLeadsList.length, 50)} lead(s) to ${targetRep.name || targetRep.email}`);
+                    toast.success(
+                      isUnassigned
+                        ? `Unassigned ${updated} lead(s).`
+                        : `Assigned ${updated} lead(s) to ${targetRep?.name || targetRep?.email}.`
+                    );
+                    setBulkReassignRepId('');
                     setSelectedLeadIds([]);
+                  } catch (err: any) {
+                    toast.error(err?.message || `Updated ${updated} lead(s) before error.`);
                   } finally {
                     setBulkBusy(false);
                   }
                 }}
                 className="h-8 text-xs border-purple-500/40 text-purple-300"
               >
-                <UserPlus className="h-3.5 w-3.5 mr-1" /> Reassign
+                <UserPlus className="h-3.5 w-3.5 mr-1" /> Assign / Transfer
               </Button>
             </div>
+          )}
+          {canDeleteRecords && (
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              disabled={bulkBusy}
+              onClick={() => setIsBulkDeleteDialogOpen(true)}
+              className="h-8 text-xs"
+            >
+              <Trash2 className="h-3.5 w-3.5 mr-1" /> Delete Selected
+            </Button>
           )}
           <Button
             type="button"
@@ -5015,6 +5100,27 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
           </Button>
         </div>
       )}
+      <ConfirmDialog
+        isOpen={isBulkDeleteDialogOpen}
+        onOpenChange={setIsBulkDeleteDialogOpen}
+        title="Delete Multiple Leads"
+        description={`Are you sure you want to delete ${selectedLeadIds.length} selected lead(s)? This action cannot be undone.`}
+        variant="destructive"
+        confirmText="Delete All Selected"
+        onConfirm={async () => {
+          setBulkBusy(true);
+          try {
+            const count = selectedLeadIds.length;
+            await deleteMultipleClients(selectedLeadIds);
+            toast.success(`Deleted ${count} lead(s).`);
+            setSelectedLeadIds([]);
+          } catch (err: any) {
+            toast.error(err?.message || 'Failed to delete selected leads.');
+          } finally {
+            setBulkBusy(false);
+          }
+        }}
+      />
       {/* Sticky mobile bottom tab bar (320px–767px) with safe-area padding & 44px+ tap targets */}
       <nav
         aria-label="Sales Hub mobile navigation"
