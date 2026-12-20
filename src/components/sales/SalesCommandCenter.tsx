@@ -3845,7 +3845,10 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                           border: '1px solid #2a2a2a',
                           borderRadius: '10px',
                           fontSize: '12px',
+                          color: '#f5f5f5',
                         }}
+                        itemStyle={{ color: '#f5f5f5' }}
+                        labelStyle={{ color: '#e2e8f0', fontWeight: 700 }}
                       />
                       <Bar
                         dataKey="count"
@@ -3886,7 +3889,10 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                           border: '1px solid #2a2a2a',
                           borderRadius: '10px',
                           fontSize: '12px',
+                          color: '#f5f5f5',
                         }}
+                        itemStyle={{ color: '#f5f5f5' }}
+                        labelStyle={{ color: '#e2e8f0', fontWeight: 700 }}
                       />
                       <Area
                         type="monotone"

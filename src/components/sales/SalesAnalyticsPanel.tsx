@@ -119,6 +119,7 @@ export const SalesAnalyticsPanel: React.FC<SalesAnalyticsPanelProps> = ({
   onInspectRep,
 }) => {
   const [range, setRange] = useState<SalesAnalyticsRange>('month');
+  const [analyticsTab, setAnalyticsTab] = useState<'overview' | 'team' | 'pipeline'>('overview');
   const [repSortKey, setRepSortKey] = useState<RepSortKey>(
     canViewFullRevenue ? 'totalRevenueLe' : 'convertedCount'
   );
@@ -486,7 +487,33 @@ export const SalesAnalyticsPanel: React.FC<SalesAnalyticsPanelProps> = ({
         </Button>
       </div>
 
-      {/* Zoho MoM Executive KPI Header Strip */}
+      {/* 3-Tab Sub-Navigation (keeps each Analytics view calm and scannable) */}
+      <div className="inline-flex flex-wrap rounded-xl border border-border bg-muted/40 p-1 gap-1">
+        {(
+          [
+            { id: 'overview', label: 'Overview' },
+            { id: 'team', label: 'Team & Reps' },
+            { id: 'pipeline', label: 'Pipeline & Sources' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setAnalyticsTab(tab.id)}
+            className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+              analyticsTab === tab.id
+                ? 'bg-background text-foreground shadow-sm border border-border/80'
+                : 'text-muted-foreground hover:text-foreground border border-transparent'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {analyticsTab === 'overview' && (
+      <div className="space-y-4">
+      {/* Executive KPI Header Strip */}
       <MoMKpiHeaderStrip
         mom={momSummary}
         avgDealSizeLe={analytics.avgDealSizeLe}
@@ -496,7 +523,7 @@ export const SalesAnalyticsPanel: React.FC<SalesAnalyticsPanelProps> = ({
         revenueLabelPrefix={canViewFullRevenue ? 'Sales' : 'My Revenue'}
       />
 
-      {/* Zoho Visual Gauges & Individual Target Trackers */}
+      {/* Visual Gauges & Individual Target Trackers */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <TargetSpeedometerGauge
           title={canViewFullRevenue ? (repUser ? `${repUser.name} Monthly Target` : 'Club Monthly Target') : 'My Personal Monthly Target'}
@@ -758,7 +785,10 @@ export const SalesAnalyticsPanel: React.FC<SalesAnalyticsPanelProps> = ({
                     border: '1px solid #2a2a2a',
                     borderRadius: '10px',
                     fontSize: '12px',
+                    color: '#f5f5f5',
                   }}
+                  itemStyle={{ color: '#f5f5f5' }}
+                  labelStyle={{ color: '#e2e8f0', fontWeight: 700 }}
                 />
                 <Legend wrapperStyle={{ fontSize: '11px' }} />
                 <Bar dataKey="newRevenueLe" name="New Sales (LE)" stackId="rev" fill="#10b981" radius={[0, 0, 0, 0]} />
@@ -787,7 +817,10 @@ export const SalesAnalyticsPanel: React.FC<SalesAnalyticsPanelProps> = ({
                     border: '1px solid #2a2a2a',
                     borderRadius: '10px',
                     fontSize: '12px',
+                    color: '#f5f5f5',
                   }}
+                  itemStyle={{ color: '#f5f5f5' }}
+                  labelStyle={{ color: '#e2e8f0', fontWeight: 700 }}
                 />
                 <Legend wrapperStyle={{ fontSize: '11px' }} />
                 <Bar dataKey="leadsCreated" name="Leads Created" fill="#3b82f6" radius={[5, 5, 0, 0]} />
@@ -797,10 +830,14 @@ export const SalesAnalyticsPanel: React.FC<SalesAnalyticsPanelProps> = ({
           </CardContent>
         </Card>
       </div>
+      </div>
+      )}
 
+      {analyticsTab === 'team' && (
+      <div className="space-y-4">
       {isManagerView ? (
         <>
-          {/* Zoho Transposed Sales Comparator */}
+          {/* Transposed Sales Comparator */}
           <ZohoSalesComparatorGrid
             reps={repMatrix}
             onInspectRep={onInspectRep}
@@ -968,14 +1005,18 @@ export const SalesAnalyticsPanel: React.FC<SalesAnalyticsPanelProps> = ({
           </CardContent>
         </Card>
       )}
+      </div>
+      )}
 
-      {/* Zoho Trapezoid Pipeline Funnel & Open Pipeline Probability Histogram */}
+      {analyticsTab === 'pipeline' && (
+      <div className="space-y-4">
+      {/* Pipeline Funnel & Open Pipeline Probability Histogram */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <TrapezoidStageFunnel steps={analytics.funnelSteps} />
         <ProbabilityHistogramChart data={probHistogram} />
       </div>
 
-      {/* Zoho Color-Intensity Monthly Activity Heatmaps */}
+      {/* Color-Intensity Monthly Activity Heatmaps */}
       <ActivityHeatmapGrid ownerHeatmap={ownerHeatmap} sourceHeatmap={sourceHeatmap} />
 
       {/* Lead Source ROI Table + Chart */}
@@ -1069,7 +1110,10 @@ export const SalesAnalyticsPanel: React.FC<SalesAnalyticsPanelProps> = ({
                     border: '1px solid #2a2a2a',
                     borderRadius: '10px',
                     fontSize: '12px',
+                    color: '#f5f5f5',
                   }}
+                  itemStyle={{ color: '#f5f5f5' }}
+                  labelStyle={{ color: '#e2e8f0', fontWeight: 700 }}
                 />
                 <Bar dataKey="answerRatePct" name="Answer Rate %" fill="#10b981" radius={[5, 5, 0, 0]} />
               </BarChart>
@@ -1105,7 +1149,10 @@ export const SalesAnalyticsPanel: React.FC<SalesAnalyticsPanelProps> = ({
                       border: '1px solid #2a2a2a',
                       borderRadius: '10px',
                       fontSize: '12px',
+                      color: '#f5f5f5',
                     }}
+                    itemStyle={{ color: '#f5f5f5' }}
+                    labelStyle={{ color: '#e2e8f0', fontWeight: 700 }}
                   />
                   <Bar dataKey="revenueLe" name="Revenue (LE)" radius={[6, 6, 0, 0]}>
                     {analytics.packageMix.map((entry, idx) => (
@@ -1154,6 +1201,8 @@ export const SalesAnalyticsPanel: React.FC<SalesAnalyticsPanelProps> = ({
           </CardContent>
         </Card>
       </div>
+      </div>
+      )}
     </div>
   );
 };

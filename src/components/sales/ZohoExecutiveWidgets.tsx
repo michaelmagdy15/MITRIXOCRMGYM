@@ -309,7 +309,10 @@ export const NewVsRenewalArcGauge: React.FC<NewVsRenewalArcGaugeProps> = ({
                   border: '1px solid #2a2a2a',
                   borderRadius: '10px',
                   fontSize: '12px',
+                  color: '#f5f5f5',
                 }}
+                itemStyle={{ color: '#f5f5f5' }}
+                labelStyle={{ color: '#e2e8f0', fontWeight: 700 }}
               />
             </PieChart>
           </ResponsiveContainer>
@@ -377,40 +380,38 @@ export const IndividualTargetTrackerBars: React.FC<IndividualTargetTrackerBarsPr
 
             return (
               <div key={row.repId} className="space-y-1">
-                <div className="flex items-center justify-between text-[11px]">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
                   <button
                     type="button"
                     onClick={() => onInspectRep?.(row.repId)}
-                    className={`inline-flex items-center gap-1.5 font-bold ${
+                    className={`inline-flex items-center gap-1.5 font-bold min-w-0 ${
                       onInspectRep ? 'hover:text-emerald-400 cursor-pointer' : ''
                     }`}
                   >
-                    <span className="h-5 w-5 rounded-full bg-sky-500/20 border border-sky-500/40 text-sky-300 text-[9px] font-black inline-flex items-center justify-center">
+                    <span className="h-5 w-5 rounded-full bg-sky-500/20 border border-sky-500/40 text-sky-300 text-[9px] font-black inline-flex items-center justify-center shrink-0">
                       {initials || 'R'}
                     </span>
-                    <span className="truncate max-w-[130px]">{row.repName}</span>
+                    <span className="truncate max-w-[125px]">{row.repName}</span>
                   </button>
-                  <span className="font-mono text-muted-foreground">
-                    Target: {row.targetLe.toLocaleString()} LE ({row.pct}%)
+                  <span className="font-mono text-muted-foreground shrink-0">
+                    <strong className="text-foreground">{row.actualLe.toLocaleString()}</strong> / {row.targetLe.toLocaleString()} LE ({row.pct}%)
                   </span>
                 </div>
 
-                <div className="relative h-6 w-full rounded-full bg-muted/60 overflow-hidden flex items-center">
+                <div className="relative h-3.5 w-full rounded-full bg-muted/60 overflow-hidden flex items-center">
                   <div
-                    className={`h-full rounded-full transition-all flex items-center px-2.5 text-[10px] font-black text-white font-mono whitespace-nowrap ${
+                    className={`h-full rounded-full transition-all ${
                       row.pct >= 100
                         ? 'bg-emerald-500'
                         : row.pct >= 65
                         ? 'bg-sky-500'
                         : 'bg-amber-500'
                     }`}
-                    style={{ width: `${Math.max(row.actualLe > 0 ? 16 : 0, barWidthPct)}%` }}
-                  >
-                    {row.actualLe.toLocaleString()} LE
-                  </div>
+                    style={{ width: `${Math.max(row.actualLe > 0 ? 4 : 0, barWidthPct)}%` }}
+                  />
                   {/* Vertical Target Marker */}
                   <div
-                    className="absolute top-0 bottom-0 w-0.5 bg-white/80 shadow"
+                    className="absolute top-0 bottom-0 w-0.5 bg-white/90 shadow"
                     style={{ left: `${targetLinePct}%` }}
                     title={`Target: ${row.targetLe.toLocaleString()} LE`}
                   />
@@ -447,7 +448,7 @@ export const TrapezoidStageFunnel: React.FC<TrapezoidStageFunnelProps> = ({ step
           Pipeline by Stage Funnel
         </CardTitle>
         <CardDescription className="text-xs">
-          Visual Zoho-style stage drop-off from incoming lead to converted member
+          Stage drop-off from incoming lead to paying member
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -558,7 +559,10 @@ export const ProbabilityHistogramChart: React.FC<ProbabilityHistogramChartProps>
                 border: '1px solid #2a2a2a',
                 borderRadius: '10px',
                 fontSize: '12px',
+                color: '#f5f5f5',
               }}
+              itemStyle={{ color: '#f5f5f5' }}
+              labelStyle={{ color: '#e2e8f0', fontWeight: 700 }}
             />
             <Bar dataKey="count" name="Open Leads" radius={[6, 6, 0, 0]}>
               {data.map((entry) => (
@@ -684,7 +688,7 @@ export const ZohoSalesComparatorGrid: React.FC<ZohoSalesComparatorGridProps> = (
       <CardHeader className="pb-2">
         <CardTitle className="text-sm flex items-center gap-2">
           <Users className="h-4 w-4 text-sky-400" />
-          Zoho Sales Performance Comparator (Top {topReps.length} Reps)
+          Top Rep Comparison (Top {topReps.length} Reps)
         </CardTitle>
         <CardDescription className="text-xs">
           Transposed side-by-side comparison across revenue, call velocity, speed-to-lead &amp; collections
@@ -798,7 +802,7 @@ export const ActivityHeatmapGrid: React.FC<ActivityHeatmapGridProps> = ({
                 Monthly Activity by Sales Rep
               </CardTitle>
               <CardDescription className="text-xs">
-                Zoho intensity matrix across the last {ownerHeatmap.months.length} months
+                Activity heatmap across the last {ownerHeatmap.months.length} months
               </CardDescription>
             </div>
             <div className="inline-flex rounded-lg border bg-muted/50 p-0.5 text-[11px]">
@@ -824,11 +828,18 @@ export const ActivityHeatmapGrid: React.FC<ActivityHeatmapGridProps> = ({
           </div>
         </CardHeader>
         <CardContent className="overflow-x-auto">
-          {ownerHeatmap.rows.length === 0 ? (
-            <div className="py-8 text-center text-xs text-muted-foreground">
-              No active reps in heatmap.
-            </div>
-          ) : (
+          {(() => {
+            const activeOwnerRows = ownerHeatmap.rows.filter(
+              (row) => (ownerMetric === 'converted' ? row.totalConverted : row.totalLeads) > 0
+            );
+            if (activeOwnerRows.length === 0) {
+              return (
+                <div className="py-8 text-center text-xs text-muted-foreground">
+                  No attributed rep activity recorded in this period.
+                </div>
+              );
+            }
+            return (
             <table className="w-full text-xs border-separate border-spacing-1">
               <thead>
                 <tr>
@@ -849,7 +860,7 @@ export const ActivityHeatmapGrid: React.FC<ActivityHeatmapGridProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {ownerHeatmap.rows.map((row) => {
+                {activeOwnerRows.map((row) => {
                   const rowTotal =
                     ownerMetric === 'converted' ? row.totalConverted : row.totalLeads;
                   return (
@@ -883,7 +894,8 @@ export const ActivityHeatmapGrid: React.FC<ActivityHeatmapGridProps> = ({
                 })}
               </tbody>
             </table>
-          )}
+            );
+          })()}
         </CardContent>
       </Card>
 
