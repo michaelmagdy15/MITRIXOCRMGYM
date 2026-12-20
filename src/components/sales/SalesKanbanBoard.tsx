@@ -293,12 +293,18 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
                         <CardContent className="p-2.5 space-y-2">
                           <div className="flex items-start justify-between gap-1.5">
                             <div className="min-w-0">
-                              {onOpenMemberProfile ? (
+                              {onOpenWorkspace || onOpenMemberProfile ? (
                                 <a
                                   href={buildMemberProfileHref(lead.id)}
-                                  onClick={(e) => handleSpaAnchorClick(e, () => onOpenMemberProfile(lead.id))}
+                                  onClick={(e) => {
+                                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return;
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    if (onOpenWorkspace) onOpenWorkspace(lead);
+                                    else onOpenMemberProfile?.(lead.id);
+                                  }}
                                   className="text-xs font-bold truncate text-foreground hover:underline no-underline block"
-                                  title={`${lead.name || 'Unnamed Lead'} (Ctrl+Click for new tab)`}
+                                  title={`${lead.name || 'Unnamed Lead'} — open workspace (Ctrl+Click for full profile)`}
                                 >
                                   {lead.name || 'Unnamed Lead'}
                                 </a>

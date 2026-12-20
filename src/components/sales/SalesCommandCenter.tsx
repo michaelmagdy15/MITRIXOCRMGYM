@@ -3970,8 +3970,13 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                             <TableCell className="text-xs sticky left-9 z-10 bg-card shadow-[2px_0_4px_-2px_rgba(0,0,0,0.3)] min-w-[180px]">
                               <a
                                 href={buildMemberProfileHref(lead.id)}
-                                onClick={(e) => handleSpaAnchorClick(e, () => onOpenMemberProfile(lead.id))}
-                                title="Open profile (Ctrl+Click for new tab)"
+                                onClick={(e) => {
+                                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return;
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setWorkspaceLead(lead);
+                                }}
+                                title="Open lead workspace (Ctrl+Click for full profile in new tab)"
                                 className="font-bold text-foreground hover:underline no-underline block"
                               >
                                 {lead.name || 'Unnamed Lead'}
