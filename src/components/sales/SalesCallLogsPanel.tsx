@@ -13,7 +13,7 @@ import type { Client, User } from '../../types';
 import { openClickToCallModal } from '../../services/clickToCallService';
 import { safeFormatDate } from '../../utils/dateUtils';
 import { cairoCurrentMonthKey, cairoDayKey, monthBounds } from '../../utils/noteMeta';
-import { downloadFile } from '../../utils/download';
+import { downloadCSV } from '../../utils/download';
 import {
   computeCallLogMetrics,
   extractUnifiedCallLogs,
@@ -47,9 +47,27 @@ export const SalesCallLogsPanel: React.FC<SalesCallLogsPanelProps> = ({
   const [search, setSearch] = useState('');
   const [channelFilter, setChannelFilter] = useState<string>('all');
   const [outcomeFilter, setOutcomeFilter] = useState<string>('all');
-  const [dateRange, setDateRange] = useState<'today' | '7d' | '30d' | 'all'>('7d');
+  const [dateRange, setDateRange] = useState<'month' | 'today' | '7d' | '30d' | 'all'>('month');
   const [monthFilter, setMonthFilter] = useState<string>(() => cairoCurrentMonthKey());
   const [authorFilter, setAuthorFilter] = useState<string>('all');
+  const [page, setPage] = useState(1);
+  const pageSize = 50;
+
+  const hasOutcomeNoteContradiction = (outcome: string, notes: string): boolean => {
+    const o = String(outcome || '').trim().toLowerCase();
+    const n = String(notes || '').trim().toLowerCase();
+    if (!o || !n) return false;
+    if (o === 'interested' && /\b(not interested|wrong number|don't call|do not call|rejected|refused)\b/.test(n)) {
+      return true;
+    }
+    if ((o === 'not interested' || o === 'rejected') && /\b(wants to join|booked trial|coming tomorrow|paid)\b/.test(n)) {
+      return true;
+    }
+    return false;
+  };
+
+  const cleanNoteText = (raw: string): string =>
+    String(raw || '').replace(/^(\[[^\]]*\]\s*)+/, '').trim() || String(raw || '');
 
   const leadMap = useMemo(() => {
     const map = new Map<string, Client>();
@@ -93,7 +111,7 @@ export const SalesCallLogsPanel: React.FC<SalesCallLogsPanelProps> = ({
         : 0;
 
     return allLogs.filter((row) => {
-      if (monthFilter) {
+      if (dateRange === 'month' && monthFilter) {
         if (!cairoDayKey(row.timestampMs).startsWith(monthFilter)) return false;
       } else if (cutoffMs > 0 && row.timestampMs < cutoffMs) {
         return false;
@@ -127,6 +145,10 @@ export const SalesCallLogsPanel: React.FC<SalesCallLogsPanelProps> = ({
   }, [allLogs, search, channelFilter, outcomeFilter, dateRange, monthFilter, authorFilter, canSeeAllSalesNumbers]);
 
   const metrics = useMemo(() => computeCallLogMetrics(filteredLogs), [filteredLogs]);
+  const totalPages = Math.max(1, Math.ceil(filteredLogs.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pageStart = (safePage - 1) * pageSize;
+  const pageRows = filteredLogs.slice(pageStart, pageStart + pageSize);
 
   const handleExportCsv = () => {
     const header = ['Date', 'Lead', 'Phone', 'Channel', 'Outcome', 'Notes', 'Rep'];
@@ -143,10 +165,9 @@ export const SalesCallLogsPanel: React.FC<SalesCallLogsPanelProps> = ({
         .map((cell) => `"${String(cell || '')}"`)
         .join(',')
     );
-    downloadFile(
+    downloadCSV(
       [header.join(','), ...lines].join('\n'),
-      `inzan-call-logs-${new Date().toISOString().slice(0, 10)}.csv`,
-      'text/csv;charset=utf-8;'
+      `inzan-call-logs-${new Date().toISOString().slice(0, 10)}.csv`
     );
   };
 
@@ -198,6 +219,9 @@ export const SalesCallLogsPanel: React.FC<SalesCallLogsPanelProps> = ({
               <div className="text-2xl font-bold font-mono text-emerald-400">
                 {metrics.answerRatePct}%
               </div>
+              <div className="text-[10px] text-muted-foreground">
+                {Math.round((metrics.answerRatePct / 100) * metrics.totalCalls)} of {metrics.totalCalls} calls
+              </div>
             </div>
             <CheckCircle2 className="h-5 w-5 text-emerald-400" />
           </CardContent>
@@ -242,42 +266,39 @@ export const SalesCallLogsPanel: React.FC<SalesCallLogsPanelProps> = ({
               className="h-8 text-xs pl-8"
             />
           </div>
-          <div className="flex items-center gap-1.5">
-            <Input
-              type="month"
-              value={monthFilter}
-              onChange={(e) => setMonthFilter(e.target.value)}
-              aria-label="Filter logs by month"
-              className="h-8 w-[145px] text-xs"
-            />
-            {monthFilter && (
-              <>
-                <Badge variant="secondary" className="text-[10px] whitespace-nowrap">
-                  {monthBounds(monthFilter)?.label || monthFilter} · {filteredLogs.length} entries
-                </Badge>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="h-8 px-2 text-xs"
-                  onClick={() => setMonthFilter('')}
-                >
-                  Clear
-                </Button>
-              </>
-            )}
-          </div>
-          <Select value={dateRange} onValueChange={(v) => { setMonthFilter(''); setDateRange(v as typeof dateRange); }}>
-            <SelectTrigger className="h-8 w-[120px] text-xs">
+          {/* Single unified date control */}
+          <Select
+            value={dateRange}
+            onValueChange={(v) => {
+              const next = v as typeof dateRange;
+              setDateRange(next);
+              if (next === 'month' && !monthFilter) setMonthFilter(cairoCurrentMonthKey());
+              setPage(1);
+            }}
+          >
+            <SelectTrigger className="h-9 w-[135px] text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
+              <SelectItem value="month">By Month</SelectItem>
               <SelectItem value="today">Today</SelectItem>
               <SelectItem value="7d">Last 7 Days</SelectItem>
               <SelectItem value="30d">Last 30 Days</SelectItem>
               <SelectItem value="all">All Time</SelectItem>
             </SelectContent>
           </Select>
+          {dateRange === 'month' && (
+            <Input
+              type="month"
+              value={monthFilter}
+              onChange={(e) => {
+                setMonthFilter(e.target.value);
+                setPage(1);
+              }}
+              aria-label="Filter logs by month"
+              className="h-9 w-[145px] text-xs"
+            />
+          )}
           <Select value={channelFilter} onValueChange={setChannelFilter}>
             <SelectTrigger className="h-8 w-[120px] text-xs">
               <SelectValue placeholder="Channel" />
@@ -343,26 +364,38 @@ export const SalesCallLogsPanel: React.FC<SalesCallLogsPanelProps> = ({
                 <TableHead className="text-xs">Outcome</TableHead>
                 <TableHead className="text-xs">Notes</TableHead>
                 <TableHead className="text-xs">Consultant</TableHead>
-                <TableHead className="text-xs text-right">Actions</TableHead>
+                <TableHead className="text-xs text-right min-w-[130px] whitespace-nowrap">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filteredLogs.length === 0 ? (
+              {pageRows.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={7} className="text-center py-10 text-xs text-muted-foreground">
                     No call logs match the selected filters.
                   </TableCell>
                 </TableRow>
               ) : (
-                filteredLogs.slice(0, 120).map((row) => {
+                pageRows.map((row) => {
                   const lead = leadMap.get(row.leadId);
+                  const noteClean = cleanNoteText(row.notes || '');
+                  const contradicts = hasOutcomeNoteContradiction(row.outcome, noteClean);
                   return (
                     <TableRow key={row.id}>
                       <TableCell className="text-[11px] font-mono text-muted-foreground whitespace-nowrap">
                         {safeFormatDate(row.dateIso, 'MMM d, HH:mm')}
                       </TableCell>
                       <TableCell className="text-xs">
-                        <div className="font-semibold text-foreground">{row.leadName}</div>
+                        {lead ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenLeadWorkspace(lead)}
+                            className="font-semibold text-foreground hover:text-primary hover:underline text-left"
+                          >
+                            {row.leadName}
+                          </button>
+                        ) : (
+                          <div className="font-semibold text-foreground">{row.leadName}</div>
+                        )}
                         <div className="text-[10px] font-mono text-muted-foreground">
                           {row.leadPhone || 'No phone'}
                         </div>
@@ -373,22 +406,29 @@ export const SalesCallLogsPanel: React.FC<SalesCallLogsPanelProps> = ({
                         </Badge>
                       </TableCell>
                       <TableCell>
-                        <Badge
-                          variant={
-                            row.outcome.toLowerCase().includes('not answer')
-                              ? 'destructive'
-                              : 'secondary'
-                          }
-                          className="text-[10px]"
-                        >
-                          {row.outcome}
-                        </Badge>
+                        <div className="flex flex-col items-start gap-1">
+                          <Badge
+                            variant={
+                              row.outcome.toLowerCase().includes('not answer')
+                                ? 'destructive'
+                                : 'secondary'
+                            }
+                            className="text-[10px]"
+                          >
+                            {row.outcome}
+                          </Badge>
+                          {contradicts && (
+                            <Badge variant="outline" className="text-[9px] border-amber-500/50 text-amber-400">
+                              Check outcome
+                            </Badge>
+                          )}
+                        </div>
                       </TableCell>
-                      <TableCell className="text-xs text-muted-foreground max-w-[280px] truncate">
-                        {row.notes || '—'}
+                      <TableCell className="text-xs text-muted-foreground max-w-[280px]" title={noteClean || undefined}>
+                        <div className="line-clamp-2 break-words">{noteClean || '—'}</div>
                       </TableCell>
                       <TableCell className="text-xs">{row.author}</TableCell>
-                      <TableCell className="text-right">
+                      <TableCell className="text-right min-w-[130px] whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           {renderCallBack(row)}
                           {lead && (
@@ -398,7 +438,8 @@ export const SalesCallLogsPanel: React.FC<SalesCallLogsPanelProps> = ({
                               variant="outline"
                               className="h-7 px-2 text-[11px]"
                               onClick={() => onOpenLeadWorkspace(lead)}
-                              title="Open Split Workspace"
+                              title="Open Lead Workspace"
+                              aria-label={`Open workspace for ${row.leadName}`}
                             >
                               <PanelRightOpen className="h-3 w-3 text-sky-400" />
                             </Button>
@@ -411,6 +452,41 @@ export const SalesCallLogsPanel: React.FC<SalesCallLogsPanelProps> = ({
               )}
             </TableBody>
           </Table>
+          {filteredLogs.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 border-t border-border text-xs text-muted-foreground">
+              <span>
+                Showing {pageStart + 1}–{Math.min(pageStart + pageSize, filteredLogs.length)} of {filteredLogs.length} logs
+                {dateRange === 'month' && monthFilter ? ` · ${monthBounds(monthFilter)?.label || monthFilter}` : ''}
+              </span>
+              {totalPages > 1 && (
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 px-2.5 text-xs"
+                    disabled={safePage <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  >
+                    Prev
+                  </Button>
+                  <span className="px-1 font-mono">
+                    {safePage} / {totalPages}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 px-2.5 text-xs"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  >
+                    Next
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>
