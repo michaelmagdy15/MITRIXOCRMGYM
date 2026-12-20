@@ -4,7 +4,11 @@ import {
   AlertTriangle,
   BarChart3,
   Clock,
+  Download,
+  Flame,
+  History,
   Lock,
+  Megaphone,
   Monitor,
   MousePointerClick,
   Pause,
@@ -33,21 +37,35 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
   aggregateTelemetrySnapshot,
   canAccessLiveTelemetry,
   getCairoDayKey,
   getLiveTelemetryOwnerLabel,
   normalizeTelemetryTenant,
+  type CrmAuditLogInput,
   type LiveTelemetryEventBatch,
   type LiveTelemetrySession,
   type TelemetryAudience,
   type TelemetryDeviceType,
+  type UnifiedLogKind,
 } from '../services/liveTelemetryService';
 
-type TelemetryTab = 'radar' | 'staff' | 'features' | 'perf';
+type TelemetryTab = 'radar' | 'media' | 'staff' | 'features' | 'perf' | 'logs';
 type TimeRange = 'live' | 'today' | '7d';
 type RadarFilter = 'all' | 'online' | 'member' | 'staff' | 'coach' | 'mobile' | 'desktop';
+type LogFilter = 'all' | 'audit' | 'click' | 'screen' | 'issues';
+
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+
+const TOOLTIP_STYLE = {
+  backgroundColor: '#121212',
+  border: '1px solid #2a2a2a',
+  borderRadius: '10px',
+  fontSize: '12px',
+  color: '#f5f5f5',
+};
 
 function formatRelative(ts: number, nowMs: number): string {
   if (!ts) return 'Never';
@@ -61,15 +79,59 @@ function formatRelative(ts: number, nowMs: number): string {
   return new Date(ts).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
 }
 
+function formatClock(ts: number): string {
+  if (!ts) return '—';
+  try {
+    return new Date(ts).toLocaleString('en-GB', {
+      timeZone: 'Africa/Cairo',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+  } catch {
+    return new Date(ts).toISOString().slice(11, 19);
+  }
+}
+
 function formatMs(ms: number): string {
   if (!ms || ms <= 0) return '—';
   return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms}ms`;
+}
+
+function csvCell(v: unknown): string {
+  const s = String(v ?? '');
+  return `"${s.replace(/"/g, '""')}"`;
+}
+
+function triggerCsvDownload(filename: string, headers: string[], rows: unknown[][]): void {
+  const csv = [headers.map(csvCell).join(','), ...rows.map((r) => r.map(csvCell).join(','))].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 function DeviceIcon({ type }: { type: TelemetryDeviceType }) {
   if (type === 'mobile') return <Smartphone className="h-3.5 w-3.5 text-emerald-400 shrink-0" />;
   if (type === 'tablet') return <Tablet className="h-3.5 w-3.5 text-sky-400 shrink-0" />;
   return <Monitor className="h-3.5 w-3.5 text-amber-400 shrink-0" />;
+}
+
+function logBadgeClass(kind: UnifiedLogKind): string {
+  if (kind === 'audit') return 'bg-purple-500/15 text-purple-300 border-purple-500/35';
+  if (kind === 'error') return 'bg-rose-500/15 text-rose-300 border-rose-500/35';
+  if (kind === 'rage_click') return 'bg-orange-500/15 text-orange-300 border-orange-500/35';
+  if (kind === 'funnel') return 'bg-amber-500/15 text-amber-300 border-amber-500/35';
+  if (kind === 'click') return 'bg-sky-500/15 text-sky-300 border-sky-500/35';
+  return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
 }
 
 interface LiveTelemetryDashboardProps {
@@ -85,6 +147,7 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
 
   const [sessions, setSessions] = useState<LiveTelemetrySession[]>([]);
   const [batches, setBatches] = useState<LiveTelemetryEventBatch[]>([]);
+  const [auditLogs, setAuditLogs] = useState<CrmAuditLogInput[]>([]);
   const [staffDirectory, setStaffDirectory] = useState<
     Array<{ id: string; name?: string; email?: string; role?: string }>
   >([]);
@@ -97,15 +160,31 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
   const [search, setSearch] = useState('');
   const [featureAudience, setFeatureAudience] = useState<'all' | TelemetryAudience>('all');
   const [featureDevice, setFeatureDevice] = useState<'all' | 'mobile' | 'desktop'>('all');
+  const [logFilter, setLogFilter] = useState<LogFilter>('all');
+  const [logSearch, setLogSearch] = useState('');
+  const [selectedSession, setSelectedSession] = useState<LiveTelemetrySession | null>(null);
+  const [campaignSpend, setCampaignSpend] = useState<Record<string, string>>({});
 
   const fetchTelemetry = useCallback(async () => {
     if (!allowed) return;
     try {
-      const [sessSnap, evSnap, usersSnap] = await Promise.all([
-        getDocs(query(collection(db, 'live_telemetry_sessions'), orderBy('lastSeenAt', 'desc'), limit(250))),
-        getDocs(query(collection(db, 'live_telemetry_events'), orderBy('createdAt', 'desc'), limit(300))),
+      const fetchAuditSafe = async () => {
+        try {
+          return await getDocs(
+            query(collection(db, 'auditLogs'), orderBy('timestamp', 'desc'), limit(250))
+          );
+        } catch {
+          return await getDocs(query(collection(db, 'auditLogs'), limit(250)));
+        }
+      };
+
+      const [sessSnap, evSnap, usersSnap, auditSnap] = await Promise.all([
+        getDocs(query(collection(db, 'live_telemetry_sessions'), orderBy('lastSeenAt', 'desc'), limit(300))),
+        getDocs(query(collection(db, 'live_telemetry_events'), orderBy('createdAt', 'desc'), limit(350))),
         getDocs(collection(db, 'users')),
+        fetchAuditSafe().catch(() => null),
       ]);
+
       setSessions(
         sessSnap.docs.map((d) => ({ ...(d.data() as LiveTelemetrySession), id: d.id }))
       );
@@ -123,6 +202,11 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
           };
         })
       );
+      if (auditSnap) {
+        setAuditLogs(
+          auditSnap.docs.map((d) => ({ ...(d.data() as Record<string, unknown>), id: d.id })) as CrmAuditLogInput[]
+        );
+      }
       setLastUpdatedAt(Date.now());
     } catch (err) {
       console.warn('[LiveTelemetry] fetch error:', err);
@@ -144,8 +228,7 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
     return () => window.clearInterval(timer);
   }, [allowed, isLive, fetchTelemetry]);
 
-  // Scope sessions & batches by selected time range
-  const { scopedSessions, scopedBatches } = useMemo(() => {
+  const { scopedSessions, scopedBatches, scopedAuditLogs } = useMemo(() => {
     const now = Date.now();
     const todayKey = getCairoDayKey(now);
     const cutoff7d = now - 7 * 24 * 60 * 60 * 1000;
@@ -161,19 +244,33 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
       if (timeRange === 'today') return b.dayKey === todayKey;
       return (b.createdAt || 0) >= cutoff7d;
     };
+    const aFilter = (a: CrmAuditLogInput) => {
+      const ts = typeof a.timestamp === 'number' ? a.timestamp : Date.parse(String(a.timestamp || ''));
+      if (!Number.isFinite(ts)) return false;
+      if (timeRange === 'live') return ts >= cutoffLive;
+      if (timeRange === 'today') return getCairoDayKey(ts) === todayKey;
+      return ts >= cutoff7d;
+    };
 
     return {
       scopedSessions: sessions.filter(sFilter),
       scopedBatches: batches.filter(bFilter),
+      scopedAuditLogs: auditLogs.filter(aFilter),
     };
-  }, [sessions, batches, timeRange]);
+  }, [sessions, batches, auditLogs, timeRange]);
 
   const snapshot = useMemo(
-    () => aggregateTelemetrySnapshot(scopedSessions, scopedBatches, lastUpdatedAt, staffDirectory),
-    [scopedSessions, scopedBatches, lastUpdatedAt, staffDirectory]
+    () =>
+      aggregateTelemetrySnapshot(
+        scopedSessions,
+        scopedBatches,
+        lastUpdatedAt,
+        staffDirectory,
+        scopedAuditLogs
+      ),
+    [scopedSessions, scopedBatches, lastUpdatedAt, staffDirectory, scopedAuditLogs]
   );
 
-  // Audience/device-filtered feature & button breakdown for the Features tab
   const featureSnapshot = useMemo(() => {
     const filteredBatches = scopedBatches.filter((b) => {
       if (featureAudience !== 'all' && b.audience !== featureAudience) return false;
@@ -183,7 +280,7 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
       if (featureDevice === 'desktop' && b.deviceType !== 'desktop') return false;
       return true;
     });
-    return aggregateTelemetrySnapshot(scopedSessions, filteredBatches, lastUpdatedAt, staffDirectory);
+    return aggregateTelemetrySnapshot(scopedSessions, filteredBatches, lastUpdatedAt, staffDirectory, []);
   }, [scopedSessions, scopedBatches, featureAudience, featureDevice, lastUpdatedAt, staffDirectory]);
 
   const filteredRadar = useMemo(() => {
@@ -198,14 +295,68 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
       }
       if (radarFilter === 'desktop' && s.deviceType !== 'desktop') return false;
       if (q) {
-        const hay = `${s.userName} ${s.email} ${s.role} ${s.currentScreen} ${s.os} ${s.browser}`.toLowerCase();
+        const hay = `${s.userName} ${s.email} ${s.role} ${s.currentScreen} ${s.os} ${s.browser} ${s.attribution?.utmCampaign || ''} ${s.attribution?.channel || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
   }, [snapshot.allSessionsSorted, radarFilter, search, lastUpdatedAt]);
 
-  // Hard security deny for anyone other than Michael & Fady
+  const filteredLogs = useMemo(() => {
+    const q = logSearch.trim().toLowerCase();
+    return snapshot.unifiedLogs.filter((entry) => {
+      if (logFilter === 'audit' && entry.kind !== 'audit') return false;
+      if (logFilter === 'click' && entry.kind !== 'click') return false;
+      if (logFilter === 'screen' && entry.kind !== 'screen') return false;
+      if (logFilter === 'issues' && entry.kind !== 'error' && entry.kind !== 'rage_click') {
+        return false;
+      }
+      if (q) {
+        const hay = `${entry.userName} ${entry.role} ${entry.screenOrEntity} ${entry.summary} ${entry.details} ${entry.channel || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [snapshot.unifiedLogs, logFilter, logSearch]);
+
+  const selectedJourney = useMemo(() => {
+    if (!selectedSession) return [];
+    const events: Array<{ ts: number; type: string; label: string; screen: string; detail: string }> = [];
+    for (const b of batches) {
+      if (b.userId !== selectedSession.userId) continue;
+      for (const ev of b.events || []) {
+        events.push({
+          ts: Number(ev.ts || b.createdAt || 0),
+          type: ev.type,
+          label: ev.label,
+          screen: ev.screen,
+          detail: ev.errorMsg || (ev.dwellMs ? `${Math.round(ev.dwellMs / 1000)}s dwell` : ev.loadMs ? `${ev.loadMs}ms load` : ''),
+        });
+      }
+    }
+    return events.sort((a, b) => b.ts - a.ts).slice(0, 80);
+  }, [selectedSession, batches]);
+
+  const handleExportCsv = () => {
+    if (activeTab === 'media') {
+      triggerCsvDownload(
+        `telemetry-campaigns-${getCairoDayKey()}.csv`,
+        ['Campaign', 'Channel', 'Source', 'Medium', 'Creative', 'Sessions', 'Unique Users', 'Click IDs', 'Package Views', 'Payment Views', 'Est. Conv %', 'Ad Spend (EGP)', 'Est. CPL/CAC'],
+        snapshot.mediaBuying.campaigns.map((c) => {
+          const spend = Number(campaignSpend[c.key] || 0);
+          const cpa = spend > 0 && c.paymentViews > 0 ? Math.round(spend / c.paymentViews) : '';
+          return [c.campaign, c.channel, c.source, c.medium, c.content, c.sessions, c.uniqueUsers, c.clickIds, c.packageViews, c.paymentViews, `${c.convPct}%`, spend || '', cpa];
+        })
+      );
+      return;
+    }
+    triggerCsvDownload(
+      `telemetry-audit-history-${getCairoDayKey()}.csv`,
+      ['Timestamp (Cairo)', 'Type', 'User', 'Role/Branch', 'Device', 'Screen/Entity', 'Summary', 'Details', 'Channel'],
+      filteredLogs.map((l) => [formatClock(l.ts), l.kind, l.userName, l.role, l.deviceLabel, l.screenOrEntity, l.summary, l.details, l.channel || ''])
+    );
+  };
+
   if (!allowed) {
     return (
       <div className="min-h-[60vh] flex items-center justify-center p-6">
@@ -247,7 +398,7 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
             </Badge>
           </div>
           <p className="text-xs sm:text-sm text-muted-foreground">
-            Real-time visibility into who is using the Mobile App and PC, staff adoption, most/least used features, most clicked buttons, performance, and errors.
+            Enterprise live radar, media-buying UTM &amp; funnel attribution, rage-click alerts, shared-account anomaly checks, and unified CRM audit logs.
           </p>
         </div>
 
@@ -275,28 +426,42 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
             ))}
           </div>
 
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setIsLive((v) => !v)}
-            className="h-9 text-xs font-bold gap-1.5"
-          >
+          <Button type="button" variant="outline" size="sm" onClick={handleExportCsv} className="h-9 text-xs font-bold gap-1.5">
+            <Download className="h-3.5 w-3.5" />
+            Export CSV
+          </Button>
+          <Button type="button" variant="outline" size="sm" onClick={() => setIsLive((v) => !v)} className="h-9 text-xs font-bold gap-1.5">
             {isLive ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
             {isLive ? 'Pause' : 'Resume'}
           </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void fetchTelemetry()}
-            className="h-9 text-xs font-bold gap-1.5"
-          >
+          <Button type="button" variant="outline" size="sm" onClick={() => void fetchTelemetry()} className="h-9 text-xs font-bold gap-1.5">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
         </div>
       </div>
+
+      {/* Shared-Account Anomaly Alert Banner */}
+      {snapshot.sharedAccountAlerts.length > 0 && (
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-bold text-rose-300">
+                Shared-Account Alert: {snapshot.sharedAccountAlerts.length} staff account(s) active on multiple devices within 15 min
+              </span>
+              <div className="text-rose-200/80 mt-0.5">
+                {snapshot.sharedAccountAlerts
+                  .map((a) => `${a.userName} (${a.deviceCount} devices: ${a.devices.join(' / ')})`)
+                  .join(' · ')}
+              </div>
+            </div>
+          </div>
+          <Button type="button" size="sm" variant="outline" onClick={() => setActiveTab('staff')} className="h-8 text-xs border-rose-500/40 text-rose-300 shrink-0">
+            Inspect Staff
+          </Button>
+        </div>
+      )}
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2.5 sm:gap-3">
@@ -314,7 +479,7 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
         <Card>
           <CardContent className="p-3.5 space-y-1">
             <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center justify-between">
-              Active Today
+              Active / Stickiness
               <Users className="h-3.5 w-3.5 text-sky-400" />
             </div>
             <div className="text-2xl font-black tabular-nums">{snapshot.activeToday}</div>
@@ -327,22 +492,26 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
         <Card>
           <CardContent className="p-3.5 space-y-1">
             <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center justify-between">
-              Mobile App
+              Mobile vs PC
               <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
             </div>
-            <div className="text-2xl font-black tabular-nums">{snapshot.mobileCount + snapshot.tabletCount}</div>
-            <div className="text-[11px] text-muted-foreground">{snapshot.tabletCount} tablet · iOS/Android</div>
+            <div className="text-2xl font-black tabular-nums">
+              {snapshot.mobileCount + snapshot.tabletCount} <span className="text-sm font-semibold text-muted-foreground">/ {snapshot.desktopCount}</span>
+            </div>
+            <div className="text-[11px] text-muted-foreground">App/Phone vs Desktop</div>
           </CardContent>
         </Card>
 
         <Card>
           <CardContent className="p-3.5 space-y-1">
             <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center justify-between">
-              Desktop / PC
-              <Monitor className="h-3.5 w-3.5 text-amber-400" />
+              Ad Attribution
+              <Megaphone className="h-3.5 w-3.5 text-amber-400" />
             </div>
-            <div className="text-2xl font-black tabular-nums">{snapshot.desktopCount}</div>
-            <div className="text-[11px] text-muted-foreground">Web browser sessions</div>
+            <div className="text-2xl font-black tabular-nums">{snapshot.mediaBuying.attributionCoveragePct}%</div>
+            <div className="text-[11px] text-muted-foreground">
+              {snapshot.mediaBuying.clickIdCount} click IDs captured
+            </div>
           </CardContent>
         </Card>
 
@@ -359,17 +528,17 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
           </CardContent>
         </Card>
 
-        <Card className={snapshot.totalErrors > 0 ? 'border-rose-500/40 bg-rose-500/5' : ''}>
+        <Card className={snapshot.totalErrors + snapshot.totalRageClicks > 0 ? 'border-rose-500/40 bg-rose-500/5' : ''}>
           <CardContent className="p-3.5 space-y-1">
             <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center justify-between">
-              Issues / Errors
-              <AlertTriangle className={`h-3.5 w-3.5 ${snapshot.totalErrors > 0 ? 'text-rose-400' : 'text-muted-foreground'}`} />
+              Errors / Rage
+              <Flame className={`h-3.5 w-3.5 ${snapshot.totalErrors + snapshot.totalRageClicks > 0 ? 'text-rose-400' : 'text-muted-foreground'}`} />
             </div>
-            <div className={`text-2xl font-black tabular-nums ${snapshot.totalErrors > 0 ? 'text-rose-400' : ''}`}>
-              {snapshot.totalErrors}
+            <div className={`text-2xl font-black tabular-nums ${snapshot.totalErrors + snapshot.totalRageClicks > 0 ? 'text-rose-400' : ''}`}>
+              {snapshot.totalErrors} <span className="text-sm font-semibold text-orange-400">/ {snapshot.totalRageClicks}</span>
             </div>
             <div className="text-[11px] text-muted-foreground">
-              {snapshot.totalClicks} clicks logged
+              {snapshot.unifiedLogs.length} logs · {snapshot.totalClicks} clicks
             </div>
           </CardContent>
         </Card>
@@ -381,9 +550,11 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
           {(
             [
               { id: 'radar', label: 'Live Radar', icon: Activity },
-              { id: 'staff', label: `Staff Adoption (${activeStaffCount}/${totalStaffCount})`, icon: Users },
+              { id: 'media', label: 'Media Buying & Ads', icon: Megaphone },
+              { id: 'staff', label: `Staff (${activeStaffCount}/${totalStaffCount})`, icon: Users },
               { id: 'features', label: 'Features & Clicks', icon: MousePointerClick },
-              { id: 'perf', label: `Performance & Issues (${snapshot.totalErrors})`, icon: ShieldAlert },
+              { id: 'perf', label: `Issues (${snapshot.totalErrors + snapshot.totalRageClicks})`, icon: AlertTriangle },
+              { id: 'logs', label: `Audit & History (${snapshot.unifiedLogs.length})`, icon: History },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -410,7 +581,7 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
         </span>
       </div>
 
-      {/* TAB 1: LIVE RADAR */}
+      {/* TAB 1: LIVE RADAR (CLICKABLE FOR USER JOURNEY REPLAY) */}
       {activeTab === 'radar' && (
         <Card>
           <CardHeader className="pb-3 space-y-3">
@@ -418,7 +589,7 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
               <div>
                 <CardTitle className="text-sm font-bold">Who Is Using the App or PC</CardTitle>
                 <CardDescription className="text-xs">
-                  Live presence across Members, Staff, and Coaches — updated every 45 seconds.
+                  Click any row to inspect that user’s full timestamped journey, clicks, attribution tags, and errors.
                 </CardDescription>
               </div>
               <div className="relative w-full sm:w-64">
@@ -426,7 +597,7 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
                 <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search user, screen, OS…"
+                  placeholder="Search user, campaign, screen…"
                   className="pl-8 h-9 text-xs"
                 />
               </div>
@@ -461,7 +632,7 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
           <CardContent className="p-0 overflow-x-auto">
             {filteredRadar.length === 0 ? (
               <div className="p-8 text-center text-xs text-muted-foreground">
-                No telemetry sessions match this filter yet. As users open screens or tap buttons, they will appear here automatically.
+                No telemetry sessions match this filter yet.
               </div>
             ) : (
               <table className="w-full text-xs">
@@ -470,24 +641,26 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
                     <th className="text-left px-4 py-2.5">User</th>
                     <th className="text-left px-3 py-2.5">Type</th>
                     <th className="text-left px-3 py-2.5">Device</th>
+                    <th className="text-left px-3 py-2.5">Channel</th>
                     <th className="text-left px-3 py-2.5">Current Screen</th>
                     <th className="text-right px-3 py-2.5">Actions</th>
-                    <th className="text-right px-3 py-2.5">Errors</th>
+                    <th className="text-right px-3 py-2.5">Issues</th>
                     <th className="text-right px-4 py-2.5">Last Seen</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">
                   {filteredRadar.map((s) => {
                     const online = lastUpdatedAt - (s.lastSeenAt || 0) <= 120_000;
+                    const issueSum = (s.errorsCount || 0) + (s.rageClicksCount || 0);
                     return (
-                      <tr key={s.id} className="hover:bg-muted/20">
+                      <tr
+                        key={s.id}
+                        onClick={() => setSelectedSession(s)}
+                        className="hover:bg-muted/30 cursor-pointer transition-colors"
+                      >
                         <td className="px-4 py-2.5 font-semibold whitespace-nowrap">
                           <div className="flex items-center gap-2">
-                            <span
-                              className={`h-2 w-2 rounded-full shrink-0 ${
-                                online ? 'bg-emerald-400 animate-pulse' : 'bg-muted-foreground/40'
-                              }`}
-                            />
+                            <span className={`h-2 w-2 rounded-full shrink-0 ${online ? 'bg-emerald-400 animate-pulse' : 'bg-muted-foreground/40'}`} />
                             <div>
                               <div className="text-foreground">{s.userName || s.email || s.userId}</div>
                               <div className="text-[10px] text-muted-foreground font-normal">{s.email}</div>
@@ -504,23 +677,17 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
                             <DeviceIcon type={s.deviceType} />
                             <span className="capitalize">{s.deviceType}</span>
                             <span className="text-muted-foreground">· {s.os}</span>
-                            {s.isNativeApp || s.isPwa ? (
-                              <Badge className="bg-sky-500/15 text-sky-400 border-sky-500/30 text-[9px] px-1.5 py-0">
-                                APP
-                              </Badge>
-                            ) : null}
                           </span>
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap text-muted-foreground">
+                          {s.attribution?.channel || 'Direct / App'}
                         </td>
                         <td className="px-3 py-2.5 font-mono text-[11px] text-emerald-400 whitespace-nowrap">
                           {s.currentScreen || '—'}
                         </td>
                         <td className="px-3 py-2.5 text-right tabular-nums">{s.actionsCount || 0}</td>
                         <td className="px-3 py-2.5 text-right tabular-nums">
-                          {s.errorsCount > 0 ? (
-                            <span className="text-rose-400 font-bold">{s.errorsCount}</span>
-                          ) : (
-                            <span className="text-muted-foreground">0</span>
-                          )}
+                          {issueSum > 0 ? <span className="text-rose-400 font-bold">{issueSum}</span> : <span className="text-muted-foreground">0</span>}
                         </td>
                         <td className="px-4 py-2.5 text-right text-muted-foreground whitespace-nowrap">
                           {formatRelative(s.lastSeenAt, lastUpdatedAt)}
@@ -535,13 +702,200 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
         </Card>
       )}
 
-      {/* TAB 2: STAFF ADOPTION */}
+      {/* TAB 2: MEDIA BUYING & ADS INTELLIGENCE */}
+      {activeTab === 'media' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <Megaphone className="h-4 w-4 text-amber-400" />
+                  Traffic by Acquisition Channel
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Auto-captured from UTM parameters, fbclid, gclid, ttclid &amp; referrer
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="h-60 px-2">
+                {snapshot.mediaBuying.channels.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-xs text-muted-foreground">
+                    No sessions captured yet.
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={snapshot.mediaBuying.channels} layout="vertical" margin={{ left: 16, right: 20 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
+                      <XAxis type="number" allowDecimals={false} tick={{ fontSize: 10 }} />
+                      <YAxis dataKey="label" type="category" width={115} tick={{ fontSize: 10 }} />
+                      <Tooltip contentStyle={TOOLTIP_STYLE} itemStyle={{ color: '#f5f5f5' }} labelStyle={{ color: '#e2e8f0', fontWeight: 700 }} />
+                      <Bar dataKey="count" name="Sessions" fill="#f59e0b" radius={[0, 6, 6, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <BarChart3 className="h-4 w-4 text-emerald-400" />
+                  Conversion Funnel &amp; Drop-Off
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Shows exactly where paid &amp; organic visitors leave the journey
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2.5 pt-2">
+                {snapshot.mediaBuying.funnel.map((step, idx) => (
+                  <div key={step.step} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-foreground">{step.step}</span>
+                      <span className="tabular-nums text-muted-foreground">
+                        <strong className="text-foreground">{step.count}</strong> users · {step.pctOfTop}%
+                        {idx > 0 && step.dropOffPct > 0 && (
+                          <span className="text-rose-400 ml-1.5">(-{step.dropOffPct}% drop)</span>
+                        )}
+                      </span>
+                    </div>
+                    <div className="h-2.5 w-full rounded-full bg-muted overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-emerald-500 transition-all"
+                        style={{ width: `${Math.max(step.count > 0 ? 4 : 0, step.pctOfTop)}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          </div>
+
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm">Campaign &amp; Ad Creative Attribution (with Live CPL / CAC)</CardTitle>
+              <CardDescription className="text-xs">
+                Enter optional ad spend (EGP) per campaign to compute instant cost per payment-intent user.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="p-0 overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="border-y border-border bg-muted/30 text-[10px] uppercase tracking-wider text-muted-foreground">
+                  <tr>
+                    <th className="text-left px-4 py-2.5">Campaign</th>
+                    <th className="text-left px-3 py-2.5">Channel</th>
+                    <th className="text-left px-3 py-2.5">Creative (utm_content)</th>
+                    <th className="text-right px-3 py-2.5">Sessions</th>
+                    <th className="text-right px-3 py-2.5">Click IDs</th>
+                    <th className="text-right px-3 py-2.5">Pkg Views</th>
+                    <th className="text-right px-3 py-2.5">Payments</th>
+                    <th className="text-right px-3 py-2.5">Ad Spend (EGP)</th>
+                    <th className="text-right px-4 py-2.5">Est. CAC</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60">
+                  {snapshot.mediaBuying.campaigns.map((c) => {
+                    const spend = Number(campaignSpend[c.key] || 0);
+                    const cac = spend > 0 && c.paymentViews > 0 ? Math.round(spend / c.paymentViews) : 0;
+                    return (
+                      <tr key={c.key} className="hover:bg-muted/20">
+                        <td className="px-4 py-2.5 font-semibold whitespace-nowrap">{c.campaign}</td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <Badge variant="outline" className="text-[10px]">{c.channel}</Badge>
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-[11px] text-muted-foreground">{c.content}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums">{c.sessions}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-amber-400">{c.clickIds}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums">{c.packageViews}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-emerald-400 font-bold">
+                          {c.paymentViews} <span className="font-normal text-muted-foreground">({c.convPct}%)</span>
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <Input
+                            type="number"
+                            min={0}
+                            placeholder="0"
+                            value={campaignSpend[c.key] || ''}
+                            onChange={(e) => setCampaignSpend((p) => ({ ...p, [c.key]: e.target.value }))}
+                            className="h-7 w-24 ml-auto text-right text-xs"
+                          />
+                        </td>
+                        <td className="px-4 py-2.5 text-right tabular-nums font-bold">
+                          {cac > 0 ? `${cac.toLocaleString()} LE` : '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-sm">Peak Activity Hours Heatmap (Africa/Cairo)</CardTitle>
+                  <CardDescription className="text-xs">
+                    Focus paid ad budgets and WhatsApp drops on your hottest hours.
+                  </CardDescription>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {snapshot.mediaBuying.topWindows.map((w) => (
+                    <Badge key={w.label} className="bg-emerald-500/15 text-emerald-400 border-emerald-500/35 text-[10px]">
+                      Peak: {w.label} ({w.count})
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="overflow-x-auto">
+              <div className="min-w-[640px] space-y-1">
+                <div className="grid grid-cols-[40px_repeat(24,1fr)] gap-0.5 text-[9px] text-muted-foreground text-center">
+                  <div />
+                  {Array.from({ length: 24 }, (_, h) => (
+                    <div key={h}>{h % 3 === 0 ? `${h}h` : ''}</div>
+                  ))}
+                </div>
+                {snapshot.mediaBuying.peakHoursHeatmap.map((row, dayIdx) => (
+                  <div key={DAY_NAMES[dayIdx]} className="grid grid-cols-[40px_repeat(24,1fr)] gap-0.5 items-center">
+                    <div className="text-[10px] font-semibold text-muted-foreground">{DAY_NAMES[dayIdx]}</div>
+                    {row.map((val, hr) => {
+                      const intensity =
+                        snapshot.mediaBuying.maxHeatmapCell > 0
+                          ? val / snapshot.mediaBuying.maxHeatmapCell
+                          : 0;
+                      const bg =
+                        val === 0
+                          ? 'bg-muted/35'
+                          : intensity > 0.75
+                          ? 'bg-emerald-400'
+                          : intensity > 0.45
+                          ? 'bg-emerald-500/75'
+                          : intensity > 0.2
+                          ? 'bg-emerald-600/50'
+                          : 'bg-emerald-800/40';
+                      return (
+                        <div
+                          key={hr}
+                          title={`${DAY_NAMES[dayIdx]} ${String(hr).padStart(2, '0')}:00 — ${val} events`}
+                          className={`h-5 rounded-sm ${bg}`}
+                        />
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB 3: STAFF ADOPTION */}
       {activeTab === 'staff' && (
         <Card>
           <CardHeader className="pb-3">
             <CardTitle className="text-sm font-bold">Staff &amp; Coach System Adoption</CardTitle>
             <CardDescription className="text-xs">
-              Every staff &amp; coach account vs. actual telemetry logged today. Red rows show accounts with zero recorded activity.
+              Every staff &amp; coach account vs. live telemetry logged today. Red rows show zero recorded activity.
             </CardDescription>
           </CardHeader>
           <CardContent className="p-0 overflow-x-auto">
@@ -555,43 +909,32 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
                   <th className="text-left px-3 py-2.5">Last Screen</th>
                   <th className="text-right px-3 py-2.5">Screens</th>
                   <th className="text-right px-3 py-2.5">Clicks</th>
+                  <th className="text-right px-3 py-2.5">Rage</th>
                   <th className="text-right px-4 py-2.5">Last Seen</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
                 {snapshot.staffActivityRows.map((row) => (
-                  <tr
-                    key={row.userId}
-                    className={`hover:bg-muted/20 ${!row.activeToday ? 'bg-rose-500/[0.03]' : ''}`}
-                  >
+                  <tr key={row.userId} className={`hover:bg-muted/20 ${!row.activeToday ? 'bg-rose-500/[0.03]' : ''}`}>
                     <td className="px-4 py-2.5 font-semibold whitespace-nowrap">
                       <div className="text-foreground">{row.name}</div>
                       <div className="text-[10px] text-muted-foreground font-normal">{row.email}</div>
                     </td>
-                    <td className="px-3 py-2.5 whitespace-nowrap">
-                      <Badge variant="outline" className="text-[10px]">
-                        {row.role}
-                      </Badge>
-                    </td>
+                    <td className="px-3 py-2.5 whitespace-nowrap"><Badge variant="outline" className="text-[10px]">{row.role}</Badge></td>
                     <td className="px-3 py-2.5 whitespace-nowrap">
                       {row.isOnline ? (
-                        <Badge className="bg-emerald-500/15 text-emerald-400 border-emerald-500/35 text-[10px]">
-                          Online
-                        </Badge>
+                        <Badge className="bg-emerald-500/15 text-emerald-400 border-emerald-500/35 text-[10px]">Online</Badge>
                       ) : row.activeToday ? (
-                        <Badge className="bg-sky-500/15 text-sky-400 border-sky-500/35 text-[10px]">
-                          Used Today
-                        </Badge>
+                        <Badge className="bg-sky-500/15 text-sky-400 border-sky-500/35 text-[10px]">Used Today</Badge>
                       ) : (
-                        <Badge className="bg-rose-500/15 text-rose-400 border-rose-500/35 text-[10px]">
-                          No Activity
-                        </Badge>
+                        <Badge className="bg-rose-500/15 text-rose-400 border-rose-500/35 text-[10px]">No Activity</Badge>
                       )}
                     </td>
                     <td className="px-3 py-2.5 whitespace-nowrap text-muted-foreground">{row.deviceLabel}</td>
                     <td className="px-3 py-2.5 font-mono text-[11px]">{row.currentScreen}</td>
                     <td className="px-3 py-2.5 text-right tabular-nums">{row.screensVisited}</td>
                     <td className="px-3 py-2.5 text-right tabular-nums font-bold">{row.actionsCount}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-orange-400">{row.rageClicksCount || 0}</td>
                     <td className="px-4 py-2.5 text-right text-muted-foreground whitespace-nowrap">
                       {formatRelative(row.lastSeenAt, lastUpdatedAt)}
                     </td>
@@ -603,7 +946,7 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
         </Card>
       )}
 
-      {/* TAB 3: FEATURES & MOST CLICKED BUTTONS */}
+      {/* TAB 4: FEATURES & CLICKS */}
       {activeTab === 'features' && (
         <div className="space-y-4">
           <div className="flex items-center gap-2 flex-wrap">
@@ -641,34 +984,18 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-sm flex items-center gap-2">
-                  <BarChart3 className="h-4 w-4 text-emerald-400" />
-                  Most Used Features / Screens
-                </CardTitle>
-                <CardDescription className="text-xs">Ranked by screen views in selected window</CardDescription>
+                <CardTitle className="text-sm flex items-center gap-2"><BarChart3 className="h-4 w-4 text-emerald-400" />Most Used Features</CardTitle>
               </CardHeader>
               <CardContent className="h-64 px-2">
                 {featureSnapshot.topFeatures.length === 0 ? (
-                  <div className="h-full flex items-center justify-center text-xs text-muted-foreground">
-                    No screen views recorded yet.
-                  </div>
+                  <div className="h-full flex items-center justify-center text-xs text-muted-foreground">No screen views recorded yet.</div>
                 ) : (
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={featureSnapshot.topFeatures} layout="vertical" margin={{ left: 20, right: 20 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
                       <XAxis type="number" allowDecimals={false} tick={{ fontSize: 10 }} />
                       <YAxis dataKey="label" type="category" width={110} tick={{ fontSize: 10 }} />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: '#121212',
-                          border: '1px solid #2a2a2a',
-                          borderRadius: '10px',
-                          fontSize: '12px',
-                          color: '#f5f5f5',
-                        }}
-                        itemStyle={{ color: '#f5f5f5' }}
-                        labelStyle={{ color: '#e2e8f0', fontWeight: 700 }}
-                      />
+                      <Tooltip contentStyle={TOOLTIP_STYLE} itemStyle={{ color: '#f5f5f5' }} labelStyle={{ color: '#e2e8f0', fontWeight: 700 }} />
                       <Bar dataKey="count" name="Views" fill="#10b981" radius={[0, 6, 6, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
@@ -678,34 +1005,18 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
 
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-sm flex items-center gap-2">
-                  <MousePointerClick className="h-4 w-4 text-sky-400" />
-                  Most Clicked Buttons
-                </CardTitle>
-                <CardDescription className="text-xs">Top UI controls tapped across Mobile &amp; PC</CardDescription>
+                <CardTitle className="text-sm flex items-center gap-2"><MousePointerClick className="h-4 w-4 text-sky-400" />Most Clicked Buttons</CardTitle>
               </CardHeader>
               <CardContent className="h-64 px-2">
                 {featureSnapshot.topButtons.length === 0 ? (
-                  <div className="h-full flex items-center justify-center text-xs text-muted-foreground">
-                    No button clicks recorded yet.
-                  </div>
+                  <div className="h-full flex items-center justify-center text-xs text-muted-foreground">No button clicks recorded yet.</div>
                 ) : (
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={featureSnapshot.topButtons.slice(0, 8)} layout="vertical" margin={{ left: 20, right: 20 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
                       <XAxis type="number" allowDecimals={false} tick={{ fontSize: 10 }} />
                       <YAxis dataKey="label" type="category" width={125} tick={{ fontSize: 10 }} />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: '#121212',
-                          border: '1px solid #2a2a2a',
-                          borderRadius: '10px',
-                          fontSize: '12px',
-                          color: '#f5f5f5',
-                        }}
-                        itemStyle={{ color: '#f5f5f5' }}
-                        labelStyle={{ color: '#e2e8f0', fontWeight: 700 }}
-                      />
+                      <Tooltip contentStyle={TOOLTIP_STYLE} itemStyle={{ color: '#f5f5f5' }} labelStyle={{ color: '#e2e8f0', fontWeight: 700 }} />
                       <Bar dataKey="count" name="Clicks" fill="#38bdf8" radius={[0, 6, 6, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
@@ -714,87 +1025,74 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
             </Card>
           </div>
 
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm">Least Used Features</CardTitle>
-              <CardDescription className="text-xs">
-                Screens with the lowest visit counts — useful for spotting confusing menus or unused modules.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-wrap gap-2">
-              {featureSnapshot.leastUsedFeatures.length === 0 ? (
-                <span className="text-xs text-muted-foreground">Not enough data yet.</span>
-              ) : (
-                featureSnapshot.leastUsedFeatures.map((row) => (
-                  <Badge key={row.label} variant="outline" className="text-xs px-3 py-1 font-mono gap-2">
-                    <span>{row.label}</span>
-                    <span className="text-amber-400 font-bold">{row.count}</span>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <Card>
+              <CardHeader className="pb-2"><CardTitle className="text-sm">Least Used Features</CardTitle></CardHeader>
+              <CardContent className="flex flex-wrap gap-2">
+                {featureSnapshot.leastUsedFeatures.length === 0 ? (
+                  <span className="text-xs text-muted-foreground">Not enough data yet.</span>
+                ) : featureSnapshot.leastUsedFeatures.map((row) => (
+                  <Badge key={row.label} variant="outline" className="text-xs px-2.5 py-1 font-mono gap-1.5">
+                    <span>{row.label}</span><span className="text-amber-400 font-bold">{row.count}</span>
                   </Badge>
-                ))
-              )}
-            </CardContent>
-          </Card>
+                ))}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2"><CardTitle className="text-sm">Avg Time on Screen</CardTitle></CardHeader>
+              <CardContent className="flex flex-wrap gap-2">
+                {featureSnapshot.featureDwell.length === 0 ? (
+                  <span className="text-xs text-muted-foreground">Dwell samples collect as users navigate.</span>
+                ) : featureSnapshot.featureDwell.map((row) => (
+                  <Badge key={row.screen} variant="outline" className="text-xs px-2.5 py-1 font-mono gap-1.5">
+                    <span>{row.screen}</span><span className="text-emerald-400 font-bold">{row.avgSec}s</span>
+                  </Badge>
+                ))}
+              </CardContent>
+            </Card>
+
+            <Card className={featureSnapshot.rageClicks.length > 0 ? 'border-orange-500/40 bg-orange-500/5' : ''}>
+              <CardHeader className="pb-2"><CardTitle className="text-sm flex items-center gap-1.5"><Flame className="h-4 w-4 text-orange-400" />Rage-Click Alerts</CardTitle></CardHeader>
+              <CardContent className="flex flex-wrap gap-2">
+                {featureSnapshot.rageClicks.length === 0 ? (
+                  <span className="text-xs text-emerald-400">Zero rage clicks detected.</span>
+                ) : featureSnapshot.rageClicks.map((row) => (
+                  <Badge key={row.label} className="bg-orange-500/15 text-orange-300 border-orange-500/35 text-xs gap-1.5">
+                    <span>{row.label}</span><span className="font-bold">×{row.count}</span>
+                  </Badge>
+                ))}
+              </CardContent>
+            </Card>
+          </div>
         </div>
       )}
 
-      {/* TAB 4: PERFORMANCE & ISSUES */}
+      {/* TAB 5: PERFORMANCE & ISSUES */}
       {activeTab === 'perf' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <Card>
-              <CardContent className="p-4 space-y-1">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                  Overall Avg Load
-                </div>
-                <div className="text-2xl font-black tabular-nums">{formatMs(snapshot.avgLoadMs)}</div>
-                <div className="text-xs text-muted-foreground">NavigationTiming load event</div>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4 space-y-1">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                  <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
-                  Mobile App Load
-                </div>
-                <div className="text-2xl font-black tabular-nums">{formatMs(snapshot.avgMobileLoadMs)}</div>
-                <div className="text-xs text-muted-foreground">iOS, Android &amp; tablets</div>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4 space-y-1">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                  <Monitor className="h-3.5 w-3.5 text-amber-400" />
-                  Desktop / PC Load
-                </div>
-                <div className="text-2xl font-black tabular-nums">{formatMs(snapshot.avgDesktopLoadMs)}</div>
-                <div className="text-xs text-muted-foreground">Reception &amp; sales PCs</div>
-              </CardContent>
-            </Card>
+            <Card><CardContent className="p-4 space-y-1"><div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Overall Avg Load</div><div className="text-2xl font-black tabular-nums">{formatMs(snapshot.avgLoadMs)}</div></CardContent></Card>
+            <Card><CardContent className="p-4 space-y-1"><div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5"><Smartphone className="h-3.5 w-3.5 text-emerald-400" />Mobile App Load</div><div className="text-2xl font-black tabular-nums">{formatMs(snapshot.avgMobileLoadMs)}</div></CardContent></Card>
+            <Card><CardContent className="p-4 space-y-1"><div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5"><Monitor className="h-3.5 w-3.5 text-amber-400" />Desktop / PC Load</div><div className="text-2xl font-black tabular-nums">{formatMs(snapshot.avgDesktopLoadMs)}</div></CardContent></Card>
           </div>
 
           <Card>
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 text-rose-400" />
-                Live Issues &amp; Error Feed
-              </CardTitle>
-              <CardDescription className="text-xs">
-                Exact runtime errors and failed requests hit by members, staff, or coaches — showing who hit them and on which screen.
-              </CardDescription>
+              <CardTitle className="text-sm flex items-center gap-2"><AlertTriangle className="h-4 w-4 text-rose-400" />Live Errors &amp; Rage-Clicks Feed</CardTitle>
             </CardHeader>
             <CardContent className="p-0 overflow-x-auto">
               {snapshot.recentErrors.length === 0 ? (
-                <div className="p-8 text-center text-xs text-emerald-400 font-semibold">
-                  Zero app issues reported in this time window.
-                </div>
+                <div className="p-8 text-center text-xs text-emerald-400 font-semibold">Zero issues reported in this window.</div>
               ) : (
                 <table className="w-full text-xs">
                   <thead className="border-y border-border bg-muted/30 text-[10px] uppercase tracking-wider text-muted-foreground">
                     <tr>
-                      <th className="text-left px-4 py-2.5">User</th>
+                      <th className="text-left px-4 py-2.5">Type</th>
+                      <th className="text-left px-3 py-2.5">User</th>
                       <th className="text-left px-3 py-2.5">Device</th>
                       <th className="text-left px-3 py-2.5">Screen</th>
-                      <th className="text-left px-3 py-2.5">Error Message</th>
+                      <th className="text-left px-3 py-2.5">Message</th>
                       <th className="text-right px-4 py-2.5">When</th>
                     </tr>
                   </thead>
@@ -802,27 +1100,15 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
                     {snapshot.recentErrors.map((err) => (
                       <tr key={err.id} className="hover:bg-muted/20">
                         <td className="px-4 py-2.5 whitespace-nowrap">
-                          <div className="font-semibold text-foreground">{err.userName}</div>
-                          <div className="text-[10px] text-muted-foreground capitalize">
-                            {err.audience} · {err.role}
-                          </div>
+                          <Badge className={logBadgeClass(err.kind === 'rage_click' ? 'rage_click' : 'error')}>
+                            {err.kind === 'rage_click' ? 'RAGE CLICK' : 'ERROR'}
+                          </Badge>
                         </td>
-                        <td className="px-3 py-2.5 whitespace-nowrap">
-                          <span className="inline-flex items-center gap-1.5">
-                            <DeviceIcon type={err.deviceType} />
-                            <span className="capitalize">{err.deviceType}</span>
-                            <span className="text-muted-foreground">· {err.os}</span>
-                          </span>
-                        </td>
-                        <td className="px-3 py-2.5 font-mono text-[11px] text-amber-400 whitespace-nowrap">
-                          {err.screen || '—'}
-                        </td>
-                        <td className="px-3 py-2.5 font-mono text-[11px] text-rose-400 max-w-md truncate" title={err.message}>
-                          {err.message}
-                        </td>
-                        <td className="px-4 py-2.5 text-right text-muted-foreground whitespace-nowrap">
-                          {formatRelative(err.ts, lastUpdatedAt)}
-                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap font-semibold">{err.userName}</td>
+                        <td className="px-3 py-2.5 whitespace-nowrap"><span className="inline-flex items-center gap-1.5"><DeviceIcon type={err.deviceType} />{err.os}</span></td>
+                        <td className="px-3 py-2.5 font-mono text-[11px] text-amber-400">{err.screen || '—'}</td>
+                        <td className="px-3 py-2.5 font-mono text-[11px] text-rose-300 max-w-md truncate" title={err.message}>{err.message}</td>
+                        <td className="px-4 py-2.5 text-right text-muted-foreground whitespace-nowrap">{formatRelative(err.ts, lastUpdatedAt)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -832,6 +1118,128 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
           </Card>
         </div>
       )}
+
+      {/* TAB 6: UNIFIED AUDIT & HISTORY LOGS */}
+      {activeTab === 'logs' && (
+        <Card>
+          <CardHeader className="pb-3 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <CardTitle className="text-sm font-bold flex items-center gap-2">
+                  <History className="h-4 w-4 text-purple-400" />
+                  Unified Audit &amp; History Logs
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Combines CRM business audit logs (payments, deletes, edits, approvals) with granular user click, screen &amp; error history.
+                </CardDescription>
+              </div>
+              <div className="relative w-full sm:w-64">
+                <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <Input
+                  value={logSearch}
+                  onChange={(e) => setLogSearch(e.target.value)}
+                  placeholder="Search user, action, entity…"
+                  className="pl-8 h-9 text-xs"
+                />
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {(
+                [
+                  { id: 'all', label: 'All Events' },
+                  { id: 'audit', label: 'Business Audit' },
+                  { id: 'click', label: 'User Clicks' },
+                  { id: 'screen', label: 'Screen Views' },
+                  { id: 'issues', label: 'Errors & Rage' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setLogFilter(f.id)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold border cursor-pointer transition-colors ${
+                    logFilter === f.id
+                      ? 'bg-purple-500/15 border-purple-500/40 text-purple-300'
+                      : 'bg-muted/40 border-border text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </CardHeader>
+          <CardContent className="p-0 overflow-x-auto">
+            {filteredLogs.length === 0 ? (
+              <div className="p-8 text-center text-xs text-muted-foreground">No log entries match this filter.</div>
+            ) : (
+              <table className="w-full text-xs">
+                <thead className="border-y border-border bg-muted/30 text-[10px] uppercase tracking-wider text-muted-foreground">
+                  <tr>
+                    <th className="text-left px-4 py-2.5">Time (Cairo)</th>
+                    <th className="text-left px-3 py-2.5">Type</th>
+                    <th className="text-left px-3 py-2.5">User</th>
+                    <th className="text-left px-3 py-2.5">Source / Device</th>
+                    <th className="text-left px-3 py-2.5">Screen / Entity</th>
+                    <th className="text-left px-4 py-2.5">Action &amp; Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60">
+                  {filteredLogs.map((l) => (
+                    <tr key={l.id} className="hover:bg-muted/20">
+                      <td className="px-4 py-2 font-mono text-[10.5px] text-muted-foreground whitespace-nowrap">{formatClock(l.ts)}</td>
+                      <td className="px-3 py-2 whitespace-nowrap"><Badge className={`text-[9.5px] uppercase ${logBadgeClass(l.kind)}`}>{l.kind.replace('_', ' ')}</Badge></td>
+                      <td className="px-3 py-2 font-semibold whitespace-nowrap">{l.userName}</td>
+                      <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{l.deviceLabel}</td>
+                      <td className="px-3 py-2 font-mono text-[11px] whitespace-nowrap">{l.screenOrEntity}</td>
+                      <td className="px-4 py-2">
+                        <span className="font-semibold text-foreground">{l.summary}</span>
+                        {l.details ? <span className="text-muted-foreground ml-1.5">— {l.details}</span> : null}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* User Session Journey Replay Drawer */}
+      <Dialog open={Boolean(selectedSession)} onOpenChange={(o) => !o && setSelectedSession(null)}>
+        <DialogContent className="sm:max-w-xl max-h-[85dvh] flex flex-col overflow-hidden">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base font-extrabold">
+              <Activity className="h-4 w-4 text-emerald-400" />
+              Session Journey — {selectedSession?.userName}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              {selectedSession?.audience} · {selectedSession?.role} · {selectedSession?.deviceType} ({selectedSession?.os} / {selectedSession?.browser})
+              {selectedSession?.attribution?.channel ? ` · Channel: ${selectedSession.attribution.channel}` : ''}
+              {selectedSession?.attribution?.utmCampaign ? ` · Campaign: ${selectedSession.attribution.utmCampaign}` : ''}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-border/60 pr-1">
+            {selectedJourney.length === 0 ? (
+              <div className="p-6 text-center text-xs text-muted-foreground">No granular events recorded for this user yet.</div>
+            ) : (
+              selectedJourney.map((ev, idx) => (
+                <div key={`${ev.ts}-${idx}`} className="py-2 flex items-start justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-foreground">
+                      <span className="uppercase text-[10px] font-mono text-emerald-400 mr-2">{ev.type.replace('_', ' ')}</span>
+                      {ev.label}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground truncate">
+                      Screen: {ev.screen || '—'} {ev.detail ? `· ${ev.detail}` : ''}
+                    </div>
+                  </div>
+                  <div className="text-[10px] font-mono text-muted-foreground shrink-0">{formatClock(ev.ts)}</div>
+                </div>
+              ))
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };
