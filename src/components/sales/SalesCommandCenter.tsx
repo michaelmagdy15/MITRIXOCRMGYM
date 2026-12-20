@@ -1960,7 +1960,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
       )}
 
       {/* Top Executive Sales Strip (Plain-English KPIs) */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5 sm:gap-3">
+      <div data-tour="sales-kpis" className="grid grid-cols-2 md:grid-cols-5 gap-2.5 sm:gap-3">
         <Card className="border-emerald-500/30 bg-emerald-500/5">
           <CardContent className="p-3 sm:p-3.5 space-y-1.5">
             <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
@@ -2618,6 +2618,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
       )}
 
       {workspaceTab === 'kanban' && (
+        <div data-tour="kanban-board">
         <SalesKanbanBoard
           leads={unifiedPipelinePool}
           avgDealSizeLe={avgDealLeForKanban}
@@ -2650,9 +2651,11 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
           }}
           onOpenWhatsApp={onOpenWhatsApp}
         />
+        </div>
       )}
 
       {workspaceTab === 'calls' && (
+        <div data-tour="sales-calls-panel">
         <SalesCallLogsPanel
           leads={unifiedPipelinePool}
           users={users}
@@ -2660,6 +2663,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
           canSeeAllSalesNumbers={canSeeAllSalesNumbers}
           onOpenLeadWorkspace={(lead) => setWorkspaceLead(lead)}
         />
+        </div>
       )}
 
       {workspaceTab === 'agenda' && (
@@ -2679,6 +2683,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
       )}
 
       {workspaceTab === 'tasks' && (
+        <div data-tour="sales-tasks-panel">
         <SalesTasksAndNotesPanel
           tasks={salesTasks}
           notes={salesNotes}
@@ -2691,6 +2696,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
           onTogglePinNote={handleTogglePinNote}
           onOpenLeadWorkspace={(lead) => setWorkspaceLead(lead)}
         />
+        </div>
       )}
 
       {workspaceTab === 'templates' && (

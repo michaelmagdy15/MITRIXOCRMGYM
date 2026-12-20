@@ -442,6 +442,7 @@ export function computeSalesDeepAnalytics(
   const packageMix: PackageMixRow[] = Array.from(pkgMixMap.values())
     .map((p) => ({
       ...p,
+      revenueLe: Math.round(p.revenueLe),
       pctRevenue: safeDivPct(p.revenueLe, totalRevenueLe),
     }))
     .sort((a, b) => b.revenueLe - a.revenueLe);

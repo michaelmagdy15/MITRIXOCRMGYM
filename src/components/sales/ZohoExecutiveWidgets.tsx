@@ -304,6 +304,10 @@ export const NewVsRenewalArcGauge: React.FC<NewVsRenewalArcGaugeProps> = ({
                 ))}
               </Pie>
               <Tooltip
+                formatter={(value: unknown, name: unknown) => [
+                  `${Math.round(Number(value) || 0).toLocaleString()} LE`,
+                  String(name ?? ''),
+                ]}
                 contentStyle={{
                   backgroundColor: '#121212',
                   border: '1px solid #2a2a2a',

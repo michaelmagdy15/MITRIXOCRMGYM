@@ -4135,7 +4135,7 @@ function AppContent() {
           </div>
 
           {/* Main scrollable viewport */}
-          <main ref={registerScrollContainer} className={`relative flex-grow overflow-y-auto overflow-x-hidden apple-overscroll-contain px-3 py-4 sm:p-5 lg:p-6 xl:p-8 min-w-0 ${isInzan ? 'pb-[max(2rem,var(--safe-bottom))]' : 'pb-[calc(5.25rem+var(--safe-bottom))]'} md:pb-8 ps-[max(0.75rem,var(--safe-left))] pe-[max(0.75rem,var(--safe-right))]`}>
+          <main data-tour="page-main-content" ref={registerScrollContainer} className={`relative flex-grow overflow-y-auto overflow-x-hidden apple-overscroll-contain px-3 py-4 sm:p-5 lg:p-6 xl:p-8 min-w-0 ${isInzan ? 'pb-[max(2rem,var(--safe-bottom))]' : 'pb-[calc(5.25rem+var(--safe-bottom))]'} md:pb-8 ps-[max(0.75rem,var(--safe-left))] pe-[max(0.75rem,var(--safe-right))]`}>
             {isTabPending && (
               <div className="fixed top-0 inset-x-0 z-50 h-0.5 overflow-hidden pointer-events-none">
                 <div className={`h-full w-1/2 animate-pulse rounded-full ${isInzan ? 'bg-emerald-500' : 'bg-primary'}`} />
@@ -4801,7 +4801,10 @@ function AppContent() {
       )}
       <RoleGuidedTour
         open={roleTourOpen}
-        onOpenChange={setRoleTourOpen}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setIsMobileSidebarOpen(false);
+          setRoleTourOpen(nextOpen);
+        }}
         defaultTrack={resolveTourRoleTrack({
           role: currentUser?.role,
           previewRole,
@@ -4821,8 +4824,18 @@ function AppContent() {
           }
         }}
         onNavigateStep={(step: RoleTourStep) => {
+          if (typeof window !== 'undefined' && window.innerWidth < 768) {
+            setIsMobileSidebarOpen(Boolean(step.openMobileSidebar));
+          }
           if (step.tab === 'leads' && step.salesSection) {
             openSalesHubSection(step.salesSection);
+            if (step.analyticsTab) {
+              window.setTimeout(() => {
+                window.dispatchEvent(
+                  new CustomEvent('inzan-tour-analytics-tab', { detail: step.analyticsTab })
+                );
+              }, 120);
+            }
           } else if (step.tab) {
             navigateToTab(step.tab);
           }

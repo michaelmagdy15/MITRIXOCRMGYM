@@ -4943,7 +4943,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
           </TabsList>
         </div>
 
-        <div className="flex flex-col gap-3 mb-4 bg-card p-3 sm:p-4 rounded-xl border shadow-sm">
+        <div data-tour="clients-search-bar" className="flex flex-col gap-3 mb-4 bg-card p-3 sm:p-4 rounded-xl border shadow-sm">
           {/* Row 1: Primary search & core filters */}
           <div className="flex flex-col lg:flex-row lg:items-end gap-3">
           <div className="flex-1 min-w-0 w-full space-y-1.5">

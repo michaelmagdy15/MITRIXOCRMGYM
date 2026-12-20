@@ -120,6 +120,17 @@ export const SalesAnalyticsPanel: React.FC<SalesAnalyticsPanelProps> = ({
 }) => {
   const [range, setRange] = useState<SalesAnalyticsRange>('month');
   const [analyticsTab, setAnalyticsTab] = useState<'overview' | 'team' | 'pipeline'>('overview');
+
+  useEffect(() => {
+    const onTourTab = (e: Event) => {
+      const detail = (e as CustomEvent<'overview' | 'team' | 'pipeline'>).detail;
+      if (detail === 'overview' || detail === 'team' || detail === 'pipeline') {
+        setAnalyticsTab(detail);
+      }
+    };
+    window.addEventListener('inzan-tour-analytics-tab', onTourTab as EventListener);
+    return () => window.removeEventListener('inzan-tour-analytics-tab', onTourTab as EventListener);
+  }, []);
   const [repSortKey, setRepSortKey] = useState<RepSortKey>(
     canViewFullRevenue ? 'totalRevenueLe' : 'convertedCount'
   );
@@ -488,7 +499,7 @@ export const SalesAnalyticsPanel: React.FC<SalesAnalyticsPanelProps> = ({
       </div>
 
       {/* 3-Tab Sub-Navigation (keeps each Analytics view calm and scannable) */}
-      <div className="inline-flex flex-wrap rounded-xl border border-border bg-muted/40 p-1 gap-1">
+      <div data-tour="sales-analytics-tabs" className="inline-flex flex-wrap rounded-xl border border-border bg-muted/40 p-1 gap-1">
         {(
           [
             { id: 'overview', label: 'Overview' },
@@ -778,8 +789,22 @@ export const SalesAnalyticsPanel: React.FC<SalesAnalyticsPanelProps> = ({
               <BarChart data={multiMonthTrends}>
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
                 <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 10 }} width={52} />
+                <YAxis
+                  tick={{ fontSize: 10 }}
+                  width={52}
+                  tickFormatter={(v: number) =>
+                    v >= 1_000_000
+                      ? `${(v / 1_000_000).toFixed(1)}M`
+                      : v >= 1_000
+                      ? `${Math.round(v / 1_000)}k`
+                      : String(Math.round(v))
+                  }
+                />
                 <Tooltip
+                  formatter={(value: unknown, name: unknown) => [
+                    `${Math.round(Number(value) || 0).toLocaleString()} LE`,
+                    String(name ?? ''),
+                  ]}
                   contentStyle={{
                     backgroundColor: '#121212',
                     border: '1px solid #2a2a2a',
@@ -1142,8 +1167,22 @@ export const SalesAnalyticsPanel: React.FC<SalesAnalyticsPanelProps> = ({
                 <BarChart data={analytics.packageMix}>
                   <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
                   <XAxis dataKey="tier" tick={{ fontSize: 11 }} />
-                  <YAxis tick={{ fontSize: 10 }} width={52} />
+                  <YAxis
+                    tick={{ fontSize: 10 }}
+                    width={52}
+                    tickFormatter={(v: number) =>
+                      v >= 1_000_000
+                        ? `${(v / 1_000_000).toFixed(1)}M`
+                        : v >= 1_000
+                        ? `${Math.round(v / 1_000)}k`
+                        : String(Math.round(v))
+                    }
+                  />
                   <Tooltip
+                    formatter={(value: unknown, name: unknown) => [
+                      `${Math.round(Number(value) || 0).toLocaleString()} LE`,
+                      String(name ?? ''),
+                    ]}
                     contentStyle={{
                       backgroundColor: '#121212',
                       border: '1px solid #2a2a2a',
