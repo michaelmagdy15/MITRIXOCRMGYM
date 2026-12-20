@@ -4094,7 +4094,11 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
               {/* Column 3: Package + Category + Branch */}
               <TableCell className="py-3 align-top">
                 <div className="flex flex-col gap-1 items-start">
-                  <Badge variant="outline" className="text-xs font-semibold max-w-[190px] truncate bg-muted/20">
+                  <Badge
+                    variant="outline"
+                    className="text-xs font-semibold max-w-[200px] whitespace-normal break-words line-clamp-2 text-left leading-snug bg-muted/20"
+                    title={effectivePkgName || undefined}
+                  >
                     {effectivePkgName || t('leads.tabs.other')}
                   </Badge>
                   <div className="flex flex-wrap items-center gap-1">
@@ -4201,7 +4205,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                     const canReassign = isInzanTenant ? canReassignMemberSalesRep(currentUser) : true;
                     return (
                       <select
-                        className="flex h-8 w-[125px] items-center justify-between rounded-md border border-input bg-background px-2.5 py-1 text-xs ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                        className="block h-8 w-[140px] rounded-md border border-input bg-background px-2.5 py-1 text-xs ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
                         value={client.assignedTo || 'unassigned'}
                         disabled={isAssigned && !canReassign}
                         title={isAssigned && !canReassign ? 'Locked: Only the Sales Manager can change an assigned sales rep.' : undefined}
