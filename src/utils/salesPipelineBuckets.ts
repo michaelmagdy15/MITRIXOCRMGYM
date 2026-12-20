@@ -223,7 +223,7 @@ export function isOutOfSelectionLead(lead: Partial<Client>): boolean {
       (a, b) => (toValidDate(b.date)?.getTime() || 0) - (toValidDate(a.date)?.getTime() || 0)
     )[0];
     const outLower = String(latest?.outcome || '').trim().toLowerCase();
-    if (outLower === 'rejected' || outLower === 'out of selection') return true;
+    if (outLower === 'rejected' || outLower === 'not interested' || outLower === 'out of selection') return true;
   }
   return false;
 }

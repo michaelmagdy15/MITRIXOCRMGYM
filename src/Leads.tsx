@@ -18,7 +18,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { format, parseISO, isBefore, addDays, differenceInDays } from 'date-fns';
 import { safeFormatDate, toValidDate, safeIsoDate } from './utils/dateUtils';
-import { Client, LeadCategory, LeadInterest, LeadSource, LeadStage, Branch, InteractionType, InteractionOutcome, Gender, ClientPackage, Package, Coach, PaymentTenderLeg } from './types';
+import { formatNoteMeta } from './utils/noteMeta';
+import { Client, LeadCategory, LeadInterest, LeadSource, LeadStage, Branch, InteractionType, InteractionOutcome, Gender, ClientPackage, Package, Coach, PaymentTenderLeg, INTERACTION_OUTCOMES } from './types';
 import { SplitTenderBuilder } from './components/SplitTenderBuilder';
 import { buildPaymentTenderPayload } from './utils/paymentTenders';
 import { Phone, Calendar, MessageSquare, Plus, FileSpreadsheet, Download, UserCheck, ArrowRight, Package as PackageIcon, Sparkles, CheckCircle2, Clock, Building2, Dumbbell, CreditCard } from 'lucide-react';
@@ -1676,18 +1677,14 @@ function Leads() {
                           </Badge>
                         )}
                       </div>
-                      <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground flex-wrap">
-                        {latestCall.date && (
-                          <span className="font-mono">
-                            {latestCall.date.length > 16 ? latestCall.date.slice(0, 16).replace('T', ' ') : latestCall.date}
-                          </span>
-                        )}
-                        {latestCall.author && (
-                          <span className="font-semibold text-primary">
-                            • {latestCall.author}
-                          </span>
-                        )}
-                      </div>
+                      {(() => {
+                        const meta = formatNoteMeta({ date: latestCall.date, author: latestCall.author });
+                        return (
+                          <div className="text-[10px] text-muted-foreground truncate" title={meta.title}>
+                            {meta.line}
+                          </div>
+                        );
+                      })()}
                     </div>
                   ) : (
                     <span className="text-[11px] text-muted-foreground italic">No call logged yet</span>
@@ -1717,7 +1714,8 @@ function Leads() {
                             <SelectItem value="Not Answered">NA / No Answer</SelectItem>
                             <SelectItem value="Interested">Interested</SelectItem>
                             <SelectItem value="Scheduled Trial">Trial Set</SelectItem>
-                            <SelectItem value="Rejected">Not Interested</SelectItem>
+                            <SelectItem value="Not Interested">Not Interested</SelectItem>
+                            <SelectItem value="Rejected">Rejected</SelectItem>
                             <SelectItem value="Other">Other / WP</SelectItem>
                           </SelectContent>
                         </Select>
@@ -2144,6 +2142,7 @@ function Leads() {
                                         <SelectItem value="Interested">Interested</SelectItem>
                                         <SelectItem value="Not Answered">Not Answered</SelectItem>
                                         <SelectItem value="Scheduled Trial">Scheduled Trial</SelectItem>
+                                        <SelectItem value="Not Interested">Not Interested</SelectItem>
                                         <SelectItem value="Rejected">Rejected</SelectItem>
                                         <SelectItem value="Other">Other</SelectItem>
                                       </SelectContent>
@@ -3057,19 +3056,6 @@ function Leads() {
         confirmText="Yes, Delete Everything"
       />
 
-      {whatsAppLead && (
-        <WhatsAppDialog
-          isOpen={!!whatsAppLead}
-          onOpenChange={(open) => !open && setWhatsAppLead(null)}
-          client={whatsAppLead}
-          onSuccess={() => {
-            if (activeLeadDetails?.leadId === whatsAppLead.id) {
-              loadLeadDetails(whatsAppLead.id);
-            }
-          }}
-        />
-      )}
-
       <Tabs defaultValue="all" value={activeTab} onValueChange={setActiveTab}>
         <div className="overflow-x-auto pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 no-scrollbar">
           <TabsList className="flex w-max sm:w-full bg-muted/50 rounded-lg p-1 justify-start sm:justify-center mb-4">
@@ -3210,6 +3196,19 @@ function Leads() {
         )}
       </Tabs>
         </>
+      )}
+
+      {whatsAppLead && (
+        <WhatsAppDialog
+          isOpen={!!whatsAppLead}
+          onOpenChange={(open) => !open && setWhatsAppLead(null)}
+          client={whatsAppLead}
+          onSuccess={() => {
+            if (activeLeadDetails?.leadId === whatsAppLead.id) {
+              loadLeadDetails(whatsAppLead.id);
+            }
+          }}
+        />
       )}
 
       {/* Enhanced Lead Conversion Dialog */}
@@ -3645,7 +3644,7 @@ function Leads() {
                   <Select value={interactionOutcome} onValueChange={v => setInteractionOutcome(v as InteractionOutcome)}>
                     <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      {(['Interested','Not Answered','Scheduled Trial','Rejected','Other'] as InteractionOutcome[]).map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}
+                      {INTERACTION_OUTCOMES.map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}
                     </SelectContent>
                   </Select>
                   <Label className="text-xs">Date <span className="text-destructive">*</span></Label>

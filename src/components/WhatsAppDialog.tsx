@@ -159,7 +159,7 @@ export const WhatsAppDialog: React.FC<WhatsAppDialogProps> = ({
                   <SelectItem value="Interested">{t('whatsapp.outcomes.interested')}</SelectItem>
                   <SelectItem value="Not Answered">{t('whatsapp.outcomes.not_answered')}</SelectItem>
                   <SelectItem value="Scheduled Trial">{t('whatsapp.outcomes.scheduled_trial')}</SelectItem>
-                  <SelectItem value="Rejected">{t('whatsapp.outcomes.rejected')}</SelectItem>
+                  <SelectItem value="Not Interested">{t('whatsapp.outcomes.not_interested')}</SelectItem><SelectItem value="Rejected">{t('whatsapp.outcomes.rejected')}</SelectItem>
                   <SelectItem value="Other">{t('whatsapp.outcomes.other')}</SelectItem>
                 </SelectContent>
               </Select>

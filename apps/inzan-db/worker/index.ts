@@ -44,6 +44,7 @@ import {
   sweepStaleLeadAssignments,
 } from './cronTasks';
 import { validatePaymentMutation } from './financialGuardrails';
+import { isWorkerBlacklistApprover, validateClientBlacklistMutation } from './blacklistGuardrails';
 import {
   applyFieldOps,
   executeQueryInMemory,
@@ -2016,6 +2017,13 @@ export default {
                 nowMs,
                 {
                   beforeApply: ({ existing, nextData: candData }) => {
+                    if (col === 'clients') {
+                      return validateClientBlacklistMutation({
+                        existingData: existing?.data ?? null,
+                        nextData: candData,
+                        isApprover: isWorkerBlacklistApprover(profile),
+                      });
+                    }
                     if (col !== 'payments') return { allowed: true };
                     return validatePaymentMutation({
                       op: mode,
@@ -2102,6 +2110,16 @@ export default {
           }
 
           const nextData = applyFieldOps(existingData, body.data, mode, nowMs);
+          if (col === 'clients') {
+            const blGuard = validateClientBlacklistMutation({
+              existingData,
+              nextData,
+              isApprover: isWorkerBlacklistApprover(profile),
+            });
+            if (!blGuard.allowed) {
+              return jsonResponse(request, { error: blGuard.reason || 'Client write blocked' }, blGuard.status);
+            }
+          }
           if (col === 'payments') {
             const guard = validatePaymentMutation({
               op: mode,
@@ -2242,6 +2260,13 @@ export default {
                 pgNowMs,
                 {
                   beforeApply: ({ existing, nextData: candData }) => {
+                    if (col === 'clients') {
+                      return validateClientBlacklistMutation({
+                        existingData: existing?.data ?? null,
+                        nextData: candData,
+                        isApprover: isWorkerBlacklistApprover(profile),
+                      });
+                    }
                     if (col !== 'payments') return { allowed: true };
                     return validatePaymentMutation({
                       op: 'update',
@@ -2319,6 +2344,16 @@ export default {
 
           const nowMs = Date.now();
           const nextData = applyFieldOps(existing.data, body.data, 'update', nowMs);
+          if (col === 'clients') {
+            const blGuard = validateClientBlacklistMutation({
+              existingData: existing.data,
+              nextData,
+              isApprover: isWorkerBlacklistApprover(profile),
+            });
+            if (!blGuard.allowed) {
+              return jsonResponse(request, { error: blGuard.reason || 'Client update blocked' }, blGuard.status);
+            }
+          }
           if (col === 'payments') {
             const guard = validatePaymentMutation({
               op: 'update',
@@ -3909,6 +3944,19 @@ export default {
         if (clientIds.length === 0) {
           return jsonResponse(request, { error: 'clientIds is required' }, 400);
         }
+        if (
+          !blacklisted &&
+          !isWorkerBlacklistApprover({
+            ...profile,
+            jobTitle: String(userDoc?.data?.jobTitle || ''),
+          })
+        ) {
+          return jsonResponse(
+            request,
+            { error: 'Restoring from Black-List requires an approved restore request (General Manager / CEO).' },
+            403
+          );
+        }
 
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
@@ -3948,6 +3996,7 @@ export default {
             outOfSelection: blacklisted,
             blacklistedAt: blacklisted ? nowIso : null,
             blacklistedBy: blacklisted ? actorName : null,
+            blacklistedById: blacklisted ? user.uid : null,
             blacklistReason: blacklisted ? reason || String(existing.blacklistReason || 'Rejected / Blacklisted') : null,
             assignedTo: blacklisted ? 'redgits-rep-black-list' : isPrevBlack ? '' : existing.assignedTo,
             salesName: blacklisted ? 'Black-List' : isPrevBlack ? '' : existing.salesName,

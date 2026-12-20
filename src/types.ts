@@ -5,19 +5,24 @@ export type LeadSource = 'Call in' | 'Walk-in' | 'Word Of Mouth' | 'Instagram' |
 export type LeadStage = 'New' | 'Contacted' | 'Qualified' | 'Trial' | 'Trial/Visit' | 'Proposal' | 'Won' | 'Converted' | 'Lost' | 'Follow Up';
 export type PackageType = 'Private' | 'Group';
 export type UserRole = 'manager' | 'rep' | 'admin' | 'super_admin' | 'crm_admin' | 'coach' | 'fitness_manager' | 'studio_manager' | 'kitchen' | 'client';
+export type UiModePolicy = 'simple_only' | 'allow_advanced';
+export type UiDisplayMode = 'simple' | 'advanced';
 
 // INZAN Athletics Commercial Gym Departmental Taxonomy
-export type InzanDepartment = 'Executive' | 'Operations' | 'Marketing' | 'Experience' | 'Fitness' | 'Finance' | 'Sales';
-export type InzanJobTitle = 
-  | 'CEO' | 'General Manager'
+export type InzanDepartment = 'Executive' | 'Operations' | 'Marketing' | 'Experience' | 'Fitness' | 'Finance' | 'Sales' | 'Legal';
+export type InzanJobTitle =
+  | 'Chairman' | 'CEO' | 'Executive Assistant / Business Development' | 'General Manager' | 'Marketing Director' | 'Finance Director' | 'HR Director'
   | 'Operations Manager' | 'Floor Manager I' | 'Floor Manager II' | 'Maintenance' | 'Male Housekeeping' | 'Female Housekeeping' | 'Housekeeping' | 'Kitchen'
   | 'Marketing Manager' | 'Content Creator' | 'Graphic Designer'
   | 'Experience Manager' | 'Front Desk'
-  | 'Fitness Manager' | 'Studio Manager' | 'Nutritionist' | 'SGF Academy Owner' | 'Zone Head' | 'Full-Time Trainer' | 'Part-Time Trainer'
+  | 'Fitness Manager' | 'Assistant Fitness Manager' | 'Studio Manager' | 'Nutritionist' | 'SGF Academy Owner' | 'Zone Head' | 'Full-Time Trainer' | 'Part-Time Trainer' | 'Group Class Instructor'
   | 'Financial Manager' | 'Accountant'
-  | 'Sales Manager' | 'Assistant Sales Manager' | 'Client Relationship Manager';
+  | 'Sales Manager' | 'Assistant Sales Manager' | 'Client Relationship Manager'
+  | 'Legal Counsel';
 export type InteractionType = 'Call' | 'WhatsApp' | 'Email' | 'Visit';
-export type InteractionOutcome = 'Interested' | 'Not Answered' | 'Scheduled Trial' | 'Rejected' | 'Other';
+export type InteractionOutcome = 'Interested' | 'Not Answered' | 'Scheduled Trial' | 'Not Interested' | 'Rejected' | 'Other';
+/** Canonical ordered list of activity outcomes for filters / composers ("Not Interested" is distinct from "Rejected"). */
+export const INTERACTION_OUTCOMES: readonly InteractionOutcome[] = ['Interested', 'Scheduled Trial', 'Not Answered', 'Not Interested', 'Rejected', 'Other'];
 import { PaymentCategory } from './utils/paymentCategories';
 export * from './types/payout';
 export * from './types/approval';
@@ -44,6 +49,16 @@ export interface PackageBenefits {
   maxFreezeDays?: number;
   guestInvitations?: number;
   freeClassTrials?: number;
+  paidClassesIncluded?: number;
+  paidClassDiscountPct?: number;
+  privateGroupSessionsIncluded?: number;
+  freeTrainerAssessments?: number;
+  freePhysioAssessments?: number;
+  recoveryDiscountPct?: number;
+  freeNutritionAssessments?: number;
+  nutritionDiscountPct?: number;
+  invitationBreakdown?: string;
+  partnerDiscounts?: string[];
 }
 
 export interface PackageVersion {
@@ -79,6 +94,13 @@ export interface Package {
   version?: number;
   versionHistory?: PackageVersion[];
   price: number;
+  listPrice?: number;
+  memberPrice?: number;
+  outsiderPrice?: number;
+  withPtPrice?: number;
+  withoutPtPrice?: number;
+  allowAsStandalonePrimary?: boolean;
+  recommendedAccountPrefix?: 'Q' | 'O' | 'C' | 'P';
   sessions: number; // Keep field name for now but logic uses as packages
   expiryDays: number;
   branch: Branch | 'ALL';
@@ -262,6 +284,7 @@ export interface ImportBatch {
 export type PermissionCategory = 
   | 'dashboard'
   | 'payments'
+  | 'finance'
   | 'members'
   | 'leads'
   | 'attendance'
@@ -304,6 +327,8 @@ export interface User {
   can_access_settings_and_history?: boolean;
   can_delete_records?: boolean;
   can_assign_leads?: boolean;
+  can_transfer_leads?: boolean;
+  can_blacklist_members?: boolean;
   permissionTemplateId?: string; // ID of assigned PermissionTemplate
   customPermissions?: Record<string, boolean>; // Explicit user-level overrides (key -> boolean)
   lastSeen?: string;
@@ -321,11 +346,15 @@ export interface User {
   readNotifications?: string[];
   status?: 'working' | 'nonworking';
   isFitnessManager?: boolean;
-  // INZAN Athletics Org Fields
+  // INZAN Athletics Org & UX Mode Fields
   department?: InzanDepartment;
   jobTitle?: InzanJobTitle | string;
   trainerType?: 'Full-Time' | 'Part-Time';
   reportsTo?: string; // userId of supervisor/manager
+  uiModePolicy?: UiModePolicy; // 'simple_only' (locked to Simple Mode) vs 'allow_advanced'
+  preferredUiMode?: UiDisplayMode; // Last toggled display mode for users allowed into Advanced Mode
+  includeInSalesLeaderboard?: boolean;
+  excludeFromSalesLeaderboard?: boolean;
   notificationPreferences?: NotificationPreferences;
   // Rich Coach Profile fields
   bio?: string;
@@ -393,6 +422,10 @@ export interface InteractionLog {
   notes: string;
   nextFollowUp?: string; // ISO string
   author: string;
+  objectionsRaised?: string[];
+  ctaLockedType?: string;
+  ctaScheduledAt?: string;
+  channel?: string;
 }
 
 export interface AuditDiff {
@@ -455,6 +488,13 @@ export type PaymentMethodType =
   | 'Fawry'
   | 'Other';
 
+export interface PaymentTenderLeg {
+  method: PaymentMethodType;
+  amount: number;
+  instapayRef?: string;
+  notes?: string;
+}
+
 export interface Payment {
   id: string;
   clientId: string;
@@ -474,6 +514,11 @@ export interface Payment {
   secondaryMethod?: PaymentMethodType;
   primaryTenderAmount?: number;
   secondaryTenderAmount?: number;
+  paymentTenders?: PaymentTenderLeg[];
+  cashAmount?: number;
+  cardAmount?: number;
+  instapayAmount?: number;
+  otherTenderAmount?: number;
   status?: 'paid' | 'pending' | 'refunded' | 'failed';
   refundMethod?: string;
   refundAmount?: number;
@@ -522,6 +567,21 @@ export interface Payment {
   corporateCompanyName?: string; // Linked Corporate Company Name (e.g. CIB)
   /** Client-generated idempotency key. If a payment with this key exists, the transaction is not re-run. */
   operationId?: string;
+  issueDate?: string; // Immutable creation timestamp used for Issue Date audit & rep commission cutoffs
+  accountingConfirmed?: boolean;
+  accountingConfirmedBy?: string;
+  accountingConfirmedByName?: string;
+  accountingConfirmedAt?: string;
+  discountApprovalStatus?: 'not_required' | 'pending_gm' | 'approved' | 'rejected';
+  discountApprovedBy?: string;
+  discountApprovedByName?: string;
+  discountApprovedAt?: string;
+  discountRejectionReason?: string;
+  reconciled?: boolean;
+  reconciledAt?: string;
+  reconciledBy?: string;
+  bankBatchId?: string;
+  settlementFee?: number;
 }
 
 export interface CorporateCompany {
@@ -576,6 +636,8 @@ export interface Client {
   home_branch_id?: string;
   has_multi_branch_access?: boolean;
   memberId?: string; // Sequential ID strictly for converted/active/expired members
+  memberCodePrefix?: 'Q' | 'O' | 'C' | 'P';
+  accountOrigin?: 'member' | 'outsider_sgf' | 'youth_pt' | 'cure_clinic' | 'partner';
   accountNumber?: string; // Sequential account number assigned to every account (member, guest, or lead)
   leadId?: string; // Sequential ID strictly for leads (separate from memberId sequence)
   isNearlyExpired?: boolean;
@@ -619,7 +681,17 @@ export interface Client {
   
   // Gamified Fitness & AI Health Profile
   gender?: Gender;
-  memberCategory?: 'Kids Only' | 'Kids Pro' | 'Junior Only' | 'Junior Advanced' | 'Adults';
+  memberCategory?:
+    | 'Kids Welcome'
+    | 'Kids Only'
+    | 'Kids Pro'
+    | 'Kids Fighter'
+    | 'Junior Welcome'
+    | 'Junior Only'
+    | 'Junior Pro'
+    | 'Junior Fighter'
+    | 'Junior Advanced'
+    | 'Adults';
   height?: number; // in cm
   weight?: number; // in kg
   activityLevel?: ActivityLevel;
@@ -670,6 +742,9 @@ export interface Client {
   email?: string;
   backupPhone?: string;
   isBlacklisted?: boolean;
+  blacklistedAt?: string;
+  blacklistedBy?: string;
+  blacklistReason?: string;
   photoURL?: string;
   photoStatus?: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
   pendingPhotoURL?: string; // Uploaded photo awaiting admin moderation
@@ -716,6 +791,27 @@ export interface Client {
   coach?: string;
   walletBalance?: number;
   daysRemaining?: number;
+  // INZAN Sales Manual Copilot & Guardrail Metadata
+  claimedBy?: string;
+  claimedByName?: string;
+  claimedAt?: string;
+  claimExpiresAt?: string;
+  selectedDisciplines?: string[];
+  selectedZones?: string[];
+  injuryTags?: string[];
+  schedulePreference?: string;
+  goalAuditCompletedAt?: string;
+  objectionsRaised?: string[];
+  ctaLockedType?: string;
+  ctaScheduledAt?: string;
+  tourCompletedAt?: string;
+  tourRouteChecks?: string[];
+  beforeCloseChecks?: string[];
+  afterCloseChecks?: string[];
+  firstMonthCheckInDate?: string;
+  assessmentBookedAt?: string;
+  fitnessGoal?: string;
+  primaryGoal?: string;
 }
 
 export interface ClientDocument {
@@ -789,6 +885,15 @@ export interface Attendance {
 export type TaskStatus = 'Pending' | 'In Progress' | 'Completed';
 export type TaskPriority = 'Low' | 'Medium' | 'High';
 
+export interface TaskFeedbackEntry {
+  id: string;
+  authorId: string;
+  authorName: string;
+  message: string;
+  action: 'comment' | 'submit' | 'request_revision' | 'approve_mastery';
+  createdAt: string;
+}
+
 export interface Task {
   id: string;
   title: string;
@@ -802,8 +907,16 @@ export interface Task {
   createdAt: string; // ISO string
   department?: string;
   quadrant?: 'Q1' | 'Q2' | 'Q3' | 'Q4';
+  eisenhowerQuadrant?: 'do_now' | 'schedule' | 'delegate' | 'eliminate';
   isUrgent?: boolean;
   isImportant?: boolean;
+  isTop3Daily?: boolean;
+  delegatedBy?: string;
+  delegatedByName?: string;
+  delegationStatus?: 'assigned' | 'submitted_for_review' | 'revision_requested' | 'mastered';
+  feedbackThread?: TaskFeedbackEntry[];
+  linkedWeeklyGoalId?: string;
+  planDayBucket?: 'sun' | 'mon' | 'tue' | 'wed_buffer' | 'thu_buffer';
 }
 
 export interface SalesTarget {
