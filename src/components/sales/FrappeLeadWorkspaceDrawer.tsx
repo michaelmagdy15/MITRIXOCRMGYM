@@ -23,6 +23,7 @@ import type {
   Attendance,
   Client,
   ClientStatus,
+  CRMComment,
   InteractionLog,
   InteractionOutcome,
   InteractionType,
@@ -79,7 +80,7 @@ export interface FrappeLeadWorkspaceDrawerProps {
   onOpenTour: (lead: Client) => void;
   onConvertLead: (lead: Client) => void;
   onOpenMemberProfile: (clientId: string) => void;
-  onFetchClientDetails?: (clientId: string) => Promise<void>;
+  onFetchClientDetails?: (clientId: string) => Promise<{ comments?: CRMComment[]; interactions?: InteractionLog[] } | void>;
   /** Composer tab to show when the drawer opens (e.g. 'note' from the row "Add note" quick action). */
   initialComposerMode?: 'call' | 'note' | 'task' | 'template';
 }
@@ -184,6 +185,12 @@ export const FrappeLeadWorkspaceDrawer: React.FC<FrappeLeadWorkspaceDrawerProps>
 
   // Sidebar inline edit state
   const [goalDraft, setGoalDraft] = useState('');
+  // Preserve fetched subcollection comments & interactions so the drawer never opens empty
+  const [fetchedDetails, setFetchedDetails] = useState<{
+    leadId: string;
+    comments: CRMComment[];
+    interactions: InteractionLog[];
+  } | null>(null);
 
   useEffect(() => {
     if (!lead || !open) return;
@@ -193,9 +200,23 @@ export const FrappeLeadWorkspaceDrawer: React.FC<FrappeLeadWorkspaceDrawerProps>
     if (templates.length > 0 && !selectedTemplateId) {
       setSelectedTemplateId(templates[0]!.id);
     }
+    let cancelled = false;
+    setFetchedDetails((prev) => (prev && prev.leadId === lead.id ? prev : null));
     if (onFetchClientDetails) {
-      void onFetchClientDetails(lead.id).catch(() => {});
+      void onFetchClientDetails(lead.id)
+        .then((res) => {
+          if (cancelled || !res) return;
+          setFetchedDetails({
+            leadId: lead.id,
+            comments: Array.isArray(res.comments) ? res.comments : [],
+            interactions: Array.isArray(res.interactions) ? res.interactions : [],
+          });
+        })
+        .catch(() => {});
     }
+    return () => {
+      cancelled = true;
+    };
   }, [lead?.id, open, initialComposerMode]);
 
   const leadNotes = useMemo(
@@ -241,11 +262,39 @@ export const FrappeLeadWorkspaceDrawer: React.FC<FrappeLeadWorkspaceDrawerProps>
     );
   }, [selectedTemplate, lead, currentUser?.name]);
 
+  const mergedInteractions = useMemo<InteractionLog[]>(() => {
+    if (!lead) return [];
+    const seen = new Set<string>();
+    const out: InteractionLog[] = [];
+    const extra = fetchedDetails?.leadId === lead.id ? fetchedDetails.interactions : [];
+    for (const log of [...(lead.interactions || []), ...extra]) {
+      const k = log.id || `${log.date}|${log.outcome}|${log.notes}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(log);
+    }
+    return out;
+  }, [lead, fetchedDetails]);
+
+  const mergedComments = useMemo<CRMComment[]>(() => {
+    if (!lead) return [];
+    const seen = new Set<string>();
+    const out: CRMComment[] = [];
+    const extra = fetchedDetails?.leadId === lead.id ? fetchedDetails.comments : [];
+    for (const c of [...(lead.comments || []), ...extra]) {
+      const k = c.id || `${c.date}|${c.text}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(c);
+    }
+    return out;
+  }, [lead, fetchedDetails]);
+
   const timelineEntries = useMemo<UnifiedTimelineEntry[]>(() => {
     if (!lead) return [];
     const items: UnifiedTimelineEntry[] = [];
 
-    for (const log of lead.interactions || []) {
+    for (const log of mergedInteractions) {
       const ts = Date.parse(log.date) || 0;
       items.push({
         id: `int-${log.id}`,
@@ -259,7 +308,7 @@ export const FrappeLeadWorkspaceDrawer: React.FC<FrappeLeadWorkspaceDrawerProps>
       });
     }
 
-    for (const c of lead.comments || []) {
+    for (const c of mergedComments) {
       const ts = Date.parse(c.date) || 0;
       items.push({
         id: `cmt-${c.id}`,
@@ -269,6 +318,25 @@ export const FrappeLeadWorkspaceDrawer: React.FC<FrappeLeadWorkspaceDrawerProps>
         title: 'CRM Comment',
         body: c.text,
         author: c.author,
+      });
+    }
+
+    // Fallback: surface summary lastCall note if subcollections returned nothing matching it
+    const lc = (lead as any).lastCall;
+    const lcText = String(lc?.text || (lead as any).lastCallText || '').trim();
+    const lcDate = String(lc?.date || (lead as any).lastCallDate || (lead as any).lastContactDate || '');
+    if (
+      lcText &&
+      !items.some((e) => e.body.trim() === lcText)
+    ) {
+      items.push({
+        id: `lc-summary-${lead.id}`,
+        kind: 'calls',
+        timestampMs: Date.parse(lcDate) || 0,
+        dateIso: lcDate,
+        title: lc?.outcome ? `Latest Call · ${lc.outcome}` : 'Latest Note',
+        body: lcText,
+        author: lc?.author || (lead as any).lastCallBy || undefined,
       });
     }
 
@@ -340,7 +408,7 @@ export const FrappeLeadWorkspaceDrawer: React.FC<FrappeLeadWorkspaceDrawerProps>
     return items
       .filter((entry) => timelineFilter === 'all' || entry.kind === timelineFilter)
       .sort((a, b) => b.timestampMs - a.timestampMs);
-  }, [lead, leadNotes, leadTasks, payments, attendances, timelineFilter]);
+  }, [lead, mergedInteractions, mergedComments, leadNotes, leadTasks, payments, attendances, timelineFilter]);
 
   if (!lead) return null;
 
@@ -997,7 +1065,7 @@ export const FrappeLeadWorkspaceDrawer: React.FC<FrappeLeadWorkspaceDrawerProps>
                 </div>
                 <div className="rounded bg-muted/50 p-2">
                   <div className="text-muted-foreground">Interactions</div>
-                  <div className="font-semibold">{(lead.interactions || []).length}</div>
+                  <div className="font-semibold">{Math.max(mergedInteractions.length, (lead as any).lastCall?.text || (lead as any).lastCallText ? 1 : 0)}</div>
                 </div>
                 <div className="rounded bg-muted/50 p-2">
                   <div className="text-muted-foreground">Check-ins</div>

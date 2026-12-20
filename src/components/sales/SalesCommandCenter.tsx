@@ -1793,7 +1793,11 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
       />
 
       <FrappeLeadWorkspaceDrawer
-        lead={workspaceLead}
+        lead={
+          workspaceLead
+            ? unifiedPipelinePool.find((l) => l.id === workspaceLead.id) || workspaceLead
+            : null
+        }
         open={Boolean(workspaceLead)}
         onOpenChange={(o) => {
           if (!o) setWorkspaceLead(null);
