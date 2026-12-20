@@ -889,6 +889,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
   const [filterLeadFrom, setFilterLeadFrom] = useState('All');
   const [filterSource, setFilterSource] = useState('All');
   const [filterDateField, setFilterDateField] = useState<'joined' | 'expiry'>('joined');
+  const [showMoreMemberFilters, setShowMoreMemberFilters] = useState(false);
 
   // Interaction Logging State
   const [interactionType, setInteractionType] = useState<InteractionType>('Call');
@@ -4908,8 +4909,39 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
       )}
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <div className="flex flex-col md:flex-row items-end gap-4 mb-6 bg-card p-4 rounded-xl border shadow-sm">
-          <div className="flex-1 w-full space-y-1.5">
+        {/* Tabs sit above the filter card so the selected table scope is always chosen first */}
+        <div className="overflow-x-auto pb-2 mb-3 -mx-4 px-4 sm:mx-0 sm:px-0 no-scrollbar">
+          <TabsList className="flex w-max sm:w-full bg-muted/50 rounded-lg p-1 justify-start sm:justify-center">
+            <TabsTrigger value="all" className="px-4 text-xs sm:text-sm">
+              {isInzanTenant ? 'All Accounts' : 'All Current'} ({(d1TabTotals && !expiredLoaded ? d1TabTotals.totalClients : activeMembers.length + nearlyExpired.length + onHold.length + leadAccounts.length)})
+            </TabsTrigger>
+            <TabsTrigger value="active" className="px-4 text-xs sm:text-sm">
+              {isInzanTenant ? 'Active Members' : t('members.tabs.active')} ({loadingClients && d1TabTotals ? d1TabTotals.activeMembers + d1TabTotals.nearlyExpiredMembers : activeMembers.length + nearlyExpired.length})
+            </TabsTrigger>
+            {isInzanTenant && (
+              <TabsTrigger value="leads" className="px-4 text-xs sm:text-sm">
+                Leads &amp; Prospects ({d1TabTotals && d1TabTotals.totalLeads > leadAccounts.length ? d1TabTotals.totalLeads : leadAccounts.length})
+              </TabsTrigger>
+            )}
+            <TabsTrigger value="hold" className="px-4 text-xs sm:text-sm">
+              {t('members.tabs.hold')} ({loadingClients && d1TabTotals ? d1TabTotals.holdMembers : onHold.length})
+            </TabsTrigger>
+            <TabsTrigger value="expired" className="px-4 text-xs sm:text-sm">
+              {isInzanTenant ? 'Expired / Inactive' : t('members.tabs.expired')} ({(d1TabTotals && !expiredLoaded ? d1TabTotals.expiredMembers : usePagedExpiredD1 && serverExpiredPage.total > 0 ? serverExpiredPage.total : expired.length).toLocaleString()} all time)
+            </TabsTrigger>
+            <TabsTrigger value="renewal" className="px-4 text-xs sm:text-sm bg-blue-500/10 text-blue-700 dark:text-blue-400 data-[state=active]:bg-blue-600 data-[state=active]:text-white transition-all">
+              {t('members.tabs.renewal_pipeline')}
+            </TabsTrigger>
+            <TabsTrigger value="referrals" className="px-4 text-xs sm:text-sm bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 data-[state=active]:bg-emerald-600 data-[state=active]:text-white transition-all">
+              Referrals ({referralRelationshipsCount})
+            </TabsTrigger>
+          </TabsList>
+        </div>
+
+        <div className="flex flex-col gap-3 mb-4 bg-card p-3 sm:p-4 rounded-xl border shadow-sm">
+          {/* Row 1: Primary search & core filters */}
+          <div className="flex flex-col lg:flex-row lg:items-end gap-3">
+          <div className="flex-1 min-w-0 w-full space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2 ml-1">
               <Label className="text-xs font-semibold text-muted-foreground">
                 {searchMode === 'id' ? 'Search by ID / Barcode / Account # Only' : t('members.search_placeholder')}
@@ -5024,140 +5056,173 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
             </div>
           </div>
           
-          {!(isInzanTenant || branches.length <= 1) && (
-            <div className="w-full md:w-[180px] space-y-1.5">
-              <Label className="text-xs font-semibold text-muted-foreground ml-1">{t('leads.branch')}</Label>
-              <select 
-                className="flex h-11 w-full items-center justify-between rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 border-none"
-                value={filterBranch}
-                onChange={(e) => setFilterBranch(e.target.value)}
-              >
-                <option value="All">{t('dashboard.all_branches')}</option>
-                {branches.map(b => (
-                  <option key={b} value={b}>{b}</option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          <div className="w-full md:w-[180px] space-y-1.5">
-            <Label className="text-xs font-semibold text-muted-foreground ml-1">{t('leads.sort_by')}</Label>
-            <div className="relative">
-              <ArrowUpDown className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
-              <select 
-                className="flex h-11 w-full items-center justify-between rounded-md bg-muted/30 pl-9 pr-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 border-none appearance-none"
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value)}
-              >
-                <option value="newest">{t('common.newest_first')}</option>
-                <option value="id-asc">{t('common.member_id_low_high')}</option>
-                <option value="id-desc">{t('common.member_id_high_low')}</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="w-full md:w-[150px] space-y-1.5">
-            <Label className="text-xs font-semibold text-muted-foreground ml-1">Gender</Label>
-            <select 
-              className="flex h-11 w-full items-center justify-between rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring border-none"
-              value={filterGender}
-              onChange={(e) => setFilterGender(e.target.value)}
-            >
-              <option value="All">All Genders</option>
-              <option value="Male">Male</option>
-              <option value="Female">Female</option>
-              <option value="Other">Other</option>
-              <option value="Prefer not to say">Prefer not to say</option>
-            </select>
-          </div>
-
-          <div className="w-full md:w-[190px] space-y-1.5">
-            <Label className="text-xs font-semibold text-muted-foreground ml-1">Category / Code</Label>
-            <select 
-              className="flex h-11 w-full items-center justify-between rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring border-none"
-              value={filterCategory}
-              onChange={(e) => setFilterCategory(e.target.value)}
-            >
-              <option value="All">All Categories</option>
-              <option value="SHARED_PHONE_FAMILY">👨‍👩‍👧‍👦 Family &amp; Siblings (Shared Phone)</option>
-              {isInzanTenant && (
-                <optgroup label="Member ID Prefix Codes">
-                  <option value="PREFIX_Q">Q — SGF / Kickboxing</option>
-                  <option value="PREFIX_C">C — Cure Clinic (Physio)</option>
-                  <option value="PREFIX_P">P — Partners &amp; Owners Family</option>
-                  <option value="PREFIX_O">O — Youth PT &amp; Classes</option>
-                </optgroup>
-              )}
-              <optgroup label="Age / Tier Categories">
-                {MEMBER_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>{cat}</option>
-                ))}
-              </optgroup>
-            </select>
-          </div>
-          {/* Assigned Rep filter — sales manager & CRM admin only */}
-          {(currentUser?.role === 'manager' || currentUser?.role === 'crm_admin' || currentUser?.role === 'super_admin') && (
-            <div className="w-full md:w-[200px] space-y-1.5">
-              <Label className="text-xs font-semibold text-muted-foreground ml-1">{t('leads.assigned_to')}</Label>
-              <select
-                className="flex h-11 w-full items-center justify-between rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 border-none"
-                value={filterRep}
-                onChange={(e) => setFilterRep(e.target.value)}
-              >
-                <option value="all">{t('dashboard.all_reps')}</option>
-                <option value="unassigned">{t('leads.tabs.unassigned')}</option>
-                {users.filter(u => isAssignableSalesUser(u)).map(rep => (
-                  <option key={rep.id} value={rep.id}>{rep.name || rep.email}</option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          <div className="w-full md:w-[200px] space-y-1.5">
-            <Label className="text-xs font-semibold text-muted-foreground ml-1">Trainer Name</Label>
-            <select
-              className="flex h-11 w-full items-center justify-between rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring border-none"
-              value={filterCoach}
-              onChange={(e) => setFilterCoach(e.target.value)}
-            >
-              <option value="All">All Coaches</option>
-              {availableCoaches.map(coach => (
-                <option key={coach.id} value={coach.id}>{coach.name}</option>
-              ))}
-            </select>
-          </div>
-
-          {isInzanTenant && (
-            <div className="w-full md:w-[220px] space-y-1.5">
-              <div className="flex items-center justify-between">
-                <Label className="text-xs font-semibold text-muted-foreground ml-1">Corporate Company</Label>
-                <button
-                  type="button"
-                  onClick={() => setIsCorporateManagerOpen(true)}
-                  className="text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline"
+          <div className="flex flex-wrap items-end gap-2.5 w-full lg:w-auto">
+            {!(isInzanTenant || branches.length <= 1) && (
+              <div className="min-w-[155px] flex-1 sm:flex-initial space-y-1.5">
+                <Label className="text-xs font-semibold text-muted-foreground ml-1">{t('leads.branch')}</Label>
+                <select 
+                  className="block h-11 w-full rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 border-none"
+                  value={filterBranch}
+                  onChange={(e) => setFilterBranch(e.target.value)}
                 >
-                  + Manage Deals
-                </button>
+                  <option value="All">{t('dashboard.all_branches')}</option>
+                  {branches.map(b => (
+                    <option key={b} value={b}>{b}</option>
+                  ))}
+                </select>
               </div>
-              <select
-                className="flex h-11 w-full items-center justify-between rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring border-none"
-                value={filterCorporate}
-                onChange={(e) => setFilterCorporate(e.target.value)}
+            )}
+
+            <div className="min-w-[155px] flex-1 sm:flex-initial space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground ml-1">{t('leads.sort_by')}</Label>
+              <div className="relative">
+                <ArrowUpDown className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
+                <select 
+                  className="block h-11 w-full rounded-md bg-muted/30 pl-9 pr-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 border-none appearance-none"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value)}
+                >
+                  <option value="newest">{t('common.newest_first')}</option>
+                  <option value="id-asc">{t('common.member_id_low_high')}</option>
+                  <option value="id-desc">{t('common.member_id_high_low')}</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="min-w-[175px] flex-1 sm:flex-initial space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground ml-1">Category / Code</Label>
+              <select 
+                className="block h-11 w-full rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring border-none"
+                value={filterCategory}
+                onChange={(e) => setFilterCategory(e.target.value)}
               >
-                <option value="All">All Members</option>
-                <option value="ANY_CORPORATE">🏢 All Corporate Accounts</option>
-                {corporateCompanies.map(comp => (
-                  <option key={comp.id} value={comp.id}>
-                    {comp.code} — {comp.name}
-                  </option>
+                <option value="All">All Categories</option>
+                <option value="SHARED_PHONE_FAMILY">👨‍👩‍👧‍👦 Family &amp; Siblings (Shared Phone)</option>
+                {isInzanTenant && (
+                  <optgroup label="Member ID Prefix Codes">
+                    <option value="PREFIX_Q">Q — SGF / Kickboxing</option>
+                    <option value="PREFIX_C">C — Cure Clinic (Physio)</option>
+                    <option value="PREFIX_P">P — Partners &amp; Owners Family</option>
+                    <option value="PREFIX_O">O — Youth PT &amp; Classes</option>
+                  </optgroup>
+                )}
+                <optgroup label="Age / Tier Categories">
+                  {MEMBER_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>{cat}</option>
+                  ))}
+                </optgroup>
+              </select>
+            </div>
+
+            {/* Assigned Rep filter — sales manager & CRM admin only */}
+            {(currentUser?.role === 'manager' || currentUser?.role === 'crm_admin' || currentUser?.role === 'super_admin') && (
+              <div className="min-w-[175px] flex-1 sm:flex-initial space-y-1.5">
+                <Label className="text-xs font-semibold text-muted-foreground ml-1">{t('leads.assigned_to')}</Label>
+                <select
+                  className="block h-11 w-full rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 border-none"
+                  value={filterRep}
+                  onChange={(e) => setFilterRep(e.target.value)}
+                >
+                  <option value="all">{t('dashboard.all_reps')}</option>
+                  <option value="unassigned">{t('leads.tabs.unassigned')}</option>
+                  {users.filter(u => isAssignableSalesUser(u)).map(rep => (
+                    <option key={rep.id} value={rep.id}>{rep.name || rep.email}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {(() => {
+              const extraActiveCount =
+                (filterGender !== 'All' ? 1 : 0) +
+                (filterCoach !== 'All' ? 1 : 0) +
+                (filterCorporate !== 'All' ? 1 : 0) +
+                (filterLeadFrom !== 'All' ? 1 : 0) +
+                (filterSource !== 'All' ? 1 : 0) +
+                (filterMonth || filterFromDate || filterToDate ? 1 : 0);
+              return (
+                <Button
+                  type="button"
+                  variant={showMoreMemberFilters ? 'default' : 'outline'}
+                  className="h-11 px-3.5 text-xs font-semibold gap-1.5 shrink-0"
+                  onClick={() => setShowMoreMemberFilters((v) => !v)}
+                  aria-expanded={showMoreMemberFilters}
+                >
+                  <Filter className="h-3.5 w-3.5" />
+                  More filters
+                  {extraActiveCount > 0 && (
+                    <Badge variant="secondary" className="ml-0.5 text-[10px] px-1.5 py-0 h-4">
+                      {extraActiveCount}
+                    </Badge>
+                  )}
+                </Button>
+              );
+            })()}
+          </div>
+          </div>
+
+          {/* Row 2: Secondary filters (collapsed by default behind More filters) */}
+          {showMoreMemberFilters && (
+          <div className="pt-3 border-t border-border/60 flex flex-col gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground ml-1">Gender</Label>
+              <select 
+                className="block h-11 w-full rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring border-none"
+                value={filterGender}
+                onChange={(e) => setFilterGender(e.target.value)}
+              >
+                <option value="All">All Genders</option>
+                <option value="Male">Male</option>
+                <option value="Female">Female</option>
+                <option value="Other">Other</option>
+                <option value="Prefer not to say">Prefer not to say</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground ml-1">Trainer Name</Label>
+              <select
+                className="block h-11 w-full rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring border-none"
+                value={filterCoach}
+                onChange={(e) => setFilterCoach(e.target.value)}
+              >
+                <option value="All">All Coaches</option>
+                {availableCoaches.map(coach => (
+                  <option key={coach.id} value={coach.id}>{coach.name}</option>
                 ))}
               </select>
             </div>
-          )}
-        </div>
 
-        {/* Advanced criteria search: sales rep + coach above, plus month / date range / lead from / source */}
-        <div className="flex flex-col gap-3 mb-6 -mt-3 bg-card p-4 rounded-xl border shadow-sm">
+            {isInzanTenant && (
+              <div className="space-y-1.5 sm:col-span-2">
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <Label className="text-xs font-semibold text-muted-foreground">Corporate Company</Label>
+                  <button
+                    type="button"
+                    onClick={() => setIsCorporateManagerOpen(true)}
+                    className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
+                  >
+                    + Manage Deals
+                  </button>
+                </div>
+                <select
+                  className="block h-11 w-full rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring border-none"
+                  value={filterCorporate}
+                  onChange={(e) => setFilterCorporate(e.target.value)}
+                >
+                  <option value="All">All Members</option>
+                  <option value="ANY_CORPORATE">🏢 All Corporate Accounts</option>
+                  {corporateCompanies.map(comp => (
+                    <option key={comp.id} value={comp.id}>
+                      {comp.code} — {comp.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
           <div className="flex flex-col md:flex-row items-end gap-3 flex-wrap">
             <div className="w-full md:w-[165px] space-y-1.5">
               <Label className="text-xs font-semibold text-muted-foreground ml-1">Month</Label>
@@ -5179,10 +5244,10 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                 }}
               />
             </div>
-            <div className="w-full md:w-[150px] space-y-1.5">
+            <div className="w-full md:w-[155px] space-y-1.5">
               <Label className="text-xs font-semibold text-muted-foreground ml-1">Date Type</Label>
               <select
-                className="flex h-11 w-full rounded-md bg-muted/30 px-3 text-sm border-none focus:outline-none focus:ring-1 focus:ring-ring"
+                className="block h-11 w-full rounded-md bg-muted/30 px-3 text-sm border-none focus:outline-none focus:ring-1 focus:ring-ring"
                 value={filterDateField}
                 onChange={(e) => setFilterDateField(e.target.value as 'joined' | 'expiry')}
               >
@@ -5217,7 +5282,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
             <div className="w-full md:w-[180px] space-y-1.5">
               <Label className="text-xs font-semibold text-muted-foreground ml-1">Lead From</Label>
               <select
-                className="flex h-11 w-full rounded-md bg-muted/30 px-3 text-sm border-none focus:outline-none focus:ring-1 focus:ring-ring"
+                className="block h-11 w-full rounded-md bg-muted/30 px-3 text-sm border-none focus:outline-none focus:ring-1 focus:ring-ring"
                 value={filterLeadFrom}
                 onChange={(e) => setFilterLeadFrom(e.target.value)}
               >
@@ -5228,7 +5293,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
             <div className="w-full md:w-[180px] space-y-1.5">
               <Label className="text-xs font-semibold text-muted-foreground ml-1">Source</Label>
               <select
-                className="flex h-11 w-full rounded-md bg-muted/30 px-3 text-sm border-none focus:outline-none focus:ring-1 focus:ring-ring"
+                className="block h-11 w-full rounded-md bg-muted/30 px-3 text-sm border-none focus:outline-none focus:ring-1 focus:ring-ring"
                 value={filterSource}
                 onChange={(e) => setFilterSource(e.target.value)}
               >
@@ -5236,7 +5301,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                 {sourceOptions.map((v) => <option key={v} value={v}>{v}</option>)}
               </select>
             </div>
-            {(filterMonth || filterFromDate || filterToDate || filterLeadFrom !== 'All' || filterSource !== 'All') && (
+            {(filterMonth || filterFromDate || filterToDate || filterLeadFrom !== 'All' || filterSource !== 'All' || filterGender !== 'All' || filterCoach !== 'All' || filterCorporate !== 'All') && (
               <Button
                 type="button"
                 variant="ghost"
@@ -5247,12 +5312,18 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                   setFilterToDate('');
                   setFilterLeadFrom('All');
                   setFilterSource('All');
+                  setFilterGender('All');
+                  setFilterCoach('All');
+                  setFilterCorporate('All');
                 }}
               >
                 Clear
               </Button>
             )}
           </div>
+          </div>
+          )}
+
           {(filterMonth || filterFromDate || filterToDate) && (() => {
             const label = filterMonth ? (monthBounds(filterMonth)?.label || filterMonth) : `${filterFromDate || 'Start'} → ${filterToDate || 'Now'}`;
             const scopePrefix = filterDateField === 'expiry' ? 'Expiring in' : 'Added in';
@@ -5271,34 +5342,6 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
               </div>
             );
           })()}
-        </div>
-
-        <div className="overflow-x-auto pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 no-scrollbar">
-          <TabsList className="flex w-max sm:w-full bg-muted/50 rounded-lg p-1 justify-start sm:justify-center">
-            <TabsTrigger value="all" className="px-4 text-xs sm:text-sm">
-              {isInzanTenant ? 'All Accounts' : 'All Current'} ({(d1TabTotals && !expiredLoaded ? d1TabTotals.totalClients : activeMembers.length + nearlyExpired.length + onHold.length + leadAccounts.length)})
-            </TabsTrigger>
-            <TabsTrigger value="active" className="px-4 text-xs sm:text-sm">
-              {isInzanTenant ? 'Active Members' : t('members.tabs.active')} ({loadingClients && d1TabTotals ? d1TabTotals.activeMembers + d1TabTotals.nearlyExpiredMembers : activeMembers.length + nearlyExpired.length})
-            </TabsTrigger>
-            {isInzanTenant && (
-              <TabsTrigger value="leads" className="px-4 text-xs sm:text-sm">
-                Leads &amp; Prospects ({d1TabTotals && d1TabTotals.totalLeads > leadAccounts.length ? d1TabTotals.totalLeads : leadAccounts.length})
-              </TabsTrigger>
-            )}
-            <TabsTrigger value="hold" className="px-4 text-xs sm:text-sm">
-              {t('members.tabs.hold')} ({loadingClients && d1TabTotals ? d1TabTotals.holdMembers : onHold.length})
-            </TabsTrigger>
-            <TabsTrigger value="expired" className="px-4 text-xs sm:text-sm">
-              {isInzanTenant ? 'Expired / Inactive' : t('members.tabs.expired')} ({(d1TabTotals && !expiredLoaded ? d1TabTotals.expiredMembers : usePagedExpiredD1 && serverExpiredPage.total > 0 ? serverExpiredPage.total : expired.length).toLocaleString()} all time)
-            </TabsTrigger>
-            <TabsTrigger value="renewal" className="px-4 text-xs sm:text-sm bg-blue-500/10 text-blue-700 dark:text-blue-400 data-[state=active]:bg-blue-600 data-[state=active]:text-white transition-all">
-              {t('members.tabs.renewal_pipeline')}
-            </TabsTrigger>
-            <TabsTrigger value="referrals" className="px-4 text-xs sm:text-sm bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 data-[state=active]:bg-emerald-600 data-[state=active]:text-white transition-all">
-              Referrals ({referralRelationshipsCount})
-            </TabsTrigger>
-          </TabsList>
         </div>
 
          {activeTab === 'renewal' ? (
