@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   canAccessLiveTelemetry,
+  getLiveTelemetryOwnerLabel,
   aggregateTelemetrySnapshot,
   getCairoDayKey,
   resolveTelemetryAudience,
@@ -8,20 +9,37 @@ import {
   type LiveTelemetryEventBatch,
 } from './liveTelemetryService';
 
-// 1. Strict owner-only access gate: ONLY Michael & Fady allowed
-assert.equal(canAccessLiveTelemetry('michaelmitry13@gmail.com'), true);
-assert.equal(canAccessLiveTelemetry('MICHAELMITRY13@GMAIL.COM'), true);
-assert.equal(canAccessLiveTelemetry('fady@inzanathletics.com'), true);
-assert.equal(canAccessLiveTelemetry('  fady@inzanathletics.com  '), true);
+// 1. Strict owner-only access gate & cross-tenant isolation
+// INZAN: ONLY Michael & Fady allowed
+assert.equal(canAccessLiveTelemetry('michaelmitry13@gmail.com', 'inzan'), true);
+assert.equal(canAccessLiveTelemetry('MICHAELMITRY13@GMAIL.COM', 'inzanathletics'), true);
+assert.equal(canAccessLiveTelemetry('fady@inzanathletics.com', 'inzan'), true);
+assert.equal(canAccessLiveTelemetry('  fady@inzanathletics.com  ', 'inzan'), true);
+assert.equal(canAccessLiveTelemetry('magd.gallab@gmail.com', 'inzan'), false);
+assert.equal(canAccessLiveTelemetry('khaled@inzan.com', 'inzan'), false);
+assert.equal(canAccessLiveTelemetry('khaled-afifi@inzanathletics.com', 'inzan'), false);
+assert.equal(canAccessLiveTelemetry('simary@inzan.com', 'inzan'), false);
+assert.equal(canAccessLiveTelemetry('', 'inzan'), false);
+assert.equal(canAccessLiveTelemetry(null, 'inzan'), false);
+assert.equal(canAccessLiveTelemetry(undefined, 'inzan'), false);
 
-// Everyone else MUST be denied
-assert.equal(canAccessLiveTelemetry('khaled@inzan.com'), false);
-assert.equal(canAccessLiveTelemetry('khaled-afifi@inzanathletics.com'), false);
-assert.equal(canAccessLiveTelemetry('simary@inzan.com'), false);
-assert.equal(canAccessLiveTelemetry('magd.gallab@gmail.com'), false);
-assert.equal(canAccessLiveTelemetry(''), false);
-assert.equal(canAccessLiveTelemetry(null), false);
-assert.equal(canAccessLiveTelemetry(undefined), false);
+// STRIKE: ONLY Michael & Magd Gallab allowed (Fady MUST be denied!)
+assert.equal(canAccessLiveTelemetry('michaelmitry13@gmail.com', 'strike'), true);
+assert.equal(canAccessLiveTelemetry('magd.gallab@gmail.com', 'strike'), true);
+assert.equal(canAccessLiveTelemetry('  MAGD.GALLAB@GMAIL.COM ', 'strikeboxing'), true);
+assert.equal(canAccessLiveTelemetry('fady@inzanathletics.com', 'strike'), false);
+assert.equal(canAccessLiveTelemetry('khaled@inzan.com', 'strike'), false);
+assert.equal(canAccessLiveTelemetry('coach@strike-egy.com', 'strike'), false);
+assert.equal(canAccessLiveTelemetry('', 'strike'), false);
+
+// Unknown tenant denies everyone
+assert.equal(canAccessLiveTelemetry('michaelmitry13@gmail.com', 'other-gym'), false);
+assert.equal(canAccessLiveTelemetry('magd.gallab@gmail.com', 'unknown'), false);
+assert.equal(canAccessLiveTelemetry('fady@inzanathletics.com', ''), false);
+
+// Owner badge labels
+assert.equal(getLiveTelemetryOwnerLabel('strike'), 'Magd & Michael Only');
+assert.equal(getLiveTelemetryOwnerLabel('inzan'), 'Fadi & Michael Only');
 
 // 2. Audience resolver
 assert.equal(resolveTelemetryAudience('client'), 'member');

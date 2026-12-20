@@ -5,10 +5,27 @@
  * Firestore writes (`live_telemetry_sessions` & `live_telemetry_events`).
  */
 
-export const LIVE_TELEMETRY_OWNER_EMAILS = [
-  'michaelmitry13@gmail.com',
-  'fady@inzanathletics.com',
-] as const;
+export const LIVE_TELEMETRY_OWNERS_BY_TENANT: Record<'inzan' | 'strike', readonly string[]> = {
+  inzan: ['michaelmitry13@gmail.com', 'fady@inzanathletics.com'],
+  strike: ['michaelmitry13@gmail.com', 'magd.gallab@gmail.com'],
+};
+
+/** Backwards-compatible alias for INZAN owners. */
+export const LIVE_TELEMETRY_OWNER_EMAILS = LIVE_TELEMETRY_OWNERS_BY_TENANT.inzan;
+
+export function normalizeTelemetryTenant(tenant?: string | null): 'inzan' | 'strike' | null {
+  const t = String(tenant || '').trim().toLowerCase();
+  if (t === 'strike' || t === 'strikeboxing' || t.startsWith('strike')) return 'strike';
+  if (t === 'inzan' || t === 'inzanathletics' || t.startsWith('inzan')) return 'inzan';
+  return null;
+}
+
+export function getLiveTelemetryOwnerLabel(tenant?: string | null): string {
+  const norm = normalizeTelemetryTenant(tenant);
+  if (norm === 'strike') return 'Magd & Michael Only';
+  if (norm === 'inzan') return 'Fadi & Michael Only';
+  return 'Owners Only';
+}
 
 export type TelemetryAudience = 'member' | 'coach' | 'staff';
 export type TelemetryDeviceType = 'mobile' | 'tablet' | 'desktop';
@@ -128,10 +145,12 @@ const HEARTBEAT_INTERVAL_MS = 45 * 1000;
 const FLUSH_INTERVAL_MS = 20 * 1000;
 const MAX_BATCH_EVENTS = 25;
 
-export function canAccessLiveTelemetry(email?: string | null): boolean {
+export function canAccessLiveTelemetry(email?: string | null, tenant: string = 'inzan'): boolean {
   const normalized = String(email || '').trim().toLowerCase();
   if (!normalized) return false;
-  return (LIVE_TELEMETRY_OWNER_EMAILS as readonly string[]).includes(normalized);
+  const normTenant = normalizeTelemetryTenant(tenant);
+  if (!normTenant) return false;
+  return LIVE_TELEMETRY_OWNERS_BY_TENANT[normTenant].includes(normalized);
 }
 
 export function resolveTelemetryAudience(role?: string | null): TelemetryAudience {

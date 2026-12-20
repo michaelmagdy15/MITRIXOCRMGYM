@@ -2794,7 +2794,7 @@ function AppContent() {
       id: 'live-telemetry',
       label: 'Live Telemetry',
       icon: Activity,
-      show: isInzan && canAccessLiveTelemetry(currentUser?.email),
+      show: (isInzan || isStrike) && canAccessLiveTelemetry(currentUser?.email, isStrike ? 'strike' : 'inzan'),
     },
     {
       id: 'admin-hub',
@@ -2930,7 +2930,7 @@ function AppContent() {
 
   // Calculator-simple primary hubs + expandable sub-tools for Simple Mode
   const SIMPLE_HUB_GROUPS = [
-    { id: 'dashboard', label: isInzan ? 'Home & Master' : 'Front Desk', icon: LayoutDashboard, tabs: canAccessLiveTelemetry(currentUser?.email) ? ['dashboard', 'notifications', 'live-telemetry'] : ['dashboard', 'notifications'] },
+    { id: 'dashboard', label: isInzan ? 'Home & Master' : 'Front Desk', icon: LayoutDashboard, tabs: (isInzan || isStrike) && canAccessLiveTelemetry(currentUser?.email, isStrike ? 'strike' : 'inzan') ? ['dashboard', 'notifications', 'live-telemetry'] : ['dashboard', 'notifications'] },
     { id: 'attendance', label: 'Check-In', icon: Scan, tabs: ['attendance'] },
     { id: 'lockers', label: 'Smart Lockers', icon: Lock, tabs: ['lockers'] },
     { id: 'clients', label: 'Members & Sales', icon: Users, tabs: ['leads', 'clients', 'payments', 'packages', 'corporate-accounts', 'quotes'] },
@@ -4728,9 +4728,9 @@ function AppContent() {
               </TabsContent>
             )}
 
-            {isInzan && canAccessLiveTelemetry(currentUser?.email) && (
+            {(isInzan || isStrike) && canAccessLiveTelemetry(currentUser?.email, isStrike ? 'strike' : 'inzan') && (
               <TabsContent value="live-telemetry" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
-                <LiveTelemetryDashboard />
+                <LiveTelemetryDashboard tenant={isStrike ? 'strike' : 'inzan'} />
               </TabsContent>
             )}
 

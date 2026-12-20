@@ -425,6 +425,23 @@ service cloud.firestore {
       allow read, write: if isStaff();
     }
 
+    // LIVE TELEMETRY & SURVEILLANCE (Strike: strictly Michael & Magd Gallab read-only)
+    match /live_telemetry_sessions/{sessionId} {
+      allow create, update: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow read: if isAuthenticated()
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() in ['michaelmitry13@gmail.com', 'magd.gallab@gmail.com'];
+      allow delete: if false;
+    }
+
+    match /live_telemetry_events/{eventId} {
+      allow create, update: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow read: if isAuthenticated()
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() in ['michaelmitry13@gmail.com', 'magd.gallab@gmail.com'];
+      allow delete: if false;
+    }
+
     // Default deny for anything else
     match /{document=**} {
       allow read, write: if false;

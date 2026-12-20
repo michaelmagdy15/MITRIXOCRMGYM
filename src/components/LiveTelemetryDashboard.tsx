@@ -27,7 +27,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { db } from '../firebase';
+import { db, getTenantId } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -37,6 +37,8 @@ import {
   aggregateTelemetrySnapshot,
   canAccessLiveTelemetry,
   getCairoDayKey,
+  getLiveTelemetryOwnerLabel,
+  normalizeTelemetryTenant,
   type LiveTelemetryEventBatch,
   type LiveTelemetrySession,
   type TelemetryAudience,
@@ -70,9 +72,16 @@ function DeviceIcon({ type }: { type: TelemetryDeviceType }) {
   return <Monitor className="h-3.5 w-3.5 text-amber-400 shrink-0" />;
 }
 
-export const LiveTelemetryDashboard: React.FC = () => {
+interface LiveTelemetryDashboardProps {
+  tenant?: string;
+}
+
+export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ tenant }) => {
   const { currentUser } = useAuth();
-  const allowed = canAccessLiveTelemetry(currentUser?.email);
+  const resolvedTenant = tenant || getTenantId();
+  const allowed = canAccessLiveTelemetry(currentUser?.email, resolvedTenant);
+  const ownerLabel = getLiveTelemetryOwnerLabel(resolvedTenant);
+  const isStrikeTenant = normalizeTelemetryTenant(resolvedTenant) === 'strike';
 
   const [sessions, setSessions] = useState<LiveTelemetrySession[]>([]);
   const [batches, setBatches] = useState<LiveTelemetryEventBatch[]>([]);
@@ -207,7 +216,7 @@ export const LiveTelemetryDashboard: React.FC = () => {
             </div>
             <CardTitle className="text-lg">Restricted — Owner Telemetry Only</CardTitle>
             <CardDescription>
-              This live surveillance dashboard is strictly locked to Fadi and Michael. Your account does not have permission to view this screen.
+              This live surveillance dashboard is strictly locked to {isStrikeTenant ? 'Magd Gallab and Michael' : 'Fadi and Michael'}. Your account does not have permission to view this screen.
             </CardDescription>
           </CardHeader>
         </Card>
@@ -234,7 +243,7 @@ export const LiveTelemetryDashboard: React.FC = () => {
             </Badge>
             <Badge variant="outline" className="text-[10px] gap-1 border-amber-500/40 text-amber-400">
               <Lock className="h-3 w-3" />
-              Fadi &amp; Michael Only
+              {ownerLabel}
             </Badge>
           </div>
           <p className="text-xs sm:text-sm text-muted-foreground">
