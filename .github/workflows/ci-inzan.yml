@@ -38,6 +38,9 @@ jobs:
           npx tsx src/lib/d1FirestoreAdapter.test.ts
           npx tsx --test src/utils/noteMeta.test.ts
           npx tsx --test src/utils/blacklistRestore.test.ts
+          npx tsx src/utils/salesIntelligence.test.ts
+          npx tsx src/utils/salesPipelineBuckets.test.ts
+          npx tsx src/utils/salesAnalyticsEngine.test.ts
 
       - name: Verify frontend src/ TypeScript
         run: |
