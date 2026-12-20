@@ -33,6 +33,7 @@ import {
 } from 'recharts';
 import { db, getTenantId } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
+import { useAppData } from '../context';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -40,6 +41,8 @@ import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
   aggregateTelemetrySnapshot,
+  buildGoogleOfflineConversionsCsv,
+  buildMetaCapiPayload,
   canAccessLiveTelemetry,
   getCairoDayKey,
   getLiveTelemetryOwnerLabel,
@@ -127,9 +130,9 @@ function DeviceIcon({ type }: { type: TelemetryDeviceType }) {
 
 function logBadgeClass(kind: UnifiedLogKind): string {
   if (kind === 'audit') return 'bg-purple-500/15 text-purple-300 border-purple-500/35';
-  if (kind === 'error') return 'bg-rose-500/15 text-rose-300 border-rose-500/35';
-  if (kind === 'rage_click') return 'bg-orange-500/15 text-orange-300 border-orange-500/35';
-  if (kind === 'funnel') return 'bg-amber-500/15 text-amber-300 border-amber-500/35';
+  if (kind === 'error' || kind === 'api_error') return 'bg-rose-500/15 text-rose-300 border-rose-500/35';
+  if (kind === 'rage_click' || kind === 'dead_click') return 'bg-orange-500/15 text-orange-300 border-orange-500/35';
+  if (kind === 'funnel' || kind === 'form_abandon') return 'bg-amber-500/15 text-amber-300 border-amber-500/35';
   if (kind === 'click') return 'bg-sky-500/15 text-sky-300 border-sky-500/35';
   return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
 }
@@ -140,6 +143,7 @@ interface LiveTelemetryDashboardProps {
 
 export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ tenant }) => {
   const { currentUser } = useAuth();
+  const { allClients = [], payments = [] } = useAppData();
   const resolvedTenant = tenant || getTenantId();
   const allowed = canAccessLiveTelemetry(currentUser?.email, resolvedTenant);
   const ownerLabel = getLiveTelemetryOwnerLabel(resolvedTenant);
@@ -266,10 +270,45 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
         scopedBatches,
         lastUpdatedAt,
         staffDirectory,
-        scopedAuditLogs
+        scopedAuditLogs,
+        allClients,
+        payments
       ),
-    [scopedSessions, scopedBatches, lastUpdatedAt, staffDirectory, scopedAuditLogs]
+    [scopedSessions, scopedBatches, lastUpdatedAt, staffDirectory, scopedAuditLogs, allClients, payments]
   );
+
+  const metaCapiEvents = useMemo(
+    () => buildMetaCapiPayload(sessions, payments),
+    [sessions, payments]
+  );
+  const googleOfflineExport = useMemo(
+    () => buildGoogleOfflineConversionsCsv(sessions, payments),
+    [sessions, payments]
+  );
+
+  const handleExportMetaCapi = () => {
+    const blob = new Blob([JSON.stringify(metaCapiEvents, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `meta-capi-conversions-${getCairoDayKey()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportGoogleOffline = () => {
+    const blob = new Blob([googleOfflineExport.csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `google-offline-conversions-${getCairoDayKey()}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
 
   const featureSnapshot = useMemo(() => {
     const filteredBatches = scopedBatches.filter((b) => {
@@ -771,10 +810,24 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
 
           <Card>
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm">Campaign &amp; Ad Creative Attribution (with Live CPL / CAC)</CardTitle>
-              <CardDescription className="text-xs">
-                Enter optional ad spend (EGP) per campaign to compute instant cost per payment-intent user.
-              </CardDescription>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-sm">Campaign &amp; Ad Creative Attribution (with Live CPL / CAC)</CardTitle>
+                  <CardDescription className="text-xs">
+                    Enter optional ad spend (EGP) per campaign to compute instant cost per payment-intent user.
+                  </CardDescription>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Button type="button" size="sm" variant="outline" className="h-8 text-[11px] gap-1.5" onClick={handleExportMetaCapi}>
+                    <Download className="h-3.5 w-3.5 text-sky-400" />
+                    Meta CAPI JSON ({metaCapiEvents.length})
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" className="h-8 text-[11px] gap-1.5" onClick={handleExportGoogleOffline}>
+                    <Download className="h-3.5 w-3.5 text-emerald-400" />
+                    Google Offline CSV ({googleOfflineExport.rowCount})
+                  </Button>
+                </div>
+              </div>
             </CardHeader>
             <CardContent className="p-0 overflow-x-auto">
               <table className="w-full text-xs">
@@ -891,6 +944,7 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
 
       {/* TAB 3: STAFF ADOPTION */}
       {activeTab === 'staff' && (
+        <div className="space-y-4">
         <Card>
           <CardHeader className="pb-3">
             <CardTitle className="text-sm font-bold">Staff &amp; Coach System Adoption</CardTitle>
@@ -944,6 +998,50 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
             </table>
           </CardContent>
         </Card>
+
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-bold">Shift Activity vs. Output Score</CardTitle>
+            <CardDescription className="text-xs">
+              Compares active vs. idle minutes against actual clicks, calls, and payments recorded per staff member.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="p-0 overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="border-y border-border bg-muted/30 text-[10px] uppercase tracking-wider text-muted-foreground">
+                <tr>
+                  <th className="text-left px-4 py-2.5">Staff Member</th>
+                  <th className="text-left px-3 py-2.5">Role</th>
+                  <th className="text-right px-3 py-2.5">Active Min</th>
+                  <th className="text-right px-3 py-2.5">Idle Min</th>
+                  <th className="text-right px-3 py-2.5">Actions</th>
+                  <th className="text-right px-3 py-2.5">Payments</th>
+                  <th className="text-right px-3 py-2.5">Calls</th>
+                  <th className="text-right px-4 py-2.5">Score</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/60">
+                {snapshot.staffShiftScores.map((s) => (
+                  <tr key={s.userId} className="hover:bg-muted/20">
+                    <td className="px-4 py-2.5 font-semibold whitespace-nowrap">{s.userName}</td>
+                    <td className="px-3 py-2.5 whitespace-nowrap"><Badge variant="outline" className="text-[10px]">{s.role}</Badge></td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-emerald-400">{s.activeMinutes}m</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{s.idleMinutes}m</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums">{s.actions}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums font-bold">{s.paymentsLogged}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums">{s.callsLogged}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums">
+                      <Badge className={s.efficiencyScore >= 60 ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35' : s.efficiencyScore >= 25 ? 'bg-amber-500/15 text-amber-400 border-amber-500/35' : 'bg-rose-500/15 text-rose-400 border-rose-500/35'}>
+                        {s.efficiencyScore}
+                      </Badge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+        </div>
       )}
 
       {/* TAB 4: FEATURES & CLICKS */}
@@ -1065,17 +1163,172 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
               </CardContent>
             </Card>
           </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-bold">Form &amp; Checkout Abandonment</CardTitle>
+                <CardDescription className="text-xs">Last field touched before navigating away without submitting (never stores typed values).</CardDescription>
+              </CardHeader>
+              <CardContent className="p-0 overflow-x-auto">
+                {snapshot.formAbandonment.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-emerald-400">Zero abandoned forms recorded in this window.</div>
+                ) : (
+                  <table className="w-full text-xs">
+                    <thead className="border-y border-border bg-muted/30 text-[10px] uppercase tracking-wider text-muted-foreground">
+                      <tr>
+                        <th className="text-left px-4 py-2">Form / Dialog</th>
+                        <th className="text-left px-3 py-2">Last Field</th>
+                        <th className="text-right px-4 py-2">Drops</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/60">
+                      {snapshot.formAbandonment.map((f) => (
+                        <tr key={`${f.formName}|${f.lastField}`}>
+                          <td className="px-4 py-2 font-semibold">{f.formName}</td>
+                          <td className="px-3 py-2 font-mono text-[11px] text-amber-400">{f.lastField}</td>
+                          <td className="px-4 py-2 text-right tabular-nums font-bold text-rose-400">{f.count}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-bold">Member Stickiness &amp; Silent-Churn Radar</CardTitle>
+                <CardDescription className="text-xs">
+                  DAU/WAU/MAU ratios and active paying members with 0 app opens in 14+ days.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="grid grid-cols-4 gap-2 text-center">
+                  <div className="rounded-lg border bg-muted/30 p-2"><div className="text-[10px] text-muted-foreground">DAU</div><div className="text-base font-black tabular-nums">{snapshot.memberStickiness.dau}</div></div>
+                  <div className="rounded-lg border bg-muted/30 p-2"><div className="text-[10px] text-muted-foreground">WAU</div><div className="text-base font-black tabular-nums">{snapshot.memberStickiness.wau}</div></div>
+                  <div className="rounded-lg border bg-muted/30 p-2"><div className="text-[10px] text-muted-foreground">MAU</div><div className="text-base font-black tabular-nums">{snapshot.memberStickiness.mau}</div></div>
+                  <div className="rounded-lg border bg-emerald-500/10 border-emerald-500/30 p-2"><div className="text-[10px] text-emerald-400">Stickiness</div><div className="text-base font-black tabular-nums text-emerald-400">{snapshot.memberStickiness.stickinessPct}%</div></div>
+                </div>
+                {snapshot.memberStickiness.silentChurnMembers.length === 0 ? (
+                  <div className="text-xs text-emerald-400">No silent-churn members flagged right now.</div>
+                ) : (
+                  <div className="max-h-48 overflow-y-auto border rounded-lg divide-y divide-border/60 text-xs">
+                    {snapshot.memberStickiness.silentChurnMembers.slice(0, 12).map((m) => (
+                      <div key={m.clientId} className="flex items-center justify-between gap-2 px-3 py-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold truncate">{m.name}</div>
+                          <div className="text-[10px] text-muted-foreground truncate">{m.packageType}{m.phone ? ` · ${m.phone}` : ''}</div>
+                        </div>
+                        <Badge className="bg-rose-500/15 text-rose-400 border-rose-500/35 text-[10px] shrink-0">
+                          {m.daysSinceOpen === null ? 'Never opened' : `${m.daysSinceOpen}d quiet`}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
         </div>
       )}
 
       {/* TAB 5: PERFORMANCE & ISSUES */}
       {activeTab === 'perf' && (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <Card><CardContent className="p-4 space-y-1"><div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Overall Avg Load</div><div className="text-2xl font-black tabular-nums">{formatMs(snapshot.avgLoadMs)}</div></CardContent></Card>
-            <Card><CardContent className="p-4 space-y-1"><div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5"><Smartphone className="h-3.5 w-3.5 text-emerald-400" />Mobile App Load</div><div className="text-2xl font-black tabular-nums">{formatMs(snapshot.avgMobileLoadMs)}</div></CardContent></Card>
-            <Card><CardContent className="p-4 space-y-1"><div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5"><Monitor className="h-3.5 w-3.5 text-amber-400" />Desktop / PC Load</div><div className="text-2xl font-black tabular-nums">{formatMs(snapshot.avgDesktopLoadMs)}</div></CardContent></Card>
+          <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+            <Card><CardContent className="p-4 space-y-1"><div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Avg Load</div><div className="text-xl font-black tabular-nums">{formatMs(snapshot.avgLoadMs)}</div></CardContent></Card>
+            <Card><CardContent className="p-4 space-y-1"><div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Mobile Load</div><div className="text-xl font-black tabular-nums">{formatMs(snapshot.avgMobileLoadMs)}</div></CardContent></Card>
+            <Card><CardContent className="p-4 space-y-1"><div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">PC Load</div><div className="text-xl font-black tabular-nums">{formatMs(snapshot.avgDesktopLoadMs)}</div></CardContent></Card>
+            <Card><CardContent className="p-4 space-y-1"><div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">LCP</div><div className="text-xl font-black tabular-nums text-emerald-400">{formatMs(snapshot.networkAndVitals.webVitals.lcpMs)}</div></CardContent></Card>
+            <Card><CardContent className="p-4 space-y-1"><div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">INP</div><div className="text-xl font-black tabular-nums text-sky-400">{formatMs(snapshot.networkAndVitals.webVitals.inpMs)}</div></CardContent></Card>
+            <Card><CardContent className="p-4 space-y-1"><div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">CLS</div><div className="text-xl font-black tabular-nums text-amber-400">{snapshot.networkAndVitals.webVitals.cls || '0'}</div></CardContent></Card>
           </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-bold">Network Quality &amp; Offline Drops</CardTitle>
+                <CardDescription className="text-xs">Avg RTT: {snapshot.networkAndVitals.avgRttMs > 0 ? `${snapshot.networkAndVitals.avgRttMs}ms` : '—'} · Offline drops: {snapshot.networkAndVitals.totalOfflineDrops}</CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-wrap gap-2">
+                {snapshot.networkAndVitals.byConnectionType.length === 0 ? (
+                  <span className="text-xs text-muted-foreground">No network type telemetry yet.</span>
+                ) : snapshot.networkAndVitals.byConnectionType.map((c) => (
+                  <Badge key={c.label} variant="outline" className="text-xs gap-1.5"><span>{c.label}</span><span className="font-bold text-emerald-400">{c.count}</span></Badge>
+                ))}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-bold">Dead-Click Detector ({snapshot.totalDeadClicks})</CardTitle>
+                <CardDescription className="text-xs">Taps on pointer-styled elements with no button/link handler.</CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-wrap gap-2">
+                {snapshot.deadClicks.length === 0 ? (
+                  <span className="text-xs text-emerald-400">Zero dead clicks detected.</span>
+                ) : snapshot.deadClicks.map((d) => (
+                  <Badge key={`${d.screen}|${d.label}`} className="bg-orange-500/15 text-orange-300 border-orange-500/35 text-xs gap-1.5">
+                    <span>{d.label}</span><span className="font-mono text-[10px] opacity-80">({d.screen})</span><span className="font-bold">×{d.count}</span>
+                  </Badge>
+                ))}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-bold">Viewport, Version &amp; PWA Funnel</CardTitle>
+                <CardDescription className="text-xs">
+                  PWA Active: {snapshot.environmentBreakdown.pwaFunnel.activePwaUsers} · Prompts: {snapshot.environmentBreakdown.pwaFunnel.promptsShown} · Installed: {snapshot.environmentBreakdown.pwaFunnel.installed} ({snapshot.environmentBreakdown.pwaFunnel.installRatePct}%)
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {snapshot.environmentBreakdown.appVersions.map((v) => (
+                    <Badge key={v.label} variant="outline" className="text-[10px] font-mono">{v.label}: {v.count}</Badge>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {snapshot.environmentBreakdown.viewports.slice(0, 5).map((vp) => (
+                    <Badge key={vp.label} variant="secondary" className="text-[10px] font-mono">{vp.label} ({vp.count})</Badge>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-bold">Slow API Calls (&ge;2s) &amp; HTTP 4xx/5xx Errors ({snapshot.networkAndVitals.apiErrorRatePct}% err rate)</CardTitle>
+            </CardHeader>
+            <CardContent className="p-0 overflow-x-auto">
+              {snapshot.networkAndVitals.slowApiCalls.length === 0 ? (
+                <div className="p-6 text-center text-xs text-emerald-400">Zero slow or failing API endpoints detected.</div>
+              ) : (
+                <table className="w-full text-xs">
+                  <thead className="border-y border-border bg-muted/30 text-[10px] uppercase tracking-wider text-muted-foreground">
+                    <tr>
+                      <th className="text-left px-4 py-2">Endpoint</th>
+                      <th className="text-right px-3 py-2">Calls</th>
+                      <th className="text-right px-3 py-2">Avg Latency</th>
+                      <th className="text-right px-4 py-2">Errors</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {snapshot.networkAndVitals.slowApiCalls.map((api) => (
+                      <tr key={api.endpoint}>
+                        <td className="px-4 py-2 font-mono text-[11px]">{api.endpoint}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{api.count}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{formatMs(api.avgMs)}</td>
+                        <td className="px-4 py-2 text-right tabular-nums font-bold text-rose-400">{api.errorCount}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </CardContent>
+          </Card>
 
           <Card>
             <CardHeader className="pb-2">

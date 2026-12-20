@@ -37,9 +37,14 @@ export type TelemetryEventType =
   | 'screen_view'
   | 'button_click'
   | 'rage_click'
+  | 'dead_click'
   | 'funnel_step'
   | 'app_error'
-  | 'perf_sample';
+  | 'perf_sample'
+  | 'api_sample'
+  | 'web_vital'
+  | 'form_abandon'
+  | 'pwa_install';
 
 export interface AcquisitionAttribution {
   utmSource: string;
@@ -84,6 +89,14 @@ export interface LiveTelemetrySession {
   actionsCount: number;
   errorsCount: number;
   rageClicksCount?: number;
+  deadClicksCount?: number;
+  offlineDropsCount?: number;
+  activeMinutes?: number;
+  idleMinutes?: number;
+  networkType?: string;
+  networkRttMs?: number;
+  viewport?: string;
+  appVersion?: string;
   avgLoadMs: number;
   dayKey: string;
   attribution?: AcquisitionAttribution;
@@ -97,6 +110,12 @@ export interface LiveTelemetryEvent {
   loadMs?: number;
   dwellMs?: number;
   errorMsg?: string;
+  httpStatus?: number;
+  endpoint?: string;
+  vitalName?: 'LCP' | 'INP' | 'CLS';
+  vitalValue?: number;
+  formName?: string;
+  fieldName?: string;
 }
 
 export interface LiveTelemetryEventBatch {
@@ -220,7 +239,111 @@ export interface MediaBuyingSnapshot {
   totalAttributedSessions: number;
 }
 
-export type UnifiedLogKind = 'audit' | 'click' | 'screen' | 'error' | 'rage_click' | 'funnel';
+export type UnifiedLogKind =
+  | 'audit'
+  | 'click'
+  | 'screen'
+  | 'error'
+  | 'rage_click'
+  | 'dead_click'
+  | 'funnel'
+  | 'api_error'
+  | 'form_abandon';
+
+export interface ActiveMemberInput {
+  id: string;
+  name?: string;
+  phone?: string;
+  packageType?: string;
+  status?: string;
+}
+
+export interface RecentPaymentInput {
+  id: string;
+  clientId?: string;
+  amount?: number;
+  date?: string | number;
+  recordedBy?: string;
+  sales_rep_id?: string;
+  method?: string;
+}
+
+export interface SlowApiRow {
+  endpoint: string;
+  avgMs: number;
+  count: number;
+  errorCount: number;
+}
+
+export interface NetworkAndVitalsSnapshot {
+  byConnectionType: TelemetryCountRow[];
+  avgRttMs: number;
+  totalOfflineDrops: number;
+  webVitals: { lcpMs: number; inpMs: number; cls: number };
+  slowApiCalls: SlowApiRow[];
+  apiErrorRatePct: number;
+  totalApiSamples: number;
+}
+
+export interface DeadClickRow {
+  label: string;
+  screen: string;
+  count: number;
+}
+
+export interface FormAbandonmentRow {
+  formName: string;
+  lastField: string;
+  count: number;
+}
+
+export interface SilentChurnMemberRow {
+  clientId: string;
+  name: string;
+  phone: string;
+  packageType: string;
+  daysSinceOpen: number | null;
+}
+
+export interface MemberStickinessSnapshot {
+  dau: number;
+  wau: number;
+  mau: number;
+  stickinessPct: number;
+  silentChurnMembers: SilentChurnMemberRow[];
+}
+
+export interface StaffShiftScoreRow {
+  userId: string;
+  userName: string;
+  role: string;
+  activeMinutes: number;
+  idleMinutes: number;
+  actions: number;
+  paymentsLogged: number;
+  callsLogged: number;
+  efficiencyScore: number;
+}
+
+export interface EnvironmentBreakdownSnapshot {
+  viewports: TelemetryCountRow[];
+  appVersions: TelemetryCountRow[];
+  pwaFunnel: {
+    promptsShown: number;
+    installed: number;
+    activePwaUsers: number;
+    installRatePct: number;
+  };
+}
+
+export interface MetaCapiEventPayload {
+  event_name: 'Purchase';
+  event_time: number;
+  action_source: 'website';
+  event_id: string;
+  user_data: { fbc?: string; external_id: string };
+  custom_data: { currency: 'EGP'; value: number; payment_method: string; campaign?: string };
+}
 
 export interface UnifiedLogEntry {
   id: string;
@@ -264,6 +387,13 @@ export interface TelemetrySnapshot {
   staffActivityRows: TelemetryStaffRow[];
   mediaBuying: MediaBuyingSnapshot;
   unifiedLogs: UnifiedLogEntry[];
+  networkAndVitals: NetworkAndVitalsSnapshot;
+  deadClicks: DeadClickRow[];
+  totalDeadClicks: number;
+  formAbandonment: FormAbandonmentRow[];
+  memberStickiness: MemberStickinessSnapshot;
+  staffShiftScores: StaffShiftScoreRow[];
+  environmentBreakdown: EnvironmentBreakdownSnapshot;
 }
 
 const ONLINE_WINDOW_MS = 2 * 60 * 1000;
@@ -485,14 +615,18 @@ export function aggregateTelemetrySnapshot(
   batches: LiveTelemetryEventBatch[],
   nowMs: number = Date.now(),
   staffDirectory: Array<{ id: string; name?: string; email?: string; role?: string }> = [],
-  auditLogs: CrmAuditLogInput[] = []
+  auditLogs: CrmAuditLogInput[] = [],
+  activeMembers: ActiveMemberInput[] = [],
+  recentPayments: RecentPaymentInput[] = []
 ): TelemetrySnapshot {
   const todayKey = getCairoDayKey(nowMs);
   const cutoff7d = nowMs - 7 * 24 * 60 * 60 * 1000;
+  const cutoff30d = nowMs - 30 * 24 * 60 * 60 * 1000;
   const sorted = [...sessions].sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
   const onlineSessions = sorted.filter((s) => nowMs - (s.lastSeenAt || 0) <= ONLINE_WINDOW_MS);
   const todaySessions = sorted.filter((s) => s.dayKey === todayKey);
   const active7dSessions = sorted.filter((s) => (s.lastSeenAt || 0) >= cutoff7d);
+  const active30dSessions = sorted.filter((s) => (s.lastSeenAt || 0) >= cutoff30d);
 
   // Deduplicate active user IDs for device/audience breakdown using most recent session
   const latestByUser = new Map<string, LiveTelemetrySession>();
@@ -557,10 +691,31 @@ export function aggregateTelemetrySnapshot(
   const featureCounts = new Map<string, number>();
   const buttonCounts = new Map<string, number>();
   const rageClickCounts = new Map<string, number>();
+  const deadClickMap = new Map<string, { label: string; screen: string; count: number }>();
+  const formAbandonMap = new Map<string, { formName: string; lastField: string; count: number }>();
+  const apiMap = new Map<string, { sumMs: number; count: number; errorCount: number }>();
+  const connectionCounts = new Map<string, number>();
+  const viewportCounts = new Map<string, number>();
+  const appVersionCounts = new Map<string, number>();
+  const callsByUser = new Map<string, number>();
   const dwellByScreen = new Map<string, { sumMs: number; count: number }>();
   const screensByUser = new Map<string, Set<string>>();
   const errors: TelemetryErrorRow[] = [];
   const unifiedLogs: UnifiedLogEntry[] = [];
+  let rttSum = 0;
+  let rttCnt = 0;
+  let totalOfflineDrops = 0;
+  let totalDeadClicks = 0;
+  let totalApiSamples = 0;
+  let totalApiErrors = 0;
+  let lcpSum = 0;
+  let lcpCnt = 0;
+  let inpSum = 0;
+  let inpCnt = 0;
+  let clsSum = 0;
+  let clsCnt = 0;
+  let pwaPromptsShown = 0;
+  let pwaInstalled = 0;
 
   const channelCounts = new Map<string, number>();
   const campaignMap = new Map<
@@ -640,6 +795,17 @@ export function aggregateTelemetrySnapshot(
     // Heatmap count from session start / last seen
     const { dayIdx, hour } = getCairoDayAndHour(s.lastSeenAt || s.sessionStartedAt || nowMs);
     peakHoursHeatmap[dayIdx][hour] += 1;
+
+    // Network, viewport, app version & offline drops
+    const netType = String(s.networkType || '').trim().toLowerCase();
+    if (netType) connectionCounts.set(netType.toUpperCase(), (connectionCounts.get(netType.toUpperCase()) || 0) + 1);
+    if (typeof s.networkRttMs === 'number' && s.networkRttMs > 0) {
+      rttSum += s.networkRttMs;
+      rttCnt += 1;
+    }
+    totalOfflineDrops += Number(s.offlineDropsCount || 0);
+    if (s.viewport) viewportCounts.set(s.viewport, (viewportCounts.get(s.viewport) || 0) + 1);
+    if (s.appVersion) appVersionCounts.set(s.appVersion, (appVersionCounts.get(s.appVersion) || 0) + 1);
   }
 
   let loadSum = 0;
@@ -793,6 +959,93 @@ export function aggregateTelemetrySnapshot(
           details: msg,
           channel: bChannel,
         });
+      } else if (ev.type === 'dead_click') {
+        totalDeadClicks += 1;
+        const lbl = String(ev.label || 'Unresponsive element').trim();
+        const scr = String(ev.screen || 'unknown').trim();
+        const dKey = `${scr}|${lbl}`;
+        const prev = deadClickMap.get(dKey) || { label: lbl, screen: scr, count: 0 };
+        prev.count += 1;
+        deadClickMap.set(dKey, prev);
+        unifiedLogs.push({
+          id: `ev-${batch.id || batch.sessionId}-${i}`,
+          kind: 'dead_click',
+          ts: evTs,
+          userName: batch.userName || 'Unknown',
+          role: batch.role || '',
+          deviceLabel,
+          screenOrEntity: scr,
+          summary: `Dead-clicked "${lbl}"`,
+          details: 'Non-interactive element tap',
+          channel: bChannel,
+        });
+      } else if (ev.type === 'api_sample') {
+        totalApiSamples += 1;
+        const ep = String(ev.endpoint || ev.label || 'api').slice(0, 80);
+        const isErr = Number(ev.httpStatus || 0) >= 400;
+        if (isErr) totalApiErrors += 1;
+        const ms = Number(ev.loadMs || 0);
+        const row = apiMap.get(ep) || { sumMs: 0, count: 0, errorCount: 0 };
+        row.sumMs += ms;
+        row.count += 1;
+        if (isErr) row.errorCount += 1;
+        apiMap.set(ep, row);
+        if (isErr) {
+          unifiedLogs.push({
+            id: `ev-${batch.id || batch.sessionId}-${i}`,
+            kind: 'api_error',
+            ts: evTs,
+            userName: batch.userName || 'Unknown',
+            role: batch.role || '',
+            deviceLabel,
+            screenOrEntity: ep,
+            summary: `API HTTP ${ev.httpStatus}`,
+            details: ms > 0 ? `${ms}ms on ${ev.screen || 'app'}` : `On ${ev.screen || 'app'}`,
+            channel: bChannel,
+          });
+        }
+      } else if (ev.type === 'web_vital') {
+        const val = Number(ev.vitalValue || 0);
+        if (ev.vitalName === 'LCP' && val > 0 && val < 60_000) {
+          lcpSum += val;
+          lcpCnt += 1;
+        } else if (ev.vitalName === 'INP' && val > 0 && val < 10_000) {
+          inpSum += val;
+          inpCnt += 1;
+        } else if (ev.vitalName === 'CLS' && val >= 0 && val < 10) {
+          clsSum += val;
+          clsCnt += 1;
+        }
+      } else if (ev.type === 'form_abandon') {
+        const fName = String(ev.formName || ev.label || 'Form').trim();
+        const fld = String(ev.fieldName || 'unknown').trim();
+        const fKey = `${fName}|${fld}`;
+        const prev = formAbandonMap.get(fKey) || { formName: fName, lastField: fld, count: 0 };
+        prev.count += 1;
+        formAbandonMap.set(fKey, prev);
+        unifiedLogs.push({
+          id: `ev-${batch.id || batch.sessionId}-${i}`,
+          kind: 'form_abandon',
+          ts: evTs,
+          userName: batch.userName || 'Unknown',
+          role: batch.role || '',
+          deviceLabel,
+          screenOrEntity: fName,
+          summary: `Abandoned "${fName}"`,
+          details: `Last field: ${fld}`,
+          channel: bChannel,
+        });
+      } else if (ev.type === 'pwa_install') {
+        if (ev.label === 'prompt_shown') pwaPromptsShown += 1;
+        else if (ev.label === 'installed') pwaInstalled += 1;
+      }
+      // Count staff call actions inside clicks for shift output score
+      if (
+        ev.type === 'button_click' &&
+        batch.userId &&
+        /\b(call|dial|whatsapp)\b/i.test(String(ev.label || ''))
+      ) {
+        callsByUser.set(batch.userId, (callsByUser.get(batch.userId) || 0) + 1);
       }
     }
   }
@@ -932,6 +1185,93 @@ export function aggregateTelemetrySnapshot(
 
   const activeTodayCount = new Set(todaySessions.map((s) => s.userId)).size;
   const active7dCount = new Set(active7dSessions.map((s) => s.userId)).size;
+  const active30dCount = new Set(active30dSessions.map((s) => s.userId)).size;
+
+  // Member stickiness (DAU/WAU/MAU) & Silent-Churn Radar (active paying members w/ 0 opens in 14+ days)
+  const memberDau = new Set(todaySessions.filter((s) => s.audience === 'member').map((s) => s.userId)).size;
+  const memberWau = new Set(active7dSessions.filter((s) => s.audience === 'member').map((s) => s.userId)).size;
+  const memberMau = new Set(active30dSessions.filter((s) => s.audience === 'member').map((s) => s.userId)).size;
+  const memberLastSeen = new Map<string, number>();
+  for (const s of sorted) {
+    if (!s.userId) continue;
+    const prev = memberLastSeen.get(s.userId) || 0;
+    if ((s.lastSeenAt || 0) > prev) memberLastSeen.set(s.userId, s.lastSeenAt || 0);
+  }
+  const silentChurnMembers: SilentChurnMemberRow[] = (activeMembers || [])
+    .filter((m) => {
+      const st = String(m.status || '').toLowerCase();
+      return m.id && (st === 'active' || st === 'nearly expired' || st === '');
+    })
+    .map((m) => {
+      const last = memberLastSeen.get(m.id) || 0;
+      const daysSinceOpen = last > 0 ? Math.floor((nowMs - last) / 86_400_000) : null;
+      return {
+        clientId: m.id,
+        name: m.name || m.id,
+        phone: m.phone || '',
+        packageType: m.packageType || '—',
+        daysSinceOpen,
+      };
+    })
+    .filter((m) => m.daysSinceOpen === null || m.daysSinceOpen >= 14)
+    .sort((a, b) => (b.daysSinceOpen ?? 9999) - (a.daysSinceOpen ?? 9999))
+    .slice(0, 25);
+
+  // Staff Shift Activity vs Output Score
+  const paymentsByStaff = new Map<string, number>();
+  for (const p of recentPayments || []) {
+    const uid = p.recordedBy || p.sales_rep_id || '';
+    if (uid) paymentsByStaff.set(uid, (paymentsByStaff.get(uid) || 0) + 1);
+  }
+  const staffShiftScores: StaffShiftScoreRow[] = staffActivityRows
+    .map((row) => {
+      const userSess = sorted.filter((s) => s.userId === row.userId);
+      const activeMinutes = userSess.reduce((sum, s) => sum + Number(s.activeMinutes || 0), 0);
+      const idleMinutes = userSess.reduce((sum, s) => sum + Number(s.idleMinutes || 0), 0);
+      const paymentsLogged = paymentsByStaff.get(row.userId) || 0;
+      const callsLogged = callsByUser.get(row.userId) || 0;
+      const rawScore = Math.round(
+        Math.min(100, row.actionsCount * 0.4 + paymentsLogged * 12 + callsLogged * 4 + activeMinutes * 0.5)
+      );
+      return {
+        userId: row.userId,
+        userName: row.name,
+        role: row.role,
+        activeMinutes,
+        idleMinutes,
+        actions: row.actionsCount,
+        paymentsLogged,
+        callsLogged,
+        efficiencyScore: rawScore,
+      };
+    })
+    .sort((a, b) => b.efficiencyScore - a.efficiencyScore || b.actions - a.actions);
+
+  const slowApiCalls: SlowApiRow[] = Array.from(apiMap.entries())
+    .map(([endpoint, v]) => ({
+      endpoint,
+      avgMs: v.count > 0 ? Math.round(v.sumMs / v.count) : 0,
+      count: v.count,
+      errorCount: v.errorCount,
+    }))
+    .sort((a, b) => b.errorCount - a.errorCount || b.avgMs - a.avgMs)
+    .slice(0, 12);
+
+  const deadClicks: DeadClickRow[] = Array.from(deadClickMap.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 12);
+
+  const formAbandonment: FormAbandonmentRow[] = Array.from(formAbandonMap.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 12);
+
+  const activePwaUsers = Array.from(latestByUser.values()).filter((s) => s.isPwa).length;
+  const pwaInstallRatePct =
+    pwaPromptsShown > 0
+      ? Math.min(100, Math.round((pwaInstalled / pwaPromptsShown) * 100))
+      : latestByUser.size > 0
+      ? Math.round((activePwaUsers / latestByUser.size) * 100)
+      : 0;
 
   return {
     onlineNow: new Set(onlineSessions.map((s) => s.userId)).size,
@@ -973,7 +1313,109 @@ export function aggregateTelemetrySnapshot(
       totalAttributedSessions: attributedSessions,
     },
     unifiedLogs: unifiedLogs.slice(0, 300),
+    networkAndVitals: {
+      byConnectionType: toCountRows(connectionCounts, false, 6),
+      avgRttMs: rttCnt > 0 ? Math.round(rttSum / rttCnt) : 0,
+      totalOfflineDrops,
+      webVitals: {
+        lcpMs: lcpCnt > 0 ? Math.round(lcpSum / lcpCnt) : 0,
+        inpMs: inpCnt > 0 ? Math.round(inpSum / inpCnt) : 0,
+        cls: clsCnt > 0 ? Number((clsSum / clsCnt).toFixed(3)) : 0,
+      },
+      slowApiCalls,
+      apiErrorRatePct: totalApiSamples > 0 ? Math.round((totalApiErrors / totalApiSamples) * 100) : 0,
+      totalApiSamples,
+    },
+    deadClicks,
+    totalDeadClicks,
+    formAbandonment,
+    memberStickiness: {
+      dau: memberDau || activeTodayCount,
+      wau: memberWau || active7dCount,
+      mau: memberMau || active30dCount,
+      stickinessPct:
+        (memberMau || active30dCount) > 0
+          ? Math.round(((memberDau || activeTodayCount) / (memberMau || active30dCount)) * 100)
+          : 0,
+      silentChurnMembers,
+    },
+    staffShiftScores,
+    environmentBreakdown: {
+      viewports: toCountRows(viewportCounts, false, 8),
+      appVersions: toCountRows(appVersionCounts, false, 6),
+      pwaFunnel: {
+        promptsShown: pwaPromptsShown,
+        installed: pwaInstalled,
+        activePwaUsers,
+        installRatePct: pwaInstallRatePct,
+      },
+    },
   };
+}
+
+/**
+ * Matches settled CRM payments with Meta click IDs (fbclid) to produce server-ready Meta CAPI payloads.
+ */
+export function buildMetaCapiPayload(
+  sessions: LiveTelemetrySession[],
+  payments: RecentPaymentInput[]
+): MetaCapiEventPayload[] {
+  const attrByUser = new Map<string, AcquisitionAttribution>();
+  for (const s of sessions) {
+    if (s.userId && s.attribution?.fbclid && !attrByUser.has(s.userId)) {
+      attrByUser.set(s.userId, s.attribution);
+    }
+  }
+  const out: MetaCapiEventPayload[] = [];
+  for (const p of payments) {
+    const cid = String(p.clientId || '');
+    const attr = attrByUser.get(cid);
+    if (!attr?.fbclid) continue;
+    const tsMs = parseTimestampMs(p.date) || Date.now();
+    out.push({
+      event_name: 'Purchase',
+      event_time: Math.floor(tsMs / 1000),
+      action_source: 'website',
+      event_id: `purchase_${p.id}`,
+      user_data: {
+        fbc: `fb.1.${Math.floor((attr.capturedAt || tsMs) / 1000)}.${attr.fbclid}`,
+        external_id: cid,
+      },
+      custom_data: {
+        currency: 'EGP',
+        value: Number(p.amount || 0),
+        payment_method: String(p.method || 'Cash'),
+        ...(attr.utmCampaign ? { campaign: attr.utmCampaign } : {}),
+      },
+    });
+  }
+  return out;
+}
+
+/**
+ * Matches settled CRM payments with Google click IDs (gclid) for Google Ads Offline Conversion Upload CSV.
+ */
+export function buildGoogleOfflineConversionsCsv(
+  sessions: LiveTelemetrySession[],
+  payments: RecentPaymentInput[]
+): { rowCount: number; csv: string } {
+  const attrByUser = new Map<string, AcquisitionAttribution>();
+  for (const s of sessions) {
+    if (s.userId && s.attribution?.gclid && !attrByUser.has(s.userId)) {
+      attrByUser.set(s.userId, s.attribution);
+    }
+  }
+  const header = 'Google Click ID,Conversion Name,Conversion Time,Conversion Value,Conversion Currency';
+  const lines: string[] = [];
+  for (const p of payments) {
+    const cid = String(p.clientId || '');
+    const attr = attrByUser.get(cid);
+    if (!attr?.gclid) continue;
+    const tsMs = parseTimestampMs(p.date) || Date.now();
+    const convTime = new Date(tsMs).toISOString().replace('T', ' ').slice(0, 19) + '+00:00';
+    lines.push(`${attr.gclid},Membership Purchase,${convTime},${Number(p.amount || 0)},EGP`);
+  }
+  return { rowCount: lines.length, csv: [header, ...lines].join('\n') };
 }
 
 // ---------- Runtime Tracker (Browser-only, lazy Firestore import) ----------
@@ -986,14 +1428,57 @@ let sessionStartedAt = Date.now();
 let actionsCount = 0;
 let errorsCount = 0;
 let rageClicksCount = 0;
+let deadClicksCount = 0;
+let offlineDropsCount = 0;
+let activeMinutes = 0;
+let idleMinutes = 0;
+let lastInteractionAt = Date.now();
+let lastMinuteTickAt = Date.now();
 let avgLoadMs = 0;
 let pendingEvents: LiveTelemetryEvent[] = [];
 let lastScreen = '';
 let lastScreenEnteredAt = 0;
 let perfSampleSent = false;
+let lastDeadClickAt = 0;
 let currentAttribution: AcquisitionAttribution | undefined;
+let originalFetch: typeof window.fetch | null = null;
+let activeFormDraft: { formName: string; fieldName: string; submitted: boolean } | null = null;
 const recentClickHistory = new Map<string, number[]>();
 const deviceInfo = detectDeviceInfo();
+
+function readNetworkAndEnv(): {
+  networkType?: string;
+  networkRttMs?: number;
+  viewport?: string;
+  appVersion?: string;
+} {
+  if (typeof window === 'undefined') return {};
+  const nav = navigator as Navigator & {
+    connection?: { effectiveType?: string; rtt?: number };
+  };
+  const metaCommit =
+    typeof document !== 'undefined'
+      ? document.querySelector('meta[name="build-commit"]')?.getAttribute('content') || ''
+      : '';
+  return {
+    ...(nav.connection?.effectiveType ? { networkType: nav.connection.effectiveType } : {}),
+    ...(typeof nav.connection?.rtt === 'number' && nav.connection.rtt > 0
+      ? { networkRttMs: Math.round(nav.connection.rtt) }
+      : {}),
+    viewport: `${window.innerWidth}x${window.innerHeight}`,
+    appVersion: metaCommit || 'v12.5',
+  };
+}
+
+function sanitizeApiEndpoint(input: RequestInfo | URL): string {
+  try {
+    const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const u = new URL(raw, window.location.origin);
+    return u.pathname.slice(0, 80) || '/';
+  } catch {
+    return '/api';
+  }
+}
 
 function getSessionDocId(ctx: TelemetryUserContext): string {
   const safeUser = String(ctx.userId || 'anon').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
@@ -1012,13 +1497,20 @@ async function sendHeartbeat(): Promise<void> {
   if (!activeContext || typeof document === 'undefined' || document.visibilityState === 'hidden') {
     return;
   }
+  const now = Date.now();
+  if (now - lastMinuteTickAt >= 60_000) {
+    const mins = Math.max(1, Math.min(5, Math.floor((now - lastMinuteTickAt) / 60_000)));
+    if (now - lastInteractionAt <= 2 * 60_000) activeMinutes += mins;
+    else idleMinutes += mins;
+    lastMinuteTickAt = now;
+  }
   try {
     const [{ doc, setDoc }, { db }] = await Promise.all([
       import('firebase/firestore'),
       import('../firebase'),
     ]);
-    const now = Date.now();
     const id = getSessionDocId(activeContext);
+    const env = readNetworkAndEnv();
     const payload: LiveTelemetrySession = {
       id,
       userId: activeContext.userId,
@@ -1037,6 +1529,11 @@ async function sendHeartbeat(): Promise<void> {
       actionsCount,
       errorsCount,
       rageClicksCount,
+      deadClicksCount,
+      offlineDropsCount,
+      activeMinutes,
+      idleMinutes,
+      ...env,
       avgLoadMs,
       dayKey: getCairoDayKey(now),
       ...(currentAttribution ? { attribution: currentAttribution } : {}),
@@ -1113,15 +1610,200 @@ function bindListenersOnce(): void {
     }, 2500);
   }
 
-  // Passive delegated button click + rage-click detector (never captures input values or passwords)
+  // Core Web Vitals observers (LCP, CLS, FID/INP)
+  try {
+    if (typeof PerformanceObserver !== 'undefined') {
+      const lcpObs = new PerformanceObserver((list) => {
+        const entries = list.getEntries();
+        const last = entries[entries.length - 1];
+        if (last && last.startTime > 0 && last.startTime < 60_000) {
+          enqueueEvent({
+            type: 'web_vital',
+            label: 'LCP',
+            screen: activeContext?.currentScreen || 'app',
+            ts: Date.now(),
+            vitalName: 'LCP',
+            vitalValue: Math.round(last.startTime),
+          });
+          lcpObs.disconnect();
+        }
+      });
+      lcpObs.observe({ type: 'largest-contentful-paint', buffered: true });
+
+      let clsAccum = 0;
+      const clsObs = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries() as Array<PerformanceEntry & { hadRecentInput?: boolean; value?: number }>) {
+          if (!entry.hadRecentInput && entry.value) clsAccum += entry.value;
+        }
+        if (clsAccum > 0 && clsAccum < 10) {
+          enqueueEvent({
+            type: 'web_vital',
+            label: 'CLS',
+            screen: activeContext?.currentScreen || 'app',
+            ts: Date.now(),
+            vitalName: 'CLS',
+            vitalValue: Number(clsAccum.toFixed(3)),
+          });
+        }
+      });
+      clsObs.observe({ type: 'layout-shift', buffered: true });
+
+      const inpObs = new PerformanceObserver((list) => {
+        const entry = list.getEntries()[0] as (PerformanceEntry & { processingStart?: number }) | undefined;
+        if (entry && entry.processingStart) {
+          const delay = Math.round(entry.processingStart - entry.startTime);
+          if (delay > 0 && delay < 10_000) {
+            enqueueEvent({
+              type: 'web_vital',
+              label: 'INP',
+              screen: activeContext?.currentScreen || 'app',
+              ts: Date.now(),
+              vitalName: 'INP',
+              vitalValue: delay,
+            });
+            inpObs.disconnect();
+          }
+        }
+      });
+      inpObs.observe({ type: 'first-input', buffered: true });
+    }
+  } catch {}
+
+  // Passive fetch latency & HTTP 4xx/5xx sampler (sanitized pathname only)
+  try {
+    if (!originalFetch && typeof window.fetch === 'function') {
+      originalFetch = window.fetch.bind(window);
+      window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const skip =
+          !activeContext ||
+          rawUrl.includes('live_telemetry') ||
+          rawUrl.includes('firestore.googleapis.com/google.firestore.v1.Firestore/Listen');
+        if (skip || !originalFetch) {
+          return (originalFetch || fetch)(input, init);
+        }
+        const t0 = Date.now();
+        try {
+          const res = await originalFetch(input, init);
+          const ms = Date.now() - t0;
+          if (ms >= 2000 || res.status >= 400) {
+            enqueueEvent({
+              type: 'api_sample',
+              label: `HTTP ${res.status}`,
+              endpoint: sanitizeApiEndpoint(input),
+              httpStatus: res.status,
+              loadMs: ms,
+              screen: activeContext?.currentScreen || 'app',
+              ts: Date.now(),
+            });
+          }
+          return res;
+        } catch (err) {
+          enqueueEvent({
+            type: 'api_sample',
+            label: 'NETWORK_FAIL',
+            endpoint: sanitizeApiEndpoint(input),
+            httpStatus: 599,
+            loadMs: Date.now() - t0,
+            screen: activeContext?.currentScreen || 'app',
+            ts: Date.now(),
+          });
+          throw err;
+        }
+      };
+    }
+  } catch {}
+
+  // Track activity timestamps for active vs idle shift scoring
+  const markActive = () => {
+    lastInteractionAt = Date.now();
+  };
+  window.addEventListener('pointerdown', markActive, { passive: true });
+  window.addEventListener('keydown', markActive, { passive: true });
+
+  // Track offline drops
+  window.addEventListener('offline', () => {
+    offlineDropsCount += 1;
+  });
+
+  // Track PWA install funnel
+  window.addEventListener('beforeinstallprompt', () => {
+    enqueueEvent({
+      type: 'pwa_install',
+      label: 'prompt_shown',
+      screen: activeContext?.currentScreen || 'app',
+      ts: Date.now(),
+    });
+  });
+  window.addEventListener('appinstalled', () => {
+    enqueueEvent({
+      type: 'pwa_install',
+      label: 'installed',
+      screen: activeContext?.currentScreen || 'app',
+      ts: Date.now(),
+    });
+  });
+
+  // Track form focus & submit for abandonment detection (field name only, NEVER values!)
+  document.addEventListener(
+    'focusin',
+    (e: FocusEvent) => {
+      if (!activeContext) return;
+      const target = e.target as HTMLElement | null;
+      if (!target || !['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName)) return;
+      const formEl = target.closest('form, [role="dialog"]') as HTMLElement | null;
+      if (!formEl) return;
+      const formName =
+        formEl.getAttribute('aria-label') ||
+        formEl.getAttribute('data-form-name') ||
+        formEl.querySelector('h2, h3')?.textContent?.trim().slice(0, 40) ||
+        activeContext.currentScreen;
+      const fieldName = (
+        target.getAttribute('name') ||
+        target.getAttribute('aria-label') ||
+        target.getAttribute('placeholder') ||
+        target.id ||
+        'field'
+      ).slice(0, 40);
+      activeFormDraft = { formName, fieldName, submitted: false };
+    },
+    { passive: true, capture: true }
+  );
+  document.addEventListener(
+    'submit',
+    () => {
+      if (activeFormDraft) activeFormDraft.submitted = true;
+    },
+    { passive: true, capture: true }
+  );
+
+  // Passive delegated button click + rage-click + dead-click detector (never captures input values or passwords)
   document.addEventListener(
     'click',
     (e: MouseEvent) => {
       if (!activeContext) return;
+      lastInteractionAt = Date.now();
       const target = e.target as HTMLElement | null;
       if (!target || typeof target.closest !== 'function') return;
       const btn = target.closest('button, a, [role="button"]') as HTMLElement | null;
-      if (!btn) return;
+      if (!btn) {
+        const interactive = target.closest('input, select, textarea, label, summary, [tabindex]');
+        const nowDc = Date.now();
+        if (!interactive && nowDc - lastDeadClickAt >= 1500) {
+          const maybeLabel = extractButtonLabel(target);
+          if (maybeLabel && window.getComputedStyle?.(target)?.cursor === 'pointer') {
+            lastDeadClickAt = nowDc;
+            deadClicksCount += 1;
+            enqueueEvent({
+              type: 'dead_click',
+              label: maybeLabel,
+              screen: activeContext.currentScreen,
+              ts: nowDc,
+            });
+          }
+        }
+        return;
+      }
       const label = extractButtonLabel(btn);
       if (!label) return;
       const now = Date.now();
@@ -1205,15 +1887,33 @@ export function initLiveTelemetry(ctx: TelemetryUserContext): void {
   activeContext = { ...ctx };
   if (userChanged) {
     sessionStartedAt = Date.now();
+    lastInteractionAt = Date.now();
+    lastMinuteTickAt = Date.now();
     actionsCount = 0;
     errorsCount = 0;
     rageClicksCount = 0;
+    deadClicksCount = 0;
+    offlineDropsCount = 0;
+    activeMinutes = 0;
+    idleMinutes = 0;
     lastScreen = '';
     lastScreenEnteredAt = Date.now();
+    activeFormDraft = null;
   }
   bindListenersOnce();
   if (ctx.currentScreen && ctx.currentScreen !== lastScreen) {
     const now = Date.now();
+    if (activeFormDraft && !activeFormDraft.submitted) {
+      enqueueEvent({
+        type: 'form_abandon',
+        label: activeFormDraft.formName,
+        formName: activeFormDraft.formName,
+        fieldName: activeFormDraft.fieldName,
+        screen: lastScreen || ctx.currentScreen,
+        ts: now,
+      });
+      activeFormDraft = null;
+    }
     const dwellMs = lastScreen ? Math.max(0, now - lastScreenEnteredAt) : undefined;
     lastScreen = ctx.currentScreen;
     lastScreenEnteredAt = now;
@@ -1249,5 +1949,10 @@ export function stopLiveTelemetry(): void {
     window.clearInterval(flushTimer);
     flushTimer = null;
   }
+  if (originalFetch && typeof window !== 'undefined') {
+    window.fetch = originalFetch;
+    originalFetch = null;
+  }
+  activeFormDraft = null;
   activeContext = null;
 }

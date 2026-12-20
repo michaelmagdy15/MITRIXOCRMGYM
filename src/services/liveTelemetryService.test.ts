@@ -6,6 +6,8 @@ import {
   getLiveTelemetryOwnerLabel,
   parseAttributionFromUrl,
   aggregateTelemetrySnapshot,
+  buildGoogleOfflineConversionsCsv,
+  buildMetaCapiPayload,
   getCairoDayKey,
   resolveTelemetryAudience,
   type LiveTelemetrySession,
@@ -284,4 +286,157 @@ for (const flag of [
 }
 assert.match(settingsSrc, /liveTelemetry:\s*true/, 'Expected liveTelemetry to remain enabled for owner-locked telemetry');
 
-console.log('enterprise liveTelemetryService + audit merge + tour + Bravo/Sierra defaults tests passed!');
+// 7. Deep telemetry layers (Web Vitals, API latency, dead clicks, form abandonment, silent-churn, shift scores, PWA, CAPI/Google exports)
+const deepNow = Date.UTC(2026, 11, 20, 19, 0, 0);
+const deepDay = getCairoDayKey(deepNow);
+const deepSessions: LiveTelemetrySession[] = [
+  {
+    id: 'deep-m1',
+    userId: 'client-meta-1',
+    userName: 'Nour Paid',
+    email: 'nour@example.com',
+    role: 'client',
+    audience: 'member',
+    deviceType: 'mobile',
+    os: 'iOS',
+    browser: 'Safari',
+    isPwa: true,
+    isNativeApp: false,
+    currentScreen: 'checkout',
+    lastSeenAt: deepNow - 60_000,
+    sessionStartedAt: deepNow - 600_000,
+    actionsCount: 5,
+    errorsCount: 0,
+    offlineDropsCount: 2,
+    networkType: '4g',
+    networkRttMs: 120,
+    viewport: '390x844',
+    appVersion: 'a15c6f3',
+    avgLoadMs: 1100,
+    dayKey: deepDay,
+    attribution: {
+      utmSource: 'instagram',
+      utmMedium: 'paid',
+      utmCampaign: 'jan_offer',
+      utmContent: 'reel_1',
+      utmTerm: '',
+      fbclid: 'IwAR_META_99',
+      gclid: 'GCLID_88',
+      ttclid: '',
+      referrer: '',
+      landingPath: '/',
+      channel: 'Meta / IG Ads',
+      hasClickId: true,
+      capturedAt: deepNow - 3600_000,
+    },
+  },
+  {
+    id: 'deep-s1',
+    userId: 'staff-1',
+    userName: 'Samir Sales',
+    email: 'samir@inzan.com',
+    role: 'rep',
+    audience: 'staff',
+    deviceType: 'desktop',
+    os: 'Windows',
+    browser: 'Chrome',
+    isPwa: false,
+    isNativeApp: false,
+    currentScreen: 'leads',
+    lastSeenAt: deepNow - 30_000,
+    sessionStartedAt: deepNow - 1800_000,
+    actionsCount: 40,
+    errorsCount: 0,
+    activeMinutes: 25,
+    idleMinutes: 5,
+    avgLoadMs: 500,
+    dayKey: deepDay,
+  },
+];
+const deepBatches: LiveTelemetryEventBatch[] = [
+  {
+    id: 'db1',
+    sessionId: 'deep-m1',
+    userId: 'client-meta-1',
+    userName: 'Nour Paid',
+    role: 'client',
+    audience: 'member',
+    deviceType: 'mobile',
+    os: 'iOS',
+    dayKey: deepDay,
+    createdAt: deepNow - 10_000,
+    events: [
+      { type: 'web_vital', label: 'LCP', screen: 'checkout', ts: deepNow - 9000, vitalName: 'LCP', vitalValue: 2100 },
+      { type: 'web_vital', label: 'INP', screen: 'checkout', ts: deepNow - 8000, vitalName: 'INP', vitalValue: 180 },
+      { type: 'web_vital', label: 'CLS', screen: 'checkout', ts: deepNow - 7000, vitalName: 'CLS', vitalValue: 0.04 },
+      { type: 'api_sample', label: 'HTTP 500', endpoint: '/api/payments', httpStatus: 500, loadMs: 2400, screen: 'checkout', ts: deepNow - 6000 },
+      { type: 'dead_click', label: 'Promo Badge', screen: 'checkout', ts: deepNow - 5000 },
+      { type: 'form_abandon', label: 'Checkout Form', formName: 'Checkout Form', fieldName: 'card_number', screen: 'checkout', ts: deepNow - 4000 },
+      { type: 'pwa_install', label: 'prompt_shown', screen: 'home', ts: deepNow - 3000 },
+      { type: 'pwa_install', label: 'installed', screen: 'home', ts: deepNow - 2000 },
+    ],
+  },
+  {
+    id: 'db2',
+    sessionId: 'deep-s1',
+    userId: 'staff-1',
+    userName: 'Samir Sales',
+    role: 'rep',
+    audience: 'staff',
+    deviceType: 'desktop',
+    os: 'Windows',
+    dayKey: deepDay,
+    createdAt: deepNow - 5000,
+    events: [
+      { type: 'button_click', label: 'Call Lead', screen: 'leads', ts: deepNow - 4000 },
+    ],
+  },
+];
+const deepSnap = aggregateTelemetrySnapshot(
+  deepSessions,
+  deepBatches,
+  deepNow,
+  [{ id: 'staff-1', name: 'Samir Sales', email: 'samir@inzan.com', role: 'rep' }],
+  [],
+  [
+    { id: 'client-meta-1', name: 'Nour Paid', status: 'Active', packageType: 'Annual' },
+    { id: 'client-churn-1', name: 'Silent Member', phone: '01000000000', status: 'Active', packageType: '6 Months' },
+  ],
+  [
+    { id: 'pay-1', clientId: 'client-meta-1', amount: 12000, date: deepNow, recordedBy: 'staff-1', method: 'Instapay' },
+  ]
+);
+
+assert.equal(deepSnap.networkAndVitals.webVitals.lcpMs, 2100);
+assert.equal(deepSnap.networkAndVitals.webVitals.inpMs, 180);
+assert.equal(deepSnap.networkAndVitals.webVitals.cls, 0.04);
+assert.equal(deepSnap.networkAndVitals.totalOfflineDrops, 2);
+assert.equal(deepSnap.networkAndVitals.avgRttMs, 120);
+assert.equal(deepSnap.networkAndVitals.apiErrorRatePct, 100);
+assert.equal(deepSnap.networkAndVitals.slowApiCalls[0].endpoint, '/api/payments');
+assert.equal(deepSnap.totalDeadClicks, 1);
+assert.equal(deepSnap.deadClicks[0].label, 'Promo Badge');
+assert.equal(deepSnap.formAbandonment[0].formName, 'Checkout Form');
+assert.equal(deepSnap.formAbandonment[0].lastField, 'card_number');
+assert.equal(deepSnap.memberStickiness.silentChurnMembers.length, 1);
+assert.equal(deepSnap.memberStickiness.silentChurnMembers[0].clientId, 'client-churn-1');
+assert.equal(deepSnap.staffShiftScores[0].paymentsLogged, 1);
+assert.equal(deepSnap.staffShiftScores[0].callsLogged, 1);
+assert.ok(deepSnap.staffShiftScores[0].efficiencyScore > 0);
+assert.equal(deepSnap.environmentBreakdown.pwaFunnel.installRatePct, 100);
+assert.equal(deepSnap.environmentBreakdown.viewports[0].label, '390x844');
+
+const capi = buildMetaCapiPayload(deepSessions, [
+  { id: 'pay-1', clientId: 'client-meta-1', amount: 12000, date: deepNow, method: 'Instapay' },
+]);
+assert.equal(capi.length, 1);
+assert.equal(capi[0].custom_data.value, 12000);
+assert.ok(capi[0].user_data.fbc?.includes('IwAR_META_99'));
+
+const gCsv = buildGoogleOfflineConversionsCsv(deepSessions, [
+  { id: 'pay-1', clientId: 'client-meta-1', amount: 12000, date: deepNow, method: 'Instapay' },
+]);
+assert.equal(gCsv.rowCount, 1);
+assert.ok(gCsv.csv.includes('GCLID_88'));
+
+console.log('enterprise liveTelemetryService + all 7 deep telemetry layers + CAPI/Google exports tests passed!');
