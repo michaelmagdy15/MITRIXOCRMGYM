@@ -386,8 +386,13 @@ export function computeSalesRepStats(
     dayTrendMap.set(key, { day: label, dateKey: key, calls: 0, conversions: 0 });
   }
 
+  let leadsCreatedThisMonth = 0;
   for (const lead of scopedLeads) {
     if (lead.isDeleted) continue;
+    const cDt = toValidDate(lead.createdAt || (lead as any).created_at);
+    if (cDt && getLocalDayKey(cDt).startsWith(monthPrefix)) {
+      leadsCreatedThisMonth += 1;
+    }
 
     const leadBuckets = classifyLeadBuckets(lead, repUser?.name || repUser?.id, managerIdsOrNames, now);
     for (const b of leadBuckets) {
@@ -429,9 +434,11 @@ export function computeSalesRepStats(
     }
   }
 
-  const totalNonDeleted = scopedLeads.filter((l) => !l.isDeleted).length;
+  // Month-scoped conversion rate (capped at 100% when conversions come from earlier-month cohorts).
   const conversionRatePct =
-    totalNonDeleted > 0 ? Math.round((bucketCounts.converted / totalNonDeleted) * 100) : 0;
+    leadsCreatedThisMonth > 0
+      ? Math.min(100, Math.round((conversionsThisMonth / leadsCreatedThisMonth) * 100))
+      : 0;
 
   let revenueThisMonth = 0;
   const repId = repUser?.id || '';

@@ -1997,10 +1997,16 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
               <Phone className="h-3.5 w-3.5 text-emerald-500" />
             </div>
             <div className="text-2xl font-black tabular-nums">
-              {effectiveCallsToday}{' '}
-              <span className="text-xs font-semibold text-muted-foreground">
-                / {stats.dailyCallTarget}
-              </span>
+              {loadingD1SalesFeed ? (
+                <span className="inline-block h-7 w-16 rounded bg-muted animate-pulse align-middle" />
+              ) : (
+                <>
+                  {effectiveCallsToday}{' '}
+                  <span className="text-xs font-semibold text-muted-foreground">
+                    / {stats.dailyCallTarget}
+                  </span>
+                </>
+              )}
             </div>
             <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
               <div
@@ -2018,7 +2024,11 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
               <Clock className="h-3.5 w-3.5 text-amber-500" />
             </div>
             <div className="text-2xl font-black tabular-nums text-amber-500">
-              {effectiveFollowUpsDue}
+              {loadingD1SalesFeed ? (
+                <span className="inline-block h-7 w-12 rounded bg-muted animate-pulse align-middle" />
+              ) : (
+                effectiveFollowUpsDue
+              )}
             </div>
             <div className="text-[11px] text-muted-foreground">Due today or overdue</div>
           </CardContent>
@@ -2031,7 +2041,11 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
               <Sparkles className="h-3.5 w-3.5 text-sky-400" />
             </div>
             <div className="text-2xl font-black tabular-nums text-sky-400">
-              {effectiveBucketCounts.fresh.toLocaleString()}
+              {loadingD1SalesFeed ? (
+                <span className="inline-block h-7 w-14 rounded bg-muted animate-pulse align-middle" />
+              ) : (
+                effectiveBucketCounts.fresh.toLocaleString()
+              )}
             </div>
             <div className="text-[11px] text-muted-foreground">
               {effectiveBucketCounts.out_of_selection.toLocaleString()} Archived / DNC
@@ -2046,12 +2060,18 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
               <TrendingUp className="h-3.5 w-3.5 text-emerald-400" />
             </div>
             <div className="text-2xl font-black tabular-nums">
-              {stats.conversionsThisMonth}{' '}
-              <span className="text-xs font-bold text-emerald-400">
-                ({stats.conversionRatePct}%)
-              </span>
+              {loadingD1SalesFeed ? (
+                <span className="inline-block h-7 w-20 rounded bg-muted animate-pulse align-middle" />
+              ) : (
+                <>
+                  {stats.conversionsThisMonth}{' '}
+                  <span className="text-xs font-bold text-emerald-400">
+                    ({stats.conversionRatePct}%)
+                  </span>
+                </>
+              )}
             </div>
-            <div className="text-[11px] text-muted-foreground">Closed this month</div>
+            <div className="text-[11px] text-muted-foreground">Closed / added this month</div>
           </CardContent>
         </Card>
 
@@ -3519,9 +3539,9 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
           {bucketedLeads.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/25 px-3 py-2 text-xs">
               <div className="flex items-center gap-2 font-bold">
-                <span>Matching Segment:</span>
+                <span>Loaded Queue Matching:</span>
                 <Badge variant="outline" className="font-mono text-xs">
-                  {bucketedLeads.length} leads
+                  {loadingD1SalesFeed ? 'Loading…' : `${bucketedLeads.length} shown`}
                 </Badge>
               </div>
 
