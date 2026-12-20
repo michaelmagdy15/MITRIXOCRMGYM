@@ -3350,8 +3350,10 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
     }
 
     // Advanced criteria: date range (joined / expiry), lead from, source.
-    // Bypassed when actively searching by ID, name, or phone so matches from other months are never hidden.
-    if (!hasAnySearch && (filterFromDate || filterToDate)) {
+    // Bypassed when actively searching by ID, name, or phone, OR on Expired / Inactive tab when viewing joined date
+    // (unless user changes Date Type to 'expiry'), so expired members don't silently disappear under a default month.
+    const skipDefaultMonthOnExpired = deferredActiveTab === 'expired' && filterDateField === 'joined' && filterMonth === cairoCurrentMonthKey();
+    if (!hasAnySearch && !skipDefaultMonthOnExpired && (filterFromDate || filterToDate)) {
       const from = filterFromDate || '0000-01-01';
       const to = filterToDate || '9999-12-31';
       filtered = filtered.filter(m => {
@@ -5253,11 +5255,18 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
           </div>
           {(filterMonth || filterFromDate || filterToDate) && (() => {
             const label = filterMonth ? (monthBounds(filterMonth)?.label || filterMonth) : `${filterFromDate || 'Start'} → ${filterToDate || 'Now'}`;
+            const scopePrefix = filterDateField === 'expiry' ? 'Expiring in' : 'Added in';
             const paused = Boolean(deferredSearchTerm.trim() || deferredIdSearchTerm.trim() || deferredGlobalSearchQuery.trim());
+            const bypassedForExpired = activeTab === 'expired' && filterDateField === 'joined' && filterMonth === cairoCurrentMonthKey();
+            const expiredTotal = d1TabTotals && !expiredLoaded ? d1TabTotals.expiredMembers : usePagedExpiredD1 && serverExpiredPage.total > 0 ? serverExpiredPage.total : expired.length;
+            const activeTotal = loadingClients && d1TabTotals ? d1TabTotals.activeMembers + d1TabTotals.nearlyExpiredMembers : activeMembers.length + nearlyExpired.length;
+            const tabTotal = activeTab === 'expired' ? expiredTotal : activeTab === 'active' ? activeTotal : activeTab === 'hold' ? (loadingClients && d1TabTotals ? d1TabTotals.holdMembers : onHold.length) : activeTab === 'leads' ? (d1TabTotals && d1TabTotals.totalLeads > leadAccounts.length ? d1TabTotals.totalLeads : leadAccounts.length) : (d1TabTotals && !expiredLoaded ? d1TabTotals.totalClients : activeMembers.length + nearlyExpired.length + onHold.length + leadAccounts.length);
             return (
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <Badge variant="secondary" className="font-semibold">
-                  {label} · {filteredMembers.length} records{paused ? ' (paused while searching)' : ''}
+                  {bypassedForExpired
+                    ? `All expired shown (${expiredTotal.toLocaleString()} all time) — pick a month or switch Date Type to Expiry`
+                    : `${scopePrefix} ${label} · ${filteredMembers.length.toLocaleString()} of ${tabTotal.toLocaleString()}${paused ? ' (paused while searching)' : ''}`}
                 </Badge>
               </div>
             );
@@ -5281,7 +5290,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
               {t('members.tabs.hold')} ({loadingClients && d1TabTotals ? d1TabTotals.holdMembers : onHold.length})
             </TabsTrigger>
             <TabsTrigger value="expired" className="px-4 text-xs sm:text-sm">
-              {isInzanTenant ? 'Expired / Inactive' : t('members.tabs.expired')} ({d1TabTotals && !expiredLoaded ? d1TabTotals.expiredMembers : usePagedExpiredD1 && serverExpiredPage.total > 0 ? serverExpiredPage.total : expired.length})
+              {isInzanTenant ? 'Expired / Inactive' : t('members.tabs.expired')} ({(d1TabTotals && !expiredLoaded ? d1TabTotals.expiredMembers : usePagedExpiredD1 && serverExpiredPage.total > 0 ? serverExpiredPage.total : expired.length).toLocaleString()} all time)
             </TabsTrigger>
             <TabsTrigger value="renewal" className="px-4 text-xs sm:text-sm bg-blue-500/10 text-blue-700 dark:text-blue-400 data-[state=active]:bg-blue-600 data-[state=active]:text-white transition-all">
               {t('members.tabs.renewal_pipeline')}
