@@ -241,10 +241,11 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6 gap-3 items-start">
+      {/* Single horizontal scroller across all 6 stages with sticky headers (no double scroll) */}
+      <div className="flex gap-3 overflow-x-auto pb-3 items-start snap-x snap-mandatory">
         {COLUMNS.map((col) => {
           const items = grouped[col.id] || [];
-          const limit = columnLimits[col.id] || 20;
+          const limit = columnLimits[col.id] || 10;
           const visible = items.slice(0, limit);
           const isOpenCol = col.id !== 'converted' && col.id !== 'out_of_selection';
           const colEstimatedLe = isOpenCol ? Math.round(items.length * assumedDealLe) : 0;
@@ -252,11 +253,11 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
           return (
             <div
               key={col.id}
-              className={`rounded-xl border ${col.accentBorder} bg-muted/20 overflow-hidden flex flex-col min-h-[260px]`}
+              className={`w-[280px] sm:w-[300px] shrink-0 snap-start rounded-xl border ${col.accentBorder} bg-muted/20 flex flex-col min-h-[220px]`}
             >
-              <div className={`h-1.5 w-full ${col.topStripClass}`} />
+              <div className={`h-1.5 w-full rounded-t-xl ${col.topStripClass}`} />
               <div className="p-2.5 space-y-2.5 flex-1">
-              <div className="space-y-1 border-b border-border/60 pb-2">
+              <div className="sticky top-0 z-10 -mx-2.5 px-2.5 pt-0.5 pb-2 bg-card/95 backdrop-blur-sm space-y-1 border-b border-border/60">
                 <div className="flex items-center justify-between gap-1">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-xs font-extrabold tracking-tight truncate">{col.title}</span>
@@ -273,11 +274,11 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
                     ? `~${colEstimatedLe.toLocaleString()} LE est.`
                     : col.id === 'converted'
                     ? 'Closed Won'
-                    : 'Disqualified'}
+                    : 'Archived / DNC'}
                 </div>
               </div>
 
-              <div className="space-y-2 max-h-[560px] overflow-y-auto pr-0.5">
+              <div className="space-y-2 pr-0.5">
                 {visible.length === 0 ? (
                   <div className="py-8 text-center text-[11px] text-muted-foreground italic">
                     No leads in {col.title}
@@ -384,110 +385,52 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
                             </p>
                           )}
 
-                          <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
+                          <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-border/40">
+                            <div className="flex items-center gap-1">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={isBusy}
+                                onClick={() => onCallLead(lead)}
+                                className="h-7 px-2 text-[10px] font-bold text-emerald-400 border-emerald-500/35"
+                                title="Call Lead"
+                                aria-label={`Call ${lead.name || 'lead'}`}
+                              >
+                                <Phone className="h-3 w-3" />
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={isBusy}
+                                onClick={() => onOpenWhatsApp(lead)}
+                                className="h-7 px-2 text-[10px] border-emerald-500/35 text-emerald-400"
+                                title="WhatsApp"
+                                aria-label={`WhatsApp ${lead.name || 'lead'}`}
+                              >
+                                <MessageCircle className="h-3 w-3" />
+                              </Button>
+                            </div>
+                            <select
+                              aria-label={`Move ${lead.name || 'lead'} to stage`}
                               disabled={isBusy}
-                              onClick={() => onCallLead(lead)}
-                              className="h-6 px-2 text-[10px] font-bold text-emerald-400 border-emerald-500/35"
-                              title="Call Lead"
+                              value=""
+                              onChange={(e) => {
+                                const val = e.target.value as 'Follow Up' | 'Trial' | 'No Answer' | 'Out of Selection' | 'CONVERT' | '';
+                                if (!val) return;
+                                if (val === 'CONVERT') onConvertLead(lead);
+                                else void onAdvanceStage(lead, val);
+                              }}
+                              className="block h-7 max-w-[130px] rounded-md border border-border bg-background px-1.5 text-[10px] font-semibold text-foreground"
                             >
-                              <Phone className="h-2.5 w-2.5 mr-1" /> Call
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={isBusy}
-                              onClick={() => onOpenWhatsApp(lead)}
-                              className="h-6 px-1.5 text-[10px] border-emerald-500/35 text-emerald-400"
-                              title="WhatsApp"
-                            >
-                              <MessageCircle className="h-2.5 w-2.5" />
-                            </Button>
-                            {onOpenWorkspace && (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={isBusy}
-                                onClick={() => onOpenWorkspace(lead)}
-                                className="h-6 px-1.5 text-[10px] border-sky-500/40 text-sky-400"
-                                title="All-in-One Workspace"
-                              >
-                                <PanelRightOpen className="h-2.5 w-2.5" />
-                              </Button>
-                            )}
-                            {onOpenCopilot && (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={isBusy}
-                                onClick={() => onOpenCopilot(lead)}
-                                className="h-6 px-1.5 text-[10px] border-amber-500/40 text-amber-400"
-                                title="Diagnose-First Copilot"
-                              >
-                                <Sparkles className="h-2.5 w-2.5" />
-                              </Button>
-                            )}
-                            {onOpenTour && (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={isBusy}
-                                onClick={() => onOpenTour(lead)}
-                                className="h-6 px-1.5 text-[10px] border-purple-500/40 text-purple-400"
-                                title="3-Act Facility Tour"
-                              >
-                                <Footprints className="h-2.5 w-2.5" />
-                              </Button>
-                            )}
-
-                            {col.nextStage && (
-                              <Button
-                                type="button"
-                                size="sm"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  if (col.nextStage === 'CONVERT') {
-                                    onConvertLead(lead);
-                                  } else if (col.nextStage) {
-                                    void onAdvanceStage(lead, col.nextStage);
-                                  }
-                                }}
-                                className="h-6 px-2 text-[10px] font-bold bg-primary/90 hover:bg-primary ml-auto"
-                              >
-                                {col.nextStage === 'CONVERT' ? (
-                                  <>
-                                    <Sparkles className="h-2.5 w-2.5 mr-1" />
-                                    {col.nextLabel}
-                                  </>
-                                ) : (
-                                  <>
-                                    {col.nextLabel}
-                                    <ArrowRight className="h-2.5 w-2.5 ml-1" />
-                                  </>
-                                )}
-                              </Button>
-                            )}
-
-                            {isOpenCol && (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                disabled={isBusy}
-                                onClick={() => void onAdvanceStage(lead, 'Out of Selection')}
-                                className="h-6 px-1.5 text-[10px] text-slate-400 hover:text-rose-400"
-                                title="Mark Out of Selection"
-                              >
-                                <Ban className="h-2.5 w-2.5" />
-                              </Button>
-                            )}
+                              <option value="">Move to…</option>
+                              <option value="Follow Up">Follow Up</option>
+                              <option value="Trial">Trial / Tour</option>
+                              <option value="No Answer">No Answer</option>
+                              <option value="CONVERT">Convert / Sell</option>
+                              <option value="Out of Selection">Archive / DNC</option>
+                            </select>
                           </div>
                         </CardContent>
                       </Card>
@@ -505,11 +448,11 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
                   onClick={() =>
                     setColumnLimits((prev) => ({
                       ...prev,
-                      [col.id]: (prev[col.id] || 20) + 20,
+                      [col.id]: (prev[col.id] || 10) + 15,
                     }))
                   }
                 >
-                  Show more ({items.length - limit} left)
+                  Show {Math.min(15, items.length - limit)} more ({items.length - limit} left)
                 </Button>
               )}
               </div>
