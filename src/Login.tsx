@@ -16,8 +16,11 @@ import { UserRole } from './types';
 import { Eye, EyeOff, ShieldCheck, Dumbbell, Users, ArrowLeft, CheckCircle2, Globe, Smartphone, KeyRound, Mail, AlertCircle } from 'lucide-react';
 import { useLanguage } from './contexts/LanguageContext';
 import SignupWizard from './SignupWizard';
+import { InzanLogo } from './components/InzanLogo';
 
-type View = 'login' | 'signup' | 'signup-success';
+const InzanGuestPortal = React.lazy(() => import('./member/InzanGuestPortal'));
+
+type View = 'login' | 'signup' | 'signup-success' | 'guest-portal';
 
 const AUTH_INPUT_CLASS =
   'h-11 sm:h-12 rounded-xl px-3.5 text-base sm:text-sm bg-background/70 dark:bg-[#131315] border-border/80 placeholder:text-muted-foreground/70 focus-visible:border-foreground/45 focus-visible:ring-2 focus-visible:ring-foreground/15 transition-colors';
@@ -47,7 +50,27 @@ export default function Login({ onSwitchToMemberStore, isSuperAdmin = false }: L
     return tenantId.toLowerCase().includes('strike') || (branding?.companyName || '').toLowerCase().includes('strike');
   }, [branding?.companyName]);
 
-  const [view, setView] = useState<View>('login');
+  const isInzan = React.useMemo(() => {
+    const tenantId = getTenantId();
+    return !isStrike && (tenantId.toLowerCase().includes('inzan') || (branding?.companyName || '').toLowerCase().includes('inzan'));
+  }, [isStrike, branding?.companyName]);
+
+  const guestSourceParam = React.useMemo(() => {
+    try {
+      const p = new URLSearchParams(window.location.search);
+      return p.get('source') || undefined;
+    } catch {
+      return undefined;
+    }
+  }, []);
+
+  const [view, setView] = useState<View>(() => {
+    try {
+      const p = new URLSearchParams(window.location.search);
+      if (p.get('guest') === '1') return 'guest-portal';
+    } catch {}
+    return 'login';
+  });
 
   // Email/password tab
   const [email, setEmail] = useState(() => {
@@ -226,6 +249,51 @@ export default function Login({ onSwitchToMemberStore, isSuperAdmin = false }: L
     finally { setIsLoading(false); }
   };
 
+  // Unified Team login (INZAN): Email, Coach ID, or Phone
+  const [teamIdentifier, setTeamIdentifier] = useState(() => {
+    try {
+      return localStorage.getItem('mitrixo_saved_login_email') || localStorage.getItem('mitrixo_saved_login_coach_id') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [teamPassword, setTeamPassword] = useState('');
+  const [showTeamPassword, setShowTeamPassword] = useState(false);
+
+  const handleTeamLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ident = teamIdentifier.trim();
+    if (!ident || !teamPassword) {
+      setError('Please enter your Work Email, Coach ID, or Phone and password.');
+      return;
+    }
+    setError('');
+    setAuthError(null);
+    setIsLoading(true);
+    try {
+      if (ident.includes('@')) {
+        try { localStorage.setItem('mitrixo_saved_login_email', ident); } catch {}
+        try {
+          await loginWithEmail(ident, teamPassword);
+        } catch (emailErr) {
+          // Some coaches use their email in loginWithCoachId lookup; try cleanly before failing
+          try {
+            await loginWithCoachId(ident, teamPassword);
+          } catch {
+            throw emailErr;
+          }
+        }
+      } else {
+        try { localStorage.setItem('mitrixo_saved_login_coach_id', ident); } catch {}
+        await loginWithCoachId(ident, teamPassword);
+      }
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handleCoachLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!coachId || !coachPassword) { setError('Please enter your Coach ID and password.'); return; }
@@ -359,6 +427,27 @@ export default function Login({ onSwitchToMemberStore, isSuperAdmin = false }: L
   }, [isAuthReady]);
 
   if (!isAuthReady) {
+    if (isInzan) {
+      return (
+        <div className="min-h-[100dvh] bg-background text-foreground flex flex-col items-center justify-center px-6 font-sans">
+          <div className="flex flex-col items-center gap-6">
+            <InzanLogo variant="primary" tone="auto" className="h-8 sm:h-10 w-auto max-w-[260px]" />
+            <div className="h-[3px] w-32 bg-border rounded-full overflow-hidden relative">
+              <div className="h-full w-1/2 bg-foreground rounded-full animate-[slide_1.5s_infinite_ease-in-out]" />
+            </div>
+            <p className="inzan-eyebrow text-muted-foreground">INZAN ATHLETICS · LOADING</p>
+          </div>
+          <style>{`
+            @keyframes slide {
+              0% { transform: translateX(-100%); }
+              50% { transform: translateX(100%); }
+              100% { transform: translateX(-100%); }
+            }
+          `}</style>
+        </div>
+      );
+    }
+
     const rawName = (branding?.companyName || '').trim();
     const isStrike = !rawName || rawName.toLowerCase().includes('strike') || getTenantId().toLowerCase().includes('strike') || getTenantId() === 'default';
     const companyName = (!rawName || rawName.toLowerCase().includes('mitrixo')) ? (isStrike ? 'STRIKE' : 'CRM') : rawName;
@@ -367,7 +456,7 @@ export default function Login({ onSwitchToMemberStore, isSuperAdmin = false }: L
       : (isStrike ? '/strikelogo.png' : '/inzanlogo.png');
 
     return (
-      <div className="min-h-screen bg-[#070709] flex flex-col items-center justify-center relative overflow-hidden font-sans">
+      <div className="min-h-[100dvh] bg-[#070709] flex flex-col items-center justify-center relative overflow-hidden font-sans">
         {/* Radial light source glow */}
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,var(--brand-accent-muted)_0%,transparent_60%)] pointer-events-none animate-[pulse_4s_infinite_ease-in-out]" />
         
@@ -613,13 +702,26 @@ export default function Login({ onSwitchToMemberStore, isSuperAdmin = false }: L
 
   const Logo = () => (
     <div className="mb-5 sm:mb-6 text-center flex flex-col items-center">
-      {branding.logoUrl ? (
+      {isInzan ? (
+        <InzanLogo variant="primary" className="h-7 sm:h-9 w-auto max-w-[260px]" />
+      ) : branding.logoUrl ? (
         <img src={branding.logoUrl} alt={branding.companyName} className="h-11 sm:h-14 max-w-[230px] sm:max-w-[270px] w-auto object-contain dark:brightness-0 dark:invert" referrerPolicy="no-referrer" />
       ) : (
         <h1 className="text-3xl sm:text-4xl font-extralight tracking-[0.22em] uppercase text-primary font-logo">{branding.companyName}</h1>
       )}
     </div>
   );
+
+  if (view === 'guest-portal' && isInzan) {
+    return (
+      <React.Suspense fallback={<div className="min-h-[100dvh] bg-[#1A1A1A]" />}>
+        <InzanGuestPortal
+          initialSource={guestSourceParam}
+          onBackToLogin={() => setView('login')}
+        />
+      </React.Suspense>
+    );
+  }
 
   // ── Sign-up success view ──
   if (view === 'signup-success') {
@@ -665,8 +767,14 @@ export default function Login({ onSwitchToMemberStore, isSuperAdmin = false }: L
         <Logo />
 
         <div className="space-y-1.5 text-center mb-6 sm:mb-7">
-          <h1 className="text-2xl sm:text-[28px] font-bold tracking-tight text-foreground">Welcome Back</h1>
-          <p className="text-xs sm:text-sm text-muted-foreground">Select your portal role to sign in to your workspace.</p>
+          <h1 className={`text-2xl sm:text-[28px] font-bold tracking-tight text-foreground ${isInzan ? 'inzan-display text-xl sm:text-2xl font-normal' : ''}`}>
+            {isInzan ? 'PORTAL ACCESS' : 'Welcome Back'}
+          </h1>
+          <p className="text-xs sm:text-sm text-muted-foreground">
+            {isInzan
+              ? 'What we do is fitness, but we are not defining it. Select your entry category.'
+              : 'Select your portal role to sign in to your workspace.'}
+          </p>
         </div>
 
         <Card className="bg-card/95 border-0 ring-1 ring-border/80 shadow-2xl shadow-black/10 dark:shadow-black/50 rounded-2xl py-0">
@@ -686,6 +794,151 @@ export default function Login({ onSwitchToMemberStore, isSuperAdmin = false }: L
               </Alert>
             )}
 
+            {isInzan ? (
+              <Tabs defaultValue="client" onValueChange={() => { setError(''); setAuthError(null); }}>
+                <TabsList className={`${AUTH_TABS_LIST_BASE} grid-cols-3 mb-6`}>
+                  <TabsTrigger value="guest" className={AUTH_TAB_TRIGGER_CLASS}>
+                    <Globe className="h-3.5 w-3.5 shrink-0" /> Guest
+                  </TabsTrigger>
+                  <TabsTrigger value="client" className={AUTH_TAB_TRIGGER_CLASS}>
+                    <Users className="h-3.5 w-3.5 shrink-0" /> Client
+                  </TabsTrigger>
+                  <TabsTrigger value="team" className={AUTH_TAB_TRIGGER_CLASS}>
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" /> Team
+                  </TabsTrigger>
+                </TabsList>
+
+                {/* ── INZAN Guest Tab ── */}
+                <TabsContent value="guest" className="m-0 space-y-4">
+                  <div className="rounded-xl border border-border bg-muted/20 p-4 space-y-2">
+                    <p className="inzan-eyebrow text-muted-foreground">[ WALK-IN · DROP-IN · TRIAL ]</p>
+                    <p className="text-sm font-semibold text-foreground">First time at INZAN Athletics or exploring?</p>
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      Register in 15 seconds to view the club timetable, explore our 12 zones, calculate daily macros, or generate an in-app home &amp; travel workout.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    data-auth-cta="true"
+                    className="w-full h-11 sm:h-12 rounded-xl text-sm font-semibold"
+                    onClick={() => setView('guest-portal')}
+                  >
+                    Enter Guest Portal →
+                  </Button>
+                </TabsContent>
+
+                {/* ── INZAN Client Tab (Active Members & Non-Member Paying Clients) ── */}
+                <TabsContent value="client" className="m-0">
+                  <form onSubmit={handleMemberLogin} className="space-y-4">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="member-id" className="text-xs sm:text-[13px] font-medium text-foreground/90">Client ID or Phone Number</Label>
+                      <Input
+                        id="member-id"
+                        placeholder="e.g. P20 or 01000680580"
+                        value={memberId}
+                        onChange={e => setMemberId(e.target.value)}
+                        className={AUTH_INPUT_CLASS}
+                        autoComplete="username"
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="member-password" className="text-xs sm:text-[13px] font-medium text-foreground/90">Password</Label>
+                      <div className="relative">
+                        <Input
+                          id="member-password"
+                          type={showMemberPassword ? 'text' : 'password'}
+                          placeholder="••••••••"
+                          value={memberPassword}
+                          onChange={e => setMemberPassword(e.target.value)}
+                          className={`${AUTH_INPUT_CLASS} pr-12`}
+                          autoComplete="current-password"
+                          required
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowMemberPassword(p => !p)}
+                          aria-label={showMemberPassword ? 'Hide password' : 'Show password'}
+                          className={AUTH_PASSWORD_TOGGLE_CLASS}
+                        >
+                          {showMemberPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
+                    </div>
+                    <Button type="submit" data-auth-cta="true" className="w-full h-11 sm:h-12 rounded-xl text-sm font-semibold mt-1" disabled={isLoading}>
+                      {isLoading ? 'Signing in...' : 'Sign In as Client'}
+                    </Button>
+                  </form>
+                  <div className="mt-5 pt-3 border-t border-border/50 flex items-center justify-between gap-2 text-xs sm:text-[13px]">
+                    <button
+                      type="button"
+                      className="text-muted-foreground hover:text-foreground underline-offset-4 hover:underline"
+                      onClick={() => {
+                        setForgotOpen(true);
+                        setPhoneResetStep('phone');
+                        setPhoneSmsError(null);
+                        setError('');
+                      }}
+                    >
+                      Forgot password?
+                    </button>
+                    <button type="button" className="text-foreground hover:opacity-80 font-semibold underline-offset-4 hover:underline" onClick={() => { setView('signup'); setError(''); }}>
+                      Sign Up
+                    </button>
+                  </div>
+                </TabsContent>
+
+                {/* ── INZAN Unified Team Tab (Coaches + Instructors + Staff + Managers + Executive) ── */}
+                <TabsContent value="team" className="m-0">
+                  <form onSubmit={handleTeamLogin} className="space-y-4">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="team-identifier" className="text-xs sm:text-[13px] font-medium text-foreground/90">Work Email, Coach ID, or Phone</Label>
+                      <Input
+                        id="team-identifier"
+                        placeholder="e.g. you@inzan.com, COACH-011, or 010..."
+                        value={teamIdentifier}
+                        onChange={e => setTeamIdentifier(e.target.value)}
+                        className={AUTH_INPUT_CLASS}
+                        autoComplete="username"
+                        required
+                      />
+                      <p className="text-[11px] text-muted-foreground">Auto-routes Coaches, Instructors, Staff &amp; Management to their workspace.</p>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="team-password" className="text-xs sm:text-[13px] font-medium text-foreground/90">Password</Label>
+                      <div className="relative">
+                        <Input
+                          id="team-password"
+                          type={showTeamPassword ? 'text' : 'password'}
+                          placeholder="••••••••"
+                          value={teamPassword}
+                          onChange={e => setTeamPassword(e.target.value)}
+                          className={`${AUTH_INPUT_CLASS} pr-12`}
+                          autoComplete="current-password"
+                          required
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowTeamPassword(p => !p)}
+                          aria-label={showTeamPassword ? 'Hide password' : 'Show password'}
+                          className={AUTH_PASSWORD_TOGGLE_CLASS}
+                        >
+                          {showTeamPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
+                    </div>
+                    <Button type="submit" data-auth-cta="true" className="w-full h-11 sm:h-12 rounded-xl text-sm font-semibold mt-1" disabled={isLoading}>
+                      {isLoading ? 'Signing in...' : 'Sign In as Team Member'}
+                    </Button>
+                  </form>
+                  <div className="mt-5 pt-3 border-t border-border/50 flex items-center justify-center text-xs sm:text-[13px]">
+                    <button type="button" className="text-muted-foreground hover:text-foreground underline-offset-4 hover:underline" onClick={() => { setForgotOpen(true); setForgotSubmitted(false); setForgotEmail(''); setForgotName(''); }}>
+                      Forgot password?
+                    </button>
+                  </div>
+                </TabsContent>
+              </Tabs>
+            ) : (
             <Tabs defaultValue="member" onValueChange={() => { setError(''); setAuthError(null); }}>
               <TabsList className={`${AUTH_TABS_LIST_BASE} ${isStrike ? 'grid-cols-2' : 'grid-cols-3'} mb-6`}>
                 <TabsTrigger value="member" className={AUTH_TAB_TRIGGER_CLASS}>
@@ -865,6 +1118,7 @@ export default function Login({ onSwitchToMemberStore, isSuperAdmin = false }: L
                 </div>
               </TabsContent>
             </Tabs>
+            )}
           </CardContent>
         </Card>
 

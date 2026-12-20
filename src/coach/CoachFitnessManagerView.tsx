@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { db } from '../firebase';
+import { db, createFirebaseUser, getTenantId } from '../firebase';
 import {
   collection,
   onSnapshot,
@@ -11,11 +11,12 @@ import {
   getDocs,
   query,
   where,
+  runTransaction,
 } from 'firebase/firestore';
 import { Assessment, Client, User, Session, Payment } from '../types';
 import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
-import { isPaymentInRevenueScope, isStudioManagerUser, isFitnessManagerUser } from '../utils/permissions';
+import { hasPermission, isPaymentInRevenueScope, isStudioManagerUser, isFitnessManagerUser } from '../utils/permissions';
 import {
   COACH_POSITION_MIN_ATHLETES,
   evaluateCoachMinAthleteKpi,
@@ -27,6 +28,14 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   ClipboardList,
   UserCheck,
@@ -58,13 +67,22 @@ import {
   Star,
   AlertTriangle,
   MessageSquare,
+  KeyRound,
+  Copy,
+  Pencil,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { safeFormatDate, toValidDate } from '../utils/dateUtils';
 import { openWhatsAppChat } from '../utils/whatsappTemplates';
 import { ClassManager } from '../components/ClassManager';
+import {
+  CoachRosterSchedulerModal,
+  CoachTargetRef,
+  clientBelongsToCoach,
+} from '../components/CoachRosterSchedulerModal';
 
 type FMCommandTab =
+  | 'roster'
   | 'triage'
   | 'group_classes'
   | 'trainers'
@@ -73,6 +91,54 @@ type FMCommandTab =
   | 'workouts'
   | 'feedback'
   | 'services_revenue';
+
+const FITNESS_TEAM_ROLE_OPTIONS: Array<{
+  value: string;
+  label: string;
+  role: 'coach' | 'studio_manager' | 'fitness_manager';
+  trainerType: 'Full-Time' | 'Part-Time';
+}> = [
+  { value: 'Full-Time Trainer', label: 'Full-Time Trainer (PT Coach)', role: 'coach', trainerType: 'Full-Time' },
+  { value: 'Part-Time Trainer', label: 'Part-Time Trainer (PT Coach)', role: 'coach', trainerType: 'Part-Time' },
+  { value: 'Personal Trainer', label: 'Personal Trainer (PT)', role: 'coach', trainerType: 'Full-Time' },
+  { value: 'Senior Trainer', label: 'Senior Trainer', role: 'coach', trainerType: 'Full-Time' },
+  { value: 'Junior Trainer', label: 'Junior Trainer', role: 'coach', trainerType: 'Full-Time' },
+  { value: 'Group Class Instructor', label: 'Group Class Instructor', role: 'coach', trainerType: 'Part-Time' },
+  { value: 'PT Coach & Class Instructor', label: 'PT Coach & Class Instructor (Both)', role: 'coach', trainerType: 'Full-Time' },
+  { value: 'Zone Head', label: 'Zone Head', role: 'coach', trainerType: 'Full-Time' },
+  { value: 'Studio Manager', label: 'Studio Manager (Group Classes Lead)', role: 'studio_manager', trainerType: 'Full-Time' },
+  { value: 'Fitness Manager', label: 'Fitness Manager', role: 'fitness_manager', trainerType: 'Full-Time' },
+];
+
+function resolveSystemRoleFromJobTitle(jobTitle: string): {
+  role: 'coach' | 'studio_manager' | 'fitness_manager';
+  isFitnessManager: boolean;
+  defaultTrainerType: 'Full-Time' | 'Part-Time';
+} {
+  const clean = String(jobTitle || '').trim();
+  const matched = FITNESS_TEAM_ROLE_OPTIONS.find(
+    (o) => o.value.toLowerCase() === clean.toLowerCase()
+  );
+  if (matched) {
+    return {
+      role: matched.role,
+      isFitnessManager: matched.role === 'fitness_manager',
+      defaultTrainerType: matched.trainerType,
+    };
+  }
+  const lower = clean.toLowerCase();
+  if (/fitness\s*manager/i.test(lower)) {
+    return { role: 'fitness_manager', isFitnessManager: true, defaultTrainerType: 'Full-Time' };
+  }
+  if (/studio\s*manager/i.test(lower)) {
+    return { role: 'studio_manager', isFitnessManager: false, defaultTrainerType: 'Full-Time' };
+  }
+  return {
+    role: 'coach',
+    isFitnessManager: false,
+    defaultTrainerType: /part|instructor/i.test(lower) ? 'Part-Time' : 'Full-Time',
+  };
+}
 
 export default function CoachFitnessManagerView() {
   const { currentUser } = useAuth();
@@ -84,7 +150,32 @@ export default function CoachFitnessManagerView() {
     !isFitnessManagerUser(currentUser) &&
     !['admin', 'super_admin', 'crm_admin', 'manager'].includes(String(currentUser?.role || '').toLowerCase());
 
-  const [commandTab, setCommandTab] = useState<FMCommandTab>(isStudioMgrOnly ? 'group_classes' : 'triage');
+  const canManageCoaches = hasPermission(currentUser, 'coaches.manage_profiles');
+  const canInitCoachLogin = hasPermission(currentUser, 'coaches.init_portal_login') || canManageCoaches;
+  const canAssignMembers = hasPermission(currentUser, 'coaches.assign_members') || canManageCoaches;
+
+  const [commandTab, setCommandTab] = useState<FMCommandTab>(isStudioMgrOnly ? 'group_classes' : 'roster');
+  const [rosterSearch, setRosterSearch] = useState('');
+  const [rosterCoachModal, setRosterCoachModal] = useState<CoachTargetRef | null>(null);
+  const [rosterInitialTab, setRosterInitialTab] = useState<'assign' | 'schedule'>('assign');
+  const [addCoachModalOpen, setAddCoachModalOpen] = useState(false);
+  const [newTrainerPassword, setNewTrainerPassword] = useState('12345678');
+  const [initializingCoachId, setInitializingCoachId] = useState<string | null>(null);
+  const [portalCredsModal, setPortalCredsModal] = useState<{
+    name: string;
+    coachId: string;
+    email: string;
+    password: string;
+    coachRef: CoachTargetRef;
+  } | null>(null);
+  const [editingCoach, setEditingCoach] = useState<any | null>(null);
+  const [editCoachName, setEditCoachName] = useState('');
+  const [editCoachPhone, setEditCoachPhone] = useState('');
+  const [editCoachEmail, setEditCoachEmail] = useState('');
+  const [editCoachRoleTitle, setEditCoachRoleTitle] = useState('Personal Trainer');
+  const [editCoachTrainerType, setEditCoachTrainerType] = useState<'Full-Time' | 'Part-Time'>('Full-Time');
+  const [editCoachActive, setEditCoachActive] = useState(true);
+  const [savingCoachProfile, setSavingCoachProfile] = useState(false);
   const [assessments, setAssessments] = useState<Assessment[]>([]);
   const [coaches, setCoaches] = useState<User[]>([]);
   const [clientsMap, setClientsMap] = useState<Record<string, Client>>({});
@@ -236,41 +327,109 @@ export default function CoachFitnessManagerView() {
           getDocs(collection(db, 'users')),
         ]);
 
-        const coachListMap = new Map<string, User & { baseSalary?: number; commissionPct?: number; commissionApproved?: boolean }>();
+        const coachListMap = new Map<
+          string,
+          User & {
+            baseSalary?: number;
+            commissionPct?: number;
+            commissionApproved?: boolean;
+            coachDocId?: string;
+            userId?: string;
+            portalLoginInitialized?: boolean;
+            specialty?: string;
+            active?: boolean;
+          }
+        >();
+        const docIdToKey = new Map<string, string>();
         coachesSnap.docs.forEach((d) => {
           const data = d.data() as any;
-          if (data.status !== 'Inactive' && data.active !== false) {
-            coachListMap.set(d.id, {
-              id: d.id,
-              name: data.name || 'Coach',
-              email: data.email || '',
-              phone: data.phone || '',
-              role: 'coach',
-              coachId: data.coachId || d.id,
-              branch: data.branch || clubLabel,
-              salesTarget: Number(data.salesTarget || data.monthlyTarget || 0),
-              baseSalary: Number(data.baseSalary || 0),
-              commissionPct: Number(data.commissionPct ?? 15),
-              commissionApproved: Boolean(data.commissionApproved),
-            });
-          }
+          if (!String(data.name || '').trim()) return;
+          const canonicalKey = String(data.userId || d.id);
+          docIdToKey.set(d.id, canonicalKey);
+          const isActive =
+            data.active !== false &&
+            String(data.status || '').toLowerCase() !== 'inactive' &&
+            String(data.status || '').toLowerCase() !== 'nonworking';
+          coachListMap.set(canonicalKey, {
+            id: canonicalKey,
+            userId: data.userId || undefined,
+            coachDocId: d.id,
+            name: data.name || 'Coach',
+            email: data.email || '',
+            phone: data.phone || '',
+            role: data.role || 'coach',
+            jobTitle: data.jobTitle || data.specialty || 'Personal Trainer',
+            specialty: data.specialty || data.jobTitle || '',
+            trainerType: data.trainerType || 'Full-Time',
+            active: isActive,
+            coachId: data.coachId || d.id,
+            branch: data.branch || clubLabel,
+            salesTarget: Number(data.salesTarget || data.monthlyTarget || 0),
+            baseSalary: Number(data.baseSalary || 0),
+            commissionPct: Number(data.commissionPct ?? 15),
+            commissionApproved: Boolean(data.commissionApproved),
+            portalLoginInitialized: Boolean(
+              data.portalLoginInitialized ||
+              data.mustChangePassword ||
+              (data.userId && /^COACH-\d+$/i.test(String(data.coachId || '')))
+            ),
+          });
         });
         usersSnap.docs.forEach((d) => {
           const data = d.data() as any;
-          if (data.role === 'coach' || data.role === 'trainer' || data.role === 'fitness_manager') {
-            const existing = coachListMap.get(d.id);
+          const cleanUserName = String(data.name || '').trim();
+          if (!cleanUserName) return;
+          const isFitnessRole =
+            data.role === 'coach' ||
+            data.role === 'trainer' ||
+            data.role === 'fitness_manager' ||
+            data.role === 'studio_manager' ||
+            (String(data.department || '').toLowerCase() === 'fitness' &&
+              /coach|trainer|instructor|zone|studio|fitness/i.test(String(data.jobTitle || data.specialty || '')));
+          if (isFitnessRole) {
+            const nameLower = cleanUserName.toLowerCase();
+            let existingKey = coachListMap.has(d.id) ? d.id : '';
+            if (!existingKey && nameLower) {
+              for (const [k, val] of coachListMap.entries()) {
+                if (val.name.trim().toLowerCase() === nameLower) {
+                  existingKey = k;
+                  break;
+                }
+              }
+            }
+            const targetKey = existingKey || d.id;
+            const existing = coachListMap.get(targetKey);
+            if (existingKey && existingKey !== d.id) {
+              coachListMap.delete(existingKey);
+            }
+            const isActive =
+              data.active !== false &&
+              String(data.status || '').toLowerCase() !== 'inactive' &&
+              String(data.status || '').toLowerCase() !== 'nonworking';
             coachListMap.set(d.id, {
               id: d.id,
-              name: data.name || existing?.name || 'Coach',
+              userId: d.id,
+              coachDocId: existing?.coachDocId || (data.coachDocId ? String(data.coachDocId) : undefined),
+              name: cleanUserName || existing?.name || 'Coach',
               email: data.email || existing?.email || '',
               phone: data.phone || existing?.phone || '',
-              role: data.role || 'coach',
+              role: data.role || existing?.role || 'coach',
+              jobTitle: data.jobTitle || data.specialty || existing?.jobTitle || 'Personal Trainer',
+              specialty: data.specialty || data.jobTitle || existing?.specialty || '',
+              trainerType: data.trainerType || existing?.trainerType || 'Full-Time',
+              active: isActive,
               coachId: data.coachId || existing?.coachId || d.id,
               branch: data.branch || existing?.branch || clubLabel,
               salesTarget: Number(data.salesTarget ?? existing?.salesTarget ?? 0),
               baseSalary: Number(data.baseSalary ?? existing?.baseSalary ?? 0),
               commissionPct: Number(data.commissionPct ?? existing?.commissionPct ?? 15),
               commissionApproved: Boolean(data.commissionApproved ?? existing?.commissionApproved),
+              portalLoginInitialized: Boolean(
+                data.portalLoginInitialized ||
+                existing?.portalLoginInitialized ||
+                data.mustChangePassword ||
+                /^COACH-\d+$/i.test(String(data.coachId || existing?.coachId || ''))
+              ),
             });
           }
         });
@@ -470,56 +629,340 @@ export default function CoachFitnessManagerView() {
     }
   };
 
-  // --- Add New Trainer ---
+  const generateNextCoachId = async (): Promise<string> => {
+    const counterRef = doc(db, 'counters', 'coaches');
+    try {
+      const nextNum = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(counterRef);
+        const current = snap.exists() ? Number(snap.data()?.lastId || 0) : 0;
+        const next = current + 1;
+        tx.set(counterRef, { lastId: next }, { merge: true });
+        return next;
+      });
+      return `COACH-${String(nextNum).padStart(3, '0')}`;
+    } catch {
+      return `COACH-${String(Date.now()).slice(-3)}`;
+    }
+  };
+
+  const initializeCoachPortalAccount = async (
+    targetCoach: any | null,
+    opts?: {
+      email?: string;
+      password?: string;
+      name?: string;
+      phone?: string;
+      specialty?: string;
+      salesTarget?: number;
+      baseSalary?: number;
+      commissionPct?: number;
+    }
+  ) => {
+    if (!canInitCoachLogin && !canManageCoaches) {
+      toast.error('You do not have permission to add coaches or initialize portal logins.');
+      return null;
+    }
+    const coachName = String(opts?.name ?? targetCoach?.name ?? '').trim();
+    if (!coachName) {
+      toast.error('Please enter the coach name.');
+      return null;
+    }
+
+    const password = String(opts?.password || '').trim() || '12345678';
+    if (password.length < 6) {
+      toast.error('Temporary password must be at least 6 characters.');
+      return null;
+    }
+
+    const existingCoachCode = String(targetCoach?.coachId || '').trim();
+    const coachId = /^COACH-\d+$/i.test(existingCoachCode)
+      ? existingCoachCode.toUpperCase()
+      : await generateNextCoachId();
+    const coachNum = coachId.split('-')[1] || '001';
+    const firstNameSlug = coachName.split(' ')[0]?.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'coach';
+    const tenantPrefix = getTenantId() || 'inzanathletics';
+
+    const resolvedEmail = (
+      String(opts?.email || targetCoach?.email || '').trim().toLowerCase() ||
+      `${tenantPrefix}-coach-${firstNameSlug}-${coachNum}@mitrixogymcrm-coach.local`
+    );
+
+    const busyKey = targetCoach?.id || 'new';
+    setInitializingCoachId(busyKey);
+    try {
+      let uid: string;
+      try {
+        uid = await createFirebaseUser(resolvedEmail, password);
+      } catch (authErr: any) {
+        const msg = String(authErr?.code || authErr?.message || '');
+        if (/wrong-password|invalid-credential/i.test(msg)) {
+          throw new Error(
+            `The email "${resolvedEmail}" already has a Firebase Auth account with a different password. Use a unique email or ask the coach to sign in with their existing password.`
+          );
+        }
+        throw authErr;
+      }
+
+      const nowIso = new Date().toISOString();
+      const phone = String(opts?.phone ?? targetCoach?.phone ?? '').trim();
+      const jobTitle = String(opts?.specialty ?? targetCoach?.jobTitle ?? 'Personal Trainer').trim();
+      const { role: derivedRole, isFitnessManager: derivedFm, defaultTrainerType } = resolveSystemRoleFromJobTitle(jobTitle);
+      const trainerType = targetCoach?.trainerType || defaultTrainerType;
+      const salesTarget = Number(opts?.salesTarget ?? targetCoach?.salesTarget ?? 0);
+      const baseSalary = Number(opts?.baseSalary ?? targetCoach?.baseSalary ?? 0);
+      const commissionPct = Number(opts?.commissionPct ?? targetCoach?.commissionPct ?? 15);
+      const coachDocId = String(targetCoach?.coachDocId || uid);
+      const roleVal = targetCoach?.role === 'fitness_manager' || derivedRole === 'fitness_manager'
+        ? 'fitness_manager'
+        : derivedRole;
+
+      const userPayload: Record<string, any> = {
+        id: uid,
+        name: coachName,
+        email: resolvedEmail,
+        phone,
+        role: roleVal,
+        isFitnessManager: roleVal === 'fitness_manager' || derivedFm,
+        coachId,
+        coachDocId,
+        department: 'Fitness',
+        jobTitle,
+        specialty: jobTitle,
+        trainerType,
+        branch: targetCoach?.branch || clubLabel,
+        salesTarget,
+        monthlyTarget: salesTarget,
+        baseSalary,
+        commissionPct,
+        commissionApproved: true,
+        status: 'working',
+        active: true,
+        mustChangePassword: true,
+        portalLoginInitialized: true,
+        portalInitializedAt: nowIso,
+        portalInitializedBy: currentUser?.name || 'Fitness Manager',
+        updatedAt: nowIso,
+        createdAt: targetCoach?.createdAt || nowIso,
+      };
+
+      const coachPayload: Record<string, any> = {
+        id: coachDocId,
+        userId: uid,
+        coachId,
+        name: coachName,
+        email: resolvedEmail,
+        phone,
+        role: roleVal,
+        isFitnessManager: roleVal === 'fitness_manager' || derivedFm,
+        jobTitle,
+        specialty: jobTitle,
+        trainerType,
+        branch: targetCoach?.branch || clubLabel,
+        active: true,
+        status: 'Active',
+        portalLoginInitialized: true,
+        salesTarget,
+        monthlyTarget: salesTarget,
+        baseSalary,
+        commissionPct,
+        updatedAt: nowIso,
+        createdAt: targetCoach?.createdAt || nowIso,
+      };
+
+      await setDoc(doc(db, 'users', uid), userPayload, { merge: true });
+      await setDoc(doc(db, 'coaches', coachDocId), coachPayload, { merge: true });
+
+      const mergedCoach: any = {
+        ...userPayload,
+        id: uid,
+        userId: uid,
+        coachDocId,
+      };
+
+      setCoaches((prev) => {
+        const filtered = prev.filter(
+          (c: any) =>
+            c.id !== uid &&
+            c.id !== targetCoach?.id &&
+            c.coachDocId !== coachDocId &&
+            c.name.trim().toLowerCase() !== coachName.toLowerCase()
+        );
+        return [...filtered, mergedCoach].sort((a, b) => a.name.localeCompare(b.name));
+      });
+      setCoachEdits((prev) => ({
+        ...prev,
+        [uid]: {
+          target: String(salesTarget),
+          baseSalary: String(baseSalary),
+          commissionPct: String(commissionPct),
+          commissionApproved: true,
+        },
+      }));
+
+      const targetRef: CoachTargetRef = {
+        id: uid,
+        userId: uid,
+        coachDocId,
+        coachId,
+        name: coachName,
+        email: resolvedEmail,
+        phone,
+      };
+
+      setPortalCredsModal({
+        name: coachName,
+        coachId,
+        email: resolvedEmail,
+        password,
+        coachRef: targetRef,
+      });
+      toast.success(`Coach ${coachName} (${coachId}) portal login initialized!`);
+      return mergedCoach;
+    } catch (err: any) {
+      const errMsg = err?.message || 'Failed to initialize coach portal login.';
+      console.error('Failed to initialize coach portal account:', err);
+      toast.error(errMsg);
+      return null;
+    } finally {
+      setInitializingCoachId(null);
+    }
+  };
+
+  const openEditCoachModal = (coach: any) => {
+    setEditingCoach(coach);
+    setEditCoachName(String(coach.name || ''));
+    setEditCoachPhone(String(coach.phone || ''));
+    setEditCoachEmail(String(coach.email || ''));
+    setEditCoachRoleTitle(String(coach.jobTitle || coach.specialty || 'Personal Trainer'));
+    setEditCoachTrainerType(coach.trainerType === 'Part-Time' ? 'Part-Time' : 'Full-Time');
+    setEditCoachActive(coach.active !== false);
+  };
+
+  const handleSaveCoachProfileEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCoach) return;
+    if (!canManageCoaches) {
+      toast.error('You do not have permission to edit coach roles or profiles.');
+      return;
+    }
+    const cleanName = editCoachName.trim();
+    if (!cleanName) {
+      toast.error('Coach name cannot be empty.');
+      return;
+    }
+
+    setSavingCoachProfile(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const { role, isFitnessManager } = resolveSystemRoleFromJobTitle(editCoachRoleTitle);
+      const targetUserId = String(editingCoach.userId || editingCoach.id || '').trim();
+      const coachDocId = String(editingCoach.coachDocId || editingCoach.id || '').trim();
+      const cleanPhone = editCoachPhone.trim();
+      const cleanEmail = editCoachEmail.trim().toLowerCase();
+
+      if (targetUserId) {
+        await setDoc(
+          doc(db, 'users', targetUserId),
+          {
+            name: cleanName,
+            phone: cleanPhone,
+            ...(cleanEmail ? { email: cleanEmail } : {}),
+            role,
+            jobTitle: editCoachRoleTitle,
+            specialty: editCoachRoleTitle,
+            trainerType: editCoachTrainerType,
+            isFitnessManager,
+            department: 'Fitness',
+            active: editCoachActive,
+            status: editCoachActive ? 'working' : 'nonworking',
+            updatedAt: nowIso,
+            updatedBy: currentUser?.name || 'Fitness Manager',
+          },
+          { merge: true }
+        );
+      }
+
+      if (coachDocId) {
+        await setDoc(
+          doc(db, 'coaches', coachDocId),
+          {
+            name: cleanName,
+            phone: cleanPhone,
+            ...(cleanEmail ? { email: cleanEmail } : {}),
+            role,
+            jobTitle: editCoachRoleTitle,
+            specialty: editCoachRoleTitle,
+            trainerType: editCoachTrainerType,
+            isFitnessManager,
+            department: 'Fitness',
+            active: editCoachActive,
+            status: editCoachActive ? 'Active' : 'Inactive',
+            updatedAt: nowIso,
+            updatedBy: currentUser?.name || 'Fitness Manager',
+          },
+          { merge: true }
+        );
+      }
+
+      setCoaches((prev) =>
+        prev
+          .map((c: any) =>
+            c.id === editingCoach.id || (coachDocId && c.coachDocId === coachDocId)
+              ? {
+                  ...c,
+                  name: cleanName,
+                  phone: cleanPhone,
+                  email: cleanEmail || c.email,
+                  role,
+                  jobTitle: editCoachRoleTitle,
+                  specialty: editCoachRoleTitle,
+                  trainerType: editCoachTrainerType,
+                  isFitnessManager,
+                  active: editCoachActive,
+                }
+              : c
+          )
+          .sort((a, b) => a.name.localeCompare(b.name))
+      );
+
+      toast.success(`Updated ${cleanName} → ${editCoachRoleTitle} (${editCoachTrainerType})`);
+      setEditingCoach(null);
+    } catch (err: any) {
+      console.error('Failed to update coach profile:', err);
+      toast.error(err?.message || 'Failed to update coach profile.');
+    } finally {
+      setSavingCoachProfile(false);
+    }
+  };
+
+  // --- Add New Trainer & Initialize Portal Login ---
   const handleCreateTrainer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTrainerName.trim() || !newTrainerEmail.trim()) {
-      alert('Please provide Trainer Name and Email.');
+    if (!newTrainerName.trim()) {
+      toast.error('Please enter the Coach Name.');
       return;
     }
     setCreatingTrainer(true);
     try {
-      const nowIso = new Date().toISOString();
-      const trainerRef = doc(collection(db, 'users'));
-      const payload = {
-        id: trainerRef.id,
+      const created = await initializeCoachPortalAccount(null, {
         name: newTrainerName.trim(),
-        email: newTrainerEmail.trim().toLowerCase(),
+        email: newTrainerEmail.trim() || undefined,
         phone: newTrainerPhone.trim(),
-        role: 'coach',
-        department: 'Fitness',
-        jobTitle: newTrainerSpecialty || 'Personal Trainer',
+        password: newTrainerPassword,
+        specialty: newTrainerSpecialty || 'Personal Trainer',
         salesTarget: Number(newTrainerTarget) || 0,
         baseSalary: Number(newTrainerSalary) || 0,
         commissionPct: Number(newTrainerCommission) || 15,
-        commissionApproved: true,
-        status: 'Active',
-        active: true,
-        createdAt: nowIso,
-        createdBy: currentUser?.name || 'Fitness Manager',
-      };
-      await setDoc(trainerRef, payload);
-      await setDoc(doc(db, 'coaches', trainerRef.id), payload);
-
-      setCoaches((prev) => [...prev, payload as any]);
-      setCoachEdits((prev) => ({
-        ...prev,
-        [trainerRef.id]: {
-          target: String(payload.salesTarget),
-          baseSalary: String(payload.baseSalary),
-          commissionPct: String(payload.commissionPct),
-          commissionApproved: true,
-        },
-      }));
-      setNewTrainerName('');
-      setNewTrainerEmail('');
-      setNewTrainerPhone('');
-      setNewTrainerTarget('');
-      setNewTrainerSalary('');
-      alert(`Trainer ${payload.name} created and added to Fitness team!`);
-    } catch (err) {
-      console.error('Failed to create trainer:', err);
-      alert('Failed to create trainer.');
+      });
+      if (created) {
+        setNewTrainerName('');
+        setNewTrainerEmail('');
+        setNewTrainerPhone('');
+        setNewTrainerPassword('12345678');
+        setNewTrainerTarget('');
+        setNewTrainerSalary('');
+        setAddCoachModalOpen(false);
+      }
     } finally {
       setCreatingTrainer(false);
     }
@@ -1172,6 +1615,7 @@ export default function CoachFitnessManagerView() {
                 { id: 'feedback', label: `Confidential Class Feedback (${feedbackRecords.length})`, icon: <Star className="h-3.5 w-3.5" /> },
               ]
             : [
+                { id: 'roster', label: `Coaches & Members (${coaches.length})`, icon: <Users className="h-3.5 w-3.5" /> },
                 { id: 'triage', label: `Client Distribution (${unassignedCount})`, icon: <UserCheck className="h-3.5 w-3.5" /> },
                 { id: 'group_classes', label: 'Group Classes & Schedule', icon: <Calendar className="h-3.5 w-3.5" /> },
                 { id: 'trainers', label: `Trainers, Targets & KPI (${coaches.length})`, icon: <Target className="h-3.5 w-3.5" /> },
@@ -1194,6 +1638,205 @@ export default function CoachFitnessManagerView() {
           </Button>
         ))}
       </div>
+
+      {/* TAB 1A: COACHES & MEMBERS DUMBPROOF ROSTER + SCHEDULER */}
+      {commandTab === 'roster' && (
+        <div className="space-y-4">
+          <Card className="border-2 border-emerald-500/30 bg-emerald-500/5">
+            <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-black flex items-center gap-2">
+                  <Users className="h-5 w-5 text-emerald-500" />
+                  1-Tap Coach Roster &amp; Client Scheduling
+                </h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Pick any coach below, tap <strong>+ Add Members</strong> to assign their clients in bulk, then tap <strong>Schedule Clients</strong> to book sessions.
+                </p>
+              </div>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto">
+                <div className="relative w-full sm:w-64">
+                  <Search className="h-4 w-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Input
+                    value={rosterSearch}
+                    onChange={(e) => setRosterSearch(e.target.value)}
+                    placeholder="Search coach by name or ID..."
+                    className="pl-9 h-10 text-xs rounded-xl bg-background"
+                  />
+                </div>
+                {canManageCoaches && (
+                  <Button
+                    type="button"
+                    onClick={() => setAddCoachModalOpen(true)}
+                    className="h-10 px-4 text-xs font-black gap-1.5 rounded-xl bg-primary text-primary-foreground shrink-0"
+                  >
+                    <UserPlus className="h-4 w-4" />
+                    + Add Coach
+                  </Button>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+            {coaches
+              .filter((c) => {
+                const q = rosterSearch.trim().toLowerCase();
+                if (!q) return true;
+                return `${c.name} ${c.coachId || ''} ${c.email || ''} ${c.phone || ''}`.toLowerCase().includes(q);
+              })
+              .map((coach: any) => {
+                const coachRef: CoachTargetRef = {
+                  id: coach.id,
+                  userId: coach.userId || coach.id,
+                  coachDocId: coach.coachDocId,
+                  coachId: coach.coachId,
+                  name: coach.name,
+                  email: coach.email,
+                  phone: coach.phone,
+                };
+                const allClients = Object.values(clientsMap);
+                const rosterClients = allClients.filter((cl) => clientBelongsToCoach(cl, coachRef));
+                const upcomingCount = sessions.filter((s: any) => {
+                  const sid = String(s.coachId || s.trainerId || '');
+                  const sname = String(s.coachName || '').trim().toLowerCase();
+                  const today = new Date().toISOString().slice(0, 10);
+                  return (
+                    (sid === coach.id || sid === coach.coachDocId || sname === coach.name.trim().toLowerCase()) &&
+                    String(s.date || '') >= today &&
+                    s.status !== 'Cancelled'
+                  );
+                }).length;
+
+                return (
+                  <Card key={coach.id} className="border bg-card hover:border-primary/40 transition-colors">
+                    <CardContent className="p-4 space-y-3.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h4 className="font-black text-base truncate">{coach.name}</h4>
+                            {coach.coachId && /^COACH-\d+$/i.test(coach.coachId) && (
+                              <Badge variant="outline" className="font-mono text-[10px]">
+                                {coach.coachId}
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-muted-foreground truncate mt-0.5">
+                            {coach.email || coach.phone || 'Coach Profile'}
+                          </p>
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            <Badge variant="secondary" className="text-[10px] font-bold">
+                              {coach.jobTitle || coach.specialty || 'Personal Trainer'}
+                            </Badge>
+                            {coach.active === false && (
+                              <Badge variant="destructive" className="text-[10px] font-bold">
+                                Inactive
+                              </Badge>
+                            )}
+                            {coach.portalLoginInitialized ? (
+                              <Badge variant="outline" className="text-[10px] font-bold border-emerald-500/40 text-emerald-600 dark:text-emerald-400">
+                                <ShieldCheck className="h-3 w-3 mr-1" /> Portal Login Ready
+                              </Badge>
+                            ) : (
+                              <Badge variant="outline" className="text-[10px] font-bold border-amber-500/40 text-amber-600 dark:text-amber-400">
+                                <KeyRound className="h-3 w-3 mr-1" /> Portal Not Initialized
+                              </Badge>
+                            )}
+                          </div>
+                        </div>
+                        <Badge className="bg-primary/15 text-primary border-primary/30 text-xs font-extrabold shrink-0">
+                          {rosterClients.length} Members
+                        </Badge>
+                      </div>
+
+                      {rosterClients.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {rosterClients.slice(0, 4).map((m) => (
+                            <Badge key={m.id} variant="secondary" className="text-[10px] font-semibold">
+                              {m.name}
+                            </Badge>
+                          ))}
+                          {rosterClients.length > 4 && (
+                            <Badge variant="outline" className="text-[10px]">
+                              +{rosterClients.length - 4} more
+                            </Badge>
+                          )}
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-muted-foreground italic">
+                          No members assigned yet — tap below to add.
+                        </p>
+                      )}
+
+                      <div className="space-y-2 pt-1">
+                        <div className="grid grid-cols-2 gap-2">
+                          <Button
+                            type="button"
+                            disabled={!canAssignMembers}
+                            onClick={() => {
+                              setRosterInitialTab('assign');
+                              setRosterCoachModal(coachRef);
+                            }}
+                            className="h-11 text-xs font-black gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white"
+                          >
+                            <UserPlus className="h-4 w-4" />
+                            + Add Members
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => {
+                              setRosterInitialTab('schedule');
+                              setRosterCoachModal(coachRef);
+                            }}
+                            className="h-11 text-xs font-black gap-1.5 rounded-xl border-primary/40 text-primary hover:bg-primary/10"
+                          >
+                            <Calendar className="h-4 w-4" />
+                            Schedule ({upcomingCount})
+                          </Button>
+                        </div>
+                        {(canInitCoachLogin || canManageCoaches) && (
+                          <div className={`grid gap-2 ${canInitCoachLogin && canManageCoaches ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                            {canInitCoachLogin && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={coach.portalLoginInitialized ? 'outline' : 'secondary'}
+                                disabled={initializingCoachId === coach.id}
+                                onClick={() => void initializeCoachPortalAccount(coach)}
+                                className="h-9 text-xs font-bold gap-1.5 rounded-xl"
+                              >
+                                <KeyRound className="h-3.5 w-3.5 shrink-0" />
+                                <span className="truncate">
+                                  {initializingCoachId === coach.id
+                                    ? 'Initializing...'
+                                    : coach.portalLoginInitialized
+                                    ? 'Re-Init Login'
+                                    : 'Init Portal Login'}
+                                </span>
+                              </Button>
+                            )}
+                            {canManageCoaches && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => openEditCoachModal(coach)}
+                                className="h-9 text-xs font-bold gap-1.5 rounded-xl"
+                              >
+                                <Pencil className="h-3.5 w-3.5 shrink-0" />
+                                Edit Role
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </CardContent>
+                  </Card>
+                );
+              })}
+          </div>
+        </div>
+      )}
 
       {/* TAB 1B: GROUP CLASSES & SCHEDULE MANAGER */}
       {commandTab === 'group_classes' && (
@@ -1479,14 +2122,13 @@ export default function CoachFitnessManagerView() {
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-[11px] font-bold">Email *</Label>
+                  <Label className="text-[11px] font-bold">Email (auto if empty)</Label>
                   <Input
                     type="email"
                     value={newTrainerEmail}
                     onChange={(e) => setNewTrainerEmail(e.target.value)}
-                    placeholder="coach@inzan.com"
+                    placeholder="Auto-generated if empty"
                     className="h-8 text-xs"
-                    required
                   />
                 </div>
                 <div className="space-y-1">
@@ -1665,6 +2307,27 @@ export default function CoachFitnessManagerView() {
                         />
                       </div>
                       <div className="flex gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setRosterInitialTab('assign');
+                            setRosterCoachModal({
+                              id: coach.id,
+                              userId: (coach as any).userId || coach.id,
+                              coachDocId: (coach as any).coachDocId,
+                              coachId: coach.coachId,
+                              name: coach.name,
+                              email: coach.email,
+                              phone: coach.phone,
+                            });
+                          }}
+                          className="h-8 text-xs font-bold gap-1"
+                        >
+                          <Users className="h-3.5 w-3.5" />
+                          Members
+                        </Button>
                         <Button
                           size="sm"
                           disabled={savingCoachId === coach.id}
@@ -2190,6 +2853,312 @@ export default function CoachFitnessManagerView() {
           </Card>
         </div>
       )}
+
+      <CoachRosterSchedulerModal
+        open={Boolean(rosterCoachModal)}
+        onOpenChange={(open) => {
+          if (!open) setRosterCoachModal(null);
+        }}
+        coach={rosterCoachModal}
+        clients={Object.values(clientsMap)}
+        sessions={sessions}
+        initialTab={rosterInitialTab}
+        currentUserName={currentUser?.name || 'Fitness Manager'}
+      />
+
+      {/* Add New Coach & Initialize Portal Login Modal */}
+      <Dialog open={addCoachModalOpen} onOpenChange={setAddCoachModalOpen}>
+        <DialogContent className="max-w-lg rounded-3xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-lg font-black">
+              <UserPlus className="h-5 w-5 text-primary" />
+              Add New Coach &amp; Initialize Portal Login
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Creates the coach profile in INZAN and immediately activates their Coach Portal login so you can assign members right away.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreateTrainer} className="space-y-3.5 py-1">
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs font-bold">Coach Name *</Label>
+                <Input
+                  value={newTrainerName}
+                  onChange={(e) => setNewTrainerName(e.target.value)}
+                  placeholder="e.g. Coach Karim"
+                  className="h-10 text-sm"
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-bold">Phone</Label>
+                <Input
+                  value={newTrainerPhone}
+                  onChange={(e) => setNewTrainerPhone(e.target.value)}
+                  placeholder="010..."
+                  className="h-10 text-sm"
+                />
+              </div>
+            </div>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs font-bold">Email (optional)</Label>
+                <Input
+                  type="email"
+                  value={newTrainerEmail}
+                  onChange={(e) => setNewTrainerEmail(e.target.value)}
+                  placeholder="Auto-generated if blank"
+                  className="h-10 text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-bold">Temporary Password</Label>
+                <Input
+                  value={newTrainerPassword}
+                  onChange={(e) => setNewTrainerPassword(e.target.value)}
+                  placeholder="12345678"
+                  className="h-10 text-sm font-mono"
+                />
+              </div>
+            </div>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs font-bold">Role / Coach Type</Label>
+                <select
+                  value={newTrainerSpecialty}
+                  onChange={(e) => setNewTrainerSpecialty(e.target.value)}
+                  className="w-full h-10 rounded-md border bg-background px-3 text-sm"
+                >
+                  {FITNESS_TEAM_ROLE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                  {!FITNESS_TEAM_ROLE_OPTIONS.some((o) => o.value === newTrainerSpecialty) && (
+                    <option value={newTrainerSpecialty}>{newTrainerSpecialty}</option>
+                  )}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-bold">Monthly Target ({currency})</Label>
+                <Input
+                  type="number"
+                  value={newTrainerTarget}
+                  onChange={(e) => setNewTrainerTarget(e.target.value)}
+                  placeholder="50000"
+                  className="h-10 text-sm"
+                />
+              </div>
+            </div>
+            <DialogFooter className="pt-2 gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setAddCoachModalOpen(false)}
+                className="rounded-xl"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={creatingTrainer}
+                className="rounded-xl font-black gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white"
+              >
+                <KeyRound className="h-4 w-4" />
+                {creatingTrainer ? 'Creating & Initializing...' : 'Create Coach & Activate Login'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Portal Credentials Ready Modal */}
+      <Dialog open={Boolean(portalCredsModal)} onOpenChange={(open) => !open && setPortalCredsModal(null)}>
+        <DialogContent className="max-w-md rounded-3xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-lg font-black text-emerald-600 dark:text-emerald-400">
+              <ShieldCheck className="h-5 w-5" />
+              Portal Credentials Ready
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Share these login details with <strong>{portalCredsModal?.name}</strong>. They can sign in immediately and will be prompted to set a personal password.
+            </DialogDescription>
+          </DialogHeader>
+          {portalCredsModal && (
+            <div className="space-y-3 py-1">
+              <div className="p-3.5 rounded-2xl border bg-muted/40 space-y-2 text-xs">
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted-foreground">Coach ID</span>
+                  <span className="font-mono font-black">{portalCredsModal.coachId}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted-foreground">Login Email</span>
+                  <span className="font-mono font-bold break-all text-right">{portalCredsModal.email}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted-foreground">Temporary Password</span>
+                  <span className="font-mono font-black text-emerald-600 dark:text-emerald-400">{portalCredsModal.password}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted-foreground">Portal URL</span>
+                  <span className="font-mono text-right">https://admin.inzanathletics.com</span>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-11 rounded-xl font-bold gap-1.5"
+                  onClick={() => {
+                    const text = [
+                      `INZAN Coach Portal Login — ${portalCredsModal.name}`,
+                      `URL: https://admin.inzanathletics.com`,
+                      `Coach ID: ${portalCredsModal.coachId}`,
+                      `Email: ${portalCredsModal.email}`,
+                      `Temporary Password: ${portalCredsModal.password}`,
+                    ].join('\n');
+                    navigator.clipboard.writeText(text).then(
+                      () => toast.success('Login details copied to clipboard!'),
+                      () => toast.error('Could not copy login details')
+                    );
+                  }}
+                >
+                  <Copy className="h-4 w-4" />
+                  Copy Login Details
+                </Button>
+                <Button
+                  type="button"
+                  className="h-11 rounded-xl font-black gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white"
+                  onClick={() => {
+                    const ref = portalCredsModal.coachRef;
+                    setPortalCredsModal(null);
+                    setRosterInitialTab('assign');
+                    setRosterCoachModal(ref);
+                  }}
+                >
+                  <UserPlus className="h-4 w-4" />
+                  + Assign Members Now
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Coach / Instructor Role & Profile Modal */}
+      <Dialog open={Boolean(editingCoach)} onOpenChange={(open) => !open && setEditingCoach(null)}>
+        <DialogContent className="max-w-lg rounded-3xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-lg font-black">
+              <Pencil className="h-5 w-5 text-primary" />
+              Edit Coach / Instructor Role &amp; Profile
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Change whether <strong>{editingCoach?.name}</strong> is a Personal Trainer, Group Class Instructor, Full-Time / Part-Time Trainer, Zone Head, Studio Manager, or Fitness Manager — synced across both CRM and Coach Portal.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveCoachProfileEdit} className="space-y-3.5 py-1">
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs font-bold">Full Name *</Label>
+                <Input
+                  value={editCoachName}
+                  onChange={(e) => setEditCoachName(e.target.value)}
+                  className="h-10 text-sm"
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-bold">Phone</Label>
+                <Input
+                  value={editCoachPhone}
+                  onChange={(e) => setEditCoachPhone(e.target.value)}
+                  className="h-10 text-sm"
+                />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs font-bold">Email</Label>
+              <Input
+                type="email"
+                value={editCoachEmail}
+                onChange={(e) => setEditCoachEmail(e.target.value)}
+                placeholder="coach@inzan.com"
+                className="h-10 text-sm"
+              />
+            </div>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs font-bold">Role / Coach Type</Label>
+                <select
+                  value={editCoachRoleTitle}
+                  onChange={(e) => {
+                    const nextTitle = e.target.value;
+                    setEditCoachRoleTitle(nextTitle);
+                    const { defaultTrainerType } = resolveSystemRoleFromJobTitle(nextTitle);
+                    setEditCoachTrainerType(defaultTrainerType);
+                  }}
+                  className="w-full h-10 rounded-md border bg-background px-3 text-sm"
+                >
+                  {FITNESS_TEAM_ROLE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                  {!FITNESS_TEAM_ROLE_OPTIONS.some((o) => o.value === editCoachRoleTitle) && (
+                    <option value={editCoachRoleTitle}>{editCoachRoleTitle}</option>
+                  )}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-bold">Employment Type</Label>
+                <select
+                  value={editCoachTrainerType}
+                  onChange={(e) => setEditCoachTrainerType(e.target.value === 'Part-Time' ? 'Part-Time' : 'Full-Time')}
+                  className="w-full h-10 rounded-md border bg-background px-3 text-sm"
+                >
+                  <option value="Full-Time">Full-Time</option>
+                  <option value="Part-Time">Part-Time</option>
+                </select>
+              </div>
+            </div>
+            <div className="flex items-center justify-between p-3 rounded-xl border bg-muted/30">
+              <div>
+                <p className="text-xs font-bold">Active Status</p>
+                <p className="text-[11px] text-muted-foreground">
+                  Inactive coaches are marked disabled and hidden from new class assignments.
+                </p>
+              </div>
+              <select
+                value={editCoachActive ? 'active' : 'inactive'}
+                onChange={(e) => setEditCoachActive(e.target.value === 'active')}
+                className="h-9 rounded-md border bg-background px-2.5 text-xs font-bold"
+              >
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+              </select>
+            </div>
+            <DialogFooter className="pt-2 gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setEditingCoach(null)}
+                className="rounded-xl"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={savingCoachProfile}
+                className="rounded-xl font-black gap-1.5 bg-primary text-primary-foreground"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                {savingCoachProfile ? 'Saving Changes...' : 'Save Role & Profile'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

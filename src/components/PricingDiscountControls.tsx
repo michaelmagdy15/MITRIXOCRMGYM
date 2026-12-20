@@ -103,6 +103,8 @@ export interface PricingDiscountControlsProps {
   corporateProofUploader?: React.ReactNode;
   /** Unique id prefix for labels/inputs. */
   idPrefix?: string;
+  /** Hide the bottom 4-card summary strip (when parent already renders Paid/Unpaid cards). */
+  hideSummaryCards?: boolean;
 }
 
 export const PricingDiscountControls: React.FC<PricingDiscountControlsProps> = ({
@@ -117,7 +119,9 @@ export const PricingDiscountControls: React.FC<PricingDiscountControlsProps> = (
   showCorporateProof = false,
   corporateProofUploader,
   idPrefix = 'pricing',
+  hideSummaryCards,
 }) => {
+  const effectiveHideSummaryCards = hideSummaryCards ?? !showAmountPaid;
   const isInzan = isTenantInzan() || getTenantId().toLowerCase().includes('inzan');
   const [inputMode, setInputMode] = useState<'none' | 'percentage' | 'amount' | 'target_price'>(
     () => value.discountType || 'none'
@@ -578,64 +582,68 @@ export const PricingDiscountControls: React.FC<PricingDiscountControlsProps> = (
         </div>
       )}
 
-      {/* Visual Summary: Package Cost | Discount | Paid Amount | Unpaid (Red Border) */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center pt-1">
-        <div className="p-2.5 rounded-xl bg-background/80 border border-border/50">
-          <span className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider block">Package Cost</span>
-          <span className="text-sm sm:text-base font-bold font-mono">{formatCurrencyAmount(pricing.grossAmount, currency)}</span>
+      {/* Visual Summary: Package Cost | Discount | Paid Amount | Unpaid (hidden when parent already shows top summary + SplitTenderBuilder) */}
+      {!effectiveHideSummaryCards && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center pt-1">
+          <div className="p-2.5 rounded-xl bg-background/80 border border-border/50">
+            <span className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider block">Package Cost</span>
+            <span className="text-sm sm:text-base font-bold font-mono">{formatCurrencyAmount(pricing.grossAmount, currency)}</span>
+          </div>
+          <div className="p-2.5 rounded-xl bg-background/80 border border-border/50">
+            <span className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider block">Discount</span>
+            <span className="text-sm sm:text-base font-bold font-mono text-rose-500">
+              {pricing.discountAmount > 0 ? `-${formatCurrencyAmount(pricing.discountAmount, currency)}` : `0 ${currency}`}
+            </span>
+          </div>
+          <div className="p-2.5 rounded-xl bg-background/80 border border-border/50">
+            <span className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider block">Paid Amount *</span>
+            <span className="text-sm sm:text-base font-bold font-mono text-emerald-600 dark:text-emerald-400">
+              {formatCurrencyAmount(pricing.amountPaid, currency)}
+            </span>
+          </div>
+          <div className="p-2.5 rounded-xl border-2 border-rose-500/80 bg-rose-500/5 shadow-sm ring-1 ring-rose-500/20">
+            <span className="text-[10px] text-rose-500 uppercase font-bold tracking-wider block">Unpaid</span>
+            <span className="text-sm sm:text-base font-bold font-mono text-rose-600 dark:text-rose-400">
+              {formatCurrencyAmount(pricing.remainingBalance, currency)}
+            </span>
+          </div>
         </div>
-        <div className="p-2.5 rounded-xl bg-background/80 border border-border/50">
-          <span className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider block">Discount</span>
-          <span className="text-sm sm:text-base font-bold font-mono text-rose-500">
-            {pricing.discountAmount > 0 ? `-${formatCurrencyAmount(pricing.discountAmount, currency)}` : `0 ${currency}`}
-          </span>
-        </div>
-        <div className="p-2.5 rounded-xl bg-background/80 border border-border/50">
-          <span className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider block">Paid Amount *</span>
-          <span className="text-sm sm:text-base font-bold font-mono text-emerald-600 dark:text-emerald-400">
-            {formatCurrencyAmount(pricing.amountPaid, currency)}
-          </span>
-        </div>
-        <div className="p-2.5 rounded-xl border-2 border-rose-500/80 bg-rose-500/5 shadow-sm ring-1 ring-rose-500/20">
-          <span className="text-[10px] text-rose-500 uppercase font-bold tracking-wider block">Unpaid</span>
-          <span className="text-sm sm:text-base font-bold font-mono text-rose-600 dark:text-rose-400">
-            {formatCurrencyAmount(pricing.remainingBalance, currency)}
-          </span>
-        </div>
-      </div>
+      )}
 
-      <div className="rounded-xl bg-background/60 border border-border/40 p-3 text-sm space-y-1.5">
-        <div className="flex justify-between text-xs">
-          <span className="text-muted-foreground">Original Price:</span>
-          <span className="font-mono">{formatCurrencyAmount(pricing.grossAmount, currency)}</span>
-        </div>
-        {pricing.upgradeCredit > 0 && (
+      {(!effectiveHideSummaryCards || pricing.discountAmount > 0 || pricing.upgradeCredit > 0) && (
+        <div className="rounded-xl bg-background/60 border border-border/40 p-3 text-sm space-y-1.5">
           <div className="flex justify-between text-xs">
-            <span className="text-muted-foreground">Upgrade Credit:</span>
-            <span className="font-mono text-amber-600">-{formatCurrencyAmount(pricing.upgradeCredit, currency)}</span>
+            <span className="text-muted-foreground">Original Price:</span>
+            <span className="font-mono">{formatCurrencyAmount(pricing.grossAmount, currency)}</span>
           </div>
-        )}
-        {pricing.discountAmount > 0 && (
+          {pricing.upgradeCredit > 0 && (
+            <div className="flex justify-between text-xs">
+              <span className="text-muted-foreground">Upgrade Credit:</span>
+              <span className="font-mono text-amber-600">-{formatCurrencyAmount(pricing.upgradeCredit, currency)}</span>
+            </div>
+          )}
+          {pricing.discountAmount > 0 && (
+            <div className="flex justify-between text-xs">
+              <span className="text-muted-foreground">Discount:</span>
+              <span className="font-mono text-rose-600">-{formatCurrencyAmount(pricing.discountAmount, currency)}</span>
+            </div>
+          )}
+          <div className="flex justify-between border-t border-border/40 pt-1.5">
+            <span className="font-semibold">Net Due:</span>
+            <span className="font-bold font-mono text-emerald-600 dark:text-emerald-400">{formatCurrencyAmount(pricing.netAmount, currency)}</span>
+          </div>
+          {showAmountPaid && (
+            <div className="flex justify-between text-xs">
+              <span className="text-muted-foreground">Paid Now:</span>
+              <span className="font-mono">{formatCurrencyAmount(pricing.amountPaid, currency)}</span>
+            </div>
+          )}
           <div className="flex justify-between text-xs">
-            <span className="text-muted-foreground">Discount:</span>
-            <span className="font-mono text-rose-600">-{formatCurrencyAmount(pricing.discountAmount, currency)}</span>
+            <span className="text-muted-foreground">Remaining Balance (Unpaid):</span>
+            <span className="font-mono font-bold text-rose-600 dark:text-rose-400">{formatCurrencyAmount(pricing.remainingBalance, currency)}</span>
           </div>
-        )}
-        <div className="flex justify-between border-t border-border/40 pt-1.5">
-          <span className="font-semibold">Net Due:</span>
-          <span className="font-bold font-mono text-emerald-600 dark:text-emerald-400">{formatCurrencyAmount(pricing.netAmount, currency)}</span>
         </div>
-        {showAmountPaid && (
-          <div className="flex justify-between text-xs">
-            <span className="text-muted-foreground">Paid Now:</span>
-            <span className="font-mono">{formatCurrencyAmount(pricing.amountPaid, currency)}</span>
-          </div>
-        )}
-        <div className="flex justify-between text-xs">
-          <span className="text-muted-foreground">Remaining Balance (Unpaid):</span>
-          <span className="font-mono font-bold text-rose-600 dark:text-rose-400">{formatCurrencyAmount(pricing.remainingBalance, currency)}</span>
-        </div>
-      </div>
+      )}
 
       {!pricing.valid && pricing.error && (
         <p className="text-xs text-destructive">{pricing.error}</p>

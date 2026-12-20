@@ -221,6 +221,58 @@ export const MemberBenefitsWallet: React.FC<MemberBenefitsWalletProps> = ({
         </div>
       </div>
 
+      {/* Annual Tier Perks & Assessments (INZAN Premium / Basic Annual) */}
+      {(summary.annualTier || summary.activePerks.length > 0) && (
+        <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+              {summary.annualTier === 'premium_annual' ? 'Premium Annual Entitlements & Perks' : 'Basic Annual Entitlements & Perks'}
+            </span>
+            {summary.invitationBreakdown && (
+              <span className="text-[10px] font-semibold text-muted-foreground">
+                Invites: {summary.invitationBreakdown}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {summary.paidClassesIncluded > 0 && (
+              <Badge variant="outline" className="text-[10px] font-semibold bg-background/80">
+                {summary.paidClassesIncluded} Paid Classes (3/zone)
+              </Badge>
+            )}
+            {summary.privateGroupSessionsIncluded > 0 && (
+              <Badge variant="outline" className="text-[10px] font-semibold bg-background/80">
+                {summary.privateGroupSessionsIncluded} Private Group Sessions (3-5 Athletes)
+              </Badge>
+            )}
+            {summary.freeAssessments.trainer > 0 && (
+              <Badge variant="outline" className="text-[10px] font-semibold bg-background/80">
+                {summary.freeAssessments.trainer} Free Trainer Assessment
+              </Badge>
+            )}
+            {summary.freeAssessments.physio > 0 && (
+              <Badge variant="outline" className="text-[10px] font-semibold bg-background/80">
+                {summary.freeAssessments.physio} Free Physio Assessment
+              </Badge>
+            )}
+            {summary.freeAssessments.nutrition > 0 && (
+              <Badge variant="outline" className="text-[10px] font-semibold bg-background/80">
+                {summary.freeAssessments.nutrition} Free Nutrition Assessment
+              </Badge>
+            )}
+            {summary.annualTier === 'premium_annual' && (
+              <>
+                <Badge className="text-[10px] font-bold bg-emerald-600 text-white">5% Off Paid Classes</Badge>
+                <Badge className="text-[10px] font-bold bg-emerald-600 text-white">15% Off Recovery</Badge>
+                <Badge className="text-[10px] font-bold bg-emerald-600 text-white">10% Off Nutrition</Badge>
+                <Badge variant="outline" className="text-[10px] font-semibold">5% Earth&apos;s Kitchen / 10% Home</Badge>
+              </>
+            )}
+            <Badge variant="outline" className="text-[10px] font-semibold">10% PADEL8 x Masr Italia</Badge>
+          </div>
+        </div>
+      )}
+
       {/* Expiring soon alert bar */}
       {isExpiringSoon && primary && (
         <div className="flex items-center justify-between gap-2 rounded-xl bg-amber-500/10 border border-amber-500/25 px-3 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">

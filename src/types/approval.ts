@@ -1,6 +1,49 @@
-export type ApprovalRequestType = 'cancellation' | 'class_cancellation' | 'pt_override' | 'discount' | 'refund' | 'balance_adjustment' | 'permission_change';
+export type ApprovalRequestType =
+  | 'cancellation'
+  | 'class_cancellation'
+  | 'pt_override'
+  | 'discount'
+  | 'refund'
+  | 'balance_adjustment'
+  | 'permission_change'
+  | 'complimentary_membership'
+  | 'staff_leave'
+  | 'medical_request';
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
+
+export interface ApprovalStage {
+  order: number;
+  roleLabel: string;
+  department: string;
+  verificationPrompt: string;
+  status: ApprovalStatus;
+  signedById?: string;
+  signedByName?: string;
+  signedAt?: string;
+  authMethod?: 'webauthn_biometric' | 'pin_signature';
+  signatureHash?: string;
+  note?: string;
+  biasFlagged?: boolean;
+  biasNote?: string;
+}
+
+export interface ApprovalChainTemplateStage {
+  order: number;
+  roleLabel: string;
+  department: string;
+  verificationPrompt: string;
+  enabled: boolean;
+}
+
+export interface ApprovalChainTemplate {
+  type: ApprovalRequestType;
+  label: string;
+  description: string;
+  requireExecutiveFinal: boolean;
+  branchScope?: string;
+  stages: ApprovalChainTemplateStage[];
+}
 
 export interface ApprovalRequest {
   id: string;
@@ -18,6 +61,11 @@ export interface ApprovalRequest {
   reason: string;
   
   approverRole: string; // The minimum role required to approve this request (e.g. 'manager', 'admin')
+  stages?: ApprovalStage[];
+  currentStageIndex?: number;
+  branch?: string;
+  biasFlagged?: boolean;
+  biasNote?: string;
   
   approvedBy?: string;
   approvedAt?: string;

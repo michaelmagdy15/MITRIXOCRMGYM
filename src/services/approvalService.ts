@@ -1,8 +1,85 @@
 import { collection, addDoc, updateDoc, doc, getDoc, getDocs, query, where, serverTimestamp, runTransaction } from 'firebase/firestore';
-import { db } from '../firebase';
-import { ApprovalRequest, ApprovalRequestType, ApprovalStatus } from '../types/approval';
+import { db, getTenantId } from '../firebase';
+import {
+  ApprovalChainTemplate,
+  ApprovalRequest,
+  ApprovalRequestType,
+  ApprovalStage,
+} from '../types/approval';
 import { addAuditLog } from './auditService';
 import { cleanData } from '../utils';
+
+export const INZAN_DEFAULT_STAGE_MAP: Record<
+  string,
+  { requireExecutiveFinal: boolean; stages: Array<{ order: number; roleLabel: string; department: string; verificationPrompt: string; enabled: boolean }> }
+> = {
+  refund: {
+    requireExecutiveFinal: true,
+    stages: [
+      { order: 1, roleLabel: 'Department Manager', department: 'Sales', verificationPrompt: 'Verify retention attempt was logged with member.', enabled: true },
+      { order: 2, roleLabel: 'Finance Manager', department: 'Finance', verificationPrompt: 'Verify 72-hour refund window policy & session deductions.', enabled: true },
+      { order: 3, roleLabel: 'General Manager', department: 'Executive', verificationPrompt: 'Operational sign-off.', enabled: true },
+      { order: 4, roleLabel: 'Executive', department: 'Executive', verificationPrompt: 'Final owner approval.', enabled: true },
+    ],
+  },
+  discount: {
+    requireExecutiveFinal: true,
+    stages: [
+      { order: 1, roleLabel: 'Sales Manager', department: 'Sales', verificationPrompt: 'Confirm corporate or strategic rationale.', enabled: true },
+      { order: 2, roleLabel: 'Finance Manager', department: 'Finance', verificationPrompt: 'Verify net margin compliance.', enabled: true },
+      { order: 3, roleLabel: 'General Manager', department: 'Executive', verificationPrompt: 'GM sign-off.', enabled: true },
+      { order: 4, roleLabel: 'Executive', department: 'Executive', verificationPrompt: 'Executive clearance.', enabled: true },
+    ],
+  },
+  complimentary_membership: {
+    requireExecutiveFinal: true,
+    stages: [
+      { order: 1, roleLabel: 'General Manager', department: 'Executive', verificationPrompt: 'Confirm VIP justification and duration cap.', enabled: true },
+      { order: 2, roleLabel: 'Executive', department: 'Executive', verificationPrompt: 'Final owner biometric authorization.', enabled: true },
+    ],
+  },
+  staff_leave: {
+    requireExecutiveFinal: false,
+    stages: [
+      { order: 1, roleLabel: 'Direct Manager', department: 'Operations', verificationPrompt: 'Verify floor coverage, shift load, and overtime balance.', enabled: true },
+      { order: 2, roleLabel: 'Accounting / HR', department: 'Finance', verificationPrompt: 'Cross-department audit & check for potential manager favoritism.', enabled: true },
+      { order: 3, roleLabel: 'General Manager', department: 'Executive', verificationPrompt: 'Final GM leave sign-off.', enabled: true },
+    ],
+  },
+  medical_request: {
+    requireExecutiveFinal: false,
+    stages: [
+      { order: 1, roleLabel: 'Direct Manager', department: 'Experience', verificationPrompt: 'Inspect medical report / clinic note.', enabled: true },
+      { order: 2, roleLabel: 'General Manager', department: 'Executive', verificationPrompt: 'Approve freeze/extension exception.', enabled: true },
+    ],
+  },
+};
+
+export async function buildInzanInitialApprovalStages(type: ApprovalRequestType): Promise<ApprovalStage[] | undefined> {
+  if (getTenantId() !== 'inzanathletics') return undefined;
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'inzan_approval_matrix')).catch(() => null);
+    const savedTemplates: ApprovalChainTemplate[] =
+      snap?.exists() && Array.isArray((snap.data() as any)?.templates)
+        ? (snap.data() as any).templates
+        : [];
+    const customTpl = savedTemplates.find((t) => t.type === type);
+    const fallbackTpl = INZAN_DEFAULT_STAGE_MAP[type] || INZAN_DEFAULT_STAGE_MAP.refund!;
+    const requireExec = customTpl ? customTpl.requireExecutiveFinal : fallbackTpl.requireExecutiveFinal;
+    const rawStages = customTpl ? customTpl.stages : fallbackTpl.stages;
+    return rawStages
+      .filter((s) => s.enabled && (requireExec || s.roleLabel !== 'Executive'))
+      .map((s, idx) => ({
+        order: idx + 1,
+        roleLabel: s.roleLabel,
+        department: s.department,
+        verificationPrompt: s.verificationPrompt,
+        status: 'pending' as const,
+      }));
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Create a new approval request
@@ -18,6 +95,7 @@ export const createApprovalRequest = async (
   targetEntityType: 'class' | 'session' | 'payment' | 'client' | 'user',
   approverRole: string = 'manager'
 ): Promise<string> => {
+  const initialStages = await buildInzanInitialApprovalStages(type);
   const requestData: Omit<ApprovalRequest, 'id'> = {
     type,
     status: 'pending',
@@ -28,7 +106,10 @@ export const createApprovalRequest = async (
     targetEntityType,
     details,
     reason,
-    approverRole,
+    approverRole: initialStages?.[0]?.roleLabel || approverRole,
+    ...(initialStages && initialStages.length > 0
+      ? { stages: initialStages, currentStageIndex: 0 }
+      : {}),
     createdAt: new Date().toISOString()
   };
 
@@ -121,7 +202,7 @@ export const rejectRequest = async (
 /**
  * Helper to execute the actual business logic for an approved request
  */
-async function executeApprovalSideEffects(req: ApprovalRequest, approverName?: string) {
+export async function executeApprovalSideEffects(req: ApprovalRequest, approverName?: string) {
   const { type, targetEntityId, details } = req;
   
   switch (type) {
@@ -300,6 +381,18 @@ async function executeApprovalSideEffects(req: ApprovalRequest, approverName?: s
           updatedAt: serverTimestamp()
         });
       }
+      break;
+
+    case 'complimentary_membership':
+    case 'staff_leave':
+    case 'medical_request':
+      await addAuditLog(
+        'UPDATE',
+        'SYSTEM',
+        targetEntityId || req.id,
+        `Final multi-stage approval completed for ${type}: ${(details as any)?.subject || req.reason}`,
+        approverName
+      );
       break;
 
     default:

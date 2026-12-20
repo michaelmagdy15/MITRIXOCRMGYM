@@ -40,6 +40,8 @@ import {
   saveBundle,
   seedDefaultBundles,
   getAllRecentWalletTransactions,
+  getLoyaltyConfig,
+  saveLoyaltyConfig,
   WALLET_REFUND_WINDOW_DAYS,
   type PointsWallet,
   type PointsTransaction,
@@ -47,11 +49,17 @@ import {
   type WalletDepositRequest,
   type WalletRefundRequest,
 } from '../services/pointsService';
+import {
+  DEFAULT_INZAN_LOYALTY_CONFIG,
+  type LoyaltyProgramConfig,
+} from '../utils/inzanLoyaltyRules';
 import { format, parseISO } from 'date-fns';
 
 export default function AdminPointsManager() {
   const { currentUser, branding } = useAppContext();
-  const [activeTab, setActiveTab] = useState<'credit' | 'requests' | 'bundles' | 'ledger'>('credit');
+  const [activeTab, setActiveTab] = useState<'credit' | 'requests' | 'bundles' | 'loyalty' | 'ledger'>('credit');
+  const [loyaltyConfig, setLoyaltyConfig] = useState<LoyaltyProgramConfig>(DEFAULT_INZAN_LOYALTY_CONFIG);
+  const [isSavingLoyalty, setIsSavingLoyalty] = useState(false);
 
   // Member Search & Wallet State
   const [searchTerm, setSearchTerm] = useState('');
@@ -96,13 +104,15 @@ export default function AdminPointsManager() {
 
   const loadAllAdminData = async () => {
     try {
-      const [b, depSnap, refSnap, ledger] = await Promise.all([
+      const [b, depSnap, refSnap, ledger, lCfg] = await Promise.all([
         getAllBundles(),
         getDocs(collection(db, 'walletDepositRequests')).catch(() => null),
         getDocs(collection(db, 'walletRefundRequests')).catch(() => null),
         getAllRecentWalletTransactions(80).catch(() => []),
+        getLoyaltyConfig().catch(() => DEFAULT_INZAN_LOYALTY_CONFIG),
       ]);
       setBundles(b);
+      setLoyaltyConfig(lCfg);
       if (depSnap) {
         const deps = depSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as WalletDepositRequest));
         deps.sort((x, y) => y.createdAt.localeCompare(x.createdAt));
@@ -404,6 +414,7 @@ export default function AdminPointsManager() {
             { id: 'credit', label: 'Manage Member Wallet' },
             { id: 'requests', label: `Requests (${pendingDepositsCount + pendingRefundsCount})` },
             { id: 'bundles', label: 'Points Bundles' },
+            { id: 'loyalty', label: 'Loyalty & Referrals' },
             { id: 'ledger', label: 'Gym-Wide Ledger' },
           ] as const
         ).map((tab) => (
@@ -993,7 +1004,172 @@ export default function AdminPointsManager() {
         </div>
       )}
 
-      {/* ─── TAB 4: GYM-WIDE LEDGER ─── */}
+      {/* ─── TAB 4: LOYALTY & REFERRALS ─── */}
+      {activeTab === 'loyalty' && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm font-bold flex items-center gap-2">
+              <TrendingUp className="h-4 w-4 text-emerald-500" /> Spend-Based Loyalty Tiers &amp; Paid Referrals
+            </CardTitle>
+            <CardDescription className="text-[11px]">
+              Configure automatic spend tiers above base membership (&gt;8k / &gt;15k / 25k+ EGP/mo), paid referral bonuses, and app-download welcome points.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-5">
+            <div className="grid sm:grid-cols-2 gap-4">
+              <label className="flex items-center justify-between p-3 rounded-xl border bg-muted/20 cursor-pointer">
+                <div>
+                  <span className="text-xs font-bold block">Enable Automated Loyalty Engine</span>
+                  <span className="text-[10px] text-muted-foreground">Awards spend tier, referral, and app welcome points automatically</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={loyaltyConfig.enabled}
+                  onChange={(e) => setLoyaltyConfig({ ...loyaltyConfig, enabled: e.target.checked })}
+                  className="h-4 w-4 accent-emerald-500"
+                />
+              </label>
+
+              <label className="flex items-center justify-between p-3 rounded-xl border bg-muted/20 cursor-pointer">
+                <div>
+                  <span className="text-xs font-bold block">Exclude Base Gym Membership Spend</span>
+                  <span className="text-[10px] text-muted-foreground">Count extra monthly spend only (PT, Kitchen, Cure Clinic, passes)</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={loyaltyConfig.excludeBaseMembershipSpend}
+                  onChange={(e) =>
+                    setLoyaltyConfig({ ...loyaltyConfig, excludeBaseMembershipSpend: e.target.checked })
+                  }
+                  className="h-4 w-4 accent-emerald-500"
+                />
+              </label>
+            </div>
+
+            <div className="grid sm:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs">Base Points per 100 EGP</Label>
+                <Input
+                  type="number"
+                  value={loyaltyConfig.basePointsPer100EGP}
+                  onChange={(e) =>
+                    setLoyaltyConfig({ ...loyaltyConfig, basePointsPer100EGP: Number(e.target.value) || 0 })
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Paid Referral Bonus (PTS)</Label>
+                <Input
+                  type="number"
+                  value={loyaltyConfig.paidReferralRewardPoints}
+                  onChange={(e) =>
+                    setLoyaltyConfig({ ...loyaltyConfig, paidReferralRewardPoints: Number(e.target.value) || 0 })
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">App-Download Welcome Bonus (PTS)</Label>
+                <Input
+                  type="number"
+                  value={loyaltyConfig.appDownloadWelcomePoints}
+                  onChange={(e) =>
+                    setLoyaltyConfig({ ...loyaltyConfig, appDownloadWelcomePoints: Number(e.target.value) || 0 })
+                  }
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                Monthly Extra-Spend Tiers
+              </Label>
+              {loyaltyConfig.spendTiers.map((tier, idx) => (
+                <div key={tier.id} className="grid sm:grid-cols-4 gap-2 p-3 rounded-xl border bg-muted/20 items-end">
+                  <div className="space-y-1">
+                    <Label className="text-[10px]">Tier Label</Label>
+                    <Input
+                      value={tier.label}
+                      onChange={(e) => {
+                        const next = [...loyaltyConfig.spendTiers];
+                        next[idx] = { ...tier, label: e.target.value };
+                        setLoyaltyConfig({ ...loyaltyConfig, spendTiers: next });
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[10px]">Min Monthly Spend (EGP)</Label>
+                    <Input
+                      type="number"
+                      value={tier.minMonthlySpendEGP}
+                      onChange={(e) => {
+                        const next = [...loyaltyConfig.spendTiers];
+                        next[idx] = { ...tier, minMonthlySpendEGP: Number(e.target.value) || 0 };
+                        setLoyaltyConfig({ ...loyaltyConfig, spendTiers: next });
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[10px]">Points Multiplier (x)</Label>
+                    <Input
+                      type="number"
+                      step="0.05"
+                      value={tier.multiplier}
+                      onChange={(e) => {
+                        const next = [...loyaltyConfig.spendTiers];
+                        next[idx] = { ...tier, multiplier: Number(e.target.value) || 1 };
+                        setLoyaltyConfig({ ...loyaltyConfig, spendTiers: next });
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[10px]">Milestone Bonus (PTS)</Label>
+                    <Input
+                      type="number"
+                      value={tier.monthlyBonusPoints}
+                      onChange={(e) => {
+                        const next = [...loyaltyConfig.spendTiers];
+                        next[idx] = { ...tier, monthlyBonusPoints: Number(e.target.value) || 0 };
+                        setLoyaltyConfig({ ...loyaltyConfig, spendTiers: next });
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between pt-2">
+              <span className="text-[11px] text-muted-foreground">
+                {loyaltyConfig.updatedAt
+                  ? `Last saved by ${loyaltyConfig.updatedBy || 'Admin'} on ${new Date(loyaltyConfig.updatedAt).toLocaleDateString()}`
+                  : 'Using Inzan default thresholds (ready for Fady’s Excel conversion table).'}
+              </span>
+              <Button
+                disabled={isSavingLoyalty}
+                onClick={async () => {
+                  setIsSavingLoyalty(true);
+                  try {
+                    const saved = await saveLoyaltyConfig(
+                      loyaltyConfig,
+                      currentUser?.name || currentUser?.email || 'Admin'
+                    );
+                    setLoyaltyConfig(saved);
+                    setActionResult({ type: 'success', message: 'Loyalty & Referral rules saved.' });
+                  } catch (err: any) {
+                    setActionResult({ type: 'error', message: err.message || 'Failed to save loyalty rules.' });
+                  } finally {
+                    setIsSavingLoyalty(false);
+                  }
+                }}
+              >
+                <Save className="h-4 w-4 mr-1.5" />
+                {isSavingLoyalty ? 'Saving...' : 'Save Loyalty Rules'}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* ─── TAB 5: GYM-WIDE LEDGER ─── */}
       {activeTab === 'ledger' && (
         <Card>
           <CardHeader>

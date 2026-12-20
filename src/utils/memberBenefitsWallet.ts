@@ -1,8 +1,19 @@
 import type { Client, Package, ClientPackage } from '../types';
 import { isPrimaryMembershipPackage } from './membershipRules';
 import { resolveEffectivePackageRules } from './packageVersioning';
+import { getClientAnnualTier, INZAN_ANNUAL_MEMBERSHIP_BENEFITS, type InzanAnnualTier } from './inzanPricingEngine';
 
 export interface MemberBenefitsSummary {
+  annualTier: InzanAnnualTier | null;
+  invitationBreakdown?: string;
+  paidClassesIncluded: number;
+  privateGroupSessionsIncluded: number;
+  freeAssessments: {
+    trainer: number;
+    physio: number;
+    nutrition: number;
+  };
+  activePerks: string[];
   activePrimaryPackage: {
     name: string;
     status: string;
@@ -59,11 +70,28 @@ export function computeMemberBenefitsSummary(
   let primaryCataloguePkg: Package | undefined;
   let activeSecondaryCount = 0;
 
-  for (const cp of activeClientPackages) {
+  const isPassOrTrialPlaceholder = (pkg: ClientPackage): boolean =>
+    /^(invitation|guest\s*pass|day\s*pass|free\s*trial)\b/i.test(String(pkg.packageName || '').trim()) &&
+    Number((pkg as any).amount ?? (pkg as any).pricePaid ?? 0) <= 0;
+
+  const sortedActivePackages = [...activeClientPackages].sort((a, b) => {
+    const aPlaceholder = isPassOrTrialPlaceholder(a) ? 1 : 0;
+    const bPlaceholder = isPassOrTrialPlaceholder(b) ? 1 : 0;
+    if (aPlaceholder !== bPlaceholder) return aPlaceholder - bPlaceholder;
+    const aExplicitPrimary =
+      (a as any).hierarchy === 'Primary' || (a as any).hierarchyType === 'Primary' ? 0 : 1;
+    const bExplicitPrimary =
+      (b as any).hierarchy === 'Primary' || (b as any).hierarchyType === 'Primary' ? 0 : 1;
+    return aExplicitPrimary - bExplicitPrimary;
+  });
+
+  for (const cp of sortedActivePackages) {
     const catPkg = findCataloguePkg(cp.packageName);
-    const isPrimary = catPkg
-      ? isPrimaryMembershipPackage(catPkg)
-      : isPrimaryMembershipPackage({ name: cp.packageName });
+    const isPrimary = !isPassOrTrialPlaceholder(cp) && (
+      (cp as any).hierarchy === 'Primary' ||
+      (cp as any).hierarchyType === 'Primary' ||
+      (catPkg ? isPrimaryMembershipPackage(catPkg) : isPrimaryMembershipPackage({ name: cp.packageName }))
+    );
     if (isPrimary && !primaryClientPkg) {
       primaryClientPkg = cp;
       primaryCataloguePkg = catPkg;
@@ -163,6 +191,19 @@ export function computeMemberBenefitsSummary(
   const primaryResolved = resolveEffectivePackageRules(primaryClientPkg, client, primaryCataloguePkg);
   const isTimeRestricted = primaryResolved.isTimeRestricted;
 
+  const annualTier = getClientAnnualTier(client, now);
+  const annualCfg = annualTier ? INZAN_ANNUAL_MEMBERSHIP_BENEFITS[annualTier] : null;
+  const catBenefits = primaryCataloguePkg?.benefits;
+  const invitationBreakdown = catBenefits?.invitationBreakdown || annualCfg?.invitationBreakdown;
+  const paidClassesIncluded = catBenefits?.paidClassesIncluded ?? annualCfg?.paidClassesIncluded ?? 0;
+  const privateGroupSessionsIncluded = catBenefits?.privateGroupSessionsIncluded ?? annualCfg?.privateGroupSessionsIncluded ?? 0;
+  const freeAssessments = {
+    trainer: catBenefits?.freeTrainerAssessments ?? annualCfg?.freeTrainerAssessments ?? 0,
+    physio: catBenefits?.freePhysioAssessments ?? annualCfg?.freePhysioAssessments ?? 0,
+    nutrition: catBenefits?.freeNutritionAssessments ?? annualCfg?.freeNutritionAssessments ?? 0,
+  };
+  const activePerks = annualCfg ? [...annualCfg.perksList] : [];
+
   const hasAnyBenefits =
     Boolean(primaryClientPkg) ||
     ptTotal > 0 ||
@@ -171,6 +212,12 @@ export function computeMemberBenefitsSummary(
     totalFreezeAllowance > 0;
 
   return {
+    annualTier,
+    invitationBreakdown,
+    paidClassesIncluded,
+    privateGroupSessionsIncluded,
+    freeAssessments,
+    activePerks,
     activePrimaryPackage: primaryClientPkg
       ? {
           name: primaryClientPkg.packageName,

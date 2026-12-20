@@ -8,9 +8,14 @@ import {
   getCachedDocSync,
   getOutboxCount,
   isRetryableOfflineError,
+  markCollectionHydrated,
   queryCachedDocs,
+  queryCachedDocsSync,
   removeCachedDoc,
+  restoreCachedDocState,
 } from './d1OfflineCache';
+import { applyFieldOps } from '../../apps/inzan-db/shared/queryEngine';
+import { isLitePerfActive } from '../utils/lowSpecPerf';
 
 export type DocumentData = Record<string, unknown>;
 
@@ -50,18 +55,47 @@ const envBaseUrl =
 
 const config: AdapterConfig = {
   baseUrl: (envBaseUrl || 'https://db.inzanathletics.com').replace(/\/+$/, ''),
-  pollIntervalMs: 10000,
+  pollIntervalMs: 45000,
 };
+
+const D1_BOOKMARK_STORAGE_KEY = 'inzan_d1_bookmark';
+let lastD1Bookmark: string | null = null;
+try {
+  if (typeof sessionStorage !== 'undefined') {
+    lastD1Bookmark = sessionStorage.getItem(D1_BOOKMARK_STORAGE_KEY) || null;
+  }
+} catch {
+  // Ignore sessionStorage read errors
+}
+
+function persistD1Bookmark(bookmark: string | null | undefined): void {
+  const clean = typeof bookmark === 'string' ? bookmark.trim() : '';
+  if (!clean || clean === lastD1Bookmark) return;
+  lastD1Bookmark = clean;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(D1_BOOKMARK_STORAGE_KEY, clean);
+    }
+  } catch {
+    // Ignore sessionStorage write errors
+  }
+}
+
+export function getLastD1Bookmark(): string | null {
+  return lastD1Bookmark;
+}
 
 export function configureD1Adapter(partial: Partial<AdapterConfig>): void {
   if (partial.baseUrl !== undefined) {
     config.baseUrl = partial.baseUrl.replace(/\/+$/, '');
+    lastD1Bookmark = null;
   }
   if (partial.pollIntervalMs !== undefined) {
     config.pollIntervalMs = partial.pollIntervalMs;
   }
   if ('fetchImpl' in partial) {
     config.fetchImpl = partial.fetchImpl;
+    lastD1Bookmark = null;
   }
   if ('getToken' in partial) {
     config.getToken = partial.getToken;
@@ -122,6 +156,9 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
+    if (lastD1Bookmark && !headers['X-D1-Bookmark']) {
+      headers['X-D1-Bookmark'] = lastD1Bookmark;
+    }
 
     const useController = typeof AbortController !== 'undefined' && !init.signal;
     const controller = useController ? new AbortController() : null;
@@ -135,6 +172,11 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
         headers,
         ...(controller ? { signal: controller.signal } : {}),
       });
+
+      const nextBookmark = typeof res.headers?.get === 'function' ? res.headers.get('X-D1-Bookmark') : null;
+      if (nextBookmark) {
+        persistD1Bookmark(nextBookmark);
+      }
 
       const text = await res.text();
       let parsed: unknown = null;
@@ -423,8 +465,32 @@ export function hydrateValue(val: unknown): unknown {
   return out;
 }
 
+const SCALAR_CLIENT_TEXT_FIELDS = new Set([
+  'memberId',
+  'leadId',
+  'name',
+  'phone',
+  'source',
+  'stage',
+  'assignedBy',
+  'salesName',
+  'packageType',
+  'category',
+  'interest',
+  'status',
+]);
+
 function hydrateData(data: Record<string, unknown>): DocumentData {
-  return hydrateValue(data) as DocumentData;
+  const hydrated = hydrateValue(data) as DocumentData;
+  if (hydrated && typeof hydrated === 'object') {
+    for (const field of SCALAR_CLIENT_TEXT_FIELDS) {
+      const val = hydrated[field];
+      if (val && typeof val === 'object') {
+        hydrated[field] = '';
+      }
+    }
+  }
+  return hydrated;
 }
 
 // ---------------------------------------------------------------------------
@@ -1025,39 +1091,317 @@ export async function getDocs<T = DocumentData>(
   }
 }
 
+type OptimisticOpMode = 'set' | 'merge' | 'update' | 'delete';
+
+interface OptimisticOpSpec {
+  col: string;
+  id: string;
+  mode: OptimisticOpMode;
+  payload?: Record<string, unknown>;
+}
+
+interface MutatedDocHint {
+  col: string;
+  id: string;
+  deleted?: boolean;
+  data?: Record<string, unknown>;
+  changedKeys?: string[];
+  isCreateOrDelete?: boolean;
+}
+
+interface PendingRollbackEntry {
+  col: string;
+  id: string;
+  prev: { hit: boolean; exists: boolean; data?: Record<string, unknown> };
+  prevRawSubs: Map<number, StoredQueryDocItem | undefined>;
+}
+
+function readDocFromRamOrSubs(
+  colPath: string,
+  docId: string
+): { hit: boolean; exists: boolean; data?: Record<string, unknown> } {
+  const fromMem = getCachedDocSync(colPath, docId);
+  if (fromMem.hit) return fromMem;
+
+  for (const entry of activeSubscriptions.values()) {
+    if (entry.unsubscribed || entry.colPath !== colPath) continue;
+    const rawFromMap = entry.rawDocMap?.get(docId)?.data;
+    if (rawFromMap) {
+      return { hit: true, exists: true, data: rawFromMap };
+    }
+    const rawFromPrev = entry.prevDocSigMap?.get(docId)?.rawData;
+    if (rawFromPrev) {
+      return { hit: true, exists: true, data: rawFromPrev };
+    }
+  }
+  return { hit: false, exists: false };
+}
+
+function isUnfilteredDeltaSub(entry: SubscriptionEntry): boolean {
+  if (entry.kind !== 'query' || !entry.serializedQuery) return false;
+  if (!isDeltaEligibleSerializedQuery(entry.serializedQuery)) return false;
+  const filters = entry.serializedQuery.filters;
+  return !Array.isArray(filters) || filters.length === 0;
+}
+
+function patchRawSubMaps(
+  colPath: string,
+  docId: string,
+  deleted: boolean,
+  data?: Record<string, unknown>,
+  updatedAt?: number
+): void {
+  const ts = typeof updatedAt === 'number' && updatedAt > 0 ? updatedAt : Date.now();
+  for (const entry of activeSubscriptions.values()) {
+    if (entry.unsubscribed || entry.colPath !== colPath || !entry.rawDocMap) continue;
+    if (deleted) {
+      entry.rawDocMap.delete(docId);
+    } else if (data && (isUnfilteredDeltaSub(entry) || entry.rawDocMap.has(docId))) {
+      entry.rawDocMap.set(docId, { id: docId, data, updatedAt: ts });
+    }
+  }
+}
+
+const inFlightDocWrites = new Map<string, number>();
+const inFlightColWrites = new Map<string, number>();
+
+function incrementInFlightWrites(docKeys: string[], cols: string[]): void {
+  for (const k of docKeys) {
+    inFlightDocWrites.set(k, (inFlightDocWrites.get(k) ?? 0) + 1);
+  }
+  for (const c of cols) {
+    inFlightColWrites.set(c, (inFlightColWrites.get(c) ?? 0) + 1);
+  }
+}
+
+function decrementInFlightWrites(docKeys: string[], cols: string[]): void {
+  for (const k of docKeys) {
+    const next = (inFlightDocWrites.get(k) ?? 0) - 1;
+    if (next <= 0) inFlightDocWrites.delete(k);
+    else inFlightDocWrites.set(k, next);
+  }
+  for (const c of cols) {
+    const next = (inFlightColWrites.get(c) ?? 0) - 1;
+    if (next <= 0) inFlightColWrites.delete(c);
+    else inFlightColWrites.set(c, next);
+  }
+}
+
+function hasInFlightOptimisticWrite(entry: SubscriptionEntry): boolean {
+  if (entry.kind === 'doc') {
+    const id = entry.docId || (entry.refOrQuery as DocumentReference<unknown>).id;
+    return (inFlightDocWrites.get(`${entry.colPath}::${id}`) ?? 0) > 0;
+  }
+  return (inFlightColWrites.get(entry.colPath) ?? 0) > 0;
+}
+
+function stageOptimisticOps(specs: OptimisticOpSpec[]): {
+  rollbackEntries: PendingRollbackEntry[];
+  hints: MutatedDocHint[];
+  cols: string[];
+  docKeys: string[];
+} {
+  localMutationEpoch += 1;
+  const nowMs = Date.now();
+  const rollbackMap = new Map<string, PendingRollbackEntry>();
+  const stagedState = new Map<string, { hit: boolean; exists: boolean; data?: Record<string, unknown> }>();
+  const hints: MutatedDocHint[] = [];
+  const touchedCols = new Set<string>();
+
+  for (const spec of specs) {
+    touchedCols.add(spec.col);
+    const key = `${spec.col}::${spec.id}`;
+    if (!rollbackMap.has(key)) {
+      const initialPrev = readDocFromRamOrSubs(spec.col, spec.id);
+      const prevRawSubs = new Map<number, StoredQueryDocItem | undefined>();
+      for (const entry of activeSubscriptions.values()) {
+        if (!entry.unsubscribed && entry.colPath === spec.col && entry.rawDocMap) {
+          prevRawSubs.set(entry.id, entry.rawDocMap.get(spec.id));
+        }
+      }
+      rollbackMap.set(key, { col: spec.col, id: spec.id, prev: initialPrev, prevRawSubs });
+      stagedState.set(key, initialPrev);
+    }
+
+    const cur = stagedState.get(key) ?? { hit: false, exists: false };
+    if (spec.mode === 'delete') {
+      stagedState.set(key, { hit: true, exists: false });
+      void removeCachedDoc(spec.col, spec.id);
+      patchRawSubMaps(spec.col, spec.id, true, undefined, nowMs);
+      hints.push({ col: spec.col, id: spec.id, deleted: true, isCreateOrDelete: true });
+    } else if (spec.mode === 'update') {
+      const changedKeys = Object.keys(spec.payload ?? {}).map((k) => k.split('.')[0] || k);
+      if (cur.exists && cur.data) {
+        const nextData = applyFieldOps(cur.data, spec.payload ?? {}, 'update', nowMs);
+        stagedState.set(key, { hit: true, exists: true, data: nextData });
+        void cacheDoc(spec.col, spec.id, nextData);
+        patchRawSubMaps(spec.col, spec.id, false, nextData, nowMs);
+        hints.push({
+          col: spec.col,
+          id: spec.id,
+          data: nextData,
+          changedKeys,
+          isCreateOrDelete: false,
+        });
+      } else {
+        hints.push({
+          col: spec.col,
+          id: spec.id,
+          changedKeys,
+          isCreateOrDelete: false,
+        });
+      }
+    } else {
+      const wasExisting = cur.exists;
+      const existingData = spec.mode === 'merge' && cur.exists && cur.data ? cur.data : null;
+      const nextData = applyFieldOps(existingData, spec.payload ?? {}, spec.mode, nowMs);
+      stagedState.set(key, { hit: true, exists: true, data: nextData });
+      void cacheDoc(spec.col, spec.id, nextData);
+      patchRawSubMaps(spec.col, spec.id, false, nextData, nowMs);
+      const changedKeys =
+        spec.mode === 'merge'
+          ? Object.keys(spec.payload ?? {}).map((k) => k.split('.')[0] || k)
+          : undefined;
+      hints.push({
+        col: spec.col,
+        id: spec.id,
+        data: nextData,
+        changedKeys,
+        isCreateOrDelete: spec.mode === 'set' && !wasExisting,
+      });
+    }
+  }
+
+  const cols = Array.from(touchedCols);
+  const docKeys = Array.from(rollbackMap.keys());
+  incrementInFlightWrites(docKeys, cols);
+  applyTargetedCacheMutation(cols, hints);
+  emitSubscriptionsFromCacheNow(cols, hints, true);
+
+  return {
+    rollbackEntries: Array.from(rollbackMap.values()),
+    hints,
+    cols,
+    docKeys,
+  };
+}
+
+function rollbackOptimisticOps(
+  rollbackEntries: PendingRollbackEntry[],
+  cols: string[],
+  hints: MutatedDocHint[],
+  docKeys?: string[]
+): void {
+  localMutationEpoch += 1;
+  if (docKeys) {
+    decrementInFlightWrites(docKeys, cols);
+  }
+  const rollbackHints: MutatedDocHint[] = [];
+  for (const rb of rollbackEntries) {
+    void restoreCachedDocState(rb.col, rb.id, rb.prev);
+    for (const [subId, oldItem] of rb.prevRawSubs.entries()) {
+      const entry = activeSubscriptions.get(subId);
+      if (entry?.rawDocMap) {
+        if (oldItem) {
+          entry.rawDocMap.set(rb.id, oldItem);
+        } else {
+          entry.rawDocMap.delete(rb.id);
+        }
+      }
+    }
+    const origHint = hints.find((h) => h.col === rb.col && h.id === rb.id);
+    if (rb.prev.exists && rb.prev.data) {
+      rollbackHints.push({
+        col: rb.col,
+        id: rb.id,
+        data: rb.prev.data,
+        changedKeys: origHint?.changedKeys,
+        isCreateOrDelete: origHint?.deleted ?? false,
+      });
+    } else {
+      rollbackHints.push({
+        col: rb.col,
+        id: rb.id,
+        deleted: rb.prev.hit && !rb.prev.exists,
+        changedKeys: origHint?.changedKeys,
+        isCreateOrDelete: true,
+      });
+    }
+  }
+  applyTargetedCacheMutation(cols, rollbackHints, true);
+  emitSubscriptionsFromCacheNow(cols, rollbackHints, false);
+}
+
+function finalizeAuthoritativeDocs(
+  cols: string[],
+  hints: MutatedDocHint[],
+  docKeys: string[],
+  confirmedDocs?: Array<{ col: string; id: string; deleted?: boolean; data?: Record<string, unknown>; updatedAt?: number }>
+): void {
+  decrementInFlightWrites(docKeys, cols);
+  const confirmedDocKeys = new Set<string>();
+  if (confirmedDocs) {
+    for (const cd of confirmedDocs) {
+      confirmedDocKeys.add(`${cd.col}::${cd.id}`);
+      if (cd.deleted) {
+        void removeCachedDoc(cd.col, cd.id);
+        patchRawSubMaps(cd.col, cd.id, true, undefined, cd.updatedAt);
+      } else if (cd.data) {
+        void cacheDoc(cd.col, cd.id, cd.data);
+        patchRawSubMaps(cd.col, cd.id, false, cd.data, cd.updatedAt);
+        const hint = hints.find((h) => h.col === cd.col && h.id === cd.id);
+        if (hint) {
+          hint.data = cd.data;
+        }
+      }
+    }
+  }
+  notifyLocalCollectionMutation(cols, hints, {
+    confirmedDocKeys: confirmedDocKeys.size > 0 ? confirmedDocKeys : undefined,
+    hasPendingWrites: false,
+  });
+}
+
 export async function setDoc<T = DocumentData>(
   reference: DocumentReference<T>,
   data: Partial<T> | DocumentData,
   options?: SetOptions
 ): Promise<void> {
   const isMerge = Boolean(options?.merge || (options?.mergeFields && options.mergeFields.length > 0));
+  const mode: 'set' | 'merge' = isMerge ? 'merge' : 'set';
   const serializedData = serializeValue(data) as Record<string, unknown>;
   const body = JSON.stringify({
     col: reference.colPath,
     id: reference.id,
     data: serializedData,
-    mode: isMerge ? 'merge' : 'set',
+    mode,
   });
 
   ensureOnlineOutboxListener();
+  const staged = stageOptimisticOps([
+    { col: reference.colPath, id: reference.id, mode, payload: serializedData },
+  ]);
+
   try {
-    await apiRequest('/v1/doc', { method: 'POST', body });
-    const prev = isMerge ? getCachedDocSync(reference.colPath, reference.id) : null;
-    const nextCacheData =
-      isMerge && prev?.exists && prev.data
-        ? { ...prev.data, ...serializedData }
-        : serializedData;
-    void cacheDoc(reference.colPath, reference.id, nextCacheData);
+    const res = await apiRequest<{ ok?: boolean; id?: string; data?: Record<string, unknown>; updatedAt?: number }>(
+      '/v1/doc',
+      { method: 'POST', body }
+    );
+    finalizeAuthoritativeDocs(staged.cols, staged.hints, staged.docKeys, [
+      {
+        col: reference.colPath,
+        id: reference.id,
+        data: res?.data ?? staged.hints[0]?.data,
+        updatedAt: res?.updatedAt,
+      },
+    ]);
     void flushOfflineOutbox();
-    notifyLocalCollectionMutation([reference.colPath]);
   } catch (err) {
-    if (!isRetryableOfflineError(err)) throw err;
-    const prev = isMerge ? await getCachedDoc(reference.colPath, reference.id) : null;
-    const nextCacheData =
-      isMerge && prev?.exists && prev.data
-        ? { ...prev.data, ...serializedData }
-        : serializedData;
-    void cacheDoc(reference.colPath, reference.id, nextCacheData);
+    if (!isRetryableOfflineError(err)) {
+      rollbackOptimisticOps(staged.rollbackEntries, staged.cols, staged.hints, staged.docKeys);
+      throw err;
+    }
+    decrementInFlightWrites(staged.docKeys, staged.cols);
     await enqueueOutboxOp({
       kind: 'doc',
       path: '/v1/doc',
@@ -1066,7 +1410,7 @@ export async function setDoc<T = DocumentData>(
       cols: [reference.colPath],
       queuedAt: Date.now(),
     });
-    notifyLocalCollectionMutation([reference.colPath]);
+    notifyLocalCollectionMutation(staged.cols, staged.hints, { skipRemoteSync: true, hasPendingWrites: false });
   }
 }
 
@@ -1095,21 +1439,44 @@ export async function updateDoc<T = DocumentData>(
   });
 
   ensureOnlineOutboxListener();
+  const staged = stageOptimisticOps([
+    { col: reference.colPath, id: reference.id, mode: 'update', payload },
+  ]);
+
   try {
-    await apiRequest('/v1/doc', { method: 'PATCH', body });
-    const prev = getCachedDocSync(reference.colPath, reference.id);
-    if (prev.exists && prev.data) {
-      void cacheDoc(reference.colPath, reference.id, { ...prev.data, ...payload });
-    } else {
-      void cacheDoc(reference.colPath, reference.id, payload);
-    }
+    const res = await apiRequest<{ ok?: boolean; id?: string; data?: Record<string, unknown>; updatedAt?: number }>(
+      '/v1/doc',
+      { method: 'PATCH', body }
+    );
+    const fallbackPrev = staged.rollbackEntries[0]?.prev;
+    const confirmedData =
+      res?.data ??
+      staged.hints[0]?.data ??
+      (fallbackPrev?.exists && fallbackPrev.data
+        ? applyFieldOps(fallbackPrev.data, payload, 'update')
+        : undefined);
+    finalizeAuthoritativeDocs(staged.cols, staged.hints, staged.docKeys, [
+      {
+        col: reference.colPath,
+        id: reference.id,
+        data: confirmedData,
+        updatedAt: res?.updatedAt,
+      },
+    ]);
     void flushOfflineOutbox();
-    notifyLocalCollectionMutation([reference.colPath]);
   } catch (err) {
-    if (!isRetryableOfflineError(err)) throw err;
-    const prev = await getCachedDoc(reference.colPath, reference.id);
-    const merged = prev.exists && prev.data ? { ...prev.data, ...payload } : payload;
-    void cacheDoc(reference.colPath, reference.id, merged);
+    if (!isRetryableOfflineError(err)) {
+      rollbackOptimisticOps(staged.rollbackEntries, staged.cols, staged.hints, staged.docKeys);
+      throw err;
+    }
+    decrementInFlightWrites(staged.docKeys, staged.cols);
+    if (!staged.hints[0]?.data) {
+      const prev = await getCachedDoc(reference.colPath, reference.id);
+      const merged =
+        prev.exists && prev.data ? applyFieldOps(prev.data, payload, 'update') : applyFieldOps(null, payload, 'update');
+      void cacheDoc(reference.colPath, reference.id, merged);
+      if (staged.hints[0]) staged.hints[0].data = merged;
+    }
     await enqueueOutboxOp({
       kind: 'doc',
       path: '/v1/doc',
@@ -1118,7 +1485,7 @@ export async function updateDoc<T = DocumentData>(
       cols: [reference.colPath],
       queuedAt: Date.now(),
     });
-    notifyLocalCollectionMutation([reference.colPath]);
+    notifyLocalCollectionMutation(staged.cols, staged.hints, { skipRemoteSync: true, hasPendingWrites: false });
   }
 }
 
@@ -1127,30 +1494,56 @@ export async function addDoc<T = DocumentData>(
   data: T | DocumentData
 ): Promise<DocumentReference<T>> {
   const serializedData = serializeValue(data) as Record<string, unknown>;
+  const optimisticId = generateAutoId();
+  const body = JSON.stringify({
+    col: reference.path,
+    id: optimisticId,
+    data: serializedData,
+    mode: 'set',
+  });
+
   ensureOnlineOutboxListener();
+  const staged = stageOptimisticOps([
+    { col: reference.path, id: optimisticId, mode: 'set', payload: serializedData },
+  ]);
+
   try {
-    const res = await apiRequest<{ ok: boolean; id: string }>('/v1/doc', {
-      method: 'POST',
-      body: JSON.stringify({
-        col: reference.path,
-        data: serializedData,
-        mode: 'set',
-      }),
-    });
-    void cacheDoc(reference.path, res.id, serializedData);
+    const res = await apiRequest<{ ok: boolean; id: string; data?: Record<string, unknown>; updatedAt?: number }>(
+      '/v1/doc',
+      {
+        method: 'POST',
+        body,
+      }
+    );
+    const finalId = res?.id || optimisticId;
+    if (finalId !== optimisticId) {
+      rollbackOptimisticOps(staged.rollbackEntries, staged.cols, staged.hints, staged.docKeys);
+      finalizeAuthoritativeDocs(staged.cols, staged.hints, [], [
+        {
+          col: reference.path,
+          id: finalId,
+          data: res?.data ?? serializedData,
+          updatedAt: res?.updatedAt,
+        },
+      ]);
+    } else {
+      finalizeAuthoritativeDocs(staged.cols, staged.hints, staged.docKeys, [
+        {
+          col: reference.path,
+          id: finalId,
+          data: res?.data ?? serializedData,
+          updatedAt: res?.updatedAt,
+        },
+      ]);
+    }
     void flushOfflineOutbox();
-    notifyLocalCollectionMutation([reference.path]);
-    return new DocumentReference<T>(reference.firestore, `${reference.path}/${res.id}`);
+    return new DocumentReference<T>(reference.firestore, `${reference.path}/${finalId}`);
   } catch (err) {
-    if (!isRetryableOfflineError(err)) throw err;
-    const offlineId = generateAutoId();
-    const body = JSON.stringify({
-      col: reference.path,
-      id: offlineId,
-      data: serializedData,
-      mode: 'set',
-    });
-    void cacheDoc(reference.path, offlineId, serializedData);
+    if (!isRetryableOfflineError(err)) {
+      rollbackOptimisticOps(staged.rollbackEntries, staged.cols, staged.hints, staged.docKeys);
+      throw err;
+    }
+    decrementInFlightWrites(staged.docKeys, staged.cols);
     await enqueueOutboxOp({
       kind: 'doc',
       path: '/v1/doc',
@@ -1159,22 +1552,30 @@ export async function addDoc<T = DocumentData>(
       cols: [reference.path],
       queuedAt: Date.now(),
     });
-    notifyLocalCollectionMutation([reference.path]);
-    return new DocumentReference<T>(reference.firestore, `${reference.path}/${offlineId}`);
+    notifyLocalCollectionMutation(staged.cols, staged.hints, { skipRemoteSync: true, hasPendingWrites: false });
+    return new DocumentReference<T>(reference.firestore, `${reference.path}/${optimisticId}`);
   }
 }
 
 export async function deleteDoc(reference: DocumentReference<unknown>): Promise<void> {
   const deletePath = `/v1/doc?col=${encodeURIComponent(reference.colPath)}&id=${encodeURIComponent(reference.id)}`;
   ensureOnlineOutboxListener();
+  const staged = stageOptimisticOps([
+    { col: reference.colPath, id: reference.id, mode: 'delete' },
+  ]);
+
   try {
     await apiRequest(deletePath, { method: 'DELETE' });
-    void removeCachedDoc(reference.colPath, reference.id);
+    finalizeAuthoritativeDocs(staged.cols, staged.hints, staged.docKeys, [
+      { col: reference.colPath, id: reference.id, deleted: true },
+    ]);
     void flushOfflineOutbox();
-    notifyLocalCollectionMutation([reference.colPath]);
   } catch (err) {
-    if (!isRetryableOfflineError(err)) throw err;
-    void removeCachedDoc(reference.colPath, reference.id);
+    if (!isRetryableOfflineError(err)) {
+      rollbackOptimisticOps(staged.rollbackEntries, staged.cols, staged.hints, staged.docKeys);
+      throw err;
+    }
+    decrementInFlightWrites(staged.docKeys, staged.cols);
     await enqueueOutboxOp({
       kind: 'doc',
       path: deletePath,
@@ -1182,7 +1583,7 @@ export async function deleteDoc(reference: DocumentReference<unknown>): Promise<
       cols: [reference.colPath],
       queuedAt: Date.now(),
     });
-    notifyLocalCollectionMutation([reference.colPath]);
+    notifyLocalCollectionMutation(staged.cols, staged.hints, { skipRemoteSync: true, hasPendingWrites: false });
   }
 }
 
@@ -1246,41 +1647,36 @@ export class WriteBatch {
     this.committed = true;
     if (this.ops.length === 0) return;
 
-    const cols = Array.from(new Set(this.ops.map((o) => o.col)));
     const body = JSON.stringify({ ops: this.ops });
-    const applyOptimisticCache = () => {
-      for (const op of this.ops) {
-        if (op.type === 'delete') {
-          void removeCachedDoc(op.col, op.id);
-        } else if (op.data) {
-          const prev = op.type === 'set' ? null : getCachedDocSync(op.col, op.id);
-          const next =
-            op.type !== 'set' && prev?.exists && prev.data
-              ? { ...prev.data, ...op.data }
-              : op.data;
-          void cacheDoc(op.col, op.id, next);
-        }
-      }
-    };
-
     ensureOnlineOutboxListener();
+    const staged = stageOptimisticOps(
+      this.ops.map((op) => ({
+        col: op.col,
+        id: op.id,
+        mode: op.type,
+        payload: op.data,
+      }))
+    );
+
     try {
       await apiRequest('/v1/batch', { method: 'POST', body });
-      applyOptimisticCache();
+      finalizeAuthoritativeDocs(staged.cols, staged.hints, staged.docKeys);
       void flushOfflineOutbox();
-      notifyLocalCollectionMutation(cols);
     } catch (err) {
-      if (!isRetryableOfflineError(err)) throw err;
-      applyOptimisticCache();
+      if (!isRetryableOfflineError(err)) {
+        rollbackOptimisticOps(staged.rollbackEntries, staged.cols, staged.hints, staged.docKeys);
+        throw err;
+      }
+      decrementInFlightWrites(staged.docKeys, staged.cols);
       await enqueueOutboxOp({
         kind: 'batch',
         path: '/v1/batch',
         method: 'POST',
         body,
-        cols,
+        cols: staged.cols,
         queuedAt: Date.now(),
       });
-      notifyLocalCollectionMutation(cols);
+      notifyLocalCollectionMutation(staged.cols, staged.hints, { skipRemoteSync: true, hasPendingWrites: false });
     }
   }
 
@@ -1359,7 +1755,13 @@ interface SubscriptionEntry {
   unsubscribed: boolean;
   prevDocSigMap?: Map<
     string,
-    { sig: string; updatedAt?: number; index: number; snap: QueryDocumentSnapshot<DocumentData> }
+    {
+      sig: string;
+      rawData?: Record<string, unknown>;
+      updatedAt?: number;
+      index: number;
+      snap: QueryDocumentSnapshot<DocumentData>;
+    }
   >;
   inFlight?: boolean;
   pendingReload?: boolean;
@@ -1386,18 +1788,20 @@ function getEffectivePollIntervalMs(): number {
   if (baseMs < 1000 || typeof window === 'undefined') {
     return baseMs;
   }
+  const lite = isLitePerfActive();
   const idleMs = Date.now() - lastUserActivityAt;
-  if (idleMs >= 10 * 60_000) return baseMs * 12; // 120s deep idle
-  if (idleMs >= 2 * 60_000) return baseMs * 3;   // 30s idle
-  return baseMs;                                  // 10s active
+  if (idleMs >= 10 * 60_000) return lite ? Math.max(baseMs * 9, 240_000) : baseMs * 9;  // 180s-240s deep idle
+  if (idleMs >= 2 * 60_000) return lite ? Math.max(baseMs * 3, 120_000) : baseMs * 3;   // 60s-120s idle
+  return lite ? Math.max(baseMs, 45_000) : baseMs;                                        // 45s Lite / 20s normal
 }
 
 function handleWindowFocus(): void {
   markUserActivity();
+  const cooldownMs = isLitePerfActive() ? 45_000 : 15_000;
   if (
     activeSubscriptions.size > 0 &&
     (typeof document === 'undefined' || document.visibilityState === 'visible') &&
-    Date.now() - lastPollAt >= 3000
+    Date.now() - lastPollAt >= cooldownMs
   ) {
     void pollAllSubscriptions();
   }
@@ -1479,8 +1883,11 @@ function getSyncBroadcastChannel(): BroadcastChannel | null {
         (syncBroadcastChannel as unknown as { unref: () => void }).unref();
       }
       syncBroadcastChannel.addEventListener('message', (event: MessageEvent) => {
-        const payload = event.data as { type?: string; cols?: unknown } | null;
+        const payload = event.data as { type?: string; cols?: unknown; bookmark?: unknown } | null;
         if (!payload || payload.type !== 'mutation' || !Array.isArray(payload.cols)) return;
+        if (typeof payload.bookmark === 'string') {
+          persistD1Bookmark(payload.bookmark);
+        }
         const colSet = new Set(payload.cols.map(String));
         for (const entry of activeSubscriptions.values()) {
           if (entry.unsubscribed || !colSet.has(entry.colPath)) continue;
@@ -1511,9 +1918,19 @@ function isDeltaEligibleSerializedQuery(serialized?: Record<string, unknown>): b
 }
 
 function computeDocsSignature(
-  docs: Array<{ id: string; data: Record<string, unknown> }>,
+  docs: Array<{ id: string; data: Record<string, unknown>; updatedAt?: number }>,
   version: number
 ): string {
+  if (docs.length > 0 && docs.every((d) => typeof d.updatedAt === 'number' && d.updatedAt > 0)) {
+    let digest = 0;
+    for (let i = 0; i < docs.length; i++) {
+      const d = docs[i]!;
+      digest = (digest * 31 + d.id.length + ((d.updatedAt as number) % 1_000_000_007)) >>> 0;
+    }
+    const firstId = docs[0]?.id ?? '';
+    const lastId = docs[docs.length - 1]?.id ?? '';
+    return `v:${version}|m:${localMutationEpoch}|len:${docs.length}|${firstId}|${lastId}|u:${digest}`;
+  }
   if (docs.length <= 200) {
     return `${version}:${localMutationEpoch}:${JSON.stringify(docs)}`;
   }
@@ -1524,7 +1941,10 @@ function computeDocsSignature(
   for (let i = 0; i < docs.length; i += step) {
     const d = docs[i];
     const idStr = d?.id || '';
-    const upd = String((d?.data as any)?.updatedAt ?? (d?.data as any)?.status ?? '');
+    const upd =
+      typeof d?.updatedAt === 'number' && d.updatedAt > 0
+        ? String(d.updatedAt)
+        : String((d?.data as any)?.updatedAt ?? (d?.data as any)?.status ?? '');
     digest = (digest * 31 + idStr.length + upd.length + (upd.charCodeAt(0) || 0)) >>> 0;
   }
   return `v:${version}|m:${localMutationEpoch}|len:${docs.length}|${firstId}|${lastId}|h:${digest}`;
@@ -1543,7 +1963,13 @@ function buildIncrementalQuerySnapshot(
   const prevMap = entry.prevDocSigMap;
   const nextMap = new Map<
     string,
-    { sig: string; updatedAt?: number; index: number; snap: QueryDocumentSnapshot<DocumentData> }
+    {
+      sig: string;
+      rawData?: Record<string, unknown>;
+      updatedAt?: number;
+      index: number;
+      snap: QueryDocumentSnapshot<DocumentData>;
+    }
   >();
   const snaps: QueryDocumentSnapshot<DocumentData>[] = [];
   const changes: DocumentChange<DocumentData>[] = [];
@@ -1553,15 +1979,16 @@ function buildIncrementalQuerySnapshot(
     const item = rawDocs[i]!;
     const prev = prevMap?.get(item.id);
     const serverUpdatedAt =
-      !metadata.fromCache && typeof item.updatedAt === 'number' && item.updatedAt > 0
+      typeof item.updatedAt === 'number' && item.updatedAt > 0
         ? item.updatedAt
         : undefined;
 
     if (prev && serverUpdatedAt !== undefined && prev.updatedAt === serverUpdatedAt) {
-      // Fast O(1) reference reuse when server updated_at is unchanged (skips JSON.stringify across 7k+ rows)
+      // Fast O(1) reference reuse when server/cached updated_at is unchanged (skips JSON.stringify across 7k+ rows)
       snaps.push(prev.snap);
       nextMap.set(item.id, {
         sig: prev.sig,
+        rawData: prev.rawData,
         updatedAt: serverUpdatedAt,
         index: i,
         snap: prev.snap,
@@ -1569,23 +1996,30 @@ function buildIncrementalQuerySnapshot(
       continue;
     }
 
-    const sig = computeDocChangeSig(item);
-    if (prev && prev.sig === sig) {
-      // Reuse existing hydrated snapshot instance when document payload is unchanged
-      snaps.push(prev.snap);
-      nextMap.set(item.id, {
-        sig,
-        updatedAt: serverUpdatedAt,
-        index: i,
-        snap: prev.snap,
-      });
-      continue;
+    let sig = '';
+    if (prev) {
+      sig = computeDocChangeSig(item);
+      const prevSig = prev.sig || (prev.rawData ? JSON.stringify(prev.rawData) : '');
+      if (prevSig === sig) {
+        // Reuse existing hydrated snapshot instance when document payload is unchanged
+        snaps.push(prev.snap);
+        nextMap.set(item.id, {
+          sig,
+          rawData: item.data,
+          updatedAt: serverUpdatedAt,
+          index: i,
+          snap: prev.snap,
+        });
+        continue;
+      }
+    } else if (serverUpdatedAt === undefined) {
+      sig = computeDocChangeSig(item);
     }
 
     const docRef = new DocumentReference<DocumentData>(q.firestore, `${q.path}/${item.id}`);
     const snap = new QueryDocumentSnapshot<DocumentData>(docRef, hydrateData(item.data), metadata);
     snaps.push(snap);
-    nextMap.set(item.id, { sig, updatedAt: serverUpdatedAt, index: i, snap });
+    nextMap.set(item.id, { sig, rawData: item.data, updatedAt: serverUpdatedAt, index: i, snap });
     changedDocs.push(item);
 
     if (!prevMap || !prev) {
@@ -1614,35 +2048,117 @@ function buildIncrementalQuerySnapshot(
   };
 }
 
+function emitDocSnapshotResult(
+  entry: SubscriptionEntry,
+  cached: { hit: boolean; exists: boolean; data?: Record<string, unknown> },
+  forceEmit: boolean,
+  hasPendingWrites: boolean
+): boolean {
+  if (entry.unsubscribed || (!forceEmit && entry.lastHash !== null) || !cached.hit) return false;
+  const ref = entry.refOrQuery as DocumentReference<DocumentData>;
+  const hash = JSON.stringify({ exists: cached.exists, data: cached.data ?? null });
+  if (hash !== entry.lastHash) {
+    entry.lastHash = hash;
+    const snap =
+      cached.exists && cached.data
+        ? new DocumentSnapshot(ref, hydrateData(cached.data), { fromCache: true, hasPendingWrites })
+        : new DocumentSnapshot(ref, undefined, { fromCache: true, hasPendingWrites });
+    entry.onNext(snap);
+  }
+  return true;
+}
+
+function seedDeltaRawMapIfNeeded(
+  entry: SubscriptionEntry,
+  docs: Array<{ id: string; data: Record<string, unknown>; updatedAt?: number }>
+): void {
+  if (
+    docs.length >= 100 &&
+    !entry.rawDocMap &&
+    isDeltaEligibleSerializedQuery(entry.serializedQuery)
+  ) {
+    const seededMap = new Map<string, StoredQueryDocItem>();
+    let maxCachedUpd = 0;
+    let allValidEpoch = true;
+    for (const cd of docs) {
+      if (typeof cd.updatedAt !== 'number' || cd.updatedAt < 1_000_000_000_000) {
+        allValidEpoch = false;
+        break;
+      }
+      if (cd.updatedAt > maxCachedUpd) maxCachedUpd = cd.updatedAt;
+      seededMap.set(cd.id, {
+        id: cd.id,
+        data: cd.data,
+        updatedAt: cd.updatedAt,
+      });
+    }
+    if (allValidEpoch && maxCachedUpd > 60_000) {
+      entry.rawDocMap = seededMap;
+      entry.lastMaxUpdatedAt = maxCachedUpd - 60_000;
+    }
+  }
+}
+
+function emitQuerySnapshotFromDocs(
+  entry: SubscriptionEntry,
+  docs: Array<{ id: string; data: Record<string, unknown>; updatedAt?: number }>,
+  forceEmit: boolean,
+  hasPendingWrites: boolean
+): void {
+  if (entry.unsubscribed || (!forceEmit && entry.lastHash !== null)) return;
+  const q = entry.refOrQuery as Query<DocumentData>;
+  seedDeltaRawMapIfNeeded(entry, docs);
+  const hash = computeDocsSignature(docs, entry.lastVersion);
+  if (hash !== entry.lastHash) {
+    entry.lastHash = hash;
+    const { snapshot } = buildIncrementalQuerySnapshot(q, entry, docs, {
+      fromCache: true,
+      hasPendingWrites,
+    });
+    if (snapshot) entry.onNext(snapshot);
+  }
+}
+
+function emitSingleEntryFromMemCache(
+  entry: SubscriptionEntry,
+  forceEmit: boolean,
+  hasPendingWrites: boolean
+): boolean {
+  if (entry.unsubscribed || (!forceEmit && entry.lastHash !== null)) return true;
+  if (entry.kind === 'doc') {
+    const ref = entry.refOrQuery as DocumentReference<DocumentData>;
+    const cached = getCachedDocSync(entry.colPath, ref.id);
+    if (!cached.hit) return false;
+    return emitDocSnapshotResult(entry, cached, forceEmit, hasPendingWrites);
+  }
+  if (entry.serializedQuery) {
+    const cached = queryCachedDocsSync(entry.serializedQuery);
+    if (cached.hit) {
+      emitQuerySnapshotFromDocs(entry, cached.docs, forceEmit, hasPendingWrites);
+      return true;
+    }
+  }
+  return false;
+}
+
 async function emitFromCacheIfAvailable(entry: SubscriptionEntry, forceEmit = false): Promise<void> {
   if (entry.unsubscribed || (!forceEmit && entry.lastHash !== null)) return;
   try {
+    if (emitSingleEntryFromMemCache(entry, forceEmit, false)) {
+      return;
+    }
     if (entry.kind === 'doc') {
       const ref = entry.refOrQuery as DocumentReference<DocumentData>;
       const cached = await getCachedDoc(entry.colPath, ref.id);
-      if (entry.unsubscribed || (!forceEmit && entry.lastHash !== null) || !cached.hit) return;
-      const hash = JSON.stringify({ exists: cached.exists, data: cached.data ?? null });
-      if (hash !== entry.lastHash) {
-        entry.lastHash = hash;
-        const snap =
-          cached.exists && cached.data
-            ? new DocumentSnapshot(ref, hydrateData(cached.data), { fromCache: true, hasPendingWrites: false })
-            : new DocumentSnapshot(ref, undefined, { fromCache: true, hasPendingWrites: false });
-        entry.onNext(snap);
-      }
+      emitDocSnapshotResult(entry, cached, forceEmit, false);
     } else if (entry.serializedQuery) {
-      const q = entry.refOrQuery as Query<DocumentData>;
       const cached = await queryCachedDocs(entry.serializedQuery);
       if (entry.unsubscribed || (!forceEmit && entry.lastHash !== null) || !cached.hit) return;
-      const hash = computeDocsSignature(cached.docs, entry.lastVersion);
-      if (hash !== entry.lastHash) {
-        entry.lastHash = hash;
-        const { snapshot } = buildIncrementalQuerySnapshot(q, entry, cached.docs, {
-          fromCache: true,
-          hasPendingWrites: false,
-        });
-        if (snapshot) entry.onNext(snapshot);
+      if (cached.docs.length > 200) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        if (entry.unsubscribed || (!forceEmit && entry.lastHash !== null)) return;
       }
+      emitQuerySnapshotFromDocs(entry, cached.docs, forceEmit, false);
     }
   } catch {
     // Cache hydration is best-effort only
@@ -1650,17 +2166,20 @@ async function emitFromCacheIfAvailable(entry: SubscriptionEntry, forceEmit = fa
 }
 
 async function emitEntry(entry: SubscriptionEntry, forceCacheEmit = false): Promise<void> {
-  if (entry.unsubscribed) return;
+  if (entry.unsubscribed || hasInFlightOptimisticWrite(entry)) return;
   if (entry.inFlight) {
     entry.pendingReload = true;
     return;
   }
+  const startMutationEpoch = localMutationEpoch;
   entry.inFlight = true;
   try {
     if (entry.kind === 'doc') {
       const ref = entry.refOrQuery as DocumentReference<DocumentData>;
       const res = await fetchDocRaw(entry.colPath, ref.id);
-      if (entry.unsubscribed) return;
+      if (entry.unsubscribed || hasInFlightOptimisticWrite(entry) || localMutationEpoch !== startMutationEpoch) {
+        return;
+      }
       if (res.exists && res.data) {
         void cacheDoc(entry.colPath, ref.id, res.data);
       } else {
@@ -1681,11 +2200,22 @@ async function emitEntry(entry: SubscriptionEntry, forceCacheEmit = false): Prom
       const canSendDelta =
         Boolean(entry.lastMaxUpdatedAt && entry.lastMaxUpdatedAt > 0 && entry.rawDocMap) &&
         isDeltaEligibleSerializedQuery(entry.serializedQuery);
+      const isBroadClientsList =
+        entry.colPath === 'clients' && isDeltaEligibleSerializedQuery(entry.serializedQuery);
       const queryPayload = canSendDelta
-        ? { ...entry.serializedQuery!, sinceUpdatedAt: entry.lastMaxUpdatedAt }
-        : entry.serializedQuery!;
+        ? {
+            ...entry.serializedQuery!,
+            sinceUpdatedAt: entry.lastMaxUpdatedAt,
+            ...(isBroadClientsList ? { slimList: true } : {}),
+          }
+        : {
+            ...entry.serializedQuery!,
+            ...(isBroadClientsList ? { slimList: true } : {}),
+          };
       const res = await fetchQueryRaw(queryPayload);
-      if (entry.unsubscribed) return;
+      if (entry.unsubscribed || hasInFlightOptimisticWrite(entry) || localMutationEpoch !== startMutationEpoch) {
+        return;
+      }
       entry.lastVersion = res.version ?? entry.lastVersion;
 
       let effectiveDocs: StoredQueryDocItem[];
@@ -1745,6 +2275,11 @@ async function emitEntry(entry: SubscriptionEntry, forceCacheEmit = false): Prom
       }
       if (docsToCache.length > 0) {
         void cacheDocs(entry.colPath, docsToCache);
+      } else if (
+        res.mode !== 'delta' &&
+        isUnfilteredDeltaSub(entry)
+      ) {
+        markCollectionHydrated(entry.colPath);
       }
     }
   } catch (err) {
@@ -1779,7 +2314,7 @@ async function pollAllSubscriptions(): Promise<void> {
 
     const refreshTasks: Promise<void>[] = [];
     for (const entry of activeSubscriptions.values()) {
-      if (entry.unsubscribed) continue;
+      if (entry.unsubscribed || hasInFlightOptimisticWrite(entry)) continue;
       const serverVer = versions?.[entry.colPath] ?? 0;
       if (serverVer !== entry.lastVersion) {
         entry.lastVersion = serverVer;
@@ -1798,35 +2333,293 @@ async function pollAllSubscriptions(): Promise<void> {
 
 const LARGE_DEBOUNCED_COLS = new Set(['clients', 'payments', 'attendance']);
 
-function notifyLocalCollectionMutation(colPaths: string[]): void {
+// Bounded in-memory LRU caches for RedGITS-speed instant repeat queries & hover-prefetched profiles
+const MAX_ADAPTER_CACHE_ENTRIES = 40;
+const searchClientsCache = new Map<string, { value: FastClientSearchResult<any>; expiresAt: number }>();
+const clientsPageCache = new Map<string, { value: ClientsPageResult<any>; expiresAt: number }>();
+const clientBundleCache = new Map<string, { value: ClientBundleResult; expiresAt: number }>();
+const clientBundleInFlight = new Map<string, Promise<ClientBundleResult | null>>();
+const dashboardSummaryCache = new Map<string, { value: DashboardSummaryD1; expiresAt: number }>();
+const salesHubSummaryCache = new Map<string, { value: SalesHubSummaryD1; expiresAt: number }>();
+const paymentsPageCache = new Map<string, { value: PaymentsPageD1Response<any>; expiresAt: number }>();
+const debtorsPageCache = new Map<string, { value: DebtorsPageD1Response<any>; expiresAt: number }>();
+const reportsSummaryCache = new Map<string, { value: ReportsSummaryD1; expiresAt: number }>();
+const checkinLookupCache = new Map<string, { value: CheckinLookupD1Response<any>; expiresAt: number }>();
+const memberBootstrapCache = new Map<string, { value: MemberBootstrapD1Response; expiresAt: number }>();
+
+const STRUCTURAL_CLIENT_FIELDS = new Set([
+  'name',
+  'fullName',
+  'phone',
+  'memberId',
+  'code',
+  'branch',
+  'status',
+  'expirationDate',
+  'endDate',
+  'startDate',
+  'membershipStart',
+  'membershipEnd',
+  'package',
+  'packageName',
+  'sales',
+  'assignedSales',
+  'salesRep',
+  'isFrozen',
+  'frozen',
+  'remainingFreezeDays',
+  'blacklist',
+  'blacklisted',
+  'comeFrom',
+  'source',
+  'deleted',
+  'category',
+  'gender',
+  'coach',
+  'confirmationStatus',
+  'confirmed',
+]);
+
+function setBoundedCache<T>(map: Map<string, T>, key: string, entry: T): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, entry);
+  if (map.size > MAX_ADAPTER_CACHE_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
+
+function patchClientRowInListCaches(
+  cache: Map<string, { value: { docs: Array<Record<string, unknown> & { id: string }> }; expiresAt: number }>,
+  docId: string,
+  hydratedDoc: Record<string, unknown>
+): void {
+  for (const entry of cache.values()) {
+    const docs = entry.value?.docs;
+    if (!Array.isArray(docs)) continue;
+    for (let i = 0; i < docs.length; i++) {
+      if (docs[i]?.id === docId) {
+        docs[i] = { ...(hydratedDoc as Record<string, unknown>), id: docId };
+      }
+    }
+  }
+}
+
+function applyTargetedCacheMutation(
+  colPaths: string[],
+  hints?: MutatedDocHint[],
+  isRollback = false
+): void {
+  if (!hints || hints.length === 0) {
+    if (colPaths.includes('clients')) {
+      searchClientsCache.clear();
+      clientsPageCache.clear();
+      clientBundleCache.clear();
+      dashboardSummaryCache.clear();
+      salesHubSummaryCache.clear();
+      reportsSummaryCache.clear();
+      checkinLookupCache.clear();
+      memberBootstrapCache.clear();
+    } else if (colPaths.some((p) => p === 'callCenterLog' || p.startsWith('clients/'))) {
+      clientBundleCache.clear();
+    }
+    if (colPaths.includes('payments')) {
+      paymentsPageCache.clear();
+      debtorsPageCache.clear();
+      dashboardSummaryCache.clear();
+      reportsSummaryCache.clear();
+      checkinLookupCache.clear();
+    }
+    if (colPaths.includes('attendance')) {
+      dashboardSummaryCache.clear();
+      reportsSummaryCache.clear();
+      checkinLookupCache.clear();
+      memberBootstrapCache.clear();
+    }
+    return;
+  }
+
+  let clearClientSummaries = false;
+  let clearClientLists = false;
+  let clearPaymentsCaches = false;
+  let clearAttendanceCaches = false;
+
+  for (const hint of hints) {
+    if (hint.col === 'clients') {
+      const bundle = clientBundleCache.get(hint.id);
+      if (bundle) {
+        if (hint.deleted || !hint.data) {
+          clientBundleCache.delete(hint.id);
+        } else {
+          bundle.value.client = { ...(hydrateData(hint.data) as DocumentData), id: hint.id };
+        }
+      }
+
+      const touchesStructuralField =
+        Boolean(hint.isCreateOrDelete) ||
+        !hint.changedKeys ||
+        hint.changedKeys.some((k) => STRUCTURAL_CLIENT_FIELDS.has(k));
+
+      if (hint.data && !hint.deleted && !touchesStructuralField) {
+        const hydrated = hydrateData(hint.data) as Record<string, unknown>;
+        patchClientRowInListCaches(
+          searchClientsCache as unknown as Map<string, { value: { docs: Array<Record<string, unknown> & { id: string }> }; expiresAt: number }>,
+          hint.id,
+          hydrated
+        );
+        patchClientRowInListCaches(
+          clientsPageCache as unknown as Map<string, { value: { docs: Array<Record<string, unknown> & { id: string }> }; expiresAt: number }>,
+          hint.id,
+          hydrated
+        );
+      } else {
+        clearClientLists = true;
+        if (touchesStructuralField || isRollback) {
+          clearClientSummaries = true;
+        }
+      }
+    } else if (hint.col.startsWith('clients/')) {
+      const targetClientId = hint.col.split('/')[1] || '';
+      if (targetClientId) {
+        clientBundleCache.delete(targetClientId);
+      }
+    } else if (hint.col === 'callCenterLog') {
+      const targetClientId = hint.data?.clientDocId ? String(hint.data.clientDocId) : '';
+      if (targetClientId) {
+        clientBundleCache.delete(targetClientId);
+      } else {
+        clientBundleCache.clear();
+      }
+    } else if (hint.col === 'payments') {
+      clearPaymentsCaches = true;
+    } else if (hint.col === 'attendance') {
+      clearAttendanceCaches = true;
+    }
+  }
+
+  if (clearClientLists) {
+    searchClientsCache.clear();
+    clientsPageCache.clear();
+  }
+  if (clearClientSummaries) {
+    dashboardSummaryCache.clear();
+    salesHubSummaryCache.clear();
+    reportsSummaryCache.clear();
+    checkinLookupCache.clear();
+    memberBootstrapCache.clear();
+  }
+  if (clearPaymentsCaches) {
+    paymentsPageCache.clear();
+    debtorsPageCache.clear();
+    dashboardSummaryCache.clear();
+    reportsSummaryCache.clear();
+    checkinLookupCache.clear();
+  }
+  if (clearAttendanceCaches) {
+    dashboardSummaryCache.clear();
+    reportsSummaryCache.clear();
+    checkinLookupCache.clear();
+    memberBootstrapCache.clear();
+  }
+}
+
+function buildMutatedIdsByCol(hints?: MutatedDocHint[]): Map<string, Set<string>> | null {
+  if (!hints || hints.length === 0) return null;
+  const map = new Map<string, Set<string>>();
+  for (const h of hints) {
+    let set = map.get(h.col);
+    if (!set) {
+      set = new Set<string>();
+      map.set(h.col, set);
+    }
+    set.add(h.id);
+  }
+  return map;
+}
+
+function subscriptionMatchesMutation(
+  entry: SubscriptionEntry,
+  colSet: Set<string>,
+  mutatedByCol: Map<string, Set<string>> | null
+): boolean {
+  if (entry.unsubscribed || !colSet.has(entry.colPath)) return false;
+  if (entry.kind === 'doc' && mutatedByCol) {
+    const idSet = mutatedByCol.get(entry.colPath);
+    if (idSet && idSet.size > 0 && !idSet.has((entry.refOrQuery as DocumentReference<unknown>).id)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function emitSubscriptionsFromCacheNow(
+  colPaths: string[],
+  hints?: MutatedDocHint[],
+  hasPendingWrites = false
+): void {
+  const colSet = new Set(colPaths);
+  const mutatedByCol = buildMutatedIdsByCol(hints);
+  for (const entry of activeSubscriptions.values()) {
+    if (!subscriptionMatchesMutation(entry, colSet, mutatedByCol)) continue;
+    if (!emitSingleEntryFromMemCache(entry, true, hasPendingWrites)) {
+      void emitFromCacheIfAvailable(entry, true);
+    }
+  }
+}
+
+function notifyLocalCollectionMutation(
+  colPaths: string[],
+  hints?: MutatedDocHint[],
+  options?: {
+    skipRemoteSync?: boolean;
+    confirmedDocKeys?: Set<string>;
+    hasPendingWrites?: boolean;
+  }
+): void {
+  applyTargetedCacheMutation(colPaths, hints);
   localMutationEpoch += 1;
   try {
     getSyncBroadcastChannel()?.postMessage({
       type: 'mutation',
       cols: colPaths,
       ts: Date.now(),
+      bookmark: lastD1Bookmark,
     });
   } catch {
     // Ignore cross-tab post errors (e.g. closed channel)
   }
+
   const colSet = new Set(colPaths);
+  const mutatedByCol = buildMutatedIdsByCol(hints);
+  const pendingFlag = options?.hasPendingWrites ?? false;
+
   for (const entry of activeSubscriptions.values()) {
-    if (!entry.unsubscribed && colSet.has(entry.colPath)) {
-      // Emit immediately from in-memory cache for snappy UI feedback while coalescing background sync
+    if (!subscriptionMatchesMutation(entry, colSet, mutatedByCol)) continue;
+    if (!emitSingleEntryFromMemCache(entry, true, pendingFlag)) {
       void emitFromCacheIfAvailable(entry, true);
-      const existingTimer = pendingMutationTimers.get(entry.id);
-      if (existingTimer) {
-        clearTimeout(existingTimer);
-      }
-      const delayMs = LARGE_DEBOUNCED_COLS.has(entry.colPath) ? 2500 : 350;
-      const timer = setTimeout(() => {
-        pendingMutationTimers.delete(entry.id);
-        if (!entry.unsubscribed) {
-          void emitEntry(entry, true);
-        }
-      }, delayMs);
-      pendingMutationTimers.set(entry.id, timer);
     }
+    if (options?.skipRemoteSync) continue;
+
+    if (entry.kind === 'doc' && options?.confirmedDocKeys) {
+      const docKeyStr = `${entry.colPath}::${(entry.refOrQuery as DocumentReference<unknown>).id}`;
+      if (options.confirmedDocKeys.has(docKeyStr)) {
+        // Single-doc response from Worker already returned the authoritative committed document
+        continue;
+      }
+    }
+
+    const existingTimer = pendingMutationTimers.get(entry.id);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+    }
+    const delayMs = LARGE_DEBOUNCED_COLS.has(entry.colPath) ? 1200 : 350;
+    const timer = setTimeout(() => {
+      pendingMutationTimers.delete(entry.id);
+      if (!entry.unsubscribed) {
+        void emitEntry(entry, true);
+      }
+    }, delayMs);
+    pendingMutationTimers.set(entry.id, timer);
   }
 }
 
@@ -1929,6 +2722,23 @@ export interface FastClientSearchResult<T = DocumentData> {
   source?: string;
 }
 
+export interface ClientsPageResult<T = DocumentData> {
+  docs: Array<T & { id: string }>;
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+  source?: string;
+}
+
+export interface ClientBundleResult {
+  client: (DocumentData & { id: string }) | null;
+  comments: Array<DocumentData & { id: string }>;
+  interactions: Array<DocumentData & { id: string }>;
+  callCenterLogs: Array<DocumentData & { id: string }>;
+  source?: string;
+}
+
 /**
  * Single-hop server-side client search against the Cloudflare D1 Worker (/v1/search/clients).
  * Avoids firing 10+ sequential /v1/query round-trips when searching members in header/Ctrl+K/Clients tab.
@@ -1941,6 +2751,12 @@ export async function searchClientsFastD1<T = DocumentData>(
 ): Promise<FastClientSearchResult<T>> {
   const q = String(queryText || '').trim();
   if (!q) return { docs: [], total: 0 };
+
+  const cacheKey = `${scope}|${limit}|${q.toLowerCase()}`;
+  const cached = searchClientsCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value as FastClientSearchResult<T>;
+  }
 
   const params = new URLSearchParams({
     q,
@@ -1962,7 +2778,7 @@ export async function searchClientsFastD1<T = DocumentData>(
     void cacheDocs('clients', rawDocs).catch(() => {});
   }
 
-  return {
+  const formatted: FastClientSearchResult<T> = {
     docs: rawDocs.map((item) => ({
       ...(hydrateData(item.data) as T),
       id: item.id,
@@ -1970,4 +2786,963 @@ export async function searchClientsFastD1<T = DocumentData>(
     total: typeof res?.total === 'number' ? res.total : rawDocs.length,
     source: res?.source,
   };
+  setBoundedCache(searchClientsCache, cacheKey, {
+    value: formatted,
+    expiresAt: Date.now() + 20_000,
+  });
+  return formatted;
+}
+
+/**
+ * RedGITS-style server-side paginated directory fetch (/v1/clients/page).
+ * Transfers only the active page (20-25 slim rows) instead of hydrating thousands of historical records.
+ */
+export async function fetchClientsPageD1<T = DocumentData>(
+  opts: {
+    status?: 'all' | 'active' | 'nearly_expired' | 'expired' | 'hold' | 'leads' | 'unconfirmed';
+    bucket?: string;
+    page?: number;
+    pageSize?: number;
+    q?: string;
+    branch?: string;
+    salesRep?: string;
+    category?: string;
+    gender?: string;
+    coach?: string;
+  } = {},
+  signal?: AbortSignal
+): Promise<ClientsPageResult<T>> {
+  const status = opts.status || 'all';
+  const bucket = String(opts.bucket || '').trim().toLowerCase();
+  const page = Math.max(1, opts.page || 1);
+  const pageSize = Math.min(100, Math.max(10, opts.pageSize || 25));
+  const q = String(opts.q || '').trim();
+  const branch = String(opts.branch || '').trim();
+  const salesRep = String(opts.salesRep || '').trim();
+  const category = String(opts.category || '').trim();
+  const gender = String(opts.gender || '').trim();
+  const coach = String(opts.coach || '').trim();
+
+  const cacheKey = `${status}|${bucket}|${page}|${pageSize}|${q.toLowerCase()}|${branch}|${salesRep.toLowerCase()}|${category.toLowerCase()}|${gender.toLowerCase()}|${coach.toLowerCase()}`;
+  const cached = clientsPageCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value as ClientsPageResult<T>;
+  }
+
+  const params = new URLSearchParams({
+    status,
+    page: String(page),
+    pageSize: String(pageSize),
+  });
+  if (bucket) params.set('bucket', bucket);
+  if (q) params.set('q', q);
+  if (branch && branch !== 'All' && branch !== 'All Branches') params.set('branch', branch);
+  if (salesRep && salesRep.toLowerCase() !== 'all') params.set('salesRep', salesRep);
+  if (category && category.toLowerCase() !== 'all') params.set('category', category);
+  if (gender && gender.toLowerCase() !== 'all') params.set('gender', gender);
+  if (coach && coach.toLowerCase() !== 'all') params.set('coach', coach);
+
+  const res = await apiRequest<{
+    docs: Array<{ id: string; data: Record<string, unknown>; createdAt?: number; updatedAt?: number }>;
+    page: number;
+    pageSize: number;
+    total: number;
+    totalPages: number;
+    source?: string;
+  }>(`/v1/clients/page?${params.toString()}`, {
+    method: 'GET',
+    signal,
+  });
+
+  const rawDocs = Array.isArray(res?.docs) ? res.docs : [];
+  const result: ClientsPageResult<T> = {
+    docs: rawDocs.map((item) => ({
+      ...(hydrateData(item.data) as T),
+      id: item.id,
+    })),
+    page: res?.page ?? page,
+    pageSize: res?.pageSize ?? pageSize,
+    total: res?.total ?? rawDocs.length,
+    totalPages: res?.totalPages ?? 1,
+    source: res?.source,
+  };
+  setBoundedCache(clientsPageCache, cacheKey, {
+    value: result,
+    expiresAt: Date.now() + 30_000,
+  });
+  return result;
+}
+
+export interface RedgitsLiveLeadsSyncResult<T = DocumentData> {
+  ok: boolean;
+  mode: string;
+  added?: { leads?: number; clients?: number };
+  updated?: { clients?: number };
+  counts?: {
+    activeMembers?: number;
+    expiredMembers?: number;
+    leads?: number;
+    unmaskedPhonesFetched?: number;
+  };
+  syncedLeads: T[];
+  syncedExpired: T[];
+  lastSyncAt?: string;
+  durationMs?: number;
+}
+
+/**
+ * Pull live leads & recently expired members from inzan.redgits.com via D1 Worker
+ * and return hydrated records ready for immediate Sales Hub & Power Dialer injection.
+ */
+export async function syncRedgitsLiveLeadsD1<T = DocumentData>(): Promise<RedgitsLiveLeadsSyncResult<T>> {
+  const res = await apiRequest<{
+    ok: boolean;
+    mode: string;
+    added?: { leads?: number; clients?: number };
+    updated?: { clients?: number };
+    counts?: RedgitsLiveLeadsSyncResult['counts'];
+    syncedLeads?: Array<Record<string, unknown>>;
+    syncedExpired?: Array<Record<string, unknown>>;
+    lastSyncAt?: string;
+    durationMs?: number;
+  }>('/v1/redgits-sync', {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'leads' }),
+  });
+
+  clientsPageCache.clear();
+  searchClientsCache.clear();
+  salesHubSummaryCache.clear();
+
+  const hydrateList = (items?: Array<Record<string, unknown>>): T[] =>
+    Array.isArray(items)
+      ? items.map((docItem) => ({
+          ...(hydrateData(docItem) as T),
+          id: String(docItem.id || ''),
+        }))
+      : [];
+
+  return {
+    ok: Boolean(res?.ok),
+    mode: res?.mode || 'leads',
+    added: res?.added,
+    updated: res?.updated,
+    counts: res?.counts,
+    syncedLeads: hydrateList(res?.syncedLeads),
+    syncedExpired: hydrateList(res?.syncedExpired),
+    lastSyncAt: res?.lastSyncAt,
+    durationMs: res?.durationMs,
+  };
+}
+
+export interface TransferFilterPreviewResponse<T = DocumentData> {
+  ok: boolean;
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  capped?: boolean;
+  matchedIds: string[];
+  repBreakdown?: Array<{ rep: string; count: number }>;
+  preview: T[];
+}
+
+export async function previewTransferFilterD1<T = DocumentData>(
+  criteria: Record<string, unknown>,
+  repAliasLookup?: Record<string, string[]>,
+  limit = 5000,
+  options?: { page?: number; pageSize?: number; tableSearch?: string }
+): Promise<TransferFilterPreviewResponse<T>> {
+  const page = options?.page ?? 1;
+  const pageSize = options?.pageSize ?? 25;
+  const tableSearch = options?.tableSearch ?? '';
+  const res = await apiRequest<{
+    ok: boolean;
+    total: number;
+    page?: number;
+    pageSize?: number;
+    totalPages?: number;
+    capped?: boolean;
+    matchedIds?: string[];
+    repBreakdown?: Array<{ rep: string; count: number }>;
+    preview?: Array<{ id: string; data: Record<string, unknown> }>;
+  }>('/v1/clients/transfer-filter', {
+    method: 'POST',
+    body: JSON.stringify({ criteria, repAliasLookup, limit, page, pageSize, tableSearch }),
+  });
+
+  const rawPreview = Array.isArray(res?.preview) ? res.preview : [];
+  const total = Number(res?.total || 0);
+  const resolvedPageSize = Number(res?.pageSize || pageSize);
+  return {
+    ok: Boolean(res?.ok),
+    total,
+    page: Number(res?.page || page),
+    pageSize: resolvedPageSize,
+    totalPages: Number(res?.totalPages || Math.max(1, Math.ceil(total / resolvedPageSize))),
+    capped: Boolean(res?.capped),
+    matchedIds: Array.isArray(res?.matchedIds) ? res.matchedIds : [],
+    repBreakdown: Array.isArray(res?.repBreakdown) ? res.repBreakdown : [],
+    preview: rawPreview.map((item) => ({
+      ...(hydrateData(item.data) as T),
+      id: item.id,
+    })),
+  };
+}
+
+export async function executeBulkTransferD1(payload: {
+  clientIds: string[];
+  targets: Array<{ assignedTo: string; salesName: string; salesRep: string; count?: number }>;
+  sourceLabel?: string;
+}): Promise<{ ok: boolean; transferred: number }> {
+  const res = await apiRequest<{ ok: boolean; transferred: number }>('/v1/clients/transfer-execute', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  clientsPageCache.clear();
+  searchClientsCache.clear();
+  salesHubSummaryCache.clear();
+  return {
+    ok: Boolean(res?.ok),
+    transferred: Number(res?.transferred || 0),
+  };
+}
+
+export async function blacklistClientsD1(payload: {
+  clientIds: string[];
+  blacklisted: boolean;
+  reason?: string;
+}): Promise<{ ok: boolean; updated: number; blacklisted: boolean }> {
+  const res = await apiRequest<{ ok: boolean; updated: number; blacklisted: boolean }>(
+    '/v1/clients/blacklist',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+  clientsPageCache.clear();
+  searchClientsCache.clear();
+  salesHubSummaryCache.clear();
+  return {
+    ok: Boolean(res?.ok),
+    updated: Number(res?.updated || 0),
+    blacklisted: Boolean(res?.blacklisted),
+  };
+}
+
+export async function syncRedgitsBlacklistD1(): Promise<{
+  ok: boolean;
+  backfilled: number;
+  totalBlacklisted: number;
+}> {
+  const res = await apiRequest<{ ok: boolean; backfilled: number; totalBlacklisted: number }>(
+    '/v1/clients/blacklist/sync-redgits',
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }
+  );
+  clientsPageCache.clear();
+  searchClientsCache.clear();
+  salesHubSummaryCache.clear();
+  return {
+    ok: Boolean(res?.ok),
+    backfilled: Number(res?.backfilled || 0),
+    totalBlacklisted: Number(res?.totalBlacklisted || 0),
+  };
+}
+
+let cachedVapidPublicKey: string | null = null;
+
+export async function fetchVapidPublicKeyD1(): Promise<string | null> {
+  if (cachedVapidPublicKey) {
+    return cachedVapidPublicKey;
+  }
+  try {
+    const res = await apiRequest<{ ok: boolean; publicKey?: string }>('/v1/push/vapid-public-key', {
+      method: 'GET',
+    });
+    const key = typeof res?.publicKey === 'string' ? res.publicKey.trim() : '';
+    if (res?.ok && key) {
+      cachedVapidPublicKey = key;
+      return key;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function sendExpoPushD1(payload: {
+  messages?: Array<Record<string, unknown>>;
+  webPushSubscriptions?: Array<Record<string, unknown>>;
+  webPushPayload?: Record<string, unknown>;
+  userId?: string;
+  title?: string;
+  body?: string;
+  data?: Record<string, unknown>;
+  tag?: string;
+  url?: string;
+  categoryId?: string;
+  channelId?: string;
+  interruptionLevel?: string;
+  ttl?: number;
+}): Promise<{
+  ok: boolean;
+  sentCount: number;
+  expoSentCount?: number;
+  webPushSentCount?: number;
+  failedCount?: number;
+  ticketIds?: string[];
+  errors?: Array<{ message?: string; error?: string }>;
+  skipped?: boolean;
+  data?: unknown[];
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    sentCount: number;
+    expoSentCount?: number;
+    webPushSentCount?: number;
+    failedCount?: number;
+    ticketIds?: string[];
+    errors?: Array<{ message?: string; error?: string }>;
+    skipped?: boolean;
+    data?: unknown[];
+  }>('/v1/push/send', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(res?.ok),
+    sentCount: Number(res?.sentCount || 0),
+    expoSentCount: Number(res?.expoSentCount || 0),
+    webPushSentCount: Number(res?.webPushSentCount || 0),
+    failedCount: Number(res?.failedCount || 0),
+    ticketIds: Array.isArray(res?.ticketIds) ? res.ticketIds : [],
+    errors: Array.isArray(res?.errors) ? res.errors : [],
+    skipped: Boolean(res?.skipped),
+    data: Array.isArray(res?.data) ? res.data : [],
+  };
+}
+
+/**
+ * Single-hop member profile bundle loader (/v1/clients/:id/bundle) with deduplication & 45s LRU cache.
+ */
+export async function fetchClientBundleD1(clientId: string): Promise<ClientBundleResult | null> {
+  const cleanId = String(clientId || '').trim();
+  if (!cleanId) return null;
+
+  const cached = clientBundleCache.get(cleanId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+
+  const existingPromise = clientBundleInFlight.get(cleanId);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const promise = (async (): Promise<ClientBundleResult | null> => {
+    try {
+      const res = await apiRequest<{
+        client: { id: string; data: Record<string, unknown> } | null;
+        comments: Array<{ id: string; data: Record<string, unknown> }>;
+        interactions: Array<{ id: string; data: Record<string, unknown> }>;
+        callCenterLogs: Array<{ id: string; data: Record<string, unknown> }>;
+        source?: string;
+      }>(`/v1/clients/${encodeURIComponent(cleanId)}/bundle`, { method: 'GET' });
+
+      const bundle: ClientBundleResult = {
+        client: res?.client ? { ...(hydrateData(res.client.data) as DocumentData), id: res.client.id } : null,
+        comments: (res?.comments || []).map((d) => ({ ...(hydrateData(d.data) as DocumentData), id: d.id })),
+        interactions: (res?.interactions || []).map((d) => ({ ...(hydrateData(d.data) as DocumentData), id: d.id })),
+        callCenterLogs: (res?.callCenterLogs || []).map((d) => ({ ...(hydrateData(d.data) as DocumentData), id: d.id })),
+        source: res?.source,
+      };
+      setBoundedCache(clientBundleCache, cleanId, {
+        value: bundle,
+        expiresAt: Date.now() + 45_000,
+      });
+      return bundle;
+    } catch {
+      return null;
+    } finally {
+      clientBundleInFlight.delete(cleanId);
+    }
+  })();
+
+  clientBundleInFlight.set(cleanId, promise);
+  return promise;
+}
+
+export function prefetchClientBundleD1(clientId: string): void {
+  if (!clientId || !isD1AdapterActive()) return;
+  const cached = clientBundleCache.get(clientId);
+  if (cached && cached.expiresAt > Date.now()) return;
+  void fetchClientBundleD1(clientId);
+}
+
+export interface DashboardSummaryD1 {
+  activeMembers: number;
+  nearlyExpiredMembers: number;
+  holdMembers: number;
+  expiredMembers: number;
+  totalLeads: number;
+  totalClients: number;
+  todayCheckIns: number;
+  todayRevenue: number;
+  todayPaymentsCount: number;
+  monthRevenue: number;
+  monthPaymentsCount: number;
+  today: string;
+  monthPrefix: string;
+  source?: string;
+}
+
+export async function fetchDashboardSummaryD1(
+  params?: { today?: string; monthPrefix?: string },
+  signal?: AbortSignal
+): Promise<DashboardSummaryD1 | null> {
+  if (!isD1AdapterActive()) return null;
+  const qs = new URLSearchParams();
+  if (params?.today) qs.set('today', params.today.slice(0, 10));
+  if (params?.monthPrefix) qs.set('monthPrefix', params.monthPrefix.slice(0, 7));
+  const key = qs.toString() || 'default';
+  const cached = dashboardSummaryCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+  try {
+    const res = await apiRequest<DashboardSummaryD1>(
+      `/v1/dashboard/summary${qs.toString() ? `?${qs.toString()}` : ''}`,
+      { method: 'GET', signal }
+    );
+    if (res) {
+      setBoundedCache(dashboardSummaryCache, key, {
+        value: res,
+        expiresAt: Date.now() + 30_000,
+      });
+    }
+    return res ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export interface SalesHubSummaryD1 {
+  bucketCounts: {
+    fresh: number;
+    walkin: number;
+    rotated: number;
+    assigned_by_manager: number;
+    following: number;
+    no_answer: number;
+    expired_members: number;
+    out_of_selection: number;
+    converted: number;
+  };
+  totalLeads: number;
+  totalExpired: number;
+  callsToday: number;
+  followUpsDueToday: number;
+  today: string;
+  lastRedgitsSyncAt: string | null;
+  lastRedgitsSyncStatus: string | null;
+  lastRedgitsSyncError: string | null;
+  source?: string;
+}
+
+export async function fetchSalesHubSummaryD1(
+  opts?: { repId?: string; repName?: string; bypassCache?: boolean },
+  signal?: AbortSignal
+): Promise<SalesHubSummaryD1 | null> {
+  if (!isD1AdapterActive()) return null;
+  const qs = new URLSearchParams();
+  if (opts?.repId) qs.set('repId', opts.repId);
+  if (opts?.repName) qs.set('repName', opts.repName);
+  const key = qs.toString() || 'all';
+  if (!opts?.bypassCache) {
+    const cached = salesHubSummaryCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+  }
+  try {
+    const res = await apiRequest<SalesHubSummaryD1>(
+      `/v1/sales/hub-summary${qs.toString() ? `?${qs.toString()}` : ''}`,
+      { method: 'GET', signal }
+    );
+    if (res) {
+      setBoundedCache(salesHubSummaryCache, key, {
+        value: res,
+        expiresAt: Date.now() + 30_000,
+      });
+    }
+    return res ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export interface PaymentsPageD1Response<T = DocumentData> {
+  docs: Array<T & { id: string }>;
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+  totalCollected: number;
+  source?: string;
+}
+
+export async function fetchPaymentsPageD1<T = DocumentData>(
+  options: {
+    page?: number;
+    pageSize?: number;
+    dateFrom?: string;
+    dateTo?: string;
+    q?: string;
+    branch?: string;
+    clientId?: string;
+    method?: string;
+    status?: string;
+  } = {},
+  signal?: AbortSignal
+): Promise<PaymentsPageD1Response<T> | null> {
+  if (!isD1AdapterActive()) return null;
+  const page = Math.max(1, options.page || 1);
+  const pageSize = Math.min(100, Math.max(5, options.pageSize || 25));
+  const qs = new URLSearchParams({
+    page: String(page),
+    pageSize: String(pageSize),
+  });
+  if (options.dateFrom) qs.set('dateFrom', options.dateFrom.slice(0, 10));
+  if (options.dateTo) qs.set('dateTo', options.dateTo.slice(0, 10));
+  if (options.q?.trim()) qs.set('q', options.q.trim());
+  if (options.branch && options.branch !== 'all' && options.branch !== 'All') qs.set('branch', options.branch);
+  if (options.clientId) qs.set('clientId', options.clientId);
+  if (options.method && options.method !== 'all' && options.method !== 'All') qs.set('method', options.method);
+  if (options.status && options.status !== 'all' && options.status !== 'All') qs.set('status', options.status);
+
+  const cacheKey = qs.toString();
+  const cached = paymentsPageCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value as PaymentsPageD1Response<T>;
+  }
+
+  try {
+    const res = await apiRequest<{
+      docs: Array<{ id: string; data: Record<string, unknown>; createdAt?: number; updatedAt?: number }>;
+      page: number;
+      pageSize: number;
+      total: number;
+      totalPages: number;
+      totalCollected: number;
+      source?: string;
+    }>(`/v1/payments/page?${cacheKey}`, { method: 'GET', signal });
+
+    const rawDocs = Array.isArray(res?.docs) ? res.docs : [];
+    const formatted: PaymentsPageD1Response<T> = {
+      docs: rawDocs.map((item) => ({
+        ...(hydrateData(item.data) as T),
+        id: item.id,
+      })),
+      page: res?.page ?? page,
+      pageSize: res?.pageSize ?? pageSize,
+      total: res?.total ?? rawDocs.length,
+      totalPages: res?.totalPages ?? 1,
+      totalCollected: Number(res?.totalCollected ?? 0),
+      source: res?.source,
+    };
+    setBoundedCache(paymentsPageCache, cacheKey, {
+      value: formatted,
+      expiresAt: Date.now() + 30_000,
+    });
+    return formatted;
+  } catch {
+    return null;
+  }
+}
+
+export interface MemberBootstrapD1Response {
+  primaryClient: (DocumentData & { id: string }) | null;
+  linkedClients: Array<DocumentData & { id: string }>;
+  attendances: Array<DocumentData & { id: string }>;
+  source?: string;
+}
+
+const MEMBER_BOOTSTRAP_STORAGE_PREFIX = 'inzan_member_bootstrap_v1:';
+
+export function readCachedMemberBootstrap(uid?: string): MemberBootstrapD1Response | null {
+  if (!uid || typeof window === 'undefined') return null;
+  const mem = memberBootstrapCache.get(uid);
+  if (mem && mem.expiresAt > Date.now()) {
+    return mem.value;
+  }
+  try {
+    const raw = window.localStorage.getItem(`${MEMBER_BOOTSTRAP_STORAGE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number; payload?: MemberBootstrapD1Response };
+    if (!parsed?.payload || !parsed.savedAt || Date.now() - parsed.savedAt > 24 * 60 * 60 * 1000) {
+      return null;
+    }
+    return parsed.payload;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchMemberBootstrapD1(
+  uid?: string,
+  signal?: AbortSignal
+): Promise<MemberBootstrapD1Response | null> {
+  if (!isD1AdapterActive()) return null;
+  const key = uid || '__self__';
+  const mem = memberBootstrapCache.get(key);
+  if (mem && mem.expiresAt > Date.now()) {
+    return mem.value;
+  }
+  try {
+    const res = await apiRequest<{
+      primaryClient: { id: string; data: Record<string, unknown> } | null;
+      linkedClients: Array<{ id: string; data: Record<string, unknown> }>;
+      attendances: Array<{ id: string; data: Record<string, unknown> }>;
+      source?: string;
+    }>('/v1/member/bootstrap', { method: 'GET', signal });
+
+    const payload: MemberBootstrapD1Response = {
+      primaryClient: res?.primaryClient
+        ? { ...(hydrateData(res.primaryClient.data) as DocumentData), id: res.primaryClient.id }
+        : null,
+      linkedClients: (res?.linkedClients || []).map((item) => ({
+        ...(hydrateData(item.data) as DocumentData),
+        id: item.id,
+      })),
+      attendances: (res?.attendances || []).map((item) => ({
+        ...(hydrateData(item.data) as DocumentData),
+        id: item.id,
+      })),
+      source: res?.source,
+    };
+
+    setBoundedCache(memberBootstrapCache, key, {
+      value: payload,
+      expiresAt: Date.now() + 30_000,
+    });
+    if (uid && payload.primaryClient && typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(
+          `${MEMBER_BOOTSTRAP_STORAGE_PREFIX}${uid}`,
+          JSON.stringify({
+            savedAt: Date.now(),
+            payload: {
+              primaryClient: payload.primaryClient,
+              linkedClients: payload.linkedClients,
+              attendances: [],
+              source: 'cache',
+            },
+          })
+        );
+      } catch {}
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export interface DebtorsPageD1Response<T = DocumentData> {
+  docs: Array<
+    T & {
+      id: string;
+      clientMeta?: { name?: string; phone?: string; memberId?: string; branch?: string };
+    }
+  >;
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+  totalOutstanding: number;
+  source?: string;
+}
+
+export async function fetchDebtorsPageD1<T = DocumentData>(
+  options: {
+    page?: number;
+    pageSize?: number;
+    branch?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    q?: string;
+  } = {},
+  signal?: AbortSignal
+): Promise<DebtorsPageD1Response<T> | null> {
+  if (!isD1AdapterActive()) return null;
+  const page = Math.max(1, options.page || 1);
+  const pageSize = Math.min(100, Math.max(10, options.pageSize || 50));
+  const qs = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+  if (options.branch && options.branch.toUpperCase() !== 'ALL') qs.set('branch', options.branch);
+  if (options.dateFrom) qs.set('dateFrom', options.dateFrom.slice(0, 10));
+  if (options.dateTo) qs.set('dateTo', options.dateTo.slice(0, 10));
+  if (options.q?.trim()) qs.set('q', options.q.trim());
+
+  const cacheKey = qs.toString();
+  const cached = debtorsPageCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value as DebtorsPageD1Response<T>;
+  }
+
+  try {
+    const res = await apiRequest<{
+      docs: Array<{
+        id: string;
+        data: Record<string, unknown>;
+        clientMeta?: { name?: string; phone?: string; memberId?: string; branch?: string };
+      }>;
+      page: number;
+      pageSize: number;
+      total: number;
+      totalPages: number;
+      totalOutstanding: number;
+      source?: string;
+    }>(`/v1/debtors/page?${cacheKey}`, { method: 'GET', signal });
+
+    const rawDocs = Array.isArray(res?.docs) ? res.docs : [];
+    const formatted: DebtorsPageD1Response<T> = {
+      docs: rawDocs.map((item) => ({
+        ...(hydrateData(item.data) as T),
+        id: item.id,
+        clientMeta: item.clientMeta,
+      })),
+      page: res?.page ?? page,
+      pageSize: res?.pageSize ?? pageSize,
+      total: Number(res?.total ?? rawDocs.length),
+      totalPages: Number(res?.totalPages ?? 1),
+      totalOutstanding: Number(res?.totalOutstanding ?? 0),
+      source: res?.source,
+    };
+    setBoundedCache(debtorsPageCache, cacheKey, {
+      value: formatted,
+      expiresAt: Date.now() + 30_000,
+    });
+    return formatted;
+  } catch {
+    return null;
+  }
+}
+
+export interface ReportsSummaryD1 {
+  dateFrom: string;
+  dateTo: string;
+  allTime: boolean;
+  clientStats: {
+    active: number;
+    nearlyExpired: number;
+    hold: number;
+    expired: number;
+    leads: number;
+    total: number;
+  };
+  revenueSummary: {
+    totalCollected: number;
+    totalTransactions: number;
+    avgTicket: number;
+  };
+  revenueByMonth: Array<{ month: string; revenue: number; count: number }>;
+  revenueByBranch: Array<{ branch: string; revenue: number; count: number }>;
+  revenueByMethod: Array<{ method: string; revenue: number; count: number }>;
+  revenueByCategory: Array<{ category: string; revenue: number; count: number }>;
+  topSalesReps: Array<{ salesRep: string; revenue: number; count: number }>;
+  attendanceSummary: {
+    totalCheckIns: number;
+    uniqueMembers: number;
+    byDay: Array<{ date: string; count: number }>;
+  };
+  source?: string;
+}
+
+export async function fetchReportsSummaryD1(
+  options: { dateFrom?: string; dateTo?: string; branch?: string; allTime?: boolean } = {},
+  signal?: AbortSignal
+): Promise<ReportsSummaryD1 | null> {
+  if (!isD1AdapterActive()) return null;
+  const qs = new URLSearchParams();
+  if (options.allTime) qs.set('allTime', '1');
+  if (options.dateFrom) qs.set('dateFrom', options.dateFrom.slice(0, 10));
+  if (options.dateTo) qs.set('dateTo', options.dateTo.slice(0, 10));
+  if (options.branch && options.branch.toLowerCase() !== 'all') qs.set('branch', options.branch);
+
+  const key = qs.toString() || 'default';
+  const cached = reportsSummaryCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+
+  try {
+    const res = await apiRequest<ReportsSummaryD1>(
+      `/v1/reports/summary${qs.toString() ? `?${qs.toString()}` : ''}`,
+      { method: 'GET', signal }
+    );
+    if (res) {
+      setBoundedCache(reportsSummaryCache, key, {
+        value: res,
+        expiresAt: Date.now() + 45_000,
+      });
+    }
+    return res ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export interface CheckinLookupD1Response<T = DocumentData> {
+  client: (T & { id: string }) | null;
+  checkedInToday: boolean;
+  todayCheckIns: Array<DocumentData & { id: string }>;
+  unpaidDebtCount: number;
+  unpaidDebtTotal: number;
+  source?: string;
+}
+
+export async function lookupCheckinMemberD1<T = DocumentData>(
+  code: string,
+  signal?: AbortSignal
+): Promise<CheckinLookupD1Response<T> | null> {
+  const cleanCode = String(code || '').trim();
+  if (!cleanCode || !isD1AdapterActive()) return null;
+  const key = cleanCode.toLowerCase();
+  const cached = checkinLookupCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value as CheckinLookupD1Response<T>;
+  }
+
+  try {
+    const res = await apiRequest<{
+      client: { id: string; data: Record<string, unknown> } | null;
+      checkedInToday: boolean;
+      todayCheckIns: Array<{ id: string; data: Record<string, unknown> }>;
+      unpaidDebtCount: number;
+      unpaidDebtTotal: number;
+      source?: string;
+    }>(`/v1/attendance/checkin-lookup?code=${encodeURIComponent(cleanCode)}`, {
+      method: 'GET',
+      signal,
+    });
+
+    const formatted: CheckinLookupD1Response<T> = {
+      client: res?.client ? { ...(hydrateData(res.client.data) as T), id: res.client.id } : null,
+      checkedInToday: Boolean(res?.checkedInToday),
+      todayCheckIns: (res?.todayCheckIns || []).map((item) => ({
+        ...(hydrateData(item.data) as DocumentData),
+        id: item.id,
+      })),
+      unpaidDebtCount: Number(res?.unpaidDebtCount ?? 0),
+      unpaidDebtTotal: Number(res?.unpaidDebtTotal ?? 0),
+      source: res?.source,
+    };
+    setBoundedCache(checkinLookupCache, key, {
+      value: formatted,
+      expiresAt: Date.now() + 5_000,
+    });
+    return formatted;
+  } catch {
+    return null;
+  }
+}
+
+export interface GuestReportDbTotals {
+  totalAccounts: number;
+  activeCount: number;
+  expiredCount: number;
+  holdCount: number;
+  leadCount: number;
+}
+
+export interface GuestConversionSummary {
+  stillGuests: number;
+  becameMembers: number;
+  conversionPct: number;
+  guestsNoCall: number;
+}
+
+export interface GuestSalespersonBreakdownRow {
+  salesRep: string;
+  guests: number;
+  members: number;
+  conversionPct: number;
+}
+
+export interface GuestLeadSourceBreakdownRow {
+  comeFrom: string;
+  guests: number;
+  members: number;
+  conversionPct: number;
+}
+
+export interface GuestNoCallRow {
+  id: string;
+  code: string;
+  name: string;
+  phone: string;
+  salesName: string;
+  comeFrom: string;
+  source: string;
+  createdAt: string;
+}
+
+export interface GuestReportRow extends GuestNoCallRow {
+  lastCallText: string;
+  lastCallDate: string;
+  lastCallAuthor: string;
+  lastCallOutcome: string;
+}
+
+export interface GuestConversionReportResponse {
+  dbTotals: GuestReportDbTotals;
+  summary: GuestConversionSummary;
+  bySalesperson: GuestSalespersonBreakdownRow[];
+  byLeadSource: GuestLeadSourceBreakdownRow[];
+  noCallNewest: GuestNoCallRow[];
+  rows: GuestReportRow[];
+  totalMatchingGuests: number;
+  page: number;
+  pageSize: number;
+  salesOptions: string[];
+  comeFromOptions: string[];
+  source?: string;
+}
+
+export interface GuestReportQueryParams {
+  dateFrom?: string;
+  dateTo?: string;
+  salesRep?: string;
+  comeFrom?: string;
+  search?: string;
+  onlyNoCall?: boolean;
+  page?: number;
+  pageSize?: number;
+}
+
+/**
+ * Fetches server-side global CRM totals and RedGITS Guest Conversion Report metrics
+ * across all 32,274+ accounts from the Cloudflare D1 Worker (/v1/reports/guests).
+ */
+export async function fetchGuestConversionReportD1(
+  params: GuestReportQueryParams = {},
+  signal?: AbortSignal
+): Promise<GuestConversionReportResponse> {
+  const qs = new URLSearchParams();
+  if (params.dateFrom) qs.set('dateFrom', params.dateFrom.slice(0, 10));
+  if (params.dateTo) qs.set('dateTo', params.dateTo.slice(0, 10));
+  if (params.salesRep && params.salesRep !== 'all') qs.set('salesRep', params.salesRep);
+  if (params.comeFrom && params.comeFrom !== 'all') qs.set('comeFrom', params.comeFrom);
+  if (params.search?.trim()) qs.set('search', params.search.trim());
+  if (params.onlyNoCall) qs.set('onlyNoCall', '1');
+  if (params.page && params.page > 1) qs.set('page', String(params.page));
+  if (params.pageSize) qs.set('pageSize', String(params.pageSize));
+
+  const queryStr = qs.toString();
+  return apiRequest<GuestConversionReportResponse>(
+    `/v1/reports/guests${queryStr ? `?${queryStr}` : ''}`,
+    { method: 'GET', signal }
+  );
 }

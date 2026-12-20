@@ -708,20 +708,20 @@ export default function Settings() {
   const currentNavGroup = SETTINGS_NAV_GROUPS.find(g => g.items.some(i => i.id === activeTab));
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-3xl font-bold tracking-tight">Settings</h2>
+    <div className="space-y-5 pt-1 sm:pt-2 min-w-0 max-w-full">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="text-2xl sm:text-3xl font-bold tracking-tight">Settings</h2>
           <p className="text-xs text-muted-foreground mt-0.5">Configure system parameters, organization preferences, and operational rules</p>
         </div>
       </div>
 
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-5">
         {/* Mobile Header Navigation (< md): Categorized Dropdown */}
-        <div className="md:hidden bg-card border rounded-2xl p-4 shadow-sm space-y-3">
-          <div className="flex items-center justify-between gap-3">
+        <div className="md:hidden bg-card border rounded-2xl p-3.5 shadow-sm space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Section:</span>
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground shrink-0">Section:</span>
               <span className="text-sm font-bold text-foreground truncate">{currentNavItem?.label || 'Settings'}</span>
             </div>
             {currentNavGroup && (

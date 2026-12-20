@@ -1,4 +1,5 @@
-import { auth } from '../firebase';
+import { auth, db } from '../firebase';
+import { collection, getDocs } from 'firebase/firestore';
 
 export interface InzanLockerUser {
   id: number;
@@ -176,6 +177,7 @@ export interface InzanFrontdeskLogsResponse {
 
 export interface InzanLockerOverviewResponse {
   ok: boolean;
+  bridgeOffline?: boolean;
   serverUrl: string;
   serverUsername?: string;
   serverMode?: 'frontdesk' | 'admin' | string;
@@ -220,6 +222,7 @@ export interface InzanLockerOverviewResponse {
 
 export interface InzanMemberLockerStatus {
   ok: boolean;
+  bridgeOffline?: boolean;
   assignedLocker: InzanHardwareLocker | null;
   occupant: InzanLockerUser | null;
   pin: string | null;
@@ -317,35 +320,136 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
   return headers;
 }
 
-async function requestJson<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const authHeaders = await getAuthHeaders();
-  const res = await fetch(url, {
-    ...options,
-    headers: {
-      ...authHeaders,
-      ...(options.headers || {}),
-    },
-  });
-  const text = await res.text();
-  let data: any = {};
-  try {
-    data = text ? JSON.parse(text) : {};
-  } catch {
-    data = { error: text || `HTTP ${res.status}` };
+const LOCKER_OVERVIEW_CACHE_TTL_MS = 12_000;
+const LOCKER_MEMBER_FRESH_MS = 15_000;
+const LOCKER_CIRCUIT_COOLDOWN_MS = 30_000;
+
+let lockerCircuitOpenUntil = 0;
+let overviewCache: { fetchedAt: number; data: InzanLockerOverviewResponse } | null = null;
+let inflightOverview: Promise<InzanLockerOverviewResponse> | null = null;
+const memoryMemberStatusCache = new Map<string, { fetchedAt: number; data: InzanMemberLockerStatus }>();
+
+export function invalidateLockerCaches(clientId?: string): void {
+  overviewCache = null;
+  lockerCircuitOpenUntil = 0;
+  if (clientId) {
+    memoryMemberStatusCache.delete(clientId);
+  } else {
+    memoryMemberStatusCache.clear();
   }
-  if (!res.ok) {
-    const err = new Error(data?.error || data?.reason || data?.message || `Locker request failed (${res.status})`) as Error & { status?: number; code?: string };
-    err.status = res.status;
-    if (typeof data?.code === 'string') {
-      err.code = data.code;
-    }
-    throw err;
-  }
-  return data as T;
 }
 
-export async function fetchInzanLockerOverview(): Promise<InzanLockerOverviewResponse> {
-  return requestJson<InzanLockerOverviewResponse>('/api/inzan/lockers/overview');
+async function requestJson<T>(
+  url: string,
+  options: RequestInit & { timeoutMs?: number } = {}
+): Promise<T> {
+  const { timeoutMs: customTimeoutMs, signal: externalSignal, ...fetchOpts } = options;
+  const method = String(fetchOpts.method || 'GET').toUpperCase();
+  const timeoutMs = customTimeoutMs ?? (method === 'GET' ? 3500 : 8000);
+  const authHeaders = await getAuthHeaders();
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let timedOut = false;
+  const onExternalAbort = () => controller?.abort();
+
+  if (controller) {
+    if (externalSignal?.aborted) {
+      controller.abort();
+    } else if (externalSignal) {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  }
+
+  try {
+    const res = await fetch(url, {
+      ...fetchOpts,
+      signal: controller ? controller.signal : externalSignal,
+      headers: {
+        ...authHeaders,
+        ...(fetchOpts.headers || {}),
+      },
+    });
+    const text = await res.text();
+    let data: any = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      const trimmed = String(text || '').trim();
+      if (trimmed.startsWith('<')) {
+        const preMatch = trimmed.match(/<pre[^>]*>([\s\S]*?)<\/pre>/i);
+        const extracted = (preMatch?.[1] || '').replace(/<[^>]+>/g, '').trim();
+        data = {
+          error:
+            extracted && !/^Cannot\s+(GET|POST|PUT|DELETE)\s+\/api\/inzan\/lockers\//i.test(extracted)
+              ? extracted
+              : `Locker service returned HTTP ${res.status}. Please retry in a moment.`,
+        };
+      } else {
+        data = { error: text || `HTTP ${res.status}` };
+      }
+    }
+    if (!res.ok) {
+      if (res.status >= 500) {
+        lockerCircuitOpenUntil = Date.now() + LOCKER_CIRCUIT_COOLDOWN_MS;
+      }
+      const err = new Error(
+        data?.error || data?.reason || data?.message || `Locker request failed (${res.status})`
+      ) as Error & { status?: number; code?: string };
+      err.status = res.status;
+      if (typeof data?.code === 'string') {
+        err.code = data.code;
+      }
+      throw err;
+    }
+    lockerCircuitOpenUntil = 0;
+    return data as T;
+  } catch (err) {
+    if (timedOut) {
+      lockerCircuitOpenUntil = Date.now() + LOCKER_CIRCUIT_COOLDOWN_MS;
+      throw new Error('Locker bridge request timed out');
+    }
+    if ((err as any)?.name === 'TypeError') {
+      lockerCircuitOpenUntil = Date.now() + LOCKER_CIRCUIT_COOLDOWN_MS;
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
+export async function fetchInzanLockerOverview(
+  options: { force?: boolean } = {}
+): Promise<InzanLockerOverviewResponse> {
+  const now = Date.now();
+  if (!options.force && overviewCache && now - overviewCache.fetchedAt < LOCKER_OVERVIEW_CACHE_TTL_MS) {
+    return overviewCache.data;
+  }
+  if (!options.force && now < lockerCircuitOpenUntil) {
+    if (overviewCache) return overviewCache.data;
+    throw new Error('Locker bridge cooldown active');
+  }
+  if (inflightOverview) return inflightOverview;
+
+  inflightOverview = requestJson<InzanLockerOverviewResponse>('/api/inzan/lockers/overview', {
+    timeoutMs: 3500,
+  })
+    .then((data) => {
+      overviewCache = { fetchedAt: Date.now(), data };
+      return data;
+    })
+    .finally(() => {
+      inflightOverview = null;
+    });
+
+  return inflightOverview;
 }
 
 export async function fetchInzanFrontdeskLogs(
@@ -364,6 +468,7 @@ export async function sendInzanLockerCommand(
   lockerId: number,
   command: 'openlock' | 'maintenance' | 'normal'
 ): Promise<{ ok: boolean; locker?: InzanHardwareLocker; pin?: string; reissuedPin?: boolean }> {
+  invalidateLockerCaches();
   return requestJson(`/api/inzan/lockers/${lockerId}/command`, {
     method: 'POST',
     body: JSON.stringify({ command }),
@@ -394,6 +499,7 @@ export async function assignInzanLockerToMember(
   assignedDifferentLocker?: boolean;
   mode?: string;
 }> {
+  invalidateLockerCaches(payload.clientId);
   return requestJson(`/api/inzan/lockers/${lockerId}/assign`, {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -413,6 +519,7 @@ export async function assignInzanLockerCardless(payload: {
   pin: string | null;
   expires_at: string;
 }> {
+  invalidateLockerCaches(payload.clientId);
   return requestJson('/api/inzan/lockers/assign-cardless', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -442,6 +549,7 @@ export async function scanInzanRfid(payload: {
 }
 
 export async function unassignInzanLocker(lockerId: number): Promise<{ ok: boolean; locker?: InzanHardwareLocker }> {
+  invalidateLockerCaches();
   return requestJson(`/api/inzan/lockers/${lockerId}/unassign`, {
     method: 'POST',
   });
@@ -474,6 +582,27 @@ export async function bulkUnlockInzanLockers(
   return requestJson('/api/inzan/lockers/bulk-unlock', {
     method: 'POST',
     body: JSON.stringify({ onlineOnly }),
+  });
+}
+
+export async function resetAllInzanLockerRelays(
+  options: {
+    controllerId?: number;
+    lockerId?: number;
+    onlineOnly?: boolean;
+  } = {}
+): Promise<{
+  ok: boolean;
+  resetCount: number;
+  failedCount: number;
+  results?: any[];
+  errors?: any[];
+}> {
+  invalidateLockerCaches();
+  return requestJson('/api/inzan/lockers/bulk-reset-relays', {
+    method: 'POST',
+    body: JSON.stringify(options),
+    timeoutMs: 25000,
   });
 }
 
@@ -517,6 +646,7 @@ export async function sendInzanControllerRelayCommand(
   channel: number,
   action: 'open' | 'on' | 'off'
 ): Promise<{ ok: boolean; success: boolean }> {
+  invalidateLockerCaches();
   return requestJson(`/api/inzan/lockers/controllers/${controllerId}/relay/${channel}`, {
     method: 'POST',
     body: JSON.stringify({ action }),
@@ -598,10 +728,178 @@ export async function saveInzanLockerSettings(payload: {
 // Member Profile & Member Portal Self-Service Helpers
 // ============================================================================
 
-export async function fetchMemberLockerStatus(clientId: string): Promise<InzanMemberLockerStatus> {
-  return requestJson<InzanMemberLockerStatus>(
-    `/api/inzan/lockers/member-status?clientId=${encodeURIComponent(clientId)}`
-  );
+const MEMBER_LOCKER_CACHE_PREFIX = 'gl_member_locker_cache_';
+const MEMBER_LOCKER_CACHE_TTL_MS = 5 * 60_000;
+const inflightMemberStatus = new Map<string, Promise<InzanMemberLockerStatus>>();
+
+export function getCachedMemberLockerStatus(clientId?: string | null): InzanMemberLockerStatus | null {
+  if (!clientId || typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(`${MEMBER_LOCKER_CACHE_PREFIX}${clientId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt: number; data: InzanMemberLockerStatus };
+    if (!parsed?.data || typeof parsed.savedAt !== 'number') return null;
+    if (Date.now() - parsed.savedAt > 30 * 60_000) return null;
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedMemberLockerStatus(clientId: string, data: InzanMemberLockerStatus): void {
+  if (!clientId) return;
+  memoryMemberStatusCache.set(clientId, { fetchedAt: Date.now(), data });
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      `${MEMBER_LOCKER_CACHE_PREFIX}${clientId}`,
+      JSON.stringify({ savedAt: Date.now(), data })
+    );
+  } catch {
+    // ignore storage quota error
+  }
+}
+
+export async function prefetchMemberLockerStatus(clientId: string): Promise<InzanMemberLockerStatus | null> {
+  if (!clientId) return null;
+  try {
+    const raw = typeof window !== 'undefined' ? window.localStorage.getItem(`${MEMBER_LOCKER_CACHE_PREFIX}${clientId}`) : null;
+    if (raw) {
+      const parsed = JSON.parse(raw) as { savedAt: number; data: InzanMemberLockerStatus };
+      if (parsed?.data && Date.now() - parsed.savedAt < MEMBER_LOCKER_CACHE_TTL_MS) {
+        return parsed.data;
+      }
+    }
+  } catch {
+    // proceed to fetch
+  }
+  return fetchMemberLockerStatus(clientId);
+}
+
+export async function fetchMemberLockerStatus(
+  clientId: string,
+  options: { force?: boolean } = {}
+): Promise<InzanMemberLockerStatus> {
+  const memHit = memoryMemberStatusCache.get(clientId);
+  if (!options.force && memHit && Date.now() - memHit.fetchedAt < LOCKER_MEMBER_FRESH_MS) {
+    return memHit.data;
+  }
+
+  const existing = inflightMemberStatus.get(clientId);
+  if (existing) return existing;
+
+  const task = (async (): Promise<InzanMemberLockerStatus> => {
+    try {
+      if (!options.force && Date.now() < lockerCircuitOpenUntil) {
+        throw new Error('Locker bridge cooldown active');
+      }
+      const res = await requestJson<InzanMemberLockerStatus>(
+        `/api/inzan/lockers/member-status?clientId=${encodeURIComponent(clientId)}`,
+        { timeoutMs: 3000 }
+      );
+      saveCachedMemberLockerStatus(clientId, res);
+      return res;
+    } catch {
+      // Graceful D1 fallback when hardware bridge / edge relay is unreachable
+      try {
+        const snap = await getDocs(collection(db, 'lockers'));
+      let assignedLocker: InzanHardwareLocker | null = null;
+      let menTotal = 0;
+      let menAvail = 0;
+      let womenTotal = 0;
+      let womenAvail = 0;
+
+      for (const docSnap of snap.docs) {
+        const d = docSnap.data() as Record<string, any>;
+        const name = String(d.number || d.name || d.locker_id || docSnap.id).trim();
+        if (/reader|spare|relay/i.test(name)) continue;
+        const hwId = Number(d.hardwareId || docSnap.id);
+        if (!Number.isFinite(hwId)) continue;
+        const isFemale = /^F\d/i.test(name) || String(d.gender || '').toLowerCase() === 'women';
+        const isAssigned =
+          d.status === 'Assigned' ||
+          d.hardwareStatus === 'occupied' ||
+          d.hardwareStatus === 'in-use';
+        const isMaint = d.status === 'Maintenance' || d.hardwareStatus === 'maintenance';
+        const isOnline = Boolean(d.isOnline);
+
+        if (isFemale) {
+          if (!isMaint) womenTotal += 1;
+          if (!isMaint && !isAssigned && isOnline) womenAvail += 1;
+        } else {
+          if (!isMaint) menTotal += 1;
+          if (!isMaint && !isAssigned && isOnline) menAvail += 1;
+        }
+
+        if (!assignedLocker && isAssigned && String(d.assignedTo || '').trim() === String(clientId).trim()) {
+          assignedLocker = {
+            id: hwId,
+            locker_id: String(d.locker_id || docSnap.id),
+            name,
+            location: String(d.location || ''),
+            status: 'occupied',
+            ip_address: d.ipAddress || null,
+            topic: null,
+            num_locks: 1,
+            controller_type: null,
+            last_heartbeat: d.lastHeartbeat || null,
+            uptime: null,
+            is_online: isOnline ? 1 : 0,
+            user_id: d.hardwareUserId ?? 1,
+            last_used: d.updatedAt || null,
+            controller_id: d.controllerId ?? null,
+            channel: d.channel ?? null,
+            protocol: d.protocol || 'aywana',
+            unique_id: null,
+            state_topic: null,
+            command_topic: null,
+            relay_state: d.relayState || 'OFF',
+            gender: isFemale ? 'women' : 'men',
+            gender_locked: 1,
+            has_assignment: true,
+            crmClientId: d.assignedTo || null,
+            crmClientName: d.assignedToName || null,
+            crmPin: d.code || null,
+          };
+        }
+      }
+
+        const fallbackRes: InzanMemberLockerStatus = {
+          ok: true,
+          bridgeOffline: true,
+          assignedLocker,
+          occupant: null,
+          pin: assignedLocker?.crmPin || null,
+          sessionToken: null,
+          expiresAt: null,
+          unlockUrl: 'https://inzan.tailaf3d90.ts.net/unlock',
+          groups: [
+            { id: 40, name: 'Men', slug: 'men', color: '#3B82F6', availableOnline: menAvail, total: menTotal },
+            { id: 41, name: 'Women', slug: 'women', color: '#EC4899', availableOnline: womenAvail, total: womenTotal },
+          ],
+        };
+        saveCachedMemberLockerStatus(clientId, fallbackRes);
+        return fallbackRes;
+      } catch {
+        return {
+          ok: true,
+          bridgeOffline: true,
+          assignedLocker: null,
+          occupant: null,
+          pin: null,
+          sessionToken: null,
+          expiresAt: null,
+          unlockUrl: 'https://inzan.tailaf3d90.ts.net/unlock',
+          groups: [],
+        };
+      }
+    }
+  })().finally(() => {
+    inflightMemberStatus.delete(clientId);
+  });
+
+  inflightMemberStatus.set(clientId, task);
+  return task;
 }
 
 export async function memberClaimLocker(payload: {
@@ -620,6 +918,7 @@ export async function memberClaimLocker(payload: {
   sessionToken: string | null;
   expiresAt: string;
 }> {
+  invalidateLockerCaches(payload.clientId);
   return requestJson('/api/inzan/lockers/member-claim', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -687,6 +986,7 @@ export async function memberReleaseLocker(payload: {
   sessionToken?: string;
   lockerName?: string;
 }): Promise<{ ok: boolean; alreadyReleased?: boolean }> {
+  invalidateLockerCaches(payload.clientId);
   return requestJson('/api/inzan/lockers/member-release', {
     method: 'POST',
     body: JSON.stringify(payload),

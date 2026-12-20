@@ -456,9 +456,13 @@ export default function CoachHome({
   const needsProfileDetails = !currentUser?.bio || !currentUser?.phone || !(currentUser?.specialties && currentUser.specialties.length > 0);
 
   return (
-    <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-300">
+    <div className="space-y-6">
       {/* ─── Inzan Hero Greeting (Sleek Carbon & Silver) ─── */}
-      <div className="relative overflow-hidden rounded-2xl bg-zinc-950 text-white border border-zinc-800 shadow-2xl p-6">
+      <div
+        className="relative overflow-hidden rounded-2xl bg-zinc-950 text-white border border-zinc-800 shadow-2xl p-6 apple-card-enter"
+        style={{ '--stagger': 0 } as React.CSSProperties}
+      >
+        <div className="apple-card-sheen" aria-hidden="true" />
         <div className="absolute top-0 right-0 w-64 h-64 bg-gradient-to-bl from-zinc-700/10 via-zinc-800/5 to-transparent rounded-full -translate-y-20 translate-x-20 pointer-events-none" />
         <div className="absolute bottom-0 left-0 w-40 h-40 bg-zinc-800/10 rounded-full translate-y-12 -translate-x-12 pointer-events-none" />
         
@@ -507,7 +511,7 @@ export default function CoachHome({
                     ? `${currentHourClients.length} Athlete${currentHourClients.length === 1 ? '' : 's'} Ready for Floor Mode`
                     : 'Ready to Coach on the Floor'}
                 </p>
-                <p className="text-[11px] text-zinc-400 truncate mt-0.5">
+                <p className="text-[11px] text-zinc-400 line-clamp-2 sm:truncate mt-0.5">
                   {currentHourClients.length > 0
                     ? currentHourClients.map((c) => c.name).join(' • ')
                     : 'Open Floor Mode to log sets, rest timers, or swipe between up to 6 simultaneous athletes.'}
@@ -541,14 +545,17 @@ export default function CoachHome({
 
       {/* ─── Profile Completeness Nudge ─── */}
       {needsProfileDetails && (
-        <div className="rounded-2xl border border-primary/25 bg-primary/5 p-3.5 flex items-center justify-between gap-3">
+        <div
+          className="rounded-2xl border border-primary/25 bg-primary/5 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 apple-card-enter apple-card-interactive"
+          style={{ '--stagger': 1 } as React.CSSProperties}
+        >
           <div className="flex items-center gap-2.5 min-w-0">
             <Sparkles className="h-4 w-4 text-primary shrink-0" />
-            <p className="text-xs font-medium text-foreground truncate">
+            <p className="text-xs font-medium text-foreground line-clamp-2 sm:truncate">
               Add your bio, specialties & phone so your assigned members see your full coach card.
             </p>
           </div>
-          <Button size="sm" variant="outline" onClick={() => onNavigate('profile')} className="h-8 text-xs font-bold shrink-0 rounded-xl">
+          <Button size="sm" variant="outline" onClick={() => onNavigate('profile')} className="w-full sm:w-auto h-9 sm:h-8 text-xs font-bold shrink-0 rounded-xl">
             Complete Profile
           </Button>
         </div>
@@ -556,11 +563,12 @@ export default function CoachHome({
 
       {/* ─── New Assigned PT Clients Alert ─── */}
       {assignedClientAlerts.length > 0 && (
-        <div className="space-y-2.5 animate-in fade-in">
-          {assignedClientAlerts.slice(0, 3).map(alertItem => (
+        <div className="space-y-2.5">
+          {assignedClientAlerts.slice(0, 3).map((alertItem, idx) => (
             <div
               key={alertItem.id}
-              className="rounded-2xl bg-emerald-950/90 border border-emerald-500/40 p-4 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              className="rounded-2xl bg-emerald-950/90 border border-emerald-500/40 p-4 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 apple-card-enter"
+              style={{ '--stagger': Math.min(idx + 1, 5) } as React.CSSProperties}
             >
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-emerald-500 text-zinc-950 flex items-center justify-center shrink-0 shadow-md">
@@ -638,7 +646,8 @@ export default function CoachHome({
         ].map((item, idx) => (
           <div 
             key={idx} 
-            className="p-4 rounded-2xl bg-card border border-zinc-200 dark:border-zinc-800 text-center shadow-sm relative overflow-hidden group hover:border-zinc-400 dark:hover:border-zinc-600 transition-all"
+            className="p-4 rounded-2xl bg-card border border-zinc-200 dark:border-zinc-800 text-center shadow-sm relative overflow-hidden group hover:border-zinc-400 dark:hover:border-zinc-600 apple-card-enter apple-card-interactive"
+            style={{ '--stagger': idx + 2 } as React.CSSProperties}
           >
             {/* Metallic circular badge */}
             <div className="w-10 h-10 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-foreground flex items-center justify-center mx-auto mb-2 group-hover:scale-105 transition-transform shadow-inner">

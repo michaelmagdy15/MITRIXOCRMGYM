@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { downloadFile } from './utils/download';
 import { useAppContext } from './context';
 import { getTenantId } from './firebase';
+import { fetchDebtorsPageD1, isD1AdapterActive, type DebtorsPageD1Response } from './lib/d1FirestoreAdapter';
 import { useLanguage } from './contexts/LanguageContext';
 import { resolveUserDisplay } from './utils/resolveUserDisplay';
 import { matchesFuzzyNameSearch } from './utils/fuzzyNameSearch';
@@ -117,16 +118,56 @@ export default function Debtors() {
   const [searchTerm, setSearchTerm] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [selectedBranch, setSelectedBranch] = useState('ALL');
+  const [debtorPage, setDebtorPage] = useState(1);
+  const debtorPageSize = 50;
+  const [serverDebtorsPage, setServerDebtorsPage] = useState<DebtorsPageD1Response<Payment> | null>(null);
+  const [loadingServerDebtors, setLoadingServerDebtors] = useState(false);
+
+  const clientByIdMap = useMemo(() => new Map(clients.map(c => [c.id, c])), [clients]);
+  const useServerDebtorsD1 = isD1AdapterActive() && !historicalPaymentsLoaded;
 
   useEffect(() => {
+    setDebtorPage(1);
+  }, [searchTerm, startDate, endDate, selectedBranch]);
+
+  useEffect(() => {
+    if (!useServerDebtorsD1) return;
+    let cancelled = false;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    setLoadingServerDebtors(true);
+    fetchDebtorsPageD1<Payment>(
+      {
+        page: debtorPage,
+        pageSize: debtorPageSize,
+        branch: selectedBranch,
+        dateFrom: startDate || undefined,
+        dateTo: endDate || undefined,
+        q: searchTerm || undefined,
+      },
+      controller?.signal
+    )
+      .then((res) => {
+        if (!cancelled && res) setServerDebtorsPage(res);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingServerDebtors(false);
+      });
+    return () => {
+      cancelled = true;
+      controller?.abort();
+    };
+  }, [useServerDebtorsD1, debtorPage, debtorPageSize, selectedBranch, startDate, endDate, searchTerm]);
+
+  useEffect(() => {
+    if (useServerDebtorsD1) return;
     const isInzan = getTenantId() === 'inzanathletics';
     const thirtyDaysAgoStr = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     const wantsHistorical = !isInzan || (Boolean(startDate) && startDate < thirtyDaysAgoStr);
     if (wantsHistorical && !historicalPaymentsLoaded && !loadingHistoricalPayments && typeof fetchHistoricalPayments === 'function') {
       fetchHistoricalPayments();
     }
-  }, [startDate, historicalPaymentsLoaded, loadingHistoricalPayments, fetchHistoricalPayments]);
-  const [selectedBranch, setSelectedBranch] = useState('ALL');
+  }, [useServerDebtorsD1, startDate, historicalPaymentsLoaded, loadingHistoricalPayments, fetchHistoricalPayments]);
 
   // Payment dialog state
   const [selectedPayment, setSelectedPayment] = useState<Payment | null>(null);
@@ -167,7 +208,7 @@ export default function Debtors() {
   // 2. Apply search and filter criteria
   const filteredDebtors = useMemo(() => {
     return allDebtors.filter(d => {
-      const client = clients.find(c => c.id === d.clientId);
+      const client = clientByIdMap.get(d.clientId);
       const q = searchTerm.toLowerCase();
 
       // Search filters
@@ -201,12 +242,16 @@ export default function Debtors() {
 
       return matchesSearch && matchesDate && matchesBranch;
     });
-  }, [allDebtors, clients, searchTerm, startDate, endDate, selectedBranch]);
+    }, [allDebtors, clientByIdMap, searchTerm, startDate, endDate, selectedBranch]);
+
+  const displayedDebtorsCount = useServerDebtorsD1 && serverDebtorsPage ? serverDebtorsPage.total : filteredDebtors.length;
+  const displayedDebtors = useServerDebtorsD1 && serverDebtorsPage ? serverDebtorsPage.docs : filteredDebtors;
 
   // Stats calculation
   const totalOutstanding = useMemo(() => {
+    if (useServerDebtorsD1 && serverDebtorsPage) return serverDebtorsPage.totalOutstanding;
     return filteredDebtors.reduce((sum, d) => sum + ((d.amount ?? 0) - (d.amount_paid ?? 0)), 0);
-  }, [filteredDebtors]);
+  }, [useServerDebtorsD1, serverDebtorsPage, filteredDebtors]);
 
   const formatDate = (dateStr?: string) => {
     if (!dateStr) return 'N/A';
@@ -233,8 +278,8 @@ export default function Debtors() {
 
     const csvRows = [
       headers.join(','),
-      ...filteredDebtors.map(d => {
-        const client = clients.find(c => c.id === d.clientId);
+      ...displayedDebtors.map(d => {
+        const client = clientByIdMap.get(d.clientId) || ((d as any).clientMeta as any);
         const resolvedSales = resolveUserDisplay(d.salesName, users, d.salesName || '');
         const remaining = (d.amount ?? 0) - (d.amount_paid ?? 0);
         return [
@@ -408,7 +453,7 @@ export default function Debtors() {
           <CardContent className="p-6 flex items-center justify-between">
             <div className="space-y-1">
               <p className="text-sm text-muted-foreground font-medium">{currentLoc.totalDebtorsCount}</p>
-              <h3 className="text-3xl font-extrabold tracking-tight">{filteredDebtors.length}</h3>
+              <h3 className="text-3xl font-extrabold tracking-tight">{displayedDebtorsCount.toLocaleString()}</h3>
             </div>
             <div className="h-12 w-12 rounded-xl bg-amber-500/10 flex items-center justify-center text-amber-500">
               <User className="h-6 w-6" />
@@ -507,15 +552,15 @@ export default function Debtors() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filteredDebtors.length === 0 ? (
+              {displayedDebtors.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={11} className="h-32 text-center text-muted-foreground">
-                    {currentLoc.noDebtors}
+                    {loadingServerDebtors ? currentLoc.loading : currentLoc.noDebtors}
                   </TableCell>
                 </TableRow>
               ) : (
-                filteredDebtors.map(d => {
-                  const client = clients.find(c => c.id === d.clientId);
+                displayedDebtors.map(d => {
+                  const client = clientByIdMap.get(d.clientId) || ((d as any).clientMeta ? { id: d.clientId, ...((d as any).clientMeta as any) } : undefined);
                   const remaining = (d.amount ?? 0) - (d.amount_paid ?? 0);
                   const resolvedRep = resolveUserDisplay(d.salesName, users, d.salesName || '');
                   const lastSeenIso = lastSeenByClient.get(d.clientId);
@@ -612,6 +657,35 @@ export default function Debtors() {
             </TableBody>
           </Table>
         </div>
+        {useServerDebtorsD1 && serverDebtorsPage && serverDebtorsPage.totalPages > 1 && (
+          <div className="flex items-center justify-between px-4 py-3 border-t border-border/50 text-xs">
+            <span className="text-muted-foreground">
+              Page {serverDebtorsPage.page} of {serverDebtorsPage.totalPages} ({serverDebtorsPage.total.toLocaleString()} debtors)
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 px-3 text-xs"
+                disabled={debtorPage <= 1 || loadingServerDebtors}
+                onClick={() => setDebtorPage((p) => Math.max(1, p - 1))}
+              >
+                Prev
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 px-3 text-xs"
+                disabled={debtorPage >= serverDebtorsPage.totalPages || loadingServerDebtors}
+                onClick={() => setDebtorPage((p) => Math.min(serverDebtorsPage.totalPages, p + 1))}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        )}
       </Card>
 
       {/* Pay Modal Dialog */}

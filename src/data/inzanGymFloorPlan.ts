@@ -1,0 +1,323 @@
+import type { ExerciseCategory, ExerciseEquipment } from './exerciseLibraryData';
+
+export type GymFloorZoneId =
+  | 'free_weights'
+  | 'machines'
+  | 'calisthenics_turf'
+  | 'cardio'
+  | 'club_hub';
+
+export interface GymFloorStation {
+  id: string;
+  bayCode: string;
+  name: string;
+  zone: GymFloorZoneId;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  equipmentTags: ExerciseEquipment[];
+  categoryTags: ExerciseCategory[];
+  keywords: string[];
+  status?: 'active' | 'maintenance';
+  notes?: string;
+}
+
+export const INZAN_FLOOR_ZONES: Record<
+  GymFloorZoneId,
+  { label: string; fill: string; stroke: string; badge: string }
+> = {
+  free_weights: {
+    label: 'Free Weights & Power Zone',
+    fill: 'rgba(16, 185, 129, 0.12)',
+    stroke: '#10b981',
+    badge: 'bg-emerald-500/15 text-emerald-500 border-emerald-500/30',
+  },
+  machines: {
+    label: 'Strength & Cable Machines',
+    fill: 'rgba(59, 130, 246, 0.12)',
+    stroke: '#3b82f6',
+    badge: 'bg-blue-500/15 text-blue-500 border-blue-500/30',
+  },
+  calisthenics_turf: {
+    label: 'Calisthenics Rig & Athletic Turf',
+    fill: 'rgba(245, 158, 11, 0.14)',
+    stroke: '#f59e0b',
+    badge: 'bg-amber-500/15 text-amber-500 border-amber-500/30',
+  },
+  cardio: {
+    label: 'Conditioning & Cardio Line',
+    fill: 'rgba(244, 63, 94, 0.12)',
+    stroke: '#f43f5e',
+    badge: 'bg-rose-500/15 text-rose-500 border-rose-500/30',
+  },
+  club_hub: {
+    label: "Cure Clinic · Earth's Kitchen · Lockers",
+    fill: 'rgba(139, 92, 246, 0.12)',
+    stroke: '#8b5cf6',
+    badge: 'bg-violet-500/15 text-violet-500 border-violet-500/30',
+  },
+};
+
+export const DEFAULT_INZAN_FLOOR_STATIONS: GymFloorStation[] = [
+  // Zone A: Free Weights & Power Zone (Left Column)
+  {
+    id: 'st_power_racks',
+    bayCode: 'A1',
+    name: 'Power Racks & Barbell Bay',
+    zone: 'free_weights',
+    x: 24,
+    y: 52,
+    w: 210,
+    h: 112,
+    equipmentTags: ['Barbell'],
+    categoryTags: ['Legs', 'Chest', 'Back', 'Shoulders'],
+    keywords: ['squat', 'bench press', 'overhead press', 'barbell', 'rack', 'floor press'],
+    status: 'active',
+    notes: '3 Competition Squat Racks + Olympic Bars',
+  },
+  {
+    id: 'st_dumbbell_arena',
+    bayCode: 'A2',
+    name: 'Dumbbell & Bench Arena',
+    zone: 'free_weights',
+    x: 24,
+    y: 184,
+    w: 210,
+    h: 120,
+    equipmentTags: ['Dumbbell', 'Barbell'],
+    categoryTags: ['Chest', 'Shoulders', 'Arms & Core', 'Back', 'Legs'],
+    keywords: ['dumbbell', 'incline', 'curl', 'lateral raise', 'arnold', 'hammer', 'fly', 'bench'],
+    status: 'active',
+    notes: '2kg – 60kg Dumbbells + 6 Adjustable Benches',
+  },
+  {
+    id: 'st_deadlift_platforms',
+    bayCode: 'A3',
+    name: 'Deadlift & Olympic Platforms',
+    zone: 'free_weights',
+    x: 24,
+    y: 324,
+    w: 210,
+    h: 116,
+    equipmentTags: ['Barbell'],
+    categoryTags: ['Back', 'Legs'],
+    keywords: ['deadlift', 'rdl', 'romanian', 'hip thrust', 'bent over row', 'clean', 'snatch', 'barbell row'],
+    status: 'active',
+    notes: 'Shock-Absorbing Lifting Platforms + Bumper Plates',
+  },
+
+  // Zone B: Strength & Cable Machines (Center-Left)
+  {
+    id: 'st_cable_crossover',
+    bayCode: 'B1',
+    name: 'Cable Crossover Tower',
+    zone: 'machines',
+    x: 266,
+    y: 52,
+    w: 196,
+    h: 112,
+    equipmentTags: ['Cable'],
+    categoryTags: ['Chest', 'Shoulders', 'Arms & Core', 'Back'],
+    keywords: ['cable', 'face pull', 'tricep pushdown', 'crossover', 'woodchop', 'cable fly', 'cable curl'],
+    status: 'active',
+    notes: 'Dual Adjustable Pulley Stacks',
+  },
+  {
+    id: 'st_lat_row',
+    bayCode: 'B2',
+    name: 'Lat Pulldown & Seated Row',
+    zone: 'machines',
+    x: 480,
+    y: 52,
+    w: 196,
+    h: 112,
+    equipmentTags: ['Cable', 'Machine'],
+    categoryTags: ['Back'],
+    keywords: ['lat pulldown', 'pulldown', 'seated row', 'cable row', 't-bar', 'back'],
+    status: 'active',
+    notes: 'High Pulley + Low Row Bay',
+  },
+  {
+    id: 'st_leg_press_hack',
+    bayCode: 'B3',
+    name: 'Leg Press & Hack Squat',
+    zone: 'machines',
+    x: 266,
+    y: 184,
+    w: 196,
+    h: 120,
+    equipmentTags: ['Machine'],
+    categoryTags: ['Legs'],
+    keywords: ['leg press', 'hack squat', 'calf raise', 'squat', 'glute'],
+    status: 'active',
+    notes: '45° Linear Leg Press + Pendulum / Hack Station',
+  },
+  {
+    id: 'st_leg_ext_curl',
+    bayCode: 'B4',
+    name: 'Leg Extension & Leg Curl',
+    zone: 'machines',
+    x: 480,
+    y: 184,
+    w: 196,
+    h: 120,
+    equipmentTags: ['Machine'],
+    categoryTags: ['Legs'],
+    keywords: ['leg extension', 'leg curl', 'hamstring curl', 'seated calf', 'adductor', 'abductor'],
+    status: 'active',
+    notes: 'Selectorized Quad & Hamstring Isolation',
+  },
+  {
+    id: 'st_chest_shoulder_machine',
+    bayCode: 'B5',
+    name: 'Chest Press & Pec Deck',
+    zone: 'machines',
+    x: 266,
+    y: 324,
+    w: 196,
+    h: 116,
+    equipmentTags: ['Machine'],
+    categoryTags: ['Chest', 'Shoulders'],
+    keywords: ['chest press', 'pec deck', 'machine fly', 'shoulder press', 'dip machine'],
+    status: 'active',
+    notes: 'Converging Chest/Shoulder Press + Rear Delt Pec Deck',
+  },
+  {
+    id: 'st_smith_bay',
+    bayCode: 'B6',
+    name: 'Smith Machine & Preachers',
+    zone: 'machines',
+    x: 480,
+    y: 324,
+    w: 196,
+    h: 116,
+    equipmentTags: ['Machine', 'Barbell'],
+    categoryTags: ['Chest', 'Shoulders', 'Legs', 'Arms & Core'],
+    keywords: ['smith', 'preacher curl', 'shrug', 'calf', 'split squat'],
+    status: 'active',
+    notes: 'Counterbalanced Smith Rail + Preacher Station',
+  },
+
+  // Zone C: Calisthenics Rig & Athletic Turf (Right Column Top-Mid)
+  {
+    id: 'st_calisthenics_rig',
+    bayCode: 'C1',
+    name: 'Calisthenics Rig & Rings',
+    zone: 'calisthenics_turf',
+    x: 708,
+    y: 52,
+    w: 268,
+    h: 126,
+    equipmentTags: ['Bodyweight', 'Bands & Rings'],
+    categoryTags: ['Calisthenics', 'Back', 'Chest', 'Arms & Core'],
+    keywords: [
+      'pull-up',
+      'muscle-up',
+      'planche',
+      'front lever',
+      'dip',
+      'rings',
+      'handstand',
+      'push-up',
+      'hanging',
+      'l-sit',
+    ],
+    status: 'active',
+    notes: 'Competition Rig, Gymnastic Rings, Parallettes & Pull-Up Bars',
+  },
+  {
+    id: 'st_functional_turf',
+    bayCode: 'C2',
+    name: 'Athletic Turf · Sleds & Kettlebells',
+    zone: 'calisthenics_turf',
+    x: 708,
+    y: 196,
+    w: 268,
+    h: 120,
+    equipmentTags: ['Kettlebell', 'Machine', 'Bodyweight'],
+    categoryTags: ['Conditioning', 'Legs', 'Shoulders'],
+    keywords: ['sled', 'kettlebell', 'swing', 'turkish', 'battle rope', 'burpee', 'box jump', 'farmers walk', 'lunge'],
+    status: 'active',
+    notes: '25m Sled Track + Kettlebells + Slam Balls + Plyo Boxes',
+  },
+  {
+    id: 'st_mobility_core',
+    bayCode: 'C3',
+    name: 'Core, Bands & Mobility Mats',
+    zone: 'calisthenics_turf',
+    x: 708,
+    y: 334,
+    w: 268,
+    h: 106,
+    equipmentTags: ['Bodyweight', 'Bands & Rings'],
+    categoryTags: ['Arms & Core', 'Conditioning', 'Calisthenics'],
+    keywords: ['plank', 'crunch', 'hollow', 'stretch', 'mobility', 'band', 'foam', 'ab', 'bridge', 'yoga'],
+    status: 'active',
+    notes: 'Stretch, Rehab & Core Mat Strip',
+  },
+
+  // Zone D: Conditioning & Cardio Line (Bottom Left-Center)
+  {
+    id: 'st_erg_line',
+    bayCode: 'D1',
+    name: 'Assault Bikes, Rowers & SkiErg',
+    zone: 'cardio',
+    x: 24,
+    y: 468,
+    w: 310,
+    h: 122,
+    equipmentTags: ['Machine', 'Bodyweight'],
+    categoryTags: ['Conditioning'],
+    keywords: ['assault bike', 'air bike', 'row', 'rowing', 'skierg', 'erg', 'bike', 'cycling', 'hiit', 'sprint'],
+    status: 'active',
+    notes: 'Echo/Assault Bikes · Concept2 Rowers · SkiErg',
+  },
+  {
+    id: 'st_treadmill_stairs',
+    bayCode: 'D2',
+    name: 'Treadmill & StairMaster Line',
+    zone: 'cardio',
+    x: 356,
+    y: 468,
+    w: 320,
+    h: 122,
+    equipmentTags: ['Machine'],
+    categoryTags: ['Conditioning'],
+    keywords: ['treadmill', 'run', 'jog', 'incline walk', 'stair', 'stepmill', 'elliptical', 'cardio'],
+    status: 'active',
+    notes: 'Commercial Treadmills & Stair Climbers',
+  },
+
+  // Zone E: Club Hub — Visbody, Cure Clinic, Earth's Kitchen & Digital Lockers (Bottom Right)
+  {
+    id: 'st_visbody_clinic',
+    bayCode: 'E1',
+    name: 'Visbody Scan & Cure Clinic Suite',
+    zone: 'club_hub',
+    x: 708,
+    y: 468,
+    w: 132,
+    h: 122,
+    equipmentTags: [],
+    categoryTags: ['Conditioning'],
+    keywords: ['visbody', 'inbody', 'scan', 'cure clinic', 'physio', 'recovery', 'rehab', 'assessment'],
+    status: 'active',
+    notes: '3D Body Scan & Physiotherapy Consults',
+  },
+  {
+    id: 'st_kitchen_lockers',
+    bayCode: 'E2',
+    name: "Earth's Kitchen & Lockers",
+    zone: 'club_hub',
+    x: 848,
+    y: 468,
+    w: 128,
+    h: 122,
+    equipmentTags: [],
+    categoryTags: [],
+    keywords: ['kitchen', 'juice', 'shake', 'locker', 'reception', 'entrance'],
+    status: 'active',
+    notes: 'App-First Digital Lockers + Pickup Counter',
+  },
+];

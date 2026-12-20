@@ -27,7 +27,8 @@ import {
   Coffee, 
   Settings,
   SlidersHorizontal,
-  CheckCheck
+  CheckCheck,
+  Calculator
 } from 'lucide-react';
 
 interface PermissionMatrixEditorProps {
@@ -51,7 +52,8 @@ const CATEGORY_ICON_MAP: Record<string, React.ElementType> = {
   Package,
   BarChart3,
   Coffee,
-  Settings
+  Settings,
+  Calculator
 };
 
 export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
@@ -79,6 +81,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
     const result: Record<PermissionCategory, PermissionDefinition[]> = {
       dashboard: [],
       payments: [],
+      finance: [],
       members: [],
       leads: [],
       attendance: [],

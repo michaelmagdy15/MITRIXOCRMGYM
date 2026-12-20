@@ -1,5 +1,6 @@
-import React, { useState, useMemo } from 'react';
-import { useAppContext } from './context';
+import React, { useState, useMemo, useEffect } from 'react';
+import { useAppData } from './context';
+import { fetchClientsPageD1, isD1AdapterActive } from './lib/d1FirestoreAdapter';
 import { useLanguage } from './contexts/LanguageContext';
 import { format, parseISO } from 'date-fns';
 import { safeFormatDate } from './utils/dateUtils';
@@ -88,12 +89,37 @@ interface PendingItem {
 
 export default function UnconfirmedMemberships() {
   const { language, isRtl } = useLanguage();
-  const { clients, packages, updateClient, branches } = useAppContext();
+  const { clients, packages, updateClient, branches } = useAppData();
 
   const currentLoc = LOCALES[language as 'en' | 'ar'] || LOCALES.en;
 
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedBranch, setSelectedBranch] = useState('ALL');
+  const [serverUnconfirmedClients, setServerUnconfirmedClients] = useState<Client[] | null>(null);
+
+  useEffect(() => {
+    if (!isD1AdapterActive()) return;
+    let cancelled = false;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    fetchClientsPageD1<Client>(
+      {
+        status: 'unconfirmed',
+        page: 1,
+        pageSize: 100,
+        branch: selectedBranch !== 'ALL' ? selectedBranch : undefined,
+        q: searchTerm.trim() || undefined,
+      },
+      controller?.signal
+    )
+      .then((res) => {
+        if (!cancelled && res?.docs) setServerUnconfirmedClients(res.docs);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      controller?.abort();
+    };
+  }, [selectedBranch, searchTerm]);
 
   // Confirmation dialog states
   const [actionItem, setActionItem] = useState<PendingItem | null>(null);
@@ -103,8 +129,17 @@ export default function UnconfirmedMemberships() {
 
   // 1. Flatten clients packages to retrieve all unconfirmed items (isPendingConfirmation === true)
   const allPendingItems = useMemo(() => {
+    const sourceMap = new Map<string, Client>();
+    if (Array.isArray(serverUnconfirmedClients)) {
+      for (const c of serverUnconfirmedClients) {
+        if (c?.id) sourceMap.set(c.id, c);
+      }
+    }
+    for (const c of clients) {
+      if (c?.id && !sourceMap.has(c.id)) sourceMap.set(c.id, c);
+    }
     const items: PendingItem[] = [];
-    clients.forEach(client => {
+    sourceMap.forEach(client => {
       if (client.packages) {
         client.packages.forEach((pkg, index) => {
           if (pkg.isPendingConfirmation === true) {
@@ -119,7 +154,7 @@ export default function UnconfirmedMemberships() {
       }
     });
     return items;
-  }, [clients]);
+  }, [clients, serverUnconfirmedClients]);
 
   // 2. Filter pending items by search criteria & branch
   const filteredPendingItems = useMemo(() => {

@@ -16,6 +16,9 @@ import {
   DollarSign,
   ArrowUpRight,
   ArrowDownRight,
+  CheckCircle2,
+  AlertTriangle,
+  Download,
 } from 'lucide-react';
 import { Payment, User } from '../../types';
 import { safeFormatDate, safeAddDays, safeFormatTime, toValidDate } from '../../utils/dateUtils';
@@ -166,7 +169,8 @@ export function InzanDailyRevenueSummary({
   users?: User[];
   onSelectMember?: (clientId: string) => void;
 }) {
-  const [selectedTab, setSelectedTab] = useState<'today' | 'yesterday'>('today');
+  const [selectedTab, setSelectedTab] = useState<'today' | 'yesterday' | 'week'>('today');
+  const [sheetCompareInput, setSheetCompareInput] = useState<string>('');
 
   // Package target attribution: this month's revenue per target team.
   const teamTargets = useMemo(() => {
@@ -202,7 +206,7 @@ export function InzanDailyRevenueSummary({
     return map;
   }, [users]);
 
-  const { todaySummary, yesterdaySummary, deltaPercent, deltaDiff } = useMemo(() => {
+  const { todaySummary, yesterdaySummary, weekSummary, deltaPercent, deltaDiff } = useMemo(() => {
     const now = new Date();
     const yesterday = safeAddDays(now, -1);
 
@@ -212,6 +216,16 @@ export function InzanDailyRevenueSummary({
 
     const todaySum = buildDaySummary(now, validPayments);
     const yesterdaySum = buildDaySummary(yesterday, validPayments);
+
+    // 7-day rolling reconciliation bucket
+    const last7Keys = new Set<string>();
+    for (let i = 0; i < 7; i++) {
+      last7Keys.add(safeFormatDate(safeAddDays(now, -i), 'yyyy-MM-dd', ''));
+    }
+    const weekPayments = validPayments
+      .filter(p => last7Keys.has(getPaymentDateKey(p)))
+      .sort((a, b) => new Date(b.created_at || b.date || 0).getTime() - new Date(a.created_at || a.date || 0).getTime());
+    const weekTotal = weekPayments.reduce((s, p) => s + getPaymentAmount(p), 0);
 
     const diff = todaySum.totalRevenue - yesterdaySum.totalRevenue;
     let pct: number | null = null;
@@ -226,6 +240,11 @@ export function InzanDailyRevenueSummary({
     return {
       todaySummary: todaySum,
       yesterdaySummary: yesterdaySum,
+      weekSummary: {
+        totalRevenue: weekTotal,
+        transactionCount: weekPayments.length,
+        payments: weekPayments,
+      },
       deltaPercent: pct,
       deltaDiff: diff,
     };
@@ -261,11 +280,54 @@ export function InzanDailyRevenueSummary({
     return '—';
   };
 
-  const activePayments = selectedTab === 'today' ? todaySummary.payments : yesterdaySummary.payments;
+  const activePayments =
+    selectedTab === 'today'
+      ? todaySummary.payments
+      : selectedTab === 'yesterday'
+        ? yesterdaySummary.payments
+        : weekSummary.payments;
+  const activeTotal =
+    selectedTab === 'today'
+      ? todaySummary.totalRevenue
+      : selectedTab === 'yesterday'
+        ? yesterdaySummary.totalRevenue
+        : weekSummary.totalRevenue;
   const activeDateLabel =
     selectedTab === 'today'
-      ? `Today (${todaySummary.displayDate})`
-      : `Yesterday (${yesterdaySummary.displayDate})`;
+      ? `Today [${todaySummary.displayDate}]`
+      : selectedTab === 'yesterday'
+        ? `Yesterday [${yesterdaySummary.displayDate}]`
+        : `Rolling 7 Days [${weekSummary.transactionCount} tx]`;
+
+  const sheetExpectedVal = sheetCompareInput.trim() === '' ? null : Number(sheetCompareInput);
+  const sheetVariance =
+    sheetExpectedVal !== null && Number.isFinite(sheetExpectedVal)
+      ? activeTotal - sheetExpectedVal
+      : null;
+
+  const handleExportReconciliationCsv = () => {
+    const headers = ['Date', 'Member', 'Package', 'Category', 'Method', 'Discount', 'Net Paid (LE)', 'Recorded By'];
+    const rows = activePayments.map(p => [
+      getPaymentDateKey(p),
+      `"${String(p.client_name || p.clientName || p.guestName || 'Walk-in').replace(/"/g, '""')}"`,
+      `"${String(p.packageType || '').replace(/"/g, '""')}"`,
+      normalizeCategoryBucket(p),
+      normalizeMethodBucket(p.method),
+      `"${formatDiscount(p).replace(/"/g, '""')}"`,
+      getPaymentAmount(p),
+      `"${resolveRecordedBy(p).replace(/"/g, '""')}"`,
+    ]);
+    const csv = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `inzan_sheet_reconcile_${selectedTab}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   const renderSummaryCard = (
     title: string,
@@ -288,8 +350,8 @@ export function InzanDailyRevenueSummary({
         }}
         className={`rounded-2xl border p-5 transition-all cursor-pointer ${
           isActive
-            ? 'border-indigo-500/50 bg-indigo-500/[0.03] dark:bg-indigo-500/[0.06] shadow-sm'
-            : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 hover:border-slate-300 dark:hover:border-slate-700'
+            ? 'border-foreground/50 bg-card shadow-xs'
+            : 'border-border bg-muted/20 hover:border-foreground/30'
         }`}
       >
         {/* Card Header */}
@@ -494,14 +556,65 @@ export function InzanDailyRevenueSummary({
 
       {/* Side-by-Side Cards: Today vs Yesterday */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {renderSummaryCard('Today (Current Day)', 'Current Day', todaySummary, true)}
-        {renderSummaryCard('Yesterday (Previous Day)', 'Previous Day', yesterdaySummary, false)}
+        {renderSummaryCard('Today [Current Day]', 'Current Day', todaySummary, true)}
+        {renderSummaryCard('Yesterday [Morning Close]', 'Previous Day', yesterdaySummary, false)}
+      </div>
+
+      {/* Google Sheet Morning Reconciliation Bar */}
+      <div className="rounded-xl border border-border bg-card p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div>
+          <p className="inzan-eyebrow text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">
+            [ GOOGLE SHEET RECONCILIATION · {selectedTab === 'today' ? 'TODAY' : selectedTab === 'yesterday' ? 'YESTERDAY' : '7-DAY ROLLING'} ]
+          </p>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            Enter your daily Google Sheet total to verify zero variance before retiring RedGITS. CRM Net:{' '}
+            <strong className="text-foreground tabular-nums">{activeTotal.toLocaleString()} LE</strong>
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="number"
+            inputMode="decimal"
+            value={sheetCompareInput}
+            onChange={(e) => setSheetCompareInput(e.target.value)}
+            placeholder="Sheet total [LE]"
+            className="h-9 w-40 rounded-lg border border-border bg-background px-3 text-xs font-mono text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+          />
+          {sheetVariance !== null && (
+            <span
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border ${
+                Math.abs(sheetVariance) < 1
+                  ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/30'
+                  : 'bg-rose-500/15 text-rose-500 border-rose-500/30'
+              }`}
+            >
+              {Math.abs(sheetVariance) < 1 ? (
+                <>
+                  <CheckCircle2 className="h-3.5 w-3.5" /> MATCHED [0 LE VARIANCE]
+                </>
+              ) : (
+                <>
+                  <AlertTriangle className="h-3.5 w-3.5" /> VARIANCE [{sheetVariance > 0 ? '+' : ''}
+                  {sheetVariance.toLocaleString()} LE]
+                </>
+              )}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={handleExportReconciliationCsv}
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-border bg-secondary text-secondary-foreground text-xs font-semibold hover:opacity-90 transition-opacity"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export CSV
+          </button>
+        </div>
       </div>
 
       {/* Toggleable Payments Ledger Section */}
       <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2 bg-slate-100 dark:bg-slate-800/90 p-1 rounded-xl w-fit">
+          <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800/90 p-1 rounded-xl w-fit">
             <button
               type="button"
               onClick={() => setSelectedTab('today')}
@@ -541,6 +654,27 @@ export function InzanDailyRevenueSummary({
                 }`}
               >
                 {yesterdaySummary.transactionCount}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSelectedTab('week')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
+                selectedTab === 'week'
+                  ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <span>7-Day Rolling</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] ${
+                  selectedTab === 'week'
+                    ? 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400'
+                    : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {weekSummary.transactionCount}
               </span>
             </button>
           </div>

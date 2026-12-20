@@ -307,4 +307,47 @@ console.log('Running Member Lifecycle & Global Status Engine tests...');
   assert.equal(note.nextFollowUp, '2026-12-05');
 }
 
+// Test 8: Regression — active & expiring-soon members have `hasActiveRenewal === true`
+// confirming AdvancedReports `packageMembersData` must NOT apply Expired `renewalFilter === 'OFF'`
+{
+  const activeMember: Partial<Client> = {
+    id: 'm-active-check',
+    name: 'Karim Active',
+    status: 'Active',
+    packages: [
+      {
+        id: 'p-act',
+        packageId: 'pkg-year',
+        packageName: 'Annual Membership',
+        status: 'Active',
+        startDate: '2026-01-01',
+        endDate: '2027-01-01',
+      },
+    ],
+  };
+  const expiringSoonMember: Partial<Client> = {
+    id: 'm-expiring-check',
+    name: 'Salma Expiring Soon',
+    status: 'Active',
+    packages: [
+      {
+        id: 'p-exp-soon',
+        packageId: 'pkg-month',
+        packageName: '1 Month',
+        status: 'Active',
+        startDate: '2026-09-29',
+        endDate: '2026-10-29',
+      },
+    ],
+  };
+
+  const actEval = computeMemberGlobalStatus(activeMember, refDate);
+  assert.equal(actEval.globalStatus, 'ACTIVE');
+  assert.equal(actEval.hasActiveRenewal, true);
+
+  const expSoonEval = computeMemberGlobalStatus(expiringSoonMember, refDate);
+  assert.equal(expSoonEval.globalStatus, 'EXPIRING_SOON');
+  assert.equal(expSoonEval.hasActiveRenewal, true);
+}
+
 console.log('All Member Lifecycle & Global Status Engine tests passed!');

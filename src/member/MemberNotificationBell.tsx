@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { db } from '../firebase';
-import { collection, doc, getDocs, limit, onSnapshot, orderBy, query, updateDoc, where } from 'firebase/firestore';
+import { collection, doc, getDocs, limit, onSnapshot, orderBy, query, setDoc, updateDoc, where } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { Button } from '@/components/ui/button';
 import { AlertTriangle, Bell, Calendar, Camera, Check, Gift, Info, Megaphone, Sparkles, X } from 'lucide-react';
@@ -102,13 +102,16 @@ export default function MemberNotificationBell({ clientId, onNavigate }: MemberN
     try {
       const raw = localStorage.getItem(readStorageKey);
       const parsed = raw ? JSON.parse(raw) : [];
-      const next = new Set<string>(Array.isArray(parsed) ? parsed : []);
-      if (Array.isArray(currentUser?.readNotifications)) {
-        currentUser.readNotifications.forEach((id) => next.add(String(id)));
-      }
-      setLocallyReadIds(next);
+      setLocallyReadIds((prev) => {
+        const next = new Set<string>(prev);
+        if (Array.isArray(parsed)) parsed.forEach((id) => next.add(String(id)));
+        if (Array.isArray(currentUser?.readNotifications)) {
+          currentUser.readNotifications.forEach((id) => next.add(String(id)));
+        }
+        return next;
+      });
     } catch {}
-  }, [readStorageKey, currentUser?.readNotifications]);
+  }, [uid, readStorageKey, currentUser?.readNotifications]);
 
   const persistLocalReadIds = (idsToMark: string[]) => {
     if (idsToMark.length === 0) return;
@@ -116,7 +119,7 @@ export default function MemberNotificationBell({ clientId, onNavigate }: MemberN
       const next = new Set(prev);
       idsToMark.forEach((id) => next.add(id));
       try {
-        localStorage.setItem(readStorageKey, JSON.stringify(Array.from(next)));
+        localStorage.setItem(readStorageKey, JSON.stringify(Array.from(next).slice(-500)));
       } catch {}
       return next;
     });
@@ -453,21 +456,30 @@ export default function MemberNotificationBell({ clientId, onNavigate }: MemberN
 
   const unreadCount = notifications.filter(n => !n.read).length;
 
+  const persistUserReadNotifications = async (newIds: string[]) => {
+    if (!uid || newIds.length === 0) return;
+    const existingRead = Array.isArray(currentUser?.readNotifications)
+      ? currentUser.readNotifications.map(String)
+      : [];
+    const merged = Array.from(
+      new Set([...existingRead, ...Array.from(locallyReadIds), ...newIds])
+    ).slice(-500);
+    await setDoc(doc(db, 'users', uid), { readNotifications: merged }, { merge: true }).catch(() => {});
+  };
+
   const markAsRead = async (notification: MemberNotification) => {
-    persistLocalReadIds([notification.id, `${notification.source}:${notification.id}`]);
+    const keys = [notification.id, `${notification.source}:${notification.id}`];
+    persistLocalReadIds(keys);
     if (notification.read) return;
     try {
-      if (notification.source === 'client-subcollection' && clientId) {
+      if (notification.id.startsWith('auto_')) {
+        await persistUserReadNotifications(keys);
+      } else if (notification.source === 'client-subcollection' && clientId) {
         await updateDoc(doc(db, 'clients', clientId, 'notifications', notification.id), { read: true });
       } else if (notification.source === 'top-level') {
         await updateDoc(doc(db, 'notifications', notification.id), { read: true });
-      } else if (notification.source === 'announcement' && uid) {
-        const existingRead = Array.isArray(currentUser?.readNotifications) ? currentUser.readNotifications : [];
-        if (!existingRead.includes(notification.id)) {
-          await updateDoc(doc(db, 'users', uid), {
-            readNotifications: Array.from(new Set([...existingRead, notification.id])),
-          }).catch(() => {});
-        }
+      } else if (notification.source === 'announcement') {
+        await persistUserReadNotifications([notification.id]);
       }
     } catch (err) {
       console.warn('[Member Notifications] Could not sync read status to Firestore (saved locally):', err);
@@ -475,15 +487,27 @@ export default function MemberNotificationBell({ clientId, onNavigate }: MemberN
   };
 
   const markAllRead = () => {
-    const unread = notifications.filter(n => !n.read);
+    const unread = notifications.filter((n) => !n.read);
     if (unread.length === 0) return;
     const allKeys: string[] = [];
+    const userDocKeys: string[] = [];
     unread.forEach((n) => {
       allKeys.push(n.id, `${n.source}:${n.id}`);
+      if (n.id.startsWith('auto_') || n.source === 'announcement') {
+        userDocKeys.push(n.id, `${n.source}:${n.id}`);
+      }
     });
     persistLocalReadIds(allKeys);
+    if (userDocKeys.length > 0) {
+      void persistUserReadNotifications(userDocKeys);
+    }
     unread.forEach((n) => {
-      void markAsRead(n);
+      if (n.id.startsWith('auto_')) return;
+      if (n.source === 'client-subcollection' && clientId) {
+        void updateDoc(doc(db, 'clients', clientId, 'notifications', n.id), { read: true }).catch(() => {});
+      } else if (n.source === 'top-level') {
+        void updateDoc(doc(db, 'notifications', n.id), { read: true }).catch(() => {});
+      }
     });
   };
 

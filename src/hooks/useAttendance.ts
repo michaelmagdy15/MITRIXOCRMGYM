@@ -16,6 +16,7 @@ import {
 import { enqueueOperation } from '../services/outbox';
 import { isTenantInzan } from '../utils/inzanOrg';
 import { resolveMaxDailyCheckins, formatCairoDateTime } from '../utils/inzanNote2Helpers';
+import { isD1AdapterActive } from '../lib/d1FirestoreAdapter';
 
 const CAIRO_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' });
 
@@ -53,7 +54,7 @@ export const useAttendance = (currentUser: User | null, clients: Client[]) => {
   // Load cached today attendances immediately from IndexedDB on mount (< 5ms)
   useEffect(() => {
     const tenantId = getTenantId();
-    if (!tenantId || effectiveRole === 'client' || effectiveRole === 'coach') return;
+    if (!tenantId || effectiveRole === 'client' || effectiveRole === 'coach' || isD1AdapterActive()) return;
 
     getLocalDb(tenantId)
       .then((ldb) => ldb.getAll('todayAttendance'))
@@ -104,9 +105,9 @@ export const useAttendance = (currentUser: User | null, clients: Client[]) => {
         setAttendances(fetched);
         setLoading(false);
 
-        // Background sync: keep today's attendance fresh in gymLocalDb
+        // Background sync: keep today's attendance fresh in gymLocalDb (skipped when D1 adapter manages cache)
         const tenantId = getTenantId();
-        if (tenantId && fetched.length > 0) {
+        if (tenantId && fetched.length > 0 && !isD1AdapterActive()) {
           const todayCairo = toCairoDateStr(new Date());
           const todayItems = fetched.filter(
             (a) => (a as any).sessionDate === todayCairo || toCairoDateStr(a.date) === todayCairo
@@ -130,10 +131,11 @@ export const useAttendance = (currentUser: User | null, clients: Client[]) => {
   const recordAttendance = async (clientId: string, branch: Branch) => {
     if (!currentUser) return;
     const tenantId = getTenantId();
+    const d1Active = isD1AdapterActive();
 
     try {
       let client = clients.find((c) => c.id === clientId);
-      if (!client) {
+      if (!client && !d1Active) {
         try {
           const localMember = await getMemberById(tenantId, clientId);
           if (localMember) {
@@ -160,18 +162,20 @@ export const useAttendance = (currentUser: User | null, clients: Client[]) => {
       if (activeNames.length > 0) {
         const defsByName = new Map<string, Package>();
 
-        // Check local package definitions first (< 2ms)
-        try {
-          const localPkgs = await getPackages(tenantId);
-          if (localPkgs && Array.isArray(localPkgs)) {
-            for (const pkg of localPkgs) {
-              if (pkg && pkg.name) {
-                defsByName.set(pkg.name, pkg as Package);
+        // Check local package definitions first (< 2ms, skipped on D1 to avoid redundant IndexedDB open)
+        if (!d1Active) {
+          try {
+            const localPkgs = await getPackages(tenantId);
+            if (localPkgs && Array.isArray(localPkgs)) {
+              for (const pkg of localPkgs) {
+                if (pkg && pkg.name) {
+                  defsByName.set(pkg.name, pkg as Package);
+                }
               }
             }
+          } catch (pkgErr) {
+            console.warn('[Attendance] Error reading local packages:', pkgErr);
           }
-        } catch (pkgErr) {
-          console.warn('[Attendance] Error reading local packages:', pkgErr);
         }
 
         // If definitions missing and network is available, try fast Firestore lookup with timeout
@@ -236,20 +240,22 @@ export const useAttendance = (currentUser: User | null, clients: Client[]) => {
         }
       }
 
-      // 2. Local IndexedDB check
-      try {
-        const localTodayRecords = await getTodayAttendanceForClient(tenantId, clientId, cairoDateStr);
-        for (const a of localTodayRecords) {
-          const aDate = a.date || a.checkedInAt;
-          const key = a.id || `${a.clientId || clientId}_${aDate}`;
-          if (!seenCheckinKeys.has(key)) {
-            seenCheckinKeys.add(key);
-            checkinCount++;
-            if (!firstCheckinDate && aDate) firstCheckinDate = aDate;
+      // 2. Local IndexedDB check (skipped when D1 adapter is active; attendances state is already live)
+      if (!d1Active) {
+        try {
+          const localTodayRecords = await getTodayAttendanceForClient(tenantId, clientId, cairoDateStr);
+          for (const a of localTodayRecords) {
+            const aDate = a.date || a.checkedInAt;
+            const key = a.id || `${a.clientId || clientId}_${aDate}`;
+            if (!seenCheckinKeys.has(key)) {
+              seenCheckinKeys.add(key);
+              checkinCount++;
+              if (!firstCheckinDate && aDate) firstCheckinDate = aDate;
+            }
           }
+        } catch (locAttErr) {
+          console.warn('[Attendance] Error fetching local today attendance:', locAttErr);
         }
-      } catch (locAttErr) {
-        console.warn('[Attendance] Error fetching local today attendance:', locAttErr);
       }
 
       // 3. Fallback to Firestore if no attendances found in memory/local and online
@@ -342,16 +348,18 @@ export const useAttendance = (currentUser: User | null, clients: Client[]) => {
       // Optimistically update React state immediately (< 5ms)
       setAttendances((prev) => [attendanceData, ...prev]);
 
-      // Record locally in gymLocalDb
-      try {
-        await recordLocalAttendance(tenantId, {
-          ...attendanceData,
-          sessionDate: cairoDateStr,
-          clientName: client.name || '',
-          memberId: (client as any).memberId,
-        });
-      } catch (locErr) {
-        console.warn('[Attendance] Failed to record local attendance in gymLocalDb:', locErr);
+      // Record locally in gymLocalDb (only needed on Firestore offline mode)
+      if (!d1Active) {
+        try {
+          await recordLocalAttendance(tenantId, {
+            ...attendanceData,
+            sessionDate: cairoDateStr,
+            clientName: client.name || '',
+            memberId: (client as any).memberId,
+          });
+        } catch (locErr) {
+          console.warn('[Attendance] Failed to record local attendance in gymLocalDb:', locErr);
+        }
       }
 
       // Deduct session locally from client state if applicable

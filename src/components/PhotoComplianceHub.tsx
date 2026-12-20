@@ -14,7 +14,7 @@ interface PhotoComplianceHubProps {
   enabled?: boolean;
 }
 
-export const PhotoComplianceHub: React.FC<PhotoComplianceHubProps> = ({
+const PhotoComplianceHubComponent: React.FC<PhotoComplianceHubProps> = ({
   clients,
   onSelectClient,
   enabled = true,
@@ -374,3 +374,6 @@ export const PhotoComplianceHub: React.FC<PhotoComplianceHubProps> = ({
     </>
   );
 };
+
+export const PhotoComplianceHub = React.memo(PhotoComplianceHubComponent);
+export default PhotoComplianceHub;

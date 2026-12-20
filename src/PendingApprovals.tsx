@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
-import { db } from './firebase';
+import { addDoc, collection, doc, limit, onSnapshot, query, updateDoc, where } from 'firebase/firestore';
+import { db, getTenantId } from './firebase';
 import {
   Clock,
   PackageCheck,
@@ -30,16 +30,57 @@ import type { Client } from './types';
 import { useAppContext } from './context';
 import { useAuth } from './contexts/AuthContext';
 import { buildWhatsAppPhotoRejectionUrl, openWhatsAppUrl } from './utils/whatsappTemplates';
+import InzanMultiStageApprovals from './components/InzanMultiStageApprovals';
 
 export default function PendingApprovals() {
   const { clients, packages, setActiveTab, setActiveClientId, updateClient, branding } = useAppContext();
   const { activateFromPending } = useAuth();
+  const isInzan = getTenantId() === 'inzanathletics' || (branding?.companyName || '').toLowerCase().includes('inzan');
 
-  const [activeTabValue, setActiveTabValue] = useState<string>('onboarding');
+  const [activeTabValue, setActiveTabValue] = useState<string>(isInzan ? 'digital' : 'onboarding');
   const [search, setSearch] = useState('');
   const [selectedPackages, setSelectedPackages] = useState<Record<string, string>>({});
   const [activatingId, setActivatingId] = useState<string | null>(null);
   const [liveOnboardingClients, setLiveOnboardingClients] = useState<Client[]>([]);
+  const [guestLeads, setGuestLeads] = useState<any[]>([]);
+
+  useEffect(() => {
+    const gq = query(collection(db, 'pendingAccounts'), limit(100));
+    const unsubGuests = onSnapshot(
+      gq,
+      (snap) => {
+        setGuestLeads(
+          snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as any) }))
+            .filter((item) => item.kind === 'guest_lead' && item.status === 'pending')
+        );
+      },
+      () => {}
+    );
+    return () => unsubGuests();
+  }, []);
+
+  const handlePromoteGuestLead = async (guest: any) => {
+    try {
+      const nowIso = new Date().toISOString();
+      await addDoc(collection(db, 'clients'), {
+        name: guest.name || 'Guest Visitor',
+        phone: guest.phone || '',
+        email: guest.email || '',
+        leadSource: guest.leadSource || 'Walk-in',
+        status: 'Lead',
+        stage: 'Trial/Visit',
+        isGuestRegistration: true,
+        createdAt: guest.createdAt || nowIso,
+        updatedAt: nowIso,
+      });
+      await updateDoc(doc(db, 'pendingAccounts', guest.id), { status: 'approved', promotedAt: nowIso });
+      setGuestLeads((prev) => prev.filter((g) => g.id !== guest.id));
+      toast.success(`Promoted ${guest.name} to CRM Leads!`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to promote guest lead.');
+    }
+  };
 
   useEffect(() => {
     const q = query(
@@ -248,7 +289,13 @@ export default function PendingApprovals() {
       {/* Tabs */}
       <Tabs value={activeTabValue} onValueChange={setActiveTabValue} className="w-full">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <TabsList className="grid grid-cols-2 w-full sm:w-[380px]">
+          <TabsList className="flex flex-wrap sm:inline-flex w-full sm:w-auto gap-1">
+            {isInzan && (
+              <TabsTrigger value="digital" className="gap-2 font-bold text-xs sm:text-sm">
+                <ShieldCheck className="h-4 w-4" />
+                <span>Digital Approvals</span>
+              </TabsTrigger>
+            )}
             <TabsTrigger value="onboarding" className="gap-2 font-bold text-xs sm:text-sm">
               <UserCheck className="h-4 w-4" />
               <span>Onboarding</span>
@@ -256,6 +303,15 @@ export default function PendingApprovals() {
                 {pendingClients.length}
               </Badge>
             </TabsTrigger>
+            {isInzan && (
+              <TabsTrigger value="guest-leads" className="gap-2 font-bold text-xs sm:text-sm">
+                <UserCheck className="h-4 w-4" />
+                <span>Guest QR Leads</span>
+                <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 h-4">
+                  {guestLeads.length}
+                </Badge>
+              </TabsTrigger>
+            )}
             <TabsTrigger value="photos" className="gap-2 font-bold text-xs sm:text-sm">
               <Camera className="h-4 w-4" />
               <span>Photo Approvals</span>
@@ -527,6 +583,36 @@ export default function PendingApprovals() {
             </div>
           )}
         </TabsContent>
+
+        {isInzan && (
+          <TabsContent value="digital" className="mt-4">
+            <InzanMultiStageApprovals />
+          </TabsContent>
+        )}
+
+        {isInzan && (
+          <TabsContent value="guest-leads" className="mt-4 space-y-3">
+            {guestLeads.length === 0 ? (
+              <Card><CardContent className="py-10 text-center text-xs text-muted-foreground">No pending Guest QR registrations right now.</CardContent></Card>
+            ) : (
+              guestLeads.map((guest) => (
+                <Card key={guest.id} className="border-border bg-card">
+                  <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <p className="font-bold text-sm">{guest.name}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {guest.phone} {guest.email ? `· ${guest.email}` : ''} · Source: <strong>{guest.leadSource || 'Walk-in'}</strong>
+                      </p>
+                    </div>
+                    <Button size="sm" onClick={() => handlePromoteGuestLead(guest)}>
+                      Promote to CRM Lead →
+                    </Button>
+                  </CardContent>
+                </Card>
+              ))
+            )}
+          </TabsContent>
+        )}
       </Tabs>
 
       {/* Reject Reason Modal Dialog */}

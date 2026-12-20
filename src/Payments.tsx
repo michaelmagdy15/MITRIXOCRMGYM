@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { useAppContext } from './context';
+import { useAppData, useAppNavigationActions, useHeaderSearchActions } from './context';
 import { useLanguage } from './contexts/LanguageContext';
 import { SALES_NAME_MAPPING, toCanonical, isAssignableSalesUser, resolveClientSalesRep } from './constants';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -12,7 +12,18 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { format, parseISO, addDays } from 'date-fns';
 import { safeFormatDate, safeAddDays, toValidDate, safeIsoDate, getGymDateString } from './utils/dateUtils';
-import { Payment, Client, RefundDetails } from './types';
+import { Payment, Client, RefundDetails, PaymentTenderLeg } from './types';
+import SimpleSaleWizardModal from './components/simple/SimpleSaleWizardModal';
+import { SplitTenderBuilder } from './components/SplitTenderBuilder';
+import {
+  aggregateTenderTotals,
+  buildPaymentTenderPayload,
+  formatMethodShortLabel,
+  getPaymentTenderColumns,
+  normalizePaymentTenders,
+  paymentIncludesMethod,
+} from './utils/paymentTenders';
+import { resolveEffectiveUiMode } from './utils/uiMode';
 import { resolveUserDisplay } from './utils/resolveUserDisplay';
 import { calculatePricing, computeFixedDiscountFromTargetPrice, formatCurrencyAmount, getEffectivePaymentCollected, buildSyncedPaymentAmountUpdates, buildSyncedEditPaymentUpdates, resolveUpgradePreviousPaymentSummary, resolveSelectedUpgradeCredit, type UpgradeCreditMode } from './utils/pricing';
 import PricingDiscountControls, { QUICK_DISCOUNT_REASONS, DEFAULT_PRICING_STATE, validateDiscountJustification, validatePartialOrDiscountChoice, type PricingControlsState } from './components/PricingDiscountControls';
@@ -21,23 +32,31 @@ import { addDoc, collection } from 'firebase/firestore';
 import { formatCairoDateTime } from './utils/inzanNote2Helpers';
 import { getEgyptDate } from './utils';
 import { holdPayment, releasePayment, getHoldStatusInfo } from './utils/holdUtils';
-import { Plus, DollarSign, CreditCard, Banknote, FileText, Smartphone, Printer, Search, Trash2, ChevronLeft, ChevronRight, User, UserPlus, Pause, Play, TrendingUp, Receipt, RotateCcw, Tag, MoreHorizontal, SlidersHorizontal, X } from 'lucide-react';
+import { Plus, DollarSign, CreditCard, Banknote, FileText, Smartphone, Printer, Search, Trash2, ChevronLeft, ChevronRight, User, UserPlus, Pause, Play, TrendingUp, Receipt, RotateCcw, Tag, MoreHorizontal, SlidersHorizontal, X, Sparkles } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Checkbox } from '@/components/ui/checkbox';
 import { AlertDialog } from './components/AlertDialog';
 import { PaymentCategory, PAYMENT_CATEGORIES, resolvePaymentCategory } from './utils/paymentCategories';
 import { createApprovalRequest } from './services/approvalService';
 import CascadingPackageSelector from './components/CascadingPackageSelector';
-import { canReassignMemberSalesRep, isPaymentEditableByStaff, getRevenueScopeForUser, isPaymentInRevenueScope } from './utils/permissions';
+import {
+  canReassignMemberSalesRep,
+  isFinanceOrAccountantUser,
+  isGeneralManagerOrCEO,
+  isPaymentEditableByStaff,
+  getRevenueScopeForUser,
+  isPaymentInRevenueScope,
+} from './utils/permissions';
 import { validateMembershipEligibility } from './utils/membershipRules';
 import { resolvePaymentBranch, normalizeBranchName, isVirtualBranch } from './utils/branchUtils';
 import { matchesPhoneSearch } from './utils/phoneUtils';
 import { matchesFuzzyNameSearch, scoreNameMatch } from './utils/fuzzyNameSearch';
 import { rankClientsForPicker, RankedClientMatch } from './utils/memberSearch';
 import { lookupExactClientById } from './utils/clientRemoteLookup';
-import { toCanonicalBranchId } from './utils/memberCategories';
+import { toCanonicalBranchId, MEMBER_CATEGORIES, MemberCategory } from './utils/memberCategories';
 import { isTenantInzan, isValidNationalIdOrPassport, isValidEgyptianMobile } from './utils/inzanOrg';
 import { db, getTenantId } from './firebase';
+import { fetchPaymentsPageD1, isD1AdapterActive, type PaymentsPageD1Response } from './lib/d1FirestoreAdapter';
 import { uploadTenantAsset } from './services/storageService';
 import { addAuditLog } from './services/auditService';
 import { useOperationId } from './hooks/useOperationId';
@@ -53,7 +72,7 @@ import {
 } from './utils/egyptianPayments';
 import { ShiftHandoverDialog } from './components/ShiftHandoverDialog';
 
-function Payments() {
+function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } = {}) {
   const { t, language, isRtl } = useLanguage();
   const {
     clients,
@@ -66,8 +85,6 @@ function Payments() {
     canDeletePayments,
     branches,
     processPaymentTransaction,
-    setActiveTab,
-    setActiveClientId,
     features,
     packages,
     coaches,
@@ -82,7 +99,9 @@ function Payments() {
     historicalPaymentsLoaded,
     loadingHistoricalPayments,
     can,
-  } = useAppContext();
+  } = useAppData();
+  const { setActiveTab, setActiveClientId } = useAppNavigationActions();
+  const { clearHeaderSearch } = useHeaderSearchActions();
   const userByIdMap = React.useMemo(() => new Map(users.map(u => [u.id, u])), [users]);
   const visiblePackages = React.useMemo(() => {
     return packages.filter(p => {
@@ -138,15 +157,46 @@ function Payments() {
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
 
   const isInzan = isTenantInzan(branding?.companyName) || getTenantId() === 'inzanathletics';
+  const resolvedSimpleMode = React.useMemo(() => {
+    if (typeof propSimpleMode === 'boolean') return propSimpleMode;
+    try {
+      const saved = currentUser?.id ? localStorage.getItem(`inzan_ui_mode_${currentUser.id}`) : null;
+      if (!isInzan) {
+        const isAdminOrMgr = ['super_admin', 'crm_admin', 'admin', 'manager'].includes(currentUser?.role || '');
+        if (!isAdminOrMgr) return true;
+        return saved === 'simple';
+      }
+      return resolveEffectiveUiMode(currentUser, saved) === 'simple';
+    } catch {
+      return isInzan ? resolveEffectiveUiMode(currentUser, null) === 'simple' : false;
+    }
+  }, [isInzan, propSimpleMode, currentUser]);
+  const [simplePaymentOpen, setSimplePaymentOpen] = useState(false);
+  const [simpleWizardClient, setSimpleWizardClient] = useState<Client | null>(null);
+  const [hasOpenedAdvancedPos, setHasOpenedAdvancedPos] = useState<boolean>(isNewPaymentOpen);
+  useEffect(() => {
+    if (isNewPaymentOpen && !hasOpenedAdvancedPos) {
+      setHasOpenedAdvancedPos(true);
+    }
+  }, [isNewPaymentOpen, hasOpenedAdvancedPos]);
+  // Pre-warm Advanced POS off the critical frame while Simple Mode is open so the very first mode switch is instant
+  useEffect(() => {
+    if (!simplePaymentOpen || hasOpenedAdvancedPos) return;
+    const timer = window.setTimeout(() => {
+      React.startTransition(() => setHasOpenedAdvancedPos(true));
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [simplePaymentOpen, hasOpenedAdvancedPos]);
   const showSplitTender = features?.splitTenderPayments !== undefined ? features.splitTenderPayments : true;
   const showCorporateDiscounts = features?.corporateDiscounts !== undefined ? features.corporateDiscounts : isInzan;
   const isCurrentUserAdmin = currentUser?.role === 'admin' || currentUser?.role === 'super_admin' || currentUser?.role === 'crm_admin';
   const isSalesManager = canReassignMemberSalesRep(currentUser);
 
-  // RedGITS v17.12 Parity: Dual-Tender Split Payment + Even Installment Schedule Builder State
+  // RedGITS v17.12 Parity: Unlimited N-Way Split Payment + Dynamic Installment Schedule Builder State
   const [useSplitTender, setUseSplitTender] = useState(false);
   const [secondaryMethod, setSecondaryMethod] = useState<Payment['method']>('Credit Card');
   const [primaryTenderAmount, setPrimaryTenderAmount] = useState('');
+  const [paymentTenders, setPaymentTenders] = useState<PaymentTenderLeg[]>([{ method: 'Cash', amount: 0 }]);
   const [installmentCount, setInstallmentCount] = useState(2);
   const [firstInstallmentDueDate, setFirstInstallmentDueDate] = useState(() => format(addDays(new Date(), 30), 'yyyy-MM-dd'));
 
@@ -178,6 +228,7 @@ function Payments() {
   const [editNotes, setEditNotes] = useState('');
   const [editBranch, setEditBranch] = useState('');
   const [editMethod, setEditMethod] = useState<Payment['method']>('Cash');
+  const [editTenders, setEditTenders] = useState<PaymentTenderLeg[]>([{ method: 'Cash', amount: 0 }]);
   const [editSalesName, setEditSalesName] = useState('');
   const [editCoachName, setEditCoachName] = useState('');
   const [editClientName, setEditClientName] = useState('');
@@ -227,7 +278,7 @@ function Payments() {
   const [newClientBranch, setNewClientBranch] = useState('');
   const [newClientLinked, setNewClientLinked] = useState(false);
   const [newClientGender, setNewClientGender] = useState<'Male' | 'Female' | 'Other' | 'Prefer not to say'>('Male');
-  const [newClientCategory, setNewClientCategory] = useState<'Kids Only' | 'Kids Pro' | 'Junior Only' | 'Junior Advanced' | 'Adults'>('Adults');
+  const [newClientCategory, setNewClientCategory] = useState<MemberCategory>('Adults');
   const [pendingNewPhone, setPendingNewPhone] = useState<string | null>(null);
   const [isWalkInGuest, setIsWalkInGuest] = useState(false);
   const [guestClientName, setGuestClientName] = useState('');
@@ -277,14 +328,10 @@ function Payments() {
   const [receiptNumber, setReceiptNumber] = useState('');
   const [isMemberOnHold, setIsMemberOnHold] = useState(false);
 
-  // Load older payments only on demand (e.g. filtering before 30d window or clicking "Load Historical Payments")
-  useEffect(() => {
-    if (!filterDateFrom || historicalPaymentsLoaded || loadingHistoricalPayments || !fetchHistoricalPayments) return;
-    const thirtyDaysAgoStr = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-    if (filterDateFrom < thirtyDaysAgoStr) {
-      fetchHistoricalPayments();
-    }
-  }, [filterDateFrom, historicalPaymentsLoaded, loadingHistoricalPayments, fetchHistoricalPayments]);
+  // Server-side D1 historical pagination state (hooks resolved below after revenueScope/isRep)
+  const [serverArchiveMode, setServerArchiveMode] = useState(false);
+  const [serverPaymentsPage, setServerPaymentsPage] = useState<PaymentsPageD1Response<Payment> | null>(null);
+  const [loadingServerPayments, setLoadingServerPayments] = useState(false);
 
   const uniqueUpgradePackages = React.useMemo(() => {
     const seen = new Set<string>();
@@ -306,9 +353,12 @@ function Payments() {
   const [isUpgradeDialogOpen, setIsUpgradeDialogOpen] = useState(false);
   const [upgradePaymentId, setUpgradePaymentId] = useState<string | null>(null);
   const [upgradePackageType, setUpgradePackageType] = useState('');
-  const [upgradePackageSearch, setUpgradePackageSearch] = useState('');
   const [upgradeMethod, setUpgradeMethod] = useState<Payment['method']>('Cash');
   const [upgradeInstapayRef, setUpgradeInstapayRef] = useState('');
+  const [upgradeTenders, setUpgradeTenders] = useState<PaymentTenderLeg[]>([{ method: 'Cash', amount: 0 }]);
+  const [upgradeInstallmentCount, setUpgradeInstallmentCount] = useState(2);
+  const [upgradeFirstDueDate, setUpgradeFirstDueDate] = useState(() => format(addDays(new Date(), 30), 'yyyy-MM-dd'));
+  const [upgradeNotes, setUpgradeNotes] = useState('');
   const [upgradeStartDate, setUpgradeStartDate] = useState(format(new Date(), 'yyyy-MM-dd'));
   const [upgradeCreditMode, setUpgradeCreditMode] = useState<UpgradeCreditMode>('full_paid');
   const [upgradeCustomCredit, setUpgradeCustomCredit] = useState('');
@@ -339,6 +389,7 @@ function Payments() {
   }, [isFormDirty]);
 
   const canDeletePayment = canDeletePayments;
+  const canReconcilePayments = can('payments.reconcile') || can('payments.edit');
 
   const adminUsers = React.useMemo(
     () =>
@@ -461,6 +512,9 @@ function Payments() {
   }, []);
 
   const canApplyDiscount = can('payments.apply_discount') || isCurrentUserAdmin || currentUser?.role === 'manager';
+  const canProcessRefund =
+    can('payments.refund') &&
+    (isFinanceOrAccountantUser(currentUser) || currentUser?.role === 'super_admin');
   const pricingBreakdown = calculatePricing({
     grossAmount: amount ? Number(amount) : 0,
     discountType: discountType || 'none',
@@ -634,9 +688,58 @@ function Payments() {
       return;
     }
 
-    if (method === 'Instapay' && instapayRef && !/^\d{12}$/.test(instapayRef)) {
+    const effectiveLegs: PaymentTenderLeg[] =
+      paymentTenders.length >= 2
+        ? paymentTenders.filter((l) => Number(l.amount) > 0)
+        : useSplitTender
+          ? [
+              {
+                method,
+                amount: Math.min(pricingBreakdown.amountPaid, Math.max(0, parseFloat(primaryTenderAmount) || 0)),
+                instapayRef: method === 'Instapay' ? instapayRef : undefined,
+              },
+              {
+                method: secondaryMethod,
+                amount: calculateSplitTenderRemaining(
+                  pricingBreakdown.amountPaid,
+                  Math.min(pricingBreakdown.amountPaid, Math.max(0, parseFloat(primaryTenderAmount) || 0))
+                ).remainingDebt,
+                instapayRef: secondaryMethod === 'Instapay' ? instapayRef : undefined,
+              },
+            ].filter((l) => l.amount > 0)
+          : [
+              {
+                method: (paymentTenders[0]?.method || method) as Payment['method'],
+                amount: pricingBreakdown.amountPaid,
+                instapayRef:
+                  (paymentTenders[0]?.method || method) === 'Instapay'
+                    ? (paymentTenders[0]?.instapayRef || instapayRef)
+                    : undefined,
+              },
+            ];
+
+    if (paymentTenders.length >= 2) {
+      const splitSum = effectiveLegs.reduce((s, l) => s + Number(l.amount || 0), 0);
+      if (Math.abs(splitSum - pricingBreakdown.amountPaid) > 0.5) {
+        setAlertTitle('Split Total Mismatch');
+        setAlertDescription(
+          `Split payment methods total (${splitSum.toLocaleString()} LE) must equal Paid Today (${pricingBreakdown.amountPaid.toLocaleString()} LE). Click "Fill" or "Split Evenly".`
+        );
+        setAlertOpen(true);
+        return;
+      }
+    }
+
+    const tenderPayload = buildPaymentTenderPayload(
+      effectiveLegs,
+      method,
+      pricingBreakdown.amountPaid,
+      instapayRef
+    );
+
+    if (tenderPayload.instapayRef && !/^\d{10,16}$/.test(tenderPayload.instapayRef)) {
       setAlertTitle('Invalid Reference');
-      setAlertDescription('Please enter a valid 12-digit Instapay reference number.');
+      setAlertDescription('Please enter a valid 10-16 digit Instapay reference number.');
       setAlertOpen(true);
       return;
     }
@@ -736,12 +839,42 @@ function Payments() {
         (branches.length > 0 ? branches[0] : 'Maxim Compound');
       const effectiveBranch = normalizeBranchName(rawBranchCandidate) || (branches.length > 0 ? branches[0] : 'Maxim Compound');
 
-      const parsedPrimaryTender = useSplitTender
-        ? Math.min(pricingBreakdown.amountPaid, Math.max(0, parseFloat(primaryTenderAmount) || 0))
-        : pricingBreakdown.amountPaid;
-      const parsedSecondaryTender = useSplitTender
-        ? calculateSplitTenderRemaining(pricingBreakdown.amountPaid, parsedPrimaryTender).remainingDebt
-        : 0;
+      const effectiveLegs: PaymentTenderLeg[] =
+        paymentTenders.length >= 2
+          ? paymentTenders.filter((l) => Number(l.amount) > 0)
+          : useSplitTender
+            ? [
+                {
+                  method,
+                  amount: Math.min(pricingBreakdown.amountPaid, Math.max(0, parseFloat(primaryTenderAmount) || 0)),
+                  instapayRef: method === 'Instapay' ? instapayRef : undefined,
+                },
+                {
+                  method: secondaryMethod,
+                  amount: calculateSplitTenderRemaining(
+                    pricingBreakdown.amountPaid,
+                    Math.min(pricingBreakdown.amountPaid, Math.max(0, parseFloat(primaryTenderAmount) || 0))
+                  ).remainingDebt,
+                  instapayRef: secondaryMethod === 'Instapay' ? instapayRef : undefined,
+                },
+              ].filter((l) => l.amount > 0)
+            : [
+                {
+                  method: (paymentTenders[0]?.method || method) as Payment['method'],
+                  amount: pricingBreakdown.amountPaid,
+                  instapayRef:
+                    (paymentTenders[0]?.method || method) === 'Instapay'
+                      ? (paymentTenders[0]?.instapayRef || instapayRef)
+                      : undefined,
+                },
+              ];
+
+      const tenderPayload = buildPaymentTenderPayload(
+        effectiveLegs,
+        method,
+        pricingBreakdown.amountPaid,
+        instapayRef
+      );
 
       const generatedInstallments =
         pricingBreakdown.remainingBalance > 0
@@ -758,11 +891,6 @@ function Payments() {
             }))
           : undefined;
 
-      const splitNoteSuffix =
-        useSplitTender && parsedSecondaryTender > 0
-          ? ` [Split Tender: ${method} ${parsedPrimaryTender} LE + ${secondaryMethod} ${parsedSecondaryTender} LE]`
-          : '';
-
       await processPaymentTransaction({
         clientId: isGuest ? 'WALK-IN-GUEST' : clientId,
         clientName: effectiveClientName,
@@ -775,12 +903,12 @@ function Payments() {
         amount: finalAmount,
         originalAmount: parseFloat(amount),
         amount_paid: pricingBreakdown.amountPaid,
-        method,
-        instapayRef: method === 'Instapay' ? instapayRef : undefined,
+        method: tenderPayload.method,
+        instapayRef: tenderPayload.instapayRef,
         packageType: finalPackageType,
         packageCategory: finalCategory,
         coachName: isPT ? resolvedCoachName : undefined,
-        notes: `${notes || ''}${splitNoteSuffix}`.trim(),
+        notes: `${notes || ''}${tenderPayload.splitNoteSuffix}`.trim(),
         receiptSerial: receiptNumber.trim() || undefined,
         sales_rep_id: effectiveSalesRepId || '',
         salesName: effectiveSalesName || '',
@@ -800,13 +928,57 @@ function Payments() {
         discountReason: discountReason !== 'Standard' ? discountReason : undefined,
         discountReasonText: discountType && pricingBreakdown.discountAmount > 0 ? discountReasonText.trim() : undefined,
         installments: generatedInstallments,
-        secondaryMethod: useSplitTender && parsedSecondaryTender > 0 ? secondaryMethod : undefined,
-        primaryTenderAmount: useSplitTender ? parsedPrimaryTender : undefined,
-        secondaryTenderAmount: useSplitTender && parsedSecondaryTender > 0 ? parsedSecondaryTender : undefined,
+        secondaryMethod: tenderPayload.secondaryMethod,
+        primaryTenderAmount: tenderPayload.primaryTenderAmount,
+        secondaryTenderAmount: tenderPayload.secondaryTenderAmount,
+        paymentTenders: tenderPayload.paymentTenders,
         operationId: newPaymentOperationId
       });
       if (isInzan && !isGuest && clientId && discountReason === 'Corporate' && corporateProofUrl) {
         await updateClient(clientId, { corporateProofUrl } as Partial<Client>);
+      }
+      if (isInzan && currentUser && !isGeneralManagerOrCEO(currentUser)) {
+        const grossPrice = parseFloat(amount) || 0;
+        const discountPct = grossPrice > 0 ? Math.round((pricingBreakdown.discountAmount / grossPrice) * 100) : 0;
+        if (finalAmount <= 0 && grossPrice > 0) {
+          createApprovalRequest(
+            'complimentary_membership',
+            {
+              subject: `${effectiveClientName} — ${finalPackageType} [Complimentary 0 LE]`,
+              paymentId: newPaymentOperationId,
+              clientId: clientId || 'WALK-IN-GUEST',
+              packageType: finalPackageType,
+              amount: 0,
+              originalAmount: grossPrice,
+            },
+            discountReasonText.trim() || `Complimentary ${finalPackageType} recorded by ${currentUser.name || 'Staff'}`,
+            currentUser.id,
+            currentUser.name || 'Staff',
+            currentUser.role,
+            clientId || newPaymentOperationId,
+            'client',
+            'General Manager'
+          ).catch(() => {});
+        } else if (pricingBreakdown.discountAmount > 0 && (discountPct >= 15 || discountReason === 'Promotional')) {
+          createApprovalRequest(
+            'discount',
+            {
+              subject: `${effectiveClientName} — ${finalPackageType} [${discountPct}% Discount]`,
+              paymentId: newPaymentOperationId,
+              originalAmount: grossPrice,
+              discountPercentage: discountPct,
+              newAmount: finalAmount,
+              amount: finalAmount,
+            },
+            discountReasonText.trim() || `${discountReason} discount (${discountPct}%) applied at POS`,
+            currentUser.id,
+            currentUser.name || 'Staff',
+            currentUser.role,
+            newPaymentOperationId,
+            'payment',
+            'Sales Manager'
+          ).catch(() => {});
+        }
       }
       if (!isGuest && selectedClient) {
         notifyPaymentWithWhatsAppReceipt({
@@ -880,6 +1052,7 @@ function Payments() {
       setUseSplitTender(false);
       setPrimaryTenderAmount('');
       setSecondaryMethod('Credit Card');
+      setPaymentTenders([{ method: 'Cash', amount: 0 }]);
       setInstallmentCount(2);
     } finally {
       isSubmittingPaymentRef.current = false;
@@ -955,7 +1128,8 @@ function Payments() {
       setAlertOpen(true);
       return;
     }
-    if (upgradeMethod === 'Instapay' && upgradeInstapayRef && !/^\d{12}$/.test(upgradeInstapayRef)) {
+    const badUpgradeIpn = upgradeTenders.find((l) => l.method === 'Instapay' && l.instapayRef && !/^\d{12}$/.test(l.instapayRef));
+    if (badUpgradeIpn || (upgradeMethod === 'Instapay' && upgradeInstapayRef && !/^\d{12}$/.test(upgradeInstapayRef))) {
       setAlertTitle('Invalid Reference');
       setAlertDescription('Please enter a valid 12-digit Instapay reference number.');
       setAlertOpen(true);
@@ -1005,6 +1179,15 @@ function Payments() {
       setAlertOpen(true);
       return;
     }
+    if (upgradeTenders.length >= 2) {
+      const splitSum = upgradeTenders.filter((l) => Number(l.amount) > 0).reduce((s, l) => s + Number(l.amount || 0), 0);
+      if (Math.abs(splitSum - upgradePricingResult.amountPaid) > 0.5) {
+        setAlertTitle('Split Payment Mismatch');
+        setAlertDescription(`Split payment methods total (${splitSum.toLocaleString()} LE) must equal Paid Amount (${upgradePricingResult.amountPaid.toLocaleString()} LE).`);
+        setAlertOpen(true);
+        return;
+      }
+    }
     const upgradePartialCheck = validatePartialOrDiscountChoice(upgradePricing, upgradePricingResult);
     if (!upgradePartialCheck.valid) {
       setAlertTitle('Underpayment / Discount Required');
@@ -1023,6 +1206,37 @@ function Payments() {
       const clientBranchNorm = normalizeBranchName(client.branch);
       const prevPkgName = upgradeSummary.currentPackageName || upgradeSummary.currentPkg?.packageName || payment.packageType;
 
+      const effectiveUpgradeLegs: PaymentTenderLeg[] =
+        upgradeTenders.length >= 2
+          ? upgradeTenders.filter((l) => Number(l.amount) > 0)
+          : [
+              {
+                method: (upgradeTenders[0]?.method || upgradeMethod || 'Cash') as Payment['method'],
+                amount: upgradePricingResult.amountPaid,
+                instapayRef: upgradeTenders[0]?.instapayRef || upgradeInstapayRef || undefined,
+              },
+            ];
+      const upgradeTenderPayload = buildPaymentTenderPayload(
+        effectiveUpgradeLegs,
+        (effectiveUpgradeLegs[0]?.method || upgradeMethod || 'Cash') as Payment['method'],
+        upgradePricingResult.amountPaid,
+        upgradeInstapayRef
+      );
+      const upgradeGeneratedInstallments =
+        upgradePricingResult.remainingBalance > 0.5
+          ? splitInstallmentsEvenly(
+              upgradePricingResult.remainingBalance,
+              upgradeInstallmentCount,
+              upgradeFirstDueDate,
+              30
+            ).map((inst) => ({
+              id: `inst_${inst.index}_${Date.now()}`,
+              amount: inst.amount,
+              dueDate: inst.dueDate,
+              status: 'pending' as const,
+            }))
+          : undefined;
+
       await processPaymentTransaction({
         clientId: client.id,
         clientName: client.name,
@@ -1034,8 +1248,14 @@ function Payments() {
         amount: upgradePricingResult.netAmount,
         originalAmount: grossAmount,
         amount_paid: upgradePricingResult.amountPaid,
-        method: upgradeMethod,
-        instapayRef: upgradeMethod === 'Instapay' ? upgradeInstapayRef : undefined,
+        method: upgradeTenderPayload.method,
+        secondaryMethod: upgradeTenderPayload.secondaryMethod,
+        primaryTenderAmount: upgradeTenderPayload.primaryTenderAmount,
+        secondaryTenderAmount: upgradeTenderPayload.secondaryTenderAmount,
+        paymentTenders: upgradeTenderPayload.paymentTenders,
+        instapayRef: upgradeTenderPayload.instapayRef,
+        installments: upgradeGeneratedInstallments,
+        notes: `${upgradeNotes || ''}${upgradeTenderPayload.splitNoteSuffix || ''}`.trim() || undefined,
         packageType: pkg.name,
         packageCategory: resolvePaymentCategory(pkg.name, pkg.category),
         sales_rep_id: payment.sales_rep_id,
@@ -1070,7 +1290,12 @@ function Payments() {
           newPrice: grossAmount,
           priceDifference: upgradePricingResult.netAmount,
           amountPaid: upgradePricingResult.amountPaid,
-          method: upgradeMethod,
+          method: upgradeTenderPayload.method,
+          secondaryMethod: upgradeTenderPayload.secondaryMethod,
+          paymentTenders: upgradeTenderPayload.paymentTenders,
+          cashAmount: upgradeTenderPayload.cashAmount,
+          cardAmount: upgradeTenderPayload.cardAmount,
+          instapayAmount: upgradeTenderPayload.instapayAmount,
           branch: clientBranchNorm || client.branch || '',
           salesName: payment.salesName || currentUser?.name || 'Staff',
           createdBy: currentUser?.name || 'Staff',
@@ -1081,9 +1306,11 @@ function Payments() {
       setIsUpgradeDialogOpen(false);
       setUpgradePaymentId(null);
       setUpgradePackageType('');
-      setUpgradePackageSearch('');
       setUpgradeMethod('Cash');
       setUpgradeInstapayRef('');
+      setUpgradeTenders([{ method: 'Cash', amount: 0 }]);
+      setUpgradeInstallmentCount(2);
+      setUpgradeNotes('');
       setUpgradeStartDate(format(new Date(), 'yyyy-MM-dd'));
       setUpgradeCreditMode('full_paid');
       setUpgradeCustomCredit('');
@@ -1125,6 +1352,12 @@ function Payments() {
 
   const handleRequestRefund = async () => {
     if (!refundPaymentId || !currentUser) return;
+    if (!canProcessRefund) {
+      setAlertTitle('Accounting Access Only');
+      setAlertDescription('Refunds can only be processed by the Accounting / Finance team.');
+      setAlertOpen(true);
+      return;
+    }
     
     const payment = payments.find(p => p.id === refundPaymentId);
     if (!payment) return;
@@ -1167,17 +1400,26 @@ function Payments() {
         amount: parsedAmount,
         refundMethod: effectiveMethod,
       };
+      const paidDate = toValidDate(payment.created_at || payment.date);
+      const hoursSincePayment = paidDate
+        ? Math.max(0, Math.round(((Date.now() - paidDate.getTime()) / 3600000) * 10) / 10)
+        : 999;
+      const within72HoursPolicy = hoursSincePayment <= 72;
 
       await createApprovalRequest(
         'refund',
         {
           ...refundDetails,
+          subject: `${clientDisplayName} — ${payment.packageType || 'Membership'} Refund`,
           clientId: payment.clientId,
           clientName: clientDisplayName,
           packageType: payment.packageType,
           originalAmount: payment.amount,
           originalMethod: payment.method,
           entitlementId: payment.linkedEntitlementId,
+          paymentDate: payment.date || payment.created_at,
+          hoursSincePayment,
+          within72HoursPolicy,
         },
         refundReason.trim(),
         currentUser.id,
@@ -1185,7 +1427,7 @@ function Payments() {
         currentUser.role,
         payment.id,
         'payment',
-        'manager'
+        'Department Manager'
       );
       
       setIsRefundDialogOpen(false);
@@ -1227,9 +1469,13 @@ function Payments() {
     const labelReceiptTitle = isArabic ? 'إيصال دفع' : 'Payment Receipt';
     const labelCoachName = isArabic ? 'المدرب' : 'Coach';
 
+    const invoiceTenders = normalizePaymentTenders(payment);
     // Localize payment method
-    let displayMethod = payment.method;
-    if (isArabic) {
+    let displayMethod =
+      invoiceTenders.length >= 2
+        ? invoiceTenders.map((l) => `${formatMethodShortLabel(l.method)} ${l.amount.toLocaleString()} LE`).join(' + ')
+        : payment.method;
+    if (isArabic && invoiceTenders.length <= 1) {
       switch (payment.method) {
         case 'Cash': displayMethod = 'نقداً' as any; break;
         case 'Credit Card': displayMethod = 'فيزا / كارت' as any; break;
@@ -1366,9 +1612,7 @@ function Payments() {
     const paidNow = getEffectivePaymentCollected(payment);
     const netTotal = Number(payment.amount) || 0;
     const remBalance = Math.max(0, netTotal - paidNow);
-    const splitSecondaryMethod = (payment as any).secondaryMethod;
-    const splitPrimaryAmt = (payment as any).primaryTenderAmount;
-    const splitSecondaryAmt = (payment as any).secondaryTenderAmount;
+    const thermalTenders = normalizePaymentTenders(payment);
     const installmentsList: any[] = Array.isArray((payment as any).installments) ? (payment as any).installments : [];
     const cashierName = userByIdMap.get(payment.recordedBy || '')?.name || (payment as any).recordedByName || currentUser?.name || 'Reception';
     const branchLabel = resolvePaymentBranch(payment, client) !== 'Unknown' ? resolvePaymentBranch(payment, client) : 'MAIN';
@@ -1414,9 +1658,13 @@ function Payments() {
           <div class="row"><span>Net Package Total:</span><span>${netTotal.toLocaleString()} LE</span></div>
           <div class="row bold"><span>PAID NOW:</span><span>${paidNow.toLocaleString()} LE</span></div>
           ${
-            splitSecondaryMethod && splitSecondaryAmt > 0
-              ? `<div class="row small"><span>- ${payment.method}:</span><span>${Number(splitPrimaryAmt || 0).toLocaleString()} LE</span></div>
-                 <div class="row small"><span>- ${splitSecondaryMethod}:</span><span>${Number(splitSecondaryAmt).toLocaleString()} LE</span></div>`
+            thermalTenders.length >= 2
+              ? thermalTenders
+                  .map(
+                    (leg) =>
+                      `<div class="row small"><span>- ${leg.method}${leg.instapayRef ? ' (' + leg.instapayRef + ')' : ''}:</span><span>${Number(leg.amount || 0).toLocaleString()} LE</span></div>`
+                  )
+                  .join('')
               : `<div class="row small"><span>Method:</span><span>${payment.method}${payment.instapayRef ? ' (' + payment.instapayRef + ')' : ''}</span></div>`
           }
           ${
@@ -1471,18 +1719,17 @@ function Payments() {
 
     let grandTotalCollected = 0;
     for (const p of activePayments) {
-      const paidVal = getEffectivePaymentCollected(p);
-      const secMethod = (p as any).secondaryMethod as string | undefined;
-      const priAmt = Number((p as any).primaryTenderAmount) || 0;
-      const secAmt = Number((p as any).secondaryTenderAmount) || 0;
-
-      if (secMethod && secAmt > 0) {
-        totalsByMethod[p.method] = (totalsByMethod[p.method] || 0) + priAmt;
-        totalsByMethod[secMethod] = (totalsByMethod[secMethod] || 0) + secAmt;
+      const legs = normalizePaymentTenders(p);
+      if (legs.length > 0) {
+        for (const leg of legs) {
+          totalsByMethod[leg.method] = (totalsByMethod[leg.method] || 0) + leg.amount;
+          grandTotalCollected += leg.amount;
+        }
       } else {
+        const paidVal = getEffectivePaymentCollected(p);
         totalsByMethod[p.method] = (totalsByMethod[p.method] || 0) + paidVal;
+        grandTotalCollected += paidVal;
       }
-      grandTotalCollected += paidVal;
     }
 
     win.document.write(`
@@ -1661,6 +1908,34 @@ function Payments() {
 
   const revenueScope = React.useMemo(() => getRevenueScopeForUser(currentUser), [currentUser]);
 
+  const hasClientOnlyPaymentSubFilters =
+    filterPackage !== 'All' ||
+    filterCoach !== 'All' ||
+    filterSalesName !== 'All' ||
+    filterShowOnlyHeld;
+  const thirtyDaysAgoStr = React.useMemo(
+    () => new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+    []
+  );
+  const isHistoricalDateRange = Boolean(filterDateFrom && filterDateFrom < thirtyDaysAgoStr);
+  const canUseServerPaymentsD1 =
+    isD1AdapterActive() &&
+    !historicalPaymentsLoaded &&
+    !isRep &&
+    (!isInzan || revenueScope === 'all') &&
+    !hasClientOnlyPaymentSubFilters;
+  const useServerPagedPaymentsD1 =
+    canUseServerPaymentsD1 && (serverArchiveMode || isHistoricalDateRange);
+
+  // Load older payments only on demand; on D1, simple historical date filters stay in 50-row SQL pages
+  useEffect(() => {
+    if (!filterDateFrom || historicalPaymentsLoaded || loadingHistoricalPayments || !fetchHistoricalPayments) return;
+    if (filterDateFrom < thirtyDaysAgoStr) {
+      if (canUseServerPaymentsD1) return;
+      fetchHistoricalPayments();
+    }
+  }, [filterDateFrom, thirtyDaysAgoStr, canUseServerPaymentsD1, historicalPaymentsLoaded, loadingHistoricalPayments, fetchHistoricalPayments]);
+
   const filteredPayments = React.useMemo(() => {
     let result = payments.filter(payment => {
       if (isInzan && revenueScope !== 'all' && !isPaymentInRevenueScope(payment, revenueScope)) {
@@ -1699,8 +1974,8 @@ function Payments() {
         if (!matchesName && !matchesId && !matchesPhone && !matchesAmount && !matchesRef) return false;
       }
 
-      // Method filter
-      if (deferredFilterMethod !== 'All' && payment.method !== deferredFilterMethod) return false;
+      // Method filter (matches single or split tender legs)
+      if (!paymentIncludesMethod(payment, deferredFilterMethod)) return false;
 
       // Branch filter (via payment and client)
       if (deferredFilterBranch !== 'All') {
@@ -1785,10 +2060,57 @@ function Payments() {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [deferredSearchTerm, deferredFilterMethod, deferredFilterBranch, deferredFilterPackage, deferredFilterCoach, deferredFilterDateFrom, deferredFilterDateTo, deferredSortConfig, deferredFilterShowOnlyHeld]);
+  }, [deferredSearchTerm, deferredFilterMethod, deferredFilterBranch, deferredFilterPackage, deferredFilterCoach, deferredFilterDateFrom, deferredFilterDateTo, deferredSortConfig, deferredFilterShowOnlyHeld, serverArchiveMode]);
 
-  const totalPages = Math.ceil(filteredPayments.length / itemsPerPage);
-  const paginatedPayments = filteredPayments.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
+  useEffect(() => {
+    if (!useServerPagedPaymentsD1) {
+      setLoadingServerPayments(false);
+      return;
+    }
+    let cancelled = false;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    setLoadingServerPayments(true);
+    fetchPaymentsPageD1<Payment>(
+      {
+        page: currentPage,
+        pageSize: itemsPerPage,
+        dateFrom: deferredFilterDateFrom || undefined,
+        dateTo: deferredFilterDateTo || undefined,
+        q: deferredSearchTerm || undefined,
+        branch: deferredFilterBranch !== 'All' ? deferredFilterBranch : undefined,
+        method: deferredFilterMethod !== 'All' ? deferredFilterMethod : undefined,
+      },
+      controller?.signal
+    )
+      .then((res) => {
+        if (!cancelled && res) {
+          setServerPaymentsPage(res);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingServerPayments(false);
+      });
+    return () => {
+      cancelled = true;
+      controller?.abort();
+    };
+  }, [
+    useServerPagedPaymentsD1,
+    currentPage,
+    itemsPerPage,
+    deferredFilterDateFrom,
+    deferredFilterDateTo,
+    deferredSearchTerm,
+    deferredFilterBranch,
+    deferredFilterMethod,
+  ]);
+
+  const totalPages = useServerPagedPaymentsD1
+    ? (serverPaymentsPage?.totalPages ?? 1)
+    : Math.ceil(filteredPayments.length / itemsPerPage);
+  const paginatedPayments = useServerPagedPaymentsD1
+    ? (serverPaymentsPage?.docs ?? [])
+    : filteredPayments.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
 
   const canViewBranchTotals = React.useMemo(() => {
     if (!currentUser) return false;
@@ -1798,6 +2120,11 @@ function Payments() {
   }, [currentUser]);
 
   const METHODS = ['Cash', 'Credit Card', 'Bank Transfer', 'Instapay', 'Other'] as const;
+
+  const tenderTotals = React.useMemo(
+    () => aggregateTenderTotals(filteredPayments),
+    [filteredPayments]
+  );
 
   const branchTotals = React.useMemo(() => {
     if (!canViewBranchTotals) return null;
@@ -1809,10 +2136,19 @@ function Payments() {
       const branch = resolvePaymentBranch(p, client);
       if (!totals[branch]) totals[branch] = { Cash: 0, 'Credit Card': 0, 'Bank Transfer': 0, Instapay: 0, Other: 0, Total: 0 };
       const row = totals[branch]!;
-      const m = (METHODS as readonly string[]).includes(p.method) ? p.method : 'Other';
-      const collected = getEffectivePaymentCollected(p);
-      row[m] = (row[m] || 0) + collected;
-      row.Total = (row.Total || 0) + collected;
+      const legs = normalizePaymentTenders(p);
+      if (legs.length > 0) {
+        for (const leg of legs) {
+          const bucket = (METHODS as readonly string[]).includes(leg.method) ? leg.method : 'Other';
+          row[bucket] = (row[bucket] || 0) + leg.amount;
+          row.Total = (row.Total || 0) + leg.amount;
+        }
+      } else {
+        const m = (METHODS as readonly string[]).includes(p.method) ? p.method : 'Other';
+        const collected = getEffectivePaymentCollected(p);
+        row[m] = (row[m] || 0) + collected;
+        row.Total = (row.Total || 0) + collected;
+      }
     }
     return totals;
   }, [canViewBranchTotals, filteredPayments, clients]);
@@ -1888,7 +2224,7 @@ function Payments() {
   );
 
   const handleCascadeCategoryChange = useCallback(
-    (cat: 'Kids Only' | 'Kids Pro' | 'Junior Only' | 'Junior Advanced' | 'Adults') => {
+    (cat: MemberCategory) => {
       if (isCreatingNew) setNewClientCategory(cat);
     },
     [isCreatingNew]
@@ -1937,9 +2273,10 @@ function Payments() {
     return issues;
   })();
 
-  if (isNewPaymentOpen) {
-    return (
-      <div className="min-h-[calc(100vh-4rem)] space-y-6 pb-16 animate-in fade-in duration-150">
+  return (
+    <>
+      {hasOpenedAdvancedPos && (
+        <div className={isNewPaymentOpen ? 'min-h-[calc(100vh-4rem)] space-y-6 pb-16' : 'hidden'}>
         {/* Sticky Full-Screen Header Bar */}
         <div className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-border/60 bg-background/95 backdrop-blur-xl px-5 py-4 shadow-lg">
           <div className="flex items-center gap-3">
@@ -1963,8 +2300,25 @@ function Payments() {
             </div>
           </div>
 
-          {/* Live Financial Summary Badges */}
+          {/* Mode Switcher + Live Financial Summary Badges */}
           <div className="flex flex-wrap items-center gap-2">
+            {isInzan && (
+              <div className="inline-flex rounded-xl border bg-muted/60 p-0.5 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const preClient = clientId ? findClientById(clientId) || null : null;
+                    setIsNewPaymentOpen(false);
+                    setSimpleWizardClient(preClient);
+                    setSimplePaymentOpen(true);
+                  }}
+                  className="px-3 py-1.5 rounded-lg text-muted-foreground hover:text-foreground cursor-pointer inline-flex items-center gap-1"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-emerald-500" /> Simple Mode
+                </button>
+                <span className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground">Advanced POS</span>
+              </div>
+            )}
             <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1.5 text-xs">
               <span className="text-muted-foreground font-semibold mr-1.5">Net Due:</span>
               <span className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
@@ -2092,11 +2446,9 @@ function Payments() {
                           value={newClientCategory}
                           onChange={e => setNewClientCategory(e.target.value as any)}
                         >
-                          <option value="Adults">Adults</option>
-                          <option value="Kids Only">Kids Only</option>
-                          <option value="Kids Pro">Kids Pro</option>
-                          <option value="Junior Only">Junior Only</option>
-                          <option value="Junior Advanced">Junior Advanced</option>
+                          {MEMBER_CATEGORIES.map((cat) => (
+                            <option key={cat} value={cat}>{cat}</option>
+                          ))}
                         </select>
                         {isInzan && (
                           <Input
@@ -2503,6 +2855,10 @@ function Payments() {
                           <option value={2}>2 Even Installments</option>
                           <option value={3}>3 Even Installments</option>
                           <option value={4}>4 Even Installments</option>
+                          <option value={5}>5 Even Installments</option>
+                          <option value={6}>6 Even Installments</option>
+                          <option value={9}>9 Even Installments</option>
+                          <option value={12}>12 Even Installments</option>
                         </select>
                       </div>
                       <div>
@@ -2678,125 +3034,56 @@ function Payments() {
             </div>
 
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">{t('payments.payment_method')}</Label>
-                {showSplitTender && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !useSplitTender;
-                      setUseSplitTender(next);
-                      if (next && !primaryTenderAmount) {
-                        setPrimaryTenderAmount(String(Math.round(pricingBreakdown.amountPaid / 2)));
+              {(() => {
+                const selClientObj = clientId && !isWalkInGuest ? findClientById(clientId) : undefined;
+                const walletBal = Number((selClientObj as any)?.walletBalance || 0);
+                const syncedLegs: PaymentTenderLeg[] =
+                  paymentTenders.length >= 2
+                    ? paymentTenders
+                    : [
+                        {
+                          method: (paymentTenders[0]?.method || method) as Payment['method'],
+                          amount: pricingBreakdown.amountPaid,
+                          ...(paymentTenders[0]?.instapayRef || instapayRef
+                            ? { instapayRef: paymentTenders[0]?.instapayRef || instapayRef }
+                            : {}),
+                        },
+                      ];
+                return (
+                  <SplitTenderBuilder
+                    totalDue={pricingBreakdown.netAmount}
+                    paidNow={pricingBreakdown.amountPaid}
+                    onPaidNowChange={(nextPaid) => {
+                      if (nextPaid < pricingBreakdown.netAmount) {
+                        setAllowPartialPayment(true);
+                        setAmountPaid(String(nextPaid));
+                      } else {
+                        setAllowPartialPayment(false);
+                        setAmountPaid('');
                       }
                     }}
-                    className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border transition-all ${
-                      useSplitTender
-                        ? 'bg-primary text-primary-foreground border-primary'
-                        : 'bg-muted/50 text-muted-foreground border-border hover:border-primary/40'
-                    }`}
-                  >
-                    {useSplitTender ? '✓ Split Tender (2 Methods)' : '+ Split Tender (Cash + Instapay / Visa)'}
-                  </button>
-                )}
-              </div>
-              <Select value={method} onValueChange={(v) => v && setMethod(v as Payment['method'])}>
-                <SelectTrigger className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-5 text-lg">
-                  <SelectValue placeholder={t('payments.payment_method')} />
-                </SelectTrigger>
-                <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
-                  <SelectItem value="Cash" className="rounded-xl py-3 px-4">{t('dashboard.cash')}</SelectItem>
-                  <SelectItem value="Credit Card" className="rounded-xl py-3 px-4">{t('dashboard.visa')}</SelectItem>
-                  <SelectItem value="Instapay" className="rounded-xl py-3 px-4">{t('dashboard.instapay')}</SelectItem>
-                  <SelectItem value="Wallet Balance" className="rounded-xl py-3 px-4">💳 Wallet Cash Balance</SelectItem>
-                  <SelectItem value="ValU" className="rounded-xl py-3 px-4">ValU (BNPL Installments)</SelectItem>
-                  <SelectItem value="Sympl" className="rounded-xl py-3 px-4">Sympl (Pay Later)</SelectItem>
-                  <SelectItem value="Souhoola" className="rounded-xl py-3 px-4">Souhoola (BNPL)</SelectItem>
-                  <SelectItem value="Fawry" className="rounded-xl py-3 px-4">Fawry Reference Code</SelectItem>
-                  <SelectItem value="Bank Transfer" className="rounded-xl py-3 px-4">Bank Transfer</SelectItem>
-                  <SelectItem value="Other" className="rounded-xl py-3 px-4">{t('leads.tabs.other')}</SelectItem>
-                </SelectContent>
-              </Select>
-
-              {clientId && !isWalkInGuest && (() => {
-                const selClient = findClientById(clientId);
-                const wBal = Number((selClient as any)?.walletBalance || 0);
-                if (wBal <= 0 && method !== 'Wallet Balance' && (!useSplitTender || secondaryMethod !== 'Wallet Balance')) return null;
-                return (
-                  <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs">
-                    <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                      💳 Member Wallet Cash Balance: <span className="font-mono font-black">{wBal.toLocaleString()} LE</span>
-                    </span>
-                    {wBal > 0 && wBal < pricingBreakdown.amountPaid && !useSplitTender && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMethod('Wallet Balance');
-                          setUseSplitTender(true);
-                          setPrimaryTenderAmount(String(wBal));
-                          setSecondaryMethod('Cash');
-                        }}
-                        className="text-[11px] font-bold underline text-emerald-600 dark:text-emerald-400 hover:opacity-80"
-                      >
-                        Apply {wBal.toLocaleString()} LE + Split Remainder
-                      </button>
-                    )}
-                  </div>
+                    tenders={syncedLegs}
+                    onTendersChange={(nextLegs) => {
+                      setPaymentTenders(nextLegs);
+                      if (nextLegs[0]?.method) setMethod(nextLegs[0].method);
+                      if (nextLegs.length === 2) {
+                        setUseSplitTender(true);
+                        setPrimaryTenderAmount(String(nextLegs[0]?.amount || 0));
+                        setSecondaryMethod(nextLegs[1]?.method || 'Credit Card');
+                      } else {
+                        setUseSplitTender(false);
+                      }
+                      const firstIpn = nextLegs.find((l) => l.method === 'Instapay' && l.instapayRef)?.instapayRef;
+                      setInstapayRef(firstIpn || '');
+                    }}
+                    showInstallments={false}
+                    walletBalance={walletBal}
+                  />
                 );
               })()}
-
-              {useSplitTender && (
-                <div className="p-3 rounded-xl border border-primary/25 bg-primary/5 space-y-2.5">
-                  <div className="text-[11px] font-bold uppercase text-primary">
-                    Dual-Tender Split (Pay Type 1 + Pay Type 2)
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <Label className="text-[10px] font-bold uppercase text-muted-foreground">
-                        {method} Amount (LE)
-                      </Label>
-                      <Input
-                        type="number"
-                        value={primaryTenderAmount}
-                        onChange={(e) => setPrimaryTenderAmount(e.target.value)}
-                        placeholder="0"
-                        className="h-9 bg-background font-mono text-xs font-bold"
-                      />
-                    </div>
-                    <div>
-                      <Label className="text-[10px] font-bold uppercase text-muted-foreground">
-                        Pay Type 2 Method
-                      </Label>
-                      <select
-                        value={secondaryMethod}
-                        onChange={(e) => setSecondaryMethod(e.target.value as Payment['method'])}
-                        className="w-full h-9 rounded-md bg-background border px-2 text-xs font-bold"
-                      >
-                        <option value="Credit Card">Visa / Credit Card</option>
-                        <option value="Instapay">Instapay</option>
-                        <option value="Cash">Cash</option>
-                        <option value="Wallet Balance">Wallet Cash Balance</option>
-                        <option value="ValU">ValU</option>
-                        <option value="Sympl">Sympl</option>
-                        <option value="Bank Transfer">Bank Transfer</option>
-                      </select>
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between text-xs pt-1 border-t border-primary/15">
-                    <span className="text-muted-foreground">Auto-calculated {secondaryMethod}:</span>
-                    <span className="font-mono font-bold text-primary">
-                      {calculateSplitTenderRemaining(
-                        pricingBreakdown.amountPaid,
-                        parseFloat(primaryTenderAmount) || 0
-                      ).remainingDebt.toLocaleString()}{' '}
-                      LE
-                    </span>
-                  </div>
-                </div>
-              )}
             </div>
 
-            {(method === 'Instapay' || (useSplitTender && secondaryMethod === 'Instapay')) && (
+            {paymentTenders.some((l) => l.method === 'Instapay') && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">
@@ -2835,13 +3122,17 @@ function Payments() {
                   onChange={(e) => {
                     const rawVal = e.target.value;
                     const parsed = validateOrExtractInstapayRef(rawVal);
-                    setInstapayRef(parsed.valid ? parsed.normalizedRef : rawVal.replace(/\D/g, '').slice(0, 16));
+                    const cleanRef = parsed.valid ? parsed.normalizedRef : rawVal.replace(/\D/g, '').slice(0, 16);
+                    setInstapayRef(cleanRef);
+                    setPaymentTenders((prev) =>
+                      prev.map((l) => (l.method === 'Instapay' ? { ...l, instapayRef: cleanRef } : l))
+                    );
                   }} 
                 />
               </div>
             )}
 
-            {(['ValU', 'Sympl', 'Souhoola'] as const).includes(method as any) && (
+            {paymentTenders.some((l) => (['ValU', 'Sympl', 'Souhoola'] as const).includes(l.method as any)) && (
               <div className="p-3.5 rounded-2xl border border-purple-500/30 bg-purple-500/5 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-extrabold uppercase text-purple-600 dark:text-purple-400">
@@ -2921,22 +3212,24 @@ function Payments() {
               </div>
             </div>
 
-            <div className="space-y-3">
-              <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">{t('leads.branch') || 'Branch'}</Label>
-              <Select 
-                value={paymentBranch || (branches.length > 0 ? branches[0] : '')} 
-                onValueChange={(v) => v && setPaymentBranch(v)}
-              >
-                <SelectTrigger className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-5 text-lg">
-                  <SelectValue placeholder={t('leads.branch') || 'Select Branch'} />
-                </SelectTrigger>
-                <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
-                  {branches.map(b => (
-                    <SelectItem key={b} value={b} className="rounded-xl py-3 px-4">{b}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+            {!(isInzan || branches.length <= 1) && (
+              <div className="space-y-3">
+                <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">{t('leads.branch') || 'Branch'}</Label>
+                <Select 
+                  value={paymentBranch || (branches.length > 0 ? branches[0] : '')} 
+                  onValueChange={(v) => v && setPaymentBranch(v)}
+                >
+                  <SelectTrigger className="h-12 md:h-14 rounded-xl md:rounded-2xl bg-background dark:bg-background/50 border-input dark:border-white/10 shadow-xs px-5 text-lg">
+                    <SelectValue placeholder={t('leads.branch') || 'Select Branch'} />
+                  </SelectTrigger>
+                  <SelectContent className="rounded-2xl border border-border dark:border-white/10 shadow-2xl">
+                    {branches.map(b => (
+                      <SelectItem key={b} value={b} className="rounded-xl py-3 px-4">{b}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
 
             <div className="col-span-full space-y-3">
               {(() => {
@@ -3173,70 +3466,11 @@ function Payments() {
             </Button>
           </div>
         </div>
+        </div>
+      )}
 
-        {/* Reassign Sales Attribution Confirmation Dialog */}
-        <Dialog open={salesReassignConfirmOpen} onOpenChange={setSalesReassignConfirmOpen}>
-          <DialogContent className="max-w-md rounded-2xl p-6">
-            <DialogHeader>
-              <DialogTitle className="text-lg font-bold flex items-center gap-2 text-amber-600">
-                <ShieldAlert className="h-5 w-5" />
-                Reassign Sales Commission
-              </DialogTitle>
-            </DialogHeader>
-            <div className="py-3 text-sm space-y-3">
-              <p>
-                Are you sure you want to reassign sales commission from{' '}
-                <strong className="text-foreground">{reassignPaymentTarget?.oldName || 'Unassigned'}</strong> to{' '}
-                <strong className="text-emerald-600">{reassignPaymentTarget?.newName}</strong>?
-              </p>
-              <p className="text-xs text-muted-foreground bg-muted/40 p-3 rounded-xl border">
-                This action modifies commission attribution and will be recorded in the permanent audit trail.
-              </p>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="outline" size="sm" onClick={() => setSalesReassignConfirmOpen(false)}>
-                Cancel
-              </Button>
-              <Button
-                size="sm"
-                className="bg-amber-600 hover:bg-amber-700 text-white font-bold"
-                onClick={async () => {
-                  if (reassignPaymentTarget) {
-                    if (reassignPaymentTarget.isEdit) {
-                      setEditSalesName(reassignPaymentTarget.newName);
-                    } else {
-                      setSalesName(reassignPaymentTarget.newName);
-                    }
-                    await addAuditLog(
-                      'UPDATE',
-                      'PAYMENT',
-                      reassignPaymentTarget.paymentId || clientId || 'new',
-                      `Reassigned sales commission from ${reassignPaymentTarget.oldName || 'unassigned'} to ${reassignPaymentTarget.newName}`,
-                      currentUser?.name
-                    );
-                  }
-                  setSalesReassignConfirmOpen(false);
-                }}
-              >
-                Confirm Reassignment
-              </Button>
-            </div>
-          </DialogContent>
-        </Dialog>
-
-        <AlertDialog 
-          isOpen={alertOpen}
-          onOpenChange={setAlertOpen}
-          title={alertTitle}
-          description={alertDescription}
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap justify-between items-center gap-2">
+      <div className={isNewPaymentOpen ? 'hidden' : 'space-y-4'}>
+        <div className="flex flex-wrap justify-between items-center gap-2">
         <h2 className="text-2xl font-bold tracking-tight">{t('payments.title')}</h2>
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -3278,13 +3512,54 @@ function Payments() {
             <Receipt className="h-4 w-4 text-primary" />
             Shift Z-Report (80mm)
           </Button>
-          <Button
-            type="button"
-            onClick={() => setIsNewPaymentOpen(true)}
-            className="gap-2 font-bold shadow-md shadow-primary/20"
-          >
-            <Plus className="h-4 w-4" /> {t('payments.record_payment')}
-          </Button>
+          {isInzan ? (
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                onClick={() => {
+                  setSimpleWizardClient(null);
+                  if (resolvedSimpleMode) {
+                    setSimplePaymentOpen(true);
+                  } else {
+                    setIsNewPaymentOpen(true);
+                  }
+                }}
+                className="gap-2 font-bold shadow-md shadow-primary/20 bg-emerald-600 hover:bg-emerald-700 text-white"
+              >
+                {resolvedSimpleMode ? <Sparkles className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+                {t('payments.record_payment')}
+              </Button>
+              <div className="inline-flex rounded-xl border bg-muted/50 p-0.5 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSimpleWizardClient(null);
+                    setSimplePaymentOpen(true);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg hover:bg-emerald-600 hover:text-white transition cursor-pointer"
+                  title="Open 3-step Simple Payment Flow"
+                >
+                  Simple
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsNewPaymentOpen(true)}
+                  className="px-2.5 py-1.5 rounded-lg hover:bg-primary hover:text-primary-foreground transition cursor-pointer"
+                  title="Open Full Advanced POS Form"
+                >
+                  Advanced
+                </button>
+              </div>
+            </div>
+          ) : (
+            <Button
+              type="button"
+              onClick={() => setIsNewPaymentOpen(true)}
+              className="gap-2 font-bold shadow-md shadow-primary/20"
+            >
+              <Plus className="h-4 w-4" /> {t('payments.record_payment')}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -3307,6 +3582,7 @@ function Payments() {
                   placeholder={t('payments.filters.search')}
                   className="pl-9 h-10 bg-muted/30 border-border/50 focus-visible:ring-1 text-sm"
                   value={searchTerm}
+                  onFocus={() => clearHeaderSearch()}
                   onChange={(e) => setSearchTerm(e.target.value)}
                 />
                 {searchTerm && (
@@ -3338,17 +3614,19 @@ function Payments() {
                 <option value="Other">{t('common.other')}</option>
               </select>
 
-              <select
-                aria-label={t('payments.filters.branch')}
-                className="flex h-10 w-[135px] sm:w-[155px] items-center justify-between rounded-md bg-muted/30 border border-border/50 px-2.5 py-1.5 text-xs sm:text-sm font-medium focus:outline-none focus:ring-1 focus:ring-ring"
-                value={filterBranch}
-                onChange={(e) => setFilterBranch(e.target.value)}
-              >
-                <option value="All">{t('dashboard.all_branches')}</option>
-                {branches.map(b => (
-                  <option key={b} value={b}>{b}</option>
-                ))}
-              </select>
+              {!(isInzan || branches.length <= 1) && (
+                <select
+                  aria-label={t('payments.filters.branch')}
+                  className="flex h-10 w-[135px] sm:w-[155px] items-center justify-between rounded-md bg-muted/30 border border-border/50 px-2.5 py-1.5 text-xs sm:text-sm font-medium focus:outline-none focus:ring-1 focus:ring-ring"
+                  value={filterBranch}
+                  onChange={(e) => setFilterBranch(e.target.value)}
+                >
+                  <option value="All">{t('dashboard.all_branches')}</option>
+                  {branches.map(b => (
+                    <option key={b} value={b}>{b}</option>
+                  ))}
+                </select>
+              )}
 
               <select
                 aria-label={t('payments.filters.sort_by')}
@@ -3380,6 +3658,25 @@ function Payments() {
                   </span>
                 )}
               </Button>
+
+              {!historicalPaymentsLoaded && canUseServerPaymentsD1 && (
+                <Button
+                  type="button"
+                  variant={serverArchiveMode ? 'default' : 'outline'}
+                  size="sm"
+                  className="h-10 px-3 text-xs font-semibold shrink-0"
+                  onClick={() => {
+                    setServerArchiveMode((prev) => !prev);
+                    setCurrentPage(1);
+                  }}
+                >
+                  {loadingServerPayments
+                    ? 'Loading Archive Page...'
+                    : serverArchiveMode
+                      ? 'Showing All-Time Archive (Fast)'
+                      : 'Browse All-Time Archive'}
+                </Button>
+              )}
 
               {!historicalPaymentsLoaded && fetchHistoricalPayments && (
                 <Button
@@ -3544,6 +3841,66 @@ function Payments() {
         </Card>
       )}
 
+      {useServerPagedPaymentsD1 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3.5 py-2 text-xs">
+          <div className="flex items-center gap-2 font-medium">
+            <Badge variant="secondary" className="text-[10px] font-bold">Fast D1 Server Archive</Badge>
+            <span>
+              Showing page {serverPaymentsPage?.page ?? currentPage} of {serverPaymentsPage?.totalPages ?? 1} ({(serverPaymentsPage?.total ?? 0).toLocaleString()} matching historical payments · Total Collected: {(serverPaymentsPage?.totalCollected ?? 0).toLocaleString()} {t('payments.currency_le')})
+            </span>
+          </div>
+          {serverArchiveMode && (
+            <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => setServerArchiveMode(false)}>
+              Back to 30d Live Shift View
+            </Button>
+          )}
+        </div>
+      )}
+
+      {/* ── Dedicated Cash / Credit / InstaPay Filtered Totals Strip ── */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5">
+        <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-3.5 py-2.5">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 flex items-center gap-1">
+            <Banknote className="h-3.5 w-3.5" /> Cash
+          </div>
+          <div className="text-base sm:text-lg font-black tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
+            {tenderTotals.cash.toLocaleString()} {t('payments.currency_le')}
+          </div>
+        </div>
+        <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 px-3.5 py-2.5">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-300 flex items-center gap-1">
+            <CreditCard className="h-3.5 w-3.5" /> Credit / Visa
+          </div>
+          <div className="text-base sm:text-lg font-black tabular-nums text-sky-600 dark:text-sky-400 mt-0.5">
+            {tenderTotals.card.toLocaleString()} {t('payments.currency_le')}
+          </div>
+        </div>
+        <div className="rounded-xl border border-purple-500/25 bg-purple-500/5 px-3.5 py-2.5">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-purple-700 dark:text-purple-300 flex items-center gap-1">
+            <Smartphone className="h-3.5 w-3.5" /> InstaPay
+          </div>
+          <div className="text-base sm:text-lg font-black tabular-nums text-purple-600 dark:text-purple-400 mt-0.5">
+            {tenderTotals.instapay.toLocaleString()} {t('payments.currency_le')}
+          </div>
+        </div>
+        <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 px-3.5 py-2.5">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300 flex items-center gap-1">
+            <DollarSign className="h-3.5 w-3.5" /> Other / Wallet / BNPL
+          </div>
+          <div className="text-base sm:text-lg font-black tabular-nums text-amber-600 dark:text-amber-400 mt-0.5">
+            {tenderTotals.other.toLocaleString()} {t('payments.currency_le')}
+          </div>
+        </div>
+        <div className="col-span-2 lg:col-span-1 rounded-xl border border-primary/25 bg-primary/5 px-3.5 py-2.5">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+            Collected Total ({tenderTotals.count})
+          </div>
+          <div className="text-base sm:text-lg font-black tabular-nums text-primary mt-0.5">
+            {tenderTotals.total.toLocaleString()} {t('payments.currency_le')}
+          </div>
+        </div>
+      </div>
+
       <Card className="overflow-hidden">
         <CardContent className="p-0">
           <div className="overflow-x-auto">
@@ -3554,8 +3911,11 @@ function Payments() {
                   <TableHead>{t('payments.table.client')} & {t('payments.table.package')}</TableHead>
                   <TableHead className="hidden sm:table-cell">Target Coach</TableHead>
                   <TableHead>{t('payments.table.amount')}</TableHead>
-                  <TableHead className="hidden sm:table-cell">{t('payments.table.method')} & {t('payments.table.branch')}</TableHead>
-                  <TableHead className="hidden md:table-cell">{t('payments.table.sales_member')}</TableHead>
+                  <TableHead className="hidden sm:table-cell text-right text-emerald-700 dark:text-emerald-300">Cash</TableHead>
+                  <TableHead className="hidden sm:table-cell text-right text-sky-700 dark:text-sky-300">Credit / Visa</TableHead>
+                  <TableHead className="hidden sm:table-cell text-right text-purple-700 dark:text-purple-300">InstaPay</TableHead>
+                  <TableHead className="hidden md:table-cell">Branch &amp; Method Details</TableHead>
+                  <TableHead className="hidden lg:table-cell">{t('payments.table.sales_member')}</TableHead>
                   <TableHead className="text-right pr-4 w-[108px]">{t('payments.table.actions')}</TableHead>
                 </TableRow>
               </TableHeader>
@@ -3664,6 +4024,35 @@ function Payments() {
                                 </span>
                               )}
                             </div>
+
+                            {/* Compact Mobile Tender Summary (visible on < sm phones where Cash/Visa/IPN columns hide) */}
+                            {(() => {
+                              const mobCols = getPaymentTenderColumns(payment);
+                              return (
+                                <div className="flex sm:hidden flex-wrap items-center gap-1 text-[10px] font-bold">
+                                  {mobCols.cash > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                                      Cash {mobCols.cash.toLocaleString()}
+                                    </span>
+                                  )}
+                                  {mobCols.card > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-600 dark:text-sky-400">
+                                      Visa {mobCols.card.toLocaleString()}
+                                    </span>
+                                  )}
+                                  {mobCols.instapay > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-600 dark:text-purple-400">
+                                      IPN {mobCols.instapay.toLocaleString()}
+                                    </span>
+                                  )}
+                                  {mobCols.other > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-600 dark:text-amber-400">
+                                      Other {mobCols.other.toLocaleString()}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })()}
 
                             {payment.isOnHold && payment.holdReason && (
                               <span className="text-[10px] text-amber-600 dark:text-amber-400">{payment.holdReason}</span>
@@ -3798,55 +4187,100 @@ function Payments() {
                           })()}
                         </TableCell>
 
-                        {/* Column 4: Method + IPN + Branch */}
-                        <TableCell className="hidden sm:table-cell py-3 align-top">
-                          <div className="flex flex-col gap-1">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="inline-flex items-center text-xs font-medium">
-                                {getMethodIcon(payment.method)}
-                                {payment.method === 'Cash' ? t('dashboard.cash') : payment.method === 'Credit Card' ? t('dashboard.visa') : payment.method === 'Bank Transfer' ? t('common.bank_transfer') : payment.method === 'Instapay' ? t('dashboard.instapay') : payment.method === 'Other' ? t('common.other') : payment.method}
-                              </span>
-                              {(payment.method === 'Instapay' || payment.secondaryMethod === 'Instapay') && (
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    const nextVerified = !payment.instapayVerified;
-                                    await updatePayment(payment.id, {
-                                      instapayVerified: nextVerified,
-                                      instapayVerifiedBy: nextVerified ? (currentUser?.name || 'Admin') : '',
-                                      instapayVerifiedAt: nextVerified ? new Date().toISOString() : '',
-                                    } as any);
-                                  }}
-                                  title={
-                                    payment.instapayVerified
-                                      ? `Verified by ${payment.instapayVerifiedBy || 'Admin'} — click to unverify`
-                                      : 'Click to verify InstaPay transfer in bank statement'
-                                  }
-                                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold border transition-colors ${
-                                    payment.instapayVerified
-                                      ? 'bg-emerald-500/15 text-emerald-600 border-emerald-500/30'
-                                      : 'bg-amber-500/15 text-amber-600 border-amber-500/30 hover:bg-amber-500/25'
-                                  }`}
-                                >
-                                  {payment.instapayVerified ? '✓ IPN' : '⏳ Verify'}
-                                </button>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4 font-medium">
-                                {resolvedBranchLabel}
-                              </Badge>
-                              {payment.instapayRef && (
-                                <span className="text-[10px] text-muted-foreground font-mono">
-                                  #{payment.instapayRef}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </TableCell>
+                        {/* Columns 4-6: Dedicated Cash, Credit/Visa, InstaPay Breakdown Columns */}
+                        {(() => {
+                          const tCols = getPaymentTenderColumns(payment);
+                          return (
+                            <>
+                              <TableCell className="hidden sm:table-cell py-3 align-top text-right whitespace-nowrap font-mono text-xs font-bold">
+                                {tCols.cash > 0 ? (
+                                  <span className="text-emerald-600 dark:text-emerald-400">
+                                    {tCols.cash.toLocaleString()}
+                                  </span>
+                                ) : (
+                                  <span className="text-muted-foreground/40">—</span>
+                                )}
+                              </TableCell>
+                              <TableCell className="hidden sm:table-cell py-3 align-top text-right whitespace-nowrap font-mono text-xs font-bold">
+                                {tCols.card > 0 ? (
+                                  <span className="text-sky-600 dark:text-sky-400">
+                                    {tCols.card.toLocaleString()}
+                                  </span>
+                                ) : (
+                                  <span className="text-muted-foreground/40">—</span>
+                                )}
+                              </TableCell>
+                              <TableCell className="hidden sm:table-cell py-3 align-top text-right whitespace-nowrap font-mono text-xs font-bold">
+                                {tCols.instapay > 0 || tCols.hasInstapay ? (
+                                  <div className="flex flex-col items-end gap-1">
+                                    <span className="text-purple-600 dark:text-purple-400">
+                                      {tCols.instapay > 0 ? tCols.instapay.toLocaleString() : '—'}
+                                    </span>
+                                    {tCols.hasInstapay && (
+                                      <button
+                                        type="button"
+                                        disabled={!canReconcilePayments}
+                                        onClick={async () => {
+                                          if (!canReconcilePayments) return;
+                                          const nextVerified = !payment.instapayVerified;
+                                          await updatePayment(payment.id, {
+                                            instapayVerified: nextVerified,
+                                            instapayVerifiedBy: nextVerified ? (currentUser?.name || 'Admin') : '',
+                                            instapayVerifiedAt: nextVerified ? new Date().toISOString() : '',
+                                          } as any);
+                                        }}
+                                        title={
+                                          !canReconcilePayments
+                                            ? 'Requires payments.reconcile permission'
+                                            : payment.instapayVerified
+                                              ? `Verified by ${payment.instapayVerifiedBy || 'Admin'} — click to unverify`
+                                              : 'Click to verify InstaPay transfer in bank statement'
+                                        }
+                                        className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold border transition-colors ${
+                                          payment.instapayVerified
+                                            ? 'bg-emerald-500/15 text-emerald-600 border-emerald-500/30'
+                                            : 'bg-amber-500/15 text-amber-600 border-amber-500/30 hover:bg-amber-500/25'
+                                        } ${!canReconcilePayments ? 'opacity-60 cursor-not-allowed' : ''}`}
+                                      >
+                                        {payment.instapayVerified ? '✓ IPN' : '⏳ Verify'}
+                                      </button>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-muted-foreground/40">—</span>
+                                )}
+                              </TableCell>
+                              {/* Column 7: Branch & Other / Split / IPN Ref Details */}
+                              <TableCell className="hidden md:table-cell py-3 align-top">
+                                <div className="flex flex-col gap-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4 font-medium">
+                                      {resolvedBranchLabel}
+                                    </Badge>
+                                    {tCols.legs.length >= 2 && (
+                                      <Badge variant="outline" className="text-[9px] px-1.5 py-0 h-4 font-bold bg-primary/10 text-primary border-primary/25">
+                                        Split ({tCols.legs.length})
+                                      </Badge>
+                                    )}
+                                    {tCols.other > 0 && (
+                                      <Badge variant="outline" className="text-[9px] px-1.5 py-0 h-4 font-bold bg-amber-500/10 text-amber-600 border-amber-500/25">
+                                        Other: {tCols.other.toLocaleString()}
+                                      </Badge>
+                                    )}
+                                  </div>
+                                  {payment.instapayRef && (
+                                    <span className="text-[10px] text-muted-foreground font-mono">
+                                      #{payment.instapayRef}
+                                    </span>
+                                  )}
+                                </div>
+                              </TableCell>
+                            </>
+                          );
+                        })()}
 
-                        {/* Column 5: Sales Rep + Recorded By + Notes */}
-                        <TableCell className="hidden md:table-cell py-3 align-top">
+                        {/* Column 8: Sales Rep + Recorded By + Notes */}
+                        <TableCell className="hidden lg:table-cell py-3 align-top">
                           <div className="flex flex-col gap-1 max-w-[190px]">
                             {payment.salesName ? (
                               <Badge variant="outline" className="flex items-center gap-1 w-fit text-[10px] bg-amber-50 dark:bg-amber-900/10 text-amber-600 border-amber-200 px-2 py-0">
@@ -3927,9 +4361,11 @@ function Payments() {
                                     setUpgradePaymentId(payment.id);
                                     setIsUpgradeDialogOpen(true);
                                     setUpgradePackageType('');
-                                    setUpgradePackageSearch('');
                                     setUpgradeMethod(payment.method || 'Cash');
                                     setUpgradeInstapayRef('');
+                                    setUpgradeTenders([{ method: (payment.method || 'Cash') as Payment['method'], amount: 0 }]);
+                                    setUpgradeInstallmentCount(2);
+                                    setUpgradeNotes('');
                                     setUpgradeStartDate(format(new Date(), 'yyyy-MM-dd'));
                                     setUpgradeCreditMode('full_paid');
                                     setUpgradeCustomCredit('');
@@ -3956,6 +4392,11 @@ function Payments() {
                                       setEditNotes(payment.notes || '');
                                       setEditBranch(resolvePaymentBranch(payment, client) !== 'Unknown' ? resolvePaymentBranch(payment, client) : '');
                                       setEditMethod(payment.method);
+                                      setEditTenders(
+                                        normalizePaymentTenders(payment).length > 0
+                                          ? normalizePaymentTenders(payment)
+                                          : [{ method: payment.method || 'Cash', amount: collectedForEdit, ...(payment.instapayRef ? { instapayRef: payment.instapayRef } : {}) }]
+                                      );
                                         const rawEditRep = payment.salesName || resolveUserDisplay(payment.sales_rep_id, users, '');
                                         const matchedEditRep = rawEditRep
                                           ? uniqueSalesNames.find(
@@ -3994,7 +4435,10 @@ function Payments() {
                                 )}
                                 {(!payment.status || payment.status === 'paid') && (
                                   <DropdownMenuItem
+                                    disabled={!canProcessRefund}
+                                    title={!canProcessRefund ? 'Refunds are restricted to Accounting / Finance only' : undefined}
                                     onClick={() => {
+                                      if (!canProcessRefund) return;
                                       setRefundPaymentId(payment.id);
                                       setRefundAmount(payment.amount.toString());
                                       setRefundMethod('Original Method');
@@ -4003,7 +4447,7 @@ function Payments() {
                                     }}
                                   >
                                     <RotateCcw className="h-4 w-4 text-purple-600" />
-                                    <span>Request Refund</span>
+                                    <span>{canProcessRefund ? 'Request Refund' : 'Refund (Accounting Only)'}</span>
                                   </DropdownMenuItem>
                                 )}
                                 {canDeletePayment && (
@@ -4024,14 +4468,17 @@ function Payments() {
                               </DropdownMenuContent>
                             </DropdownMenu>
 
-                            {/* Controlled Dialogs for Upgrade, Edit, Hold, and Refund */}
-                            <Dialog open={isUpgradeDialogOpen && upgradePaymentId === payment.id} onOpenChange={(open) => {
+                            {/* Controlled Dialogs for Upgrade, Edit, Hold, and Refund (only mounted when open for this row) */}
+                            {isUpgradeDialogOpen && upgradePaymentId === payment.id && (
+                            <Dialog open onOpenChange={(open) => {
                               if (!open) {
                                 setIsUpgradeDialogOpen(false);
                                 setUpgradePaymentId(null);
-                                setUpgradePackageSearch('');
                                 setUpgradeCreditMode('full_paid');
                                 setUpgradeCustomCredit('');
+                                setUpgradeTenders([{ method: 'Cash', amount: 0 }]);
+                                setUpgradeInstallmentCount(2);
+                                setUpgradeNotes('');
                                 setUpgradePricing(DEFAULT_PRICING_STATE);
                               }
                             }}>
@@ -4050,14 +4497,11 @@ function Payments() {
                                     systemPackages: packages,
                                     upgradeDateStr: upgradeStartDate,
                                   });
-                                  const appliedUpgradeCredit = resolveSelectedUpgradeCredit(
+                                   const appliedUpgradeCredit = resolveSelectedUpgradeCredit(
                                     upgradeSummary,
                                     upgradeCreditMode,
                                     upgradeCustomCredit
                                   );
-                                  const filteredUpgradeList = upgradePackageSearch.trim()
-                                    ? rankPackagesForSearch(uniqueUpgradePackages, upgradePackageSearch.trim(), 40).map((m) => m.pkg)
-                                    : uniqueUpgradePackages;
                                   const selectedUpgradePkg = packages.find((p) => p.name === upgradePackageType) || null;
                                   const grossPrice = Number(selectedUpgradePkg?.price || 0);
                                   const netAfterCredit = Math.max(0, grossPrice - appliedUpgradeCredit);
@@ -4168,39 +4612,20 @@ function Payments() {
                                         )}
                                       </div>
 
-                                      {/* Target Package Selection with Smart Search */}
+                                      {/* Target Package Selection with RedGITS Filters + Smart Search */}
                                       <div className="space-y-2">
-                                        <Label htmlFor="upgradePackage" className="text-sm font-semibold">{t('payments.upgrade.new_package')}</Label>
-                                        <div className="relative">
-                                          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-                                          <Input
-                                            value={upgradePackageSearch}
-                                            onChange={(e) => setUpgradePackageSearch(e.target.value)}
-                                            placeholder="Search new package (e.g. 6m, 12m, basic, morning)..."
-                                            className="pl-8 pr-8 h-9 rounded-xl text-xs"
-                                          />
-                                          {upgradePackageSearch && (
-                                            <button
-                                              type="button"
-                                              onClick={() => setUpgradePackageSearch('')}
-                                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                                            >
-                                              <X className="h-3.5 w-3.5" />
-                                            </button>
-                                          )}
-                                        </div>
-                                        <Select value={upgradePackageType} onValueChange={(v) => v && setUpgradePackageType(v)}>
-                                          <SelectTrigger className="h-10 rounded-xl">
-                                            <SelectValue placeholder={t('payments.upgrade.select_package')} />
-                                          </SelectTrigger>
-                                          <SelectContent>
-                                            {filteredUpgradeList.map(pkg => (
-                                              <SelectItem key={pkg.id} value={pkg.name}>
-                                                {pkg.name} ({Number(pkg.price || 0).toLocaleString()} {t('payments.currency_le')})
-                                              </SelectItem>
-                                            ))}
-                                          </SelectContent>
-                                        </Select>
+                                        <Label className="text-sm font-semibold">{t('payments.upgrade.new_package')}</Label>
+                                        <CascadingPackageSelector
+                                          compact
+                                          packages={uniqueUpgradePackages}
+                                          selectedPackageName={upgradePackageType}
+                                          initialCategory={client?.memberCategory || client?.category || 'Adults'}
+                                          initialBranch={client?.branch || payment.branch || 'All Branches'}
+                                          branches={branches}
+                                          onPackageSelect={(pkg) => {
+                                            if (pkg) setUpgradePackageType(pkg.name);
+                                          }}
+                                        />
                                       </div>
 
                                       {/* Upgrade Difference Summary */}
@@ -4225,58 +4650,162 @@ function Payments() {
                                         </div>
                                       )}
 
-                                      <div className="grid grid-cols-2 gap-3">
-                                        <div className="space-y-2">
-                                          <Label htmlFor="upgradeDate" className="text-sm font-semibold">{t('payments.upgrade.upgrade_date')}</Label>
-                                          <Input
-                                            id="upgradeDate"
-                                            type="date"
-                                            value={upgradeStartDate}
-                                            onChange={(e) => setUpgradeStartDate(e.target.value)}
-                                          />
-                                        </div>
-                                        <div className="space-y-2">
-                                          <Label htmlFor="upgradeMethod" className="text-sm font-semibold">{t('payments.upgrade.method')}</Label>
-                                          <Select value={upgradeMethod} onValueChange={(v) => v && setUpgradeMethod(v as Payment['method'])}>
-                                            <SelectTrigger>
-                                              <SelectValue />
-                                            </SelectTrigger>
-                                            <SelectContent>
-                                              <SelectItem value="Cash">{t('dashboard.cash')}</SelectItem>
-                                              <SelectItem value="Credit Card">{t('dashboard.visa')}</SelectItem>
-                                              <SelectItem value="Bank Transfer">{t('common.bank_transfer')}</SelectItem>
-                                              <SelectItem value="Instapay">{t('dashboard.instapay')}</SelectItem>
-                                              <SelectItem value="Other">{t('common.other')}</SelectItem>
-                                            </SelectContent>
-                                          </Select>
-                                        </div>
+                                      <div className="space-y-2">
+                                        <Label htmlFor="upgradeDate" className="text-sm font-semibold">{t('payments.upgrade.upgrade_date')}</Label>
+                                        <Input
+                                          id="upgradeDate"
+                                          type="date"
+                                          value={upgradeStartDate}
+                                          onChange={(e) => setUpgradeStartDate(e.target.value)}
+                                        />
                                       </div>
 
-                                      {upgradeMethod === 'Instapay' && (
-                                        <div className="space-y-2">
-                                          <Label htmlFor="upgradeInstapay" className="text-sm font-semibold">{t('payments.upgrade.instapay_ref')}</Label>
-                                          <Input
-                                            id="upgradeInstapay"
-                                            placeholder="123456789012"
-                                            maxLength={12}
-                                            value={upgradeInstapayRef}
-                                            onChange={(e) => setUpgradeInstapayRef(e.target.value.replace(/\D/g, ''))}
-                                          />
-                                        </div>
-                                      )}
+                                      {selectedUpgradePkg && upgradeCalc && (() => {
+                                        const activeUpgradeTenders: PaymentTenderLeg[] =
+                                          upgradeTenders.length >= 2
+                                            ? upgradeTenders
+                                            : [
+                                                {
+                                                  method: (upgradeTenders[0]?.method || upgradeMethod || 'Cash') as Payment['method'],
+                                                  amount: upgradeCalc.amountPaid,
+                                                  ...(upgradeTenders[0]?.instapayRef || upgradeInstapayRef
+                                                    ? { instapayRef: upgradeTenders[0]?.instapayRef || upgradeInstapayRef }
+                                                    : {}),
+                                                },
+                                              ];
+                                        return (
+                                          <div className="space-y-4">
+                                            <div className="grid grid-cols-3 gap-2">
+                                              <div className="rounded-xl border border-border/60 bg-background/80 p-2.5">
+                                                <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block">
+                                                  Difference Due
+                                                </span>
+                                                <div className="text-base font-black font-mono text-primary mt-0.5">
+                                                  {upgradeCalc.netAmount.toLocaleString()} LE
+                                                </div>
+                                                <span className="text-[10px] text-muted-foreground font-mono">
+                                                  -{appliedUpgradeCredit.toLocaleString()} credit
+                                                </span>
+                                              </div>
 
-                                      {selectedUpgradePkg && (
-                                        <PricingDiscountControls
-                                          grossAmount={grossPrice}
-                                          upgradeCredit={appliedUpgradeCredit}
-                                          value={upgradePricing}
-                                          onChange={setUpgradePricing}
-                                          canApplyDiscount={canApplyDiscount}
-                                          showAmountPaid
-                                          showReason
-                                          idPrefix="payments-upgrade"
-                                        />
-                                      )}
+                                              <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-2.5">
+                                                <Label htmlFor="payments-upgrade-paid-amount" className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 block">
+                                                  Paid Amount
+                                                </Label>
+                                                <Input
+                                                  id="payments-upgrade-paid-amount"
+                                                  type="number"
+                                                  min={0}
+                                                  max={upgradeCalc.netAmount}
+                                                  value={upgradePricing.amountPaid !== '' ? upgradePricing.amountPaid : String(upgradeCalc.amountPaid)}
+                                                  onChange={(e) => {
+                                                    const val = e.target.value;
+                                                    setUpgradePricing((prev) => ({
+                                                      ...prev,
+                                                      amountPaid: val,
+                                                      allowPartialPayment: val !== '' && Number(val) < upgradeCalc.netAmount,
+                                                    }));
+                                                  }}
+                                                  className="h-8 mt-0.5 font-mono text-sm font-black bg-background"
+                                                />
+                                                <div className="flex gap-1 mt-1">
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      setUpgradePricing((prev) => ({
+                                                        ...prev,
+                                                        amountPaid: String(upgradeCalc.netAmount),
+                                                        allowPartialPayment: false,
+                                                      }))
+                                                    }
+                                                    className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25"
+                                                  >
+                                                    Full
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                      const half = Math.round(upgradeCalc.netAmount / 2);
+                                                      setUpgradePricing((prev) => ({
+                                                        ...prev,
+                                                        amountPaid: String(half),
+                                                        allowPartialPayment: half < upgradeCalc.netAmount,
+                                                      }));
+                                                    }}
+                                                    className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-muted text-muted-foreground hover:text-foreground"
+                                                  >
+                                                    50%
+                                                  </button>
+                                                </div>
+                                              </div>
+
+                                              <div
+                                                className={`rounded-xl border p-2.5 ${
+                                                  upgradeCalc.remainingBalance > 0.5
+                                                    ? 'bg-rose-500/10 border-rose-500 text-rose-600 dark:text-rose-400'
+                                                    : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+                                                }`}
+                                              >
+                                                <span className="text-[10px] font-bold uppercase tracking-wider block">
+                                                  Unpaid
+                                                </span>
+                                                <div className="text-base font-black font-mono mt-0.5">
+                                                  {upgradeCalc.remainingBalance.toLocaleString()} LE
+                                                </div>
+                                                <span className="text-[10px] font-semibold block">
+                                                  {upgradeCalc.remainingBalance > 0.5 ? 'Balance Due' : 'Paid in Full'}
+                                                </span>
+                                              </div>
+                                            </div>
+
+                                            <SplitTenderBuilder
+                                              totalDue={upgradeCalc.netAmount}
+                                              paidNow={upgradeCalc.amountPaid}
+                                              autoSyncPaidFromTenders
+                                              onPaidNowChange={(nextPaid) =>
+                                                setUpgradePricing((prev) => ({
+                                                  ...prev,
+                                                  amountPaid: String(nextPaid),
+                                                  allowPartialPayment: nextPaid < upgradeCalc.netAmount,
+                                                }))
+                                              }
+                                              tenders={activeUpgradeTenders}
+                                              onTendersChange={(nextLegs) => {
+                                                setUpgradeTenders(nextLegs);
+                                                if (nextLegs[0]?.method) setUpgradeMethod(nextLegs[0].method);
+                                                setUpgradeInstapayRef(nextLegs.find((l) => l.method === 'Instapay')?.instapayRef || '');
+                                              }}
+                                              installmentCount={upgradeInstallmentCount}
+                                              onInstallmentCountChange={setUpgradeInstallmentCount}
+                                              firstInstallmentDueDate={upgradeFirstDueDate}
+                                              onFirstInstallmentDueDateChange={setUpgradeFirstDueDate}
+                                              showInstallments
+                                              walletBalance={Number(client?.walletBalance || 0)}
+                                            />
+
+                                            <PricingDiscountControls
+                                              grossAmount={grossPrice}
+                                              upgradeCredit={appliedUpgradeCredit}
+                                              value={upgradePricing}
+                                              onChange={setUpgradePricing}
+                                              canApplyDiscount={canApplyDiscount}
+                                              showAmountPaid={false}
+                                              showReason
+                                              idPrefix="payments-upgrade"
+                                            />
+
+                                            <div className="space-y-1.5">
+                                              <Label className="text-xs font-semibold">Receipt Serial / Upgrade Notes (Optional)</Label>
+                                              <Input
+                                                value={upgradeNotes}
+                                                onChange={(e) => setUpgradeNotes(e.target.value)}
+                                                placeholder="e.g. Receipt # or note"
+                                                className="h-9 rounded-xl text-xs"
+                                              />
+                                            </div>
+                                          </div>
+                                        );
+                                      })()}
 
                                       <ActionProgressBar
                                         active={isSubmittingPayment}
@@ -4302,9 +4831,10 @@ function Payments() {
                                 })()}
                               </DialogContent>
                             </Dialog>
+                            )}
 
-                            {editEligibility.canEdit && (
-                              <Dialog open={editingPaymentId === payment.id} onOpenChange={(open) => {
+                            {editEligibility.canEdit && editingPaymentId === payment.id && (
+                              <Dialog open onOpenChange={(open) => {
                                 if (!open) setEditingPaymentId(null);
                               }}>
                                 <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
@@ -4350,20 +4880,39 @@ function Payments() {
                                         </SelectContent>
                                       </Select>
                                     </div>
-                                    <div>
-                                      <Label className="text-xs font-semibold">{t('payments.edit.method')}</Label>
-                                      <Select value={editMethod} onValueChange={(val) => setEditMethod(val as Payment['method'])}>
-                                        <SelectTrigger className="h-9">
-                                          <SelectValue placeholder={t('payments.edit.select_method')} />
-                                        </SelectTrigger>
-                                        <SelectContent>
-                                          <SelectItem value="Cash">{t('dashboard.cash')}</SelectItem>
-                                          <SelectItem value="Credit Card">{t('dashboard.visa')}</SelectItem>
-                                          <SelectItem value="Bank Transfer">{t('common.bank_transfer')}</SelectItem>
-                                          <SelectItem value="Instapay">{t('dashboard.instapay')}</SelectItem>
-                                          <SelectItem value="Other">{t('common.other')}</SelectItem>
-                                        </SelectContent>
-                                      </Select>
+                                    <div className="sm:col-span-2">
+                                      <Label className="text-xs font-semibold mb-1.5 block">{t('payments.edit.method')}</Label>
+                                      {(() => {
+                                        const editCollectedNum = Math.max(0, parseFloat(editAmount) || 0);
+                                        const syncedEditTenders: PaymentTenderLeg[] =
+                                          editTenders.length >= 2
+                                            ? editTenders
+                                            : [
+                                                {
+                                                  method: (editTenders[0]?.method || editMethod || 'Cash') as Payment['method'],
+                                                  amount: editCollectedNum,
+                                                  ...(editTenders[0]?.instapayRef
+                                                    ? { instapayRef: editTenders[0].instapayRef }
+                                                    : {}),
+                                                },
+                                              ];
+                                        return (
+                                          <SplitTenderBuilder
+                                            totalDue={editCollectedNum}
+                                            paidNow={editCollectedNum}
+                                            autoSyncPaidFromTenders
+                                            compact
+                                            showInstallments={false}
+                                            onPaidNowChange={(nextPaid) => setEditAmount(String(nextPaid))}
+                                            tenders={syncedEditTenders}
+                                            onTendersChange={(nextLegs) => {
+                                              setEditTenders(nextLegs);
+                                              if (nextLegs[0]?.method) setEditMethod(nextLegs[0].method);
+                                            }}
+                                            walletBalance={Number(client?.walletBalance || 0)}
+                                          />
+                                        );
+                                      })()}
                                     </div>
                                     <div>
                                       <div className="flex items-center justify-between mb-1">
@@ -4505,6 +5054,30 @@ function Payments() {
                                           : editSalesName;
 
                                         const parsedEditAmt = parseFloat(editAmount);
+                                        const effectiveEditLegs: PaymentTenderLeg[] =
+                                          editTenders.length >= 2
+                                            ? editTenders.filter((l) => Number(l.amount) > 0)
+                                            : [
+                                                {
+                                                  method: (editTenders[0]?.method || editMethod || 'Cash') as Payment['method'],
+                                                  amount: parsedEditAmt,
+                                                  ...(editTenders[0]?.instapayRef ? { instapayRef: editTenders[0].instapayRef } : {}),
+                                                },
+                                              ];
+                                        if (editTenders.length >= 2) {
+                                          const splitSum = effectiveEditLegs.reduce((s, l) => s + Number(l.amount || 0), 0);
+                                          if (Math.abs(splitSum - parsedEditAmt) > 0.5) {
+                                            setAlertTitle('Split Payment Mismatch');
+                                            setAlertDescription(`Split payment methods total (${splitSum.toLocaleString()} LE) must equal Amount Paid (${parsedEditAmt.toLocaleString()} LE).`);
+                                            setAlertOpen(true);
+                                            return;
+                                          }
+                                        }
+                                        const editTenderPayload = buildPaymentTenderPayload(
+                                          effectiveEditLegs,
+                                          (effectiveEditLegs[0]?.method || editMethod || 'Cash') as Payment['method'],
+                                          parsedEditAmt
+                                        );
                                         const parsedOriginalGross = parseFloat(editOriginalGross || '0') || undefined;
                                         const amountUpdates = buildSyncedEditPaymentUpdates(payment, parsedEditAmt, {
                                           originalGrossAmount: parsedOriginalGross,
@@ -4517,7 +5090,16 @@ function Payments() {
                                           branch: editBranch || undefined,
                                           branchId: toCanonicalBranchId(editBranch) || undefined,
                                           clientBranch: editBranch || undefined,
-                                          method: editMethod,
+                                          method: editTenderPayload.method,
+                                          secondaryMethod: (editTenderPayload.secondaryMethod ?? null) as any,
+                                          primaryTenderAmount: (editTenderPayload.primaryTenderAmount ?? null) as any,
+                                          secondaryTenderAmount: (editTenderPayload.secondaryTenderAmount ?? null) as any,
+                                          paymentTenders: (editTenderPayload.paymentTenders ?? null) as any,
+                                          cashAmount: editTenderPayload.cashAmount,
+                                          cardAmount: editTenderPayload.cardAmount,
+                                          instapayAmount: editTenderPayload.instapayAmount,
+                                          otherTenderAmount: editTenderPayload.otherTenderAmount,
+                                          instapayRef: editTenderPayload.instapayRef ?? payment.instapayRef,
                                           salesName: repName || undefined,
                                           sales_rep_id: repId || undefined,
                                           coachName: (editCoachName && editCoachName !== 'unassigned') ? editCoachName : undefined,
@@ -4533,7 +5115,8 @@ function Payments() {
                               </Dialog>
                             )}
 
-                            <Dialog open={isHoldDialogOpen && holdPaymentId === payment.id} onOpenChange={(open) => {
+                            {isHoldDialogOpen && holdPaymentId === payment.id && (
+                            <Dialog open onOpenChange={(open) => {
                               if (!open) {
                                 setIsHoldDialogOpen(false);
                                 setHoldPaymentId(null);
@@ -4572,8 +5155,10 @@ function Payments() {
                                 </div>
                               </DialogContent>
                             </Dialog>
+                            )}
 
-                            <Dialog open={isRefundDialogOpen && refundPaymentId === payment.id} onOpenChange={(open) => {
+                            {isRefundDialogOpen && refundPaymentId === payment.id && (
+                            <Dialog open onOpenChange={(open) => {
                               if (!open) {
                                 setIsRefundDialogOpen(false);
                                 setRefundPaymentId(null);
@@ -4590,6 +5175,25 @@ function Payments() {
                                   <p className="text-sm text-muted-foreground">
                                     Submit a maker-checker refund request for <strong>{clientDisplayName}</strong>.
                                   </p>
+                                  {isInzan && (() => {
+                                    const pDate = toValidDate(payment.created_at || payment.date);
+                                    const hrs = pDate ? Math.max(0, Math.round(((Date.now() - pDate.getTime()) / 3600000) * 10) / 10) : null;
+                                    const within72 = hrs !== null && hrs <= 72;
+                                    return (
+                                      <div className={`rounded-xl border p-2.5 text-xs flex items-center justify-between gap-2 ${
+                                        within72
+                                          ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
+                                          : 'border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-300'
+                                      }`}>
+                                        <span className="font-bold">
+                                          {within72 ? '[ WITHIN 72H REFUND POLICY ]' : '[ OUTSIDE 72H WINDOW — EXCEPTION AUDIT ]'}
+                                        </span>
+                                        <span className="font-mono">
+                                          {hrs !== null ? `${hrs}h elapsed` : 'Check invoice date'}
+                                        </span>
+                                      </div>
+                                    );
+                                  })()}
 
                                   <div className="space-y-2">
                                     <Label className="text-sm font-semibold">Refund Amount (LE)</Label>
@@ -4644,6 +5248,7 @@ function Payments() {
                                 </div>
                               </DialogContent>
                             </Dialog>
+                            )}
                           </div>
                         </TableCell>
                       </TableRow>
@@ -4651,7 +5256,7 @@ function Payments() {
                   })
                 ) : (
                   <TableRow>
-                    <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
+                    <TableCell colSpan={10} className="text-center py-8 text-muted-foreground">
                       {t('payments.no_payments')}
                     </TableCell>
                   </TableRow>
@@ -4665,7 +5270,9 @@ function Payments() {
       {totalPages > 1 && (
         <div className="flex items-center justify-between mt-4">
           <p className="text-sm text-muted-foreground">
-            {t('common.showing')} {(currentPage - 1) * itemsPerPage + 1} {t('common.to')} {Math.min(currentPage * itemsPerPage, filteredPayments.length)} {t('common.of')} {filteredPayments.length} {t('common.entries')}
+            {useServerPagedPaymentsD1
+              ? `${t('common.showing')} ${(currentPage - 1) * itemsPerPage + 1} ${t('common.to')} ${Math.min(currentPage * itemsPerPage, serverPaymentsPage?.total ?? 0)} ${t('common.of')} ${(serverPaymentsPage?.total ?? 0).toLocaleString()} ${t('common.entries')}`
+              : `${t('common.showing')} ${(currentPage - 1) * itemsPerPage + 1} ${t('common.to')} ${Math.min(currentPage * itemsPerPage, filteredPayments.length)} ${t('common.of')} ${filteredPayments.length} ${t('common.entries')}`}
           </p>
           <div className="flex items-center gap-2">
             <Button 
@@ -4779,6 +5386,7 @@ function Payments() {
           )}
         </div>
       </div>
+      </div>
 
       {/* Reassign Sales Attribution Confirmation Dialog */}
       <Dialog open={salesReassignConfirmOpen} onOpenChange={setSalesReassignConfirmOpen}>
@@ -4843,7 +5451,24 @@ function Payments() {
         title={alertTitle}
         description={alertDescription}
       />
-    </div>
+
+      <SimpleSaleWizardModal
+        open={simplePaymentOpen}
+        onOpenChange={setSimplePaymentOpen}
+        initialClient={simpleWizardClient}
+        modeLabel={isInzan ? 'Quick Payment & Package Checkout (Simple Mode)' : 'Fast Sale & Payment Checkout'}
+        onSwitchToAdvanced={(cid) => {
+          setSimplePaymentOpen(false);
+          const target = cid ? findClientById(cid) : simpleWizardClient;
+          if (target) {
+            setClientId(target.id);
+            setClientSearch(`${target.name}${target.phone ? ` (${target.phone})` : ''}`);
+            setClientDropdownOpen(false);
+          }
+          setIsNewPaymentOpen(true);
+        }}
+      />
+    </>
   );
 }
 

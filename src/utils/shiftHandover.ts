@@ -1,5 +1,6 @@
 import type { Payment } from '../types';
 import { getEffectivePaymentCollected } from './pricing';
+import { normalizePaymentTenders } from './paymentTenders';
 
 export interface ShiftReconciliationInput {
   payments: Payment[];
@@ -93,14 +94,13 @@ export function reconcileShiftDrawer({
     }
 
     transactionCount += 1;
-    const totalPaid = getEffectivePaymentCollected(p);
-
-    if (p.secondaryMethod && Number(p.secondaryTenderAmount) > 0) {
-      const primaryAmt = Number(p.primaryTenderAmount ?? Math.max(0, totalPaid - Number(p.secondaryTenderAmount)));
-      const secondaryAmt = Number(p.secondaryTenderAmount);
-      addByMethod(p.method, primaryAmt);
-      addByMethod(p.secondaryMethod, secondaryAmt);
+    const legs = normalizePaymentTenders(p);
+    if (legs.length > 0) {
+      for (const leg of legs) {
+        addByMethod(leg.method, leg.amount);
+      }
     } else {
+      const totalPaid = getEffectivePaymentCollected(p);
       addByMethod(p.method, totalPaid);
     }
   }

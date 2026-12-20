@@ -36,6 +36,8 @@ jobs:
           npx tsx src/utils/ptPinVerification.test.ts
           npx tsx src/services/errorTelemetry.test.ts
           npx tsx src/lib/d1FirestoreAdapter.test.ts
+          npx tsx --test src/utils/noteMeta.test.ts
+          npx tsx --test src/utils/blacklistRestore.test.ts
 
       - name: Verify frontend src/ TypeScript
         run: |
@@ -55,3 +57,11 @@ jobs:
 
       - name: Build Inzan Cloudflare Pages bundle
         run: npm run build:inzan-pages
+
+      - name: Clean-clone production build check
+        run: |
+          rm -rf /tmp/inzan-clean-clone
+          git clone --depth 1 --no-local . /tmp/inzan-clean-clone
+          cd /tmp/inzan-clean-clone
+          npm ci
+          npm run build:inzan-pages

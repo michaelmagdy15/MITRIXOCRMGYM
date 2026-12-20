@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { motion } from 'motion/react';
 import { Client, JuiceBarOrder } from '../types';
-import { db } from '../firebase';
+import { db, getTenantId } from '../firebase';
 import { collection, query, where, onSnapshot, addDoc, doc, updateDoc } from 'firebase/firestore';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -29,10 +30,12 @@ import {
 import { format } from 'date-fns';
 import { toast } from 'sonner';
 import { useLanguage } from '../contexts/LanguageContext';
+import { triggerHaptic } from '../utils/haptics';
 import {
   getOrCreateWallet,
   spendCashBalance,
   debitPoints,
+  awardSpendLoyaltyForPayment,
   type PointsWallet,
 } from '../services/pointsService';
 import {
@@ -106,6 +109,7 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
   }, [client?.id]);
 
   const updateCartQty = (id: string, delta: number) => {
+    triggerHaptic('light');
     setCart((prev) => {
       const current = prev[id] || 0;
       const next = current + delta;
@@ -119,6 +123,7 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
   };
 
   const toggleItemAddon = (itemId: string, addonId: string) => {
+    triggerHaptic('light');
     setSelectedAddonsByItem((prev) => {
       const cur = prev[itemId] || [];
       const next = cur.includes(addonId) ? cur.filter((a) => a !== addonId) : [...cur, addonId];
@@ -237,7 +242,7 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
         };
       });
 
-      await addDoc(collection(db, 'juiceBarOrders'), {
+      const orderDocRef = await addDoc(collection(db, 'juiceBarOrders'), {
         clientId: client.id,
         clientName: client.name,
         memberId: client.memberId || client.id,
@@ -256,6 +261,18 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
         status: 'Pending',
         orderedAt: new Date().toISOString(),
       });
+
+      if (paymentMethod === 'wallet_cash' && getTenantId() === 'inzanathletics' && cartTotal > 0) {
+        await awardSpendLoyaltyForPayment({
+          memberId: client.id,
+          memberName: client.name,
+          amountPaidEGP: cartTotal,
+          category: 'kitchen',
+          packageName: "Earth's Kitchen Order",
+          referenceId: orderDocRef.id,
+          createdBy: client.name,
+        }).catch((err) => console.warn('[InzanLoyalty] kitchen spend award failed:', err));
+      }
 
       if (paymentMethod !== 'counter') {
         const updatedW = await getOrCreateWallet(client.id);
@@ -421,20 +438,30 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
               )}
             </div>
 
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar scroll-touch py-0.5">
+            <div className="flex items-center gap-2 overflow-x-auto snap-x snap-mandatory touch-pan-x no-scrollbar scroll-touch py-0.5">
               <button
                 type="button"
                 data-compact="true"
-                onClick={() => setActiveCategory('All')}
-                className={`shrink-0 h-9 px-3.5 rounded-full text-xs font-extrabold whitespace-nowrap transition-all flex items-center gap-1.5 border ${
+                onClick={() => {
+                  triggerHaptic('light');
+                  setActiveCategory('All');
+                }}
+                className={`relative overflow-hidden snap-start shrink-0 h-9 px-3.5 rounded-full text-xs font-extrabold whitespace-nowrap touch-manipulation select-none active:scale-95 transition-[transform,color,border-color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] flex items-center gap-1.5 border ${
                   activeCategory === 'All'
-                    ? 'bg-primary text-primary-foreground border-primary shadow-sm'
+                    ? 'text-primary-foreground border-primary shadow-sm'
                     : 'bg-background hover:bg-muted text-muted-foreground hover:text-foreground border-border/70'
                 }`}
               >
-                <span>All Menu</span>
+                {activeCategory === 'All' && (
+                  <motion.span
+                    layoutId="kitchen-category-pill"
+                    transition={{ type: 'spring', bounce: 0, duration: 0.3 }}
+                    className="absolute inset-0 rounded-full bg-primary"
+                  />
+                )}
+                <span className="relative z-10">All Menu</span>
                 <span
-                  className={`text-[10px] px-1.5 py-0.5 rounded-full ${
+                  className={`relative z-10 text-[10px] px-1.5 py-0.5 rounded-full ${
                     activeCategory === 'All'
                       ? 'bg-primary-foreground/20 text-primary-foreground'
                       : 'bg-muted text-muted-foreground'
@@ -450,16 +477,26 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
                     key={cat}
                     type="button"
                     data-compact="true"
-                    onClick={() => setActiveCategory(cat)}
-                    className={`shrink-0 h-9 px-3.5 rounded-full text-xs font-extrabold whitespace-nowrap transition-all flex items-center gap-1.5 border ${
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setActiveCategory(cat);
+                    }}
+                    className={`relative overflow-hidden snap-start shrink-0 h-9 px-3.5 rounded-full text-xs font-extrabold whitespace-nowrap touch-manipulation select-none active:scale-95 transition-[transform,color,border-color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] flex items-center gap-1.5 border ${
                       isActive
-                        ? 'bg-primary text-primary-foreground border-primary shadow-sm'
+                        ? 'text-primary-foreground border-primary shadow-sm'
                         : 'bg-background hover:bg-muted text-muted-foreground hover:text-foreground border-border/70'
                     }`}
                   >
-                    <span>{cat}</span>
+                    {isActive && (
+                      <motion.span
+                        layoutId="kitchen-category-pill"
+                        transition={{ type: 'spring', bounce: 0, duration: 0.3 }}
+                        className="absolute inset-0 rounded-full bg-primary"
+                      />
+                    )}
+                    <span className="relative z-10">{cat}</span>
                     <span
-                      className={`text-[10px] px-1.5 py-0.5 rounded-full ${
+                      className={`relative z-10 text-[10px] px-1.5 py-0.5 rounded-full ${
                         isActive
                           ? 'bg-primary-foreground/20 text-primary-foreground'
                           : 'bg-muted text-muted-foreground'

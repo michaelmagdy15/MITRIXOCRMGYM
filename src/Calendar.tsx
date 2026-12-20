@@ -15,6 +15,7 @@ import StrikeWeeklyScheduleView from './components/StrikeWeeklyScheduleView';
 import { collection, onSnapshot, setDoc, doc, deleteDoc, writeBatch, getDocs, query, where, updateDoc } from 'firebase/firestore';
 import { Checkbox } from '@/components/ui/checkbox';
 import { resolveAttendee } from './utils/attendeeUtils';
+import { MEMBER_CATEGORIES } from './utils/memberCategories';
 import { 
   format, 
   isSameDay, 
@@ -54,7 +55,9 @@ import {
   Copy
 } from 'lucide-react';
 import { PTPackageRecord, Branch } from './types';
-import { isTenantInzan } from './utils/inzanOrg';
+import { isTenantInzan, getScopedManagementHubCapabilities } from './utils/inzanOrg';
+import { Switch } from '@/components/ui/switch';
+import { toast } from 'sonner';
 import { BulkScheduleCloner } from './components/BulkScheduleCloner';
 import { rankClientsForPicker } from './utils/memberSearch';
 
@@ -90,6 +93,8 @@ export default function CalendarView() {
     updatePTPackageRecord,
     branches,
     coaches,
+    addCoach,
+    createPortalAccountForCoach,
     features,
     setActiveTab,
     setActiveClientId
@@ -106,8 +111,42 @@ export default function CalendarView() {
 
   const isInzan = useMemo(() => {
     const tenantId = getTenantId();
-    return true || isTenantInzan() || tenantId.toLowerCase().includes('inzan') || (branding?.companyName || '').toLowerCase().includes('inzan');
-  }, [branding?.companyName]);
+    return !isStrike && (isTenantInzan(branding?.companyName) || tenantId.toLowerCase().includes('inzan'));
+  }, [isStrike, branding?.companyName]);
+
+  const mgmtCaps = useMemo(() => getScopedManagementHubCapabilities(currentUser as any), [currentUser]);
+  const [quickCoachModalKind, setQuickCoachModalKind] = useState<'trainer' | 'instructor' | null>(null);
+  const [quickCoachName, setQuickCoachName] = useState('');
+  const [quickCoachPhone, setQuickCoachPhone] = useState('');
+  const [quickCoachPortal, setQuickCoachPortal] = useState(true);
+  const [savingQuickCoach, setSavingQuickCoach] = useState(false);
+
+  const handleQuickAddCoachOrInstructor = async () => {
+    if (!quickCoachName.trim() || !quickCoachModalKind) return;
+    setSavingQuickCoach(true);
+    try {
+      const specialties =
+        quickCoachModalKind === 'instructor' ? ['Group Classes'] : ['Personal Training'];
+      await addCoach({
+        name: quickCoachName.trim(),
+        phone: quickCoachPhone.trim() || undefined,
+        active: quickCoachPortal,
+        specialties,
+      } as any);
+      toast.success(
+        quickCoachPortal
+          ? `${quickCoachModalKind === 'instructor' ? 'Instructor' : 'Trainer'} added & Team Login initialized (Default Password: 12345678).`
+          : `${quickCoachModalKind === 'instructor' ? 'Instructor' : 'Trainer'} added to schedule roster.`
+      );
+      setQuickCoachModalKind(null);
+      setQuickCoachName('');
+      setQuickCoachPhone('');
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to add trainer/instructor.');
+    } finally {
+      setSavingQuickCoach(false);
+    }
+  };
 
   // Calendar State
   const [currentDate, setCurrentDate] = useState<Date>(new Date());
@@ -419,7 +458,7 @@ export default function CalendarView() {
           category: classType,
           tier: classTier,
           allowedTiers: classTier === 'All Tiers' 
-            ? ['All Tiers', 'Kids Only', 'Kids Pro', 'Junior Only', 'Junior Advanced', 'Adults'] 
+            ? ['All Tiers', ...MEMBER_CATEGORIES] 
             : [classTier],
           status: 'active',
           price: 0,
@@ -567,6 +606,28 @@ export default function CalendarView() {
             >
               <Plus className="h-4 w-4" />
               {language === 'ar' ? 'حجز جلسة خاصة' : 'Book PT Session'}
+            </Button>
+          )}
+
+          {isInzan && mgmtCaps.canAddTrainers && (
+            <Button
+              variant="outline"
+              onClick={() => setQuickCoachModalKind('trainer')}
+              className="rounded-xl font-bold text-sm h-10 px-3.5 flex items-center gap-1.5 border-border hover:bg-muted/40"
+            >
+              <UserPlus className="h-4 w-4" />
+              + Add Trainer
+            </Button>
+          )}
+
+          {isInzan && mgmtCaps.canAddInstructors && (
+            <Button
+              variant="outline"
+              onClick={() => setQuickCoachModalKind('instructor')}
+              className="rounded-xl font-bold text-sm h-10 px-3.5 flex items-center gap-1.5 border-border hover:bg-muted/40"
+            >
+              <UserPlus className="h-4 w-4" />
+              + Add Instructor
             </Button>
           )}
         </div>
@@ -1056,11 +1117,9 @@ export default function CalendarView() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="All Tiers">All Tiers (Open to Everyone)</SelectItem>
-                      <SelectItem value="Kids Only">Kids Only</SelectItem>
-                      <SelectItem value="Kids Pro">Kids Pro Only</SelectItem>
-                      <SelectItem value="Junior Only">Junior Only</SelectItem>
-                      <SelectItem value="Junior Advanced">Junior Advanced / Pro</SelectItem>
-                      <SelectItem value="Adults">Adults Only</SelectItem>
+                      {MEMBER_CATEGORIES.map((cat) => (
+                        <SelectItem key={cat} value={cat}>{cat}</SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>
@@ -1761,6 +1820,42 @@ export default function CalendarView() {
           </DialogContent>
         </Dialog>
       )}
+
+      {/* Quick Add Trainer / Instructor Dialog */}
+      <Dialog open={quickCoachModalKind !== null} onOpenChange={(o) => !o && setQuickCoachModalKind(null)}>
+        <DialogContent className="sm:max-w-md border-border bg-card">
+          <DialogHeader>
+            <DialogTitle>{quickCoachModalKind === 'instructor' ? '+ Add Instructor' : '+ Add Trainer'}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Full Name *</Label>
+              <Input
+                value={quickCoachName}
+                onChange={(e) => setQuickCoachName(e.target.value)}
+                placeholder={quickCoachModalKind === 'instructor' ? 'e.g. Coach Nada' : 'e.g. Coach Karim'}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Phone</Label>
+              <Input value={quickCoachPhone} onChange={(e) => setQuickCoachPhone(e.target.value)} placeholder="010..." />
+            </div>
+            <div className="flex items-center justify-between rounded-lg border border-border p-3 bg-muted/20">
+              <div>
+                <p className="text-xs font-semibold">Initialize Team Portal Login</p>
+                <p className="text-[11px] text-muted-foreground">Auto-creates Team ID [password: 12345678]</p>
+              </div>
+              <Switch checked={quickCoachPortal} onCheckedChange={setQuickCoachPortal} />
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" onClick={() => setQuickCoachModalKind(null)}>Cancel</Button>
+            <Button onClick={handleQuickAddCoachOrInstructor} disabled={savingQuickCoach || !quickCoachName.trim()}>
+              {savingQuickCoach ? 'Saving...' : quickCoachModalKind === 'instructor' ? 'Save Instructor' : 'Save Trainer'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

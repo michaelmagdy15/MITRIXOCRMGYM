@@ -41,7 +41,7 @@ interface ShiftReconciliationViewProps {
 }
 
 export function ShiftReconciliationView({ onClose }: ShiftReconciliationViewProps) {
-  const { payments, currentUser, branches } = useAppContext();
+  const { payments, currentUser, branches, can } = useAppContext();
 
   // Shift Settings
   const [shiftDate, setShiftDate] = useState(() => new Date().toISOString().substring(0, 10));
@@ -78,7 +78,9 @@ export function ShiftReconciliationView({ onClose }: ShiftReconciliationViewProp
     currentUser?.role === 'manager' ||
     currentUser?.role === 'admin' ||
     currentUser?.role === 'super_admin' ||
-    currentUser?.role === 'crm_admin';
+    currentUser?.role === 'crm_admin' ||
+    can('finance.bank_reconciliation') ||
+    can('operations.shift_handover');
 
   // Compute live report
   const report: ShiftReconciliationReport = useMemo(() => {

@@ -85,6 +85,37 @@ const sampleClients = [
   assert.equal(res[0]?.client.id, 'c_p20');
 }
 
+// 3b. RedGITS row ID collision: memberId 4705 (Lama) strictly ranks #1 above legacy redgitsId 4705 (Sayed)
+{
+  const sayed = {
+    id: 'redgits-4705',
+    memberId: 'O451',
+    barcode: 'O451',
+    cardId: '4705',
+    redgitsId: '4705',
+    secondaryBarcodes: ['O451', '4705'],
+    name: 'Sayed el salamony',
+    phone: '01066229228',
+    status: 'Active',
+  };
+  const lama = {
+    id: 'redgits-5575',
+    memberId: '4705',
+    barcode: 'Q1469',
+    cardId: '5575',
+    memberCode: '5575',
+    redgitsId: '5575',
+    secondaryBarcodes: ['4705', '5575', 'Q1469'],
+    name: 'Lama Tourky',
+    phone: '01210766336',
+    status: 'Active',
+  };
+  const ranked = rankClientsForPicker([sayed, lama], '4705', 10);
+  assert.equal(ranked[0]?.client.id, 'redgits-5575');
+  assert.equal(ranked[0]?.matchReason, 'Member ID');
+  assert.ok(ranked[0]!.score > ranked[1]!.score);
+}
+
 // 4. Smart Package Search tests
 const samplePackages: Package[] = [
   {

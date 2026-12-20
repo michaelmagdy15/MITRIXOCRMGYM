@@ -842,7 +842,7 @@ async function getLockerServerJwt(forceLogin = false): Promise<{ token: string; 
       password: config.password,
       rememberMe: true,
     }),
-    signal: AbortSignal.timeout(4500),
+    signal: AbortSignal.timeout(2500),
   });
 
   const text = await loginRes.text();
@@ -1037,7 +1037,7 @@ async function executeViaDirectHttp<T = any>(
 ): Promise<{ data: T; baseUrl: string }> {
   const method = options.method || 'GET';
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const timeoutMs = options.timeoutMs || 6500;
+  const timeoutMs = options.timeoutMs || 3000;
 
   let baseUrl: string;
   const headers: Record<string, string> = {
@@ -1394,7 +1394,10 @@ async function lockerApiRequest<T = any>(
   }
 
   // 2. PRIMARY: Try direct HTTPS to public Tailscale link (https://inzan.tailaf3d90.ts.net)
-  // This connects instantly without needing any local daemon to poll or be on the same Wi-Fi.
+  // Skip waiting on a dead tunnel for 60s when recent calls failed and fall back immediately.
+  if (Date.now() - lastDirectTunnelFailureAt < 60_000 && bridgeOnline) {
+    return executeViaMacosBridge<T>(normalizedPath, method, options.body, options.isPublic);
+  }
   try {
     return await executeViaDirectHttp<T>(normalizedPath, options);
   } catch (directErr: any) {
@@ -3237,6 +3240,173 @@ inzanLockerRouter.post('/bulk-unlock', async (req: Request, res: Response) => {
   }
 });
 
+const RELAY_BLOCKED_GUIDANCE =
+  'Relay OFF is blocked in Frontdesk / Tailscale Funnel mode (HTTP 404/403 on /api/controllers). Switch Heartbeat & Settings to Admin credentials via the local gym bridge (http://192.168.10.31:3701), or power-cycle the ESP32 controller board (e.g. Male1) for 5 seconds to drop stuck relays immediately.';
+
+inzanLockerRouter.post('/bulk-reset-relays', async (req: Request, res: Response) => {
+  try {
+    if (!(await verifyInzanTenantRequest(req, res))) return;
+    const caller = await authenticateInzanCaller(req);
+    if (!caller || !caller.isStaff) {
+      res.status(403).json({ error: 'Forbidden: Staff access required.' });
+      return;
+    }
+
+    const reqControllerId = req.body?.controllerId ? Number(req.body.controllerId) : undefined;
+    const reqLockerId = req.body?.lockerId ? Number(req.body.lockerId) : undefined;
+    const onlineOnly = req.body?.onlineOnly !== false;
+
+    let controllers: any[] = [];
+    let lockers: any[] = [];
+    try {
+      const { data: ctrlData } = await lockerApiRequest('/api/controllers');
+      controllers = Array.isArray(ctrlData)
+        ? ctrlData
+        : Array.isArray(ctrlData?.controllers)
+        ? ctrlData.controllers
+        : [];
+    } catch {
+      // Fallback to frontdesk snapshot when /api/controllers is restricted
+    }
+
+    try {
+      const { data: snapData } = await lockerApiRequest('/api/frontdesk/lockers');
+      lockers = Array.isArray(snapData?.lockers) ? snapData.lockers : [];
+      if (controllers.length === 0 && Array.isArray(snapData?.controllers)) {
+        controllers = snapData.controllers;
+      }
+    } catch {
+      if (controllers.length === 0) {
+        const { data: lockersData } = await lockerApiRequest('/api/lockers').catch(() => ({ data: [] as any }));
+        lockers = Array.isArray(lockersData) ? lockersData : Array.isArray(lockersData?.lockers) ? lockersData.lockers : [];
+      }
+    }
+
+    type RelayTarget = { controllerId: number; channel: number; lockerId?: number };
+    const targetMap = new Map<string, RelayTarget>();
+    const addTarget = (controllerId: number, channel: number, lockerId?: number) => {
+      if (!Number.isFinite(controllerId) || controllerId <= 0 || !Number.isFinite(channel) || channel <= 0) return;
+      const key = `${controllerId}:${channel}`;
+      if (!targetMap.has(key)) {
+        targetMap.set(key, { controllerId, channel, ...(lockerId ? { lockerId } : {}) });
+      }
+    };
+
+    if (reqLockerId) {
+      const found = lockers.find((l: any) => Number(l.id) === reqLockerId);
+      if (found?.controller_id && found?.channel) {
+        addTarget(Number(found.controller_id), Number(found.channel), Number(found.id));
+      }
+    } else if (reqControllerId) {
+      const matchedCtrl = controllers.find((c: any) => Number(c.id) === reqControllerId);
+      const count = Number(matchedCtrl?.channel_count || 16);
+      for (let ch = 1; ch <= count; ch += 1) {
+        addTarget(reqControllerId, ch);
+      }
+      for (const l of lockers) {
+        if (Number(l.controller_id) === reqControllerId && l.channel) {
+          addTarget(reqControllerId, Number(l.channel), Number(l.id));
+        }
+      }
+    } else {
+      for (const c of controllers) {
+        const cId = Number(c.id);
+        if (!cId) continue;
+        if (onlineOnly && c.is_online !== undefined && !c.is_online) continue;
+        const count = Number(c.channel_count || 16);
+        for (let ch = 1; ch <= count; ch += 1) {
+          addTarget(cId, ch);
+        }
+      }
+      for (const l of lockers) {
+        if (!l.controller_id || !l.channel) continue;
+        if (onlineOnly && l.is_online !== undefined && !l.is_online) continue;
+        addTarget(Number(l.controller_id), Number(l.channel), Number(l.id));
+      }
+    }
+
+    const targets = Array.from(targetMap.values());
+    if (targets.length === 0) {
+      res.status(400).json({ error: 'No online relay channels found to reset.' });
+      return;
+    }
+
+    const results: Array<{ controllerId: number; channel: number; ok: boolean }> = [];
+    const errors: Array<{ controllerId: number; channel: number; status?: number; error: string }> = [];
+
+    const sendOff = async (t: RelayTarget) => {
+      try {
+        await lockerApiRequest(`/api/controllers/${t.controllerId}/relay/${t.channel}`, {
+          method: 'POST',
+          body: { action: 'off' },
+        });
+        results.push({ controllerId: t.controllerId, channel: t.channel, ok: true });
+      } catch (err: any) {
+        errors.push({
+          controllerId: t.controllerId,
+          channel: t.channel,
+          status: err?.status,
+          error: err?.message || 'Relay OFF failed',
+        });
+      }
+    };
+
+    // Probe the first channel before fanning out so restricted Frontdesk/Funnel fails fast
+    await sendOff(targets[0]!);
+    if (results.length === 0 && errors[0] && (errors[0].status === 403 || errors[0].status === 404)) {
+      res.status(400).json({ error: RELAY_BLOCKED_GUIDANCE });
+      return;
+    }
+
+    const rest = targets.slice(1);
+    for (let i = 0; i < rest.length; i += 8) {
+      await Promise.all(rest.slice(i, i + 8).map(sendOff));
+    }
+
+    const resetCount = results.length;
+    const failedCount = errors.length;
+    if (resetCount === 0 && errors.every((e) => e.status === 403 || e.status === 404)) {
+      res.status(400).json({ error: RELAY_BLOCKED_GUIDANCE });
+      return;
+    }
+
+    const targetLabel = reqLockerId
+      ? `locker_${reqLockerId}`
+      : reqControllerId
+      ? `controller_${reqControllerId}`
+      : 'all_lockers';
+
+    try {
+      await writeLockerAuditLog(caller, 'OVERRIDE', targetLabel, `Reset ${resetCount} locker relay(s) to OFF`);
+      if (resetCount > 0 && !isQuotaShieldActive('inzanathletics')) {
+        const inzanDb = getInzanFirestore();
+        const nowIso = new Date().toISOString();
+        const affectedLockers = lockers.filter((l: any) =>
+          results.some((r) => Number(l.controller_id) === r.controllerId && Number(l.channel) === r.channel)
+        );
+        await Promise.all(
+          affectedLockers.slice(0, 120).map((l: any) =>
+            inzanDb
+              .collection('lockers')
+              .doc(String(l.id))
+              .set({ relayState: 'OFF', updatedAt: nowIso }, { merge: true })
+              .catch(() => {})
+          )
+        );
+      }
+    } catch (fsErr: any) {
+      if (isFirestoreQuotaOrUnavailableError(fsErr)) {
+        markQuotaExhausted('inzanathletics', fsErr?.message);
+      }
+    }
+
+    res.json({ ok: true, resetCount, failedCount, results, errors });
+  } catch (err: any) {
+    console.error('[API] [InzanLockers] POST /bulk-reset-relays error:', err);
+    res.status(err.status || 500).json({ error: err.message || 'Bulk relay reset failed' });
+  }
+});
+
 // ============================================================================
 // 8 & 9. Users Routes: PUT /users/:userId/extend-expiry & GET /users/:userId/logs
 // ============================================================================
@@ -3450,6 +3620,10 @@ inzanLockerRouter.post('/controllers/:controllerId/relay/:channel', async (req: 
 
     const { controllerId, channel } = req.params;
     const { action } = req.body || {};
+    if (!['open', 'on', 'off'].includes(String(action || ''))) {
+      res.status(400).json({ error: 'Valid relay action (open | on | off) is required.' });
+      return;
+    }
     const { data } = await lockerApiRequest(`/api/controllers/${controllerId}/relay/${channel}`, {
       method: 'POST',
       body: { action },
@@ -3457,6 +3631,10 @@ inzanLockerRouter.post('/controllers/:controllerId/relay/:channel', async (req: 
     res.json({ ok: true, success: data?.success !== false, ...data });
   } catch (err: any) {
     console.error('[API] [InzanLockers] POST /controllers/:id/relay/:ch error:', err);
+    if (err?.status === 403 || err?.status === 404) {
+      res.status(400).json({ error: RELAY_BLOCKED_GUIDANCE });
+      return;
+    }
     res.status(err.status || 500).json({ error: err.message || 'Relay command failed' });
   }
 });

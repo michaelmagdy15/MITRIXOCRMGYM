@@ -28,7 +28,8 @@ const SYNONYM_MAP: Record<string, string[]> = {
   private: ['personal training', 'pt', 'private', '1 on 1'],
   group: ['group', '3 to 5', 'partner', 'class'],
   grp: ['group', '3 to 5', 'partner'],
-  partner: ['partner', '2 persons', '2p'],
+  partner: ['partner', 'partener', '2 persons', '2p'],
+  partener: ['partner', '2 persons', '2p'],
   '2p': ['partner', '2 persons', '2p'],
   couple: ['partner', '2 persons'],
   '1on1': ['1 on 1', 'private', 'personal'],
@@ -88,6 +89,24 @@ const SYNONYM_MAP: Record<string, string[]> = {
   primary: ['primary', 'membership'],
   secondary: ['secondary'],
 };
+
+const SEARCH_STOP_WORDS = new Set([
+  'from',
+  'to',
+  'for',
+  'of',
+  'the',
+  'and',
+  'a',
+  'an',
+  'in',
+  'with',
+  'at',
+  'by',
+  'on',
+  'persons',
+  'person',
+]);
 
 /**
  * Normalizes package names & user search queries: handles Arabic numerals,
@@ -163,6 +182,11 @@ function getPackageSearchCorpus(pkg: Package) {
   const branchLower = String(pkg.branch || '').toLowerCase();
   const memberCatLower = String((pkg as any).memberCategory || '').toLowerCase();
   const hierarchyLower = String(pkg.hierarchy || '').toLowerCase();
+  const legacyNameLower = String((pkg as any).legacyName || '').toLowerCase();
+  const aliasesText = Array.isArray((pkg as any).searchAliases)
+    ? (pkg as any).searchAliases.join(' ')
+    : '';
+  const aliasesNormalized = normalizePackageSearchText(`${legacyNameLower} ${aliasesText}`);
   const sessionsNum = Number(pkg.sessions ?? 0);
   const isUnlimited = pkg.sessions === -1 || pkg.sessions === 0;
   const sessionsStr = isUnlimited
@@ -190,7 +214,7 @@ function getPackageSearchCorpus(pkg: Package) {
 
   // Note: intentionally omit Group/Private `type` noise so Personal Training Group packages match PT searches cleanly.
   const metaNormalized = normalizePackageSearchText(
-    `${catNormalized} ${teamLower} ${branchLower} ${memberCatLower} ${hierarchyLower} ${sessionsStr} ${durationHints} ${timeHints} ${priceStr}`
+    `${catNormalized} ${teamLower} ${branchLower} ${memberCatLower} ${hierarchyLower} ${aliasesNormalized} ${sessionsStr} ${durationHints} ${timeHints} ${priceStr}`
   );
   const fullNormalized = `${nameNormalized} ${metaNormalized}`.trim();
   const nameWords = nameNormalized ? nameNormalized.split(' ') : [];
@@ -199,6 +223,7 @@ function getPackageSearchCorpus(pkg: Package) {
     name,
     rawLower,
     nameNormalized,
+    aliasesNormalized,
     catLower,
     catNormalized,
     fullNormalized,
@@ -240,16 +265,22 @@ export function rankPackagesForSearch(
     return packages.slice(0, limit).map((pkg) => ({ pkg, score: 0, matchReason: '' }));
   }
 
-  const tokens = (normalized || rawClean)
+  const rawTokens = (normalized || rawClean)
     .split(/[\s,+/|]+/)
     .map((t) => t.trim())
     .filter(Boolean);
 
-  if (tokens.length === 0) {
+  if (rawTokens.length === 0) {
     return packages.slice(0, limit).map((pkg) => ({ pkg, score: 0, matchReason: '' }));
   }
 
-  const expandedTokens = tokens.map(expandTokenVariants);
+  const nonStopTokens =
+    rawTokens.length > 1
+      ? rawTokens.filter((t) => /^\d+$/.test(t) || !SEARCH_STOP_WORDS.has(t))
+      : rawTokens;
+  const tokens = nonStopTokens.length > 0 ? nonStopTokens : rawTokens;
+
+  const expandedTokens = tokens.map((tok) => ({ tok, variants: expandTokenVariants(tok) }));
 
   const strictMatches: RankedPackageMatch[] = [];
   const partialOrFuzzy: RankedPackageMatch[] = [];
@@ -260,18 +291,26 @@ export function rankPackagesForSearch(
     let exactHits = 0;
     let typoHits = 0;
     let nameHits = 0;
+    let literalNameHits = 0;
 
-    for (const variants of expandedTokens) {
+    for (const { tok, variants } of expandedTokens) {
       const hit = tokenHitsHaystack(variants, corpus.fullNormalized, corpus.allWords);
       if (hit === 'exact') exactHits++;
       else if (hit === 'typo') typoHits++;
 
       if (tokenHitsHaystack(variants, corpus.nameNormalized, corpus.nameWords)) {
         nameHits++;
+      } else if (corpus.aliasesNormalized && corpus.aliasesNormalized.includes(tok)) {
+        nameHits++;
+      }
+      if (corpus.nameWords.some((w) => w === tok) || corpus.nameNormalized.includes(tok)) {
+        literalNameHits++;
       }
     }
 
     const totalHits = exactHits + typoHits;
+    const oldRatePenalty = corpus.rawLower.includes('old rate') ? -150 : 0;
+
     if (totalHits === expandedTokens.length) {
       let score = typoHits > 0 ? 520 : 620;
       let matchReason = typoHits > 0 ? 'Smart Match' : 'Metadata';
@@ -283,23 +322,35 @@ export function rankPackagesForSearch(
         score = 890;
         matchReason = 'Name Prefix';
       } else if (nameHits === expandedTokens.length) {
-        score = typoHits > 0 ? 680 : 790;
+        score = typoHits > 0 ? 680 : literalNameHits === expandedTokens.length ? 830 : 750;
         matchReason = typoHits > 0 ? 'Typo Match' : 'Name';
       } else if (corpus.catLower.startsWith(rawClean) || corpus.catNormalized.startsWith(normalized)) {
         score = 720;
         matchReason = 'Category';
       }
 
-      // Word-boundary bonus + exact number match inside name
-      for (const variants of expandedTokens) {
-        for (const v of variants) {
-          if (corpus.nameWords.some((w) => w === v)) {
-            score += 35;
-            break;
-          } else if (corpus.nameWords.some((w) => w.startsWith(v))) {
-            score += 18;
-            break;
+      // Strongly prioritize literal typed tokens over expanded synonym hits
+      for (const { tok, variants } of expandedTokens) {
+        if (corpus.nameWords.some((w) => w === tok)) {
+          score += 140;
+        } else if (corpus.nameWords.some((w) => w.startsWith(tok)) || corpus.nameNormalized.includes(tok)) {
+          score += 90;
+        } else if (corpus.aliasesNormalized && corpus.aliasesNormalized.includes(tok)) {
+          score += 65;
+        } else {
+          for (const v of variants) {
+            if (corpus.nameWords.some((w) => w === v)) {
+              score += 15;
+              break;
+            } else if (corpus.nameWords.some((w) => w.startsWith(v))) {
+              score += 10;
+              break;
+            }
           }
+        }
+
+        if (/^\d+$/.test(tok) && Number(pkg.sessions) === Number(tok)) {
+          score += 80;
         }
       }
 
@@ -308,6 +359,7 @@ export function rankPackagesForSearch(
         matchReason = 'Price';
       }
 
+      score += oldRatePenalty;
       strictMatches.push({ pkg, score, matchReason });
       continue;
     }
@@ -315,7 +367,7 @@ export function rankPackagesForSearch(
     // Closest partial multi-token fallback OR subsequence typo fallback so users never hit dead empty lists
     if (totalHits > 0) {
       const coverage = totalHits / expandedTokens.length;
-      const baseScore = 240 + Math.round(coverage * 220) + (nameHits > 0 ? 40 : 0);
+      const baseScore = 240 + Math.round(coverage * 220) + literalNameHits * 60 + (nameHits > 0 ? 40 : 0) + oldRatePenalty;
       partialOrFuzzy.push({ pkg, score: baseScore, matchReason: 'Closest Match' });
       continue;
     }
@@ -323,7 +375,7 @@ export function rankPackagesForSearch(
     const compactName = corpus.nameNormalized.replace(/\s+/g, '');
     const compactQuery = normalized.replace(/\s+/g, '');
     if (compactQuery.length >= 4 && isSubsequenceMatch(compactName, compactQuery)) {
-      partialOrFuzzy.push({ pkg, score: 210, matchReason: 'Fuzzy' });
+      partialOrFuzzy.push({ pkg, score: 210 + oldRatePenalty, matchReason: 'Fuzzy' });
     }
   }
 
@@ -338,4 +390,48 @@ export function rankPackagesForSearch(
   });
 
   return limit > 0 ? results.slice(0, limit) : results;
+}
+
+export type PackageSubTypeFilter =
+  | 'ALL'
+  | 'Primary'
+  | 'Secondary'
+  | 'Group'
+  | 'Partner'
+  | 'Private'
+  | 'Youth';
+
+export type PackageTimeFilter = 'ALL' | 'AM' | 'FULL_DAY';
+
+export function matchesPackageSubTypeFilter(
+  pkg: Package,
+  subType: PackageSubTypeFilter,
+  effectiveHierarchy?: string
+): boolean {
+  if (!subType || subType === 'ALL') return true;
+  const n = String(pkg.name || '').toLowerCase();
+  const h = String(effectiveHierarchy || pkg.hierarchy || '').trim();
+  switch (subType) {
+    case 'Primary':
+      return h === 'Primary';
+    case 'Secondary':
+      return h === 'Secondary';
+    case 'Group':
+      return /group|3\s*to\s*5|class/i.test(n) || String(pkg.type || '') === 'Group';
+    case 'Partner':
+      return /partner|partener|2\s*persons/i.test(n);
+    case 'Private':
+      return /private|1\s*on\s*1|1on1/i.test(n) || String(pkg.type || '') === 'Private';
+    case 'Youth':
+      return /youth|kids|junior/i.test(n);
+    default:
+      return true;
+  }
+}
+
+export function matchesPackageTimeFilter(pkg: Package, timeFilter: PackageTimeFilter): boolean {
+  if (!timeFilter || timeFilter === 'ALL') return true;
+  const n = String(pkg.name || '').toLowerCase();
+  const isAm = Boolean(pkg.isTimeRestricted) || /\b(am|morning|off[- ]?peak)\b/i.test(n);
+  return timeFilter === 'AM' ? isAm : !isAm;
 }

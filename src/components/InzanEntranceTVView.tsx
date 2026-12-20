@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
+import { InzanLogo } from './InzanLogo';
 import {
   Award,
   CupSoda,
@@ -93,22 +94,13 @@ export default function InzanEntranceTVView() {
       {/* Top Bar */}
       <header className="flex items-center justify-between gap-4 border-b border-white/10 pb-5">
         <div className="flex items-center gap-4">
-          <div className="h-12 w-12 rounded-2xl bg-white p-1.5 flex items-center justify-center shadow-lg">
-            <img
-              src="/inzanlogo.png"
-              alt="INZAN Athletics"
-              className="h-full w-full object-contain"
-              onError={(e) => {
-                (e.currentTarget as HTMLImageElement).style.display = 'none';
-              }}
-            />
-          </div>
+          <InzanLogo variant="emblem" tone="white" className="h-10 w-12" />
           <div>
-            <div className="text-xl sm:text-2xl font-black tracking-tight uppercase">
+            <div className="inzan-display text-lg sm:text-xl text-white">
               INZAN ATHLETICS
             </div>
-            <div className="text-xs font-semibold uppercase tracking-[0.2em] text-emerald-400">
-              Official White-Icon Member Ecosystem
+            <div className="inzan-eyebrow text-zinc-400">
+              [ MEMBER ECOSYSTEM ]
             </div>
           </div>
         </div>

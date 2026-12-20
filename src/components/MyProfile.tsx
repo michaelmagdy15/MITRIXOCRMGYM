@@ -349,7 +349,7 @@ export default function MyProfile() {
                     autoComplete="current-password"
                     className="pr-10"
                   />
-                  <button type="button" className="absolute right-3 top-2.5 text-muted-foreground" onClick={() => setShowPwd(v => !v)}>
+                  <button type="button" data-compact aria-label={showPwd ? 'Hide password' : 'Show password'} className="absolute inset-y-0 right-0 flex items-center justify-center w-10 text-muted-foreground hover:text-foreground transition-colors" onClick={() => setShowPwd(v => !v)}>
                     {showPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>

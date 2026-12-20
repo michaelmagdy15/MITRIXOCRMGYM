@@ -1,5 +1,6 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { reportClientError } from '../services/errorTelemetry';
+import { applyAppUpdateNow, isChunkLoadErrorMessage } from '../utils/appUpdateManager';
 
 interface Props {
   children: ReactNode;
@@ -36,9 +37,7 @@ export class ErrorBoundary extends Component<Props, State> {
       componentStack: errorInfo?.componentStack || undefined,
     });
     const msg = error?.message || '';
-    if (
-      /failed to fetch dynamically imported module|importing a module script failed|unable to preload css|mime type|expected a javascript-or-wasm module|reading 'default'|cannot read propert.*default/i.test(msg)
-    ) {
+    if (this.isChunkLoadError(msg)) {
       this.recoverFromStaleAsset();
       return;
     }
@@ -51,22 +50,14 @@ export class ErrorBoundary extends Component<Props, State> {
     }
   }
 
-  private recoverFromStaleAsset = () => {
+  private isChunkLoadError = (msg: string) => isChunkLoadErrorMessage(msg);
+
+  private recoverFromStaleAsset = (forceReload: boolean = false) => {
     const key = 'mitrixo_chunk_reload_at';
     const lastReload = Number(sessionStorage.getItem(key) || '0');
-    if (Date.now() - lastReload <= 10000) return;
+    if (!forceReload && Date.now() - lastReload <= 8000) return;
     sessionStorage.setItem(key, String(Date.now()));
-
-    const win = typeof window !== 'undefined' ? (window as any) : null;
-    if (win) {
-      if ('caches' in win) {
-        win.caches.keys().then((names: string[]) => Promise.all(names.map((n: string) => win.caches.delete(n)))).finally(() => {
-          win.location.reload();
-        });
-        return;
-      }
-      win.location.reload();
-    }
+    void applyAppUpdateNow();
   };
 
   private clearFirestoreCacheAndReload = () => {
@@ -92,7 +83,34 @@ export class ErrorBoundary extends Component<Props, State> {
     if (this.state.hasError) {
       if (this.props.fallback) return this.props.fallback;
 
+      const isChunkError = this.isChunkLoadError(this.state.error?.message || '');
+
       if (this.props.compact) {
+        if (isChunkError) {
+          return (
+            <div className="rounded-2xl border border-emerald-500/30 bg-card p-6 sm:p-8 my-4 text-center space-y-4 shadow-sm">
+              <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-emerald-500/15 mx-auto">
+                <svg className="w-6 h-6 text-emerald-500 animate-spin" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+              </div>
+              <h2 className="text-lg font-semibold text-foreground">Updating to the latest version…</h2>
+              <p className="text-sm text-muted-foreground max-w-md mx-auto">
+                A newer release was deployed while this tab was open. Refreshing with clean assets now.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => this.recoverFromStaleAsset(true)}
+                  className="inline-flex items-center px-4 py-2 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 transition-colors cursor-pointer"
+                >
+                  Refresh Now
+                </button>
+              </div>
+            </div>
+          );
+        }
+
         return (
           <div className="rounded-2xl border border-destructive/30 bg-card p-6 sm:p-8 my-4 text-center space-y-4 shadow-sm">
             <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-red-100 dark:bg-red-900/20 mx-auto">
@@ -108,14 +126,14 @@ export class ErrorBoundary extends Component<Props, State> {
               <button
                 type="button"
                 onClick={() => this.setState({ hasError: false, error: null })}
-                className="inline-flex items-center px-4 py-2 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 transition-colors"
+                className="inline-flex items-center px-4 py-2 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 transition-colors cursor-pointer"
               >
                 Try Again
               </button>
               <button
                 type="button"
-                onClick={this.clearFirestoreCacheAndReload}
-                className="inline-flex items-center px-4 py-2 rounded-md border border-border bg-background text-foreground text-sm font-medium hover:bg-muted transition-colors"
+                onClick={() => this.recoverFromStaleAsset(true)}
+                className="inline-flex items-center px-4 py-2 rounded-md border border-border bg-background text-foreground text-sm font-medium hover:bg-muted transition-colors cursor-pointer"
               >
                 Reload Page
               </button>
@@ -132,15 +150,20 @@ export class ErrorBoundary extends Component<Props, State> {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.268 16.5c-.77.833.192 2.5 1.732 2.5z" />
               </svg>
             </div>
-            <h2 className="text-xl font-semibold text-foreground">Something went wrong</h2>
+            <h2 className="text-xl font-semibold text-foreground">
+              {isChunkError ? 'Updating to the latest version…' : 'Something went wrong'}
+            </h2>
             <p className="text-sm text-muted-foreground">
-              {this.state.error?.message || 'An unexpected error occurred.'}
+              {isChunkError
+                ? 'A newer release was deployed while this tab was open. Refreshing with clean assets now.'
+                : (this.state.error?.message || 'An unexpected error occurred.')}
             </p>
             <button
-              onClick={this.clearFirestoreCacheAndReload}
-              className="inline-flex items-center px-4 py-2 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 transition-colors"
+              type="button"
+              onClick={() => this.recoverFromStaleAsset(true)}
+              className="inline-flex items-center px-4 py-2 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 transition-colors cursor-pointer"
             >
-              Reload Page
+              {isChunkError ? 'Refresh Now' : 'Reload Page'}
             </button>
           </div>
         </div>

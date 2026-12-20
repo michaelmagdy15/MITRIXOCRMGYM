@@ -37,6 +37,7 @@ import {
   Briefcase,
 } from 'lucide-react';
 import { db, getTenantId } from './firebase';
+import { fetchReportsSummaryD1, isD1AdapterActive, type ReportsSummaryD1 } from './lib/d1FirestoreAdapter';
 import { collection, onSnapshot, query, orderBy, limit } from 'firebase/firestore';
 import { getRevenueScopeForUser, isPaymentInRevenueScope } from './utils/permissions';
 import { getEffectivePaymentCollected } from './utils/pricing';
@@ -186,20 +187,55 @@ export default function Reports() {
   const [hubMode, setHubMode] = useState<'visual' | 'explorer'>('visual');
   const [selectedExplorerReport, setSelectedExplorerReport] = useState<ReportId>('expired-members');
 
-  // Interactive Filters for Visual Analytics
+  // Interactive Filters for Visual Analytics (default 90d rolling floor on Inzan like RedGITS)
   const [periodFilter, setPeriodFilter] = useState<'all' | 'this_month' | '30d' | '90d' | '12m'>(() =>
-    isInzan ? '30d' : 'all'
+    isInzan ? '90d' : 'all'
   );
   const [selectedBranch, setSelectedBranch] = useState<string>('all');
+  const [d1ReportsSummary, setD1ReportsSummary] = useState<ReportsSummaryD1 | null>(null);
+
+  const canUseSqlReportsSummary = isD1AdapterActive() && hubMode === 'visual' && (!isInzan || revenueScope === 'all');
+
+  useEffect(() => {
+    if (!canUseSqlReportsSummary) return;
+    let cancelled = false;
+    const todayIso = format(new Date(), 'yyyy-MM-dd');
+    const dateFrom =
+      periodFilter === 'this_month'
+        ? `${todayIso.slice(0, 7)}-01`
+        : periodFilter === '30d'
+          ? format(subDays(new Date(), 30), 'yyyy-MM-dd')
+          : periodFilter === '90d'
+            ? format(subDays(new Date(), 90), 'yyyy-MM-dd')
+            : periodFilter === '12m'
+              ? format(subMonths(new Date(), 12), 'yyyy-MM-dd')
+              : undefined;
+
+    fetchReportsSummaryD1({
+      allTime: periodFilter === 'all',
+      dateFrom,
+      dateTo: todayIso,
+      branch: selectedBranch,
+    })
+      .then((res) => {
+        if (!cancelled && res) setD1ReportsSummary(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [canUseSqlReportsSummary, periodFilter, selectedBranch]);
 
   useEffect(() => {
     const wantsExpired = !isInzan || (hubMode === 'explorer' && selectedExplorerReport === 'expired-members');
+    // Visual hub uses /v1/reports/summary SQL aggregations on D1 instead of pulling 18k+ raw historical payments
     const wantsHistorical =
-      !isInzan ||
-      periodFilter === 'all' ||
-      periodFilter === '12m' ||
-      periodFilter === '90d' ||
-      hubMode === 'explorer';
+      !canUseSqlReportsSummary &&
+      (!isInzan ||
+        periodFilter === 'all' ||
+        periodFilter === '12m' ||
+        periodFilter === '90d' ||
+        hubMode === 'explorer');
 
     if (wantsExpired && !expiredLoaded && !loadingExpired && typeof fetchExpiredMembers === 'function') {
       fetchExpiredMembers();
@@ -210,6 +246,7 @@ export default function Reports() {
   }, [
     isInzan,
     hubMode,
+    canUseSqlReportsSummary,
     selectedExplorerReport,
     periodFilter,
     expiredLoaded,
@@ -358,8 +395,38 @@ export default function Reports() {
     return total > 0 ? ((converted / total) * 100).toFixed(0) : '0';
   }, [filteredClients]);
 
+  const displayFilteredRevenue =
+    canUseSqlReportsSummary && d1ReportsSummary && !historicalPaymentsLoaded
+      ? d1ReportsSummary.revenueSummary.totalCollected
+      : totalFilteredRevenue;
+  const displayFilteredTxCount =
+    canUseSqlReportsSummary && d1ReportsSummary && !historicalPaymentsLoaded
+      ? d1ReportsSummary.revenueSummary.totalTransactions
+      : payments.length;
+  const displayActiveCount =
+    canUseSqlReportsSummary && d1ReportsSummary && !expiredLoaded
+      ? d1ReportsSummary.clientStats.active + d1ReportsSummary.clientStats.nearlyExpired
+      : activeCount;
+  const displayCheckInsCount =
+    canUseSqlReportsSummary && d1ReportsSummary
+      ? d1ReportsSummary.attendanceSummary.totalCheckIns
+      : attendances.length;
+
   // --- NEW INTERACTIVE CHART 1: 12-Month Revenue & Transactions Trend (AreaChart) ---
   const monthlyRevenueTrend = useMemo(() => {
+    if (canUseSqlReportsSummary && d1ReportsSummary && !historicalPaymentsLoaded && d1ReportsSummary.revenueByMonth.length > 0) {
+      return d1ReportsSummary.revenueByMonth
+        .slice(-12)
+        .map((r) => {
+          const parsed = safeParseDate(`${r.month}-01`);
+          return {
+            month: parsed ? format(parsed, 'MMM yy') : r.month,
+            sortKey: r.month,
+            revenue: Number(r.revenue || 0),
+            count: Number(r.count || 0),
+          };
+        });
+    }
     const map = new Map<string, { month: string; sortKey: string; revenue: number; count: number }>();
     for (let i = 11; i >= 0; i--) {
       const d = subMonths(now, i);
@@ -381,7 +448,7 @@ export default function Reports() {
     return Array.from(map.values())
       .sort((a, b) => a.sortKey.localeCompare(b.sortKey))
       .slice(-12);
-  }, [payments]);
+  }, [payments, canUseSqlReportsSummary, d1ReportsSummary, historicalPaymentsLoaded]);
 
   // --- NEW INTERACTIVE CHART 2: Revenue by Service Category (Donut / PieChart) ---
   const serviceCategoryBreakdown = useMemo(() => {
@@ -832,8 +899,8 @@ export default function Reports() {
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
             <KPICard
               title={periodFilter === 'all' ? 'Total Revenue' : 'Filtered Revenue'}
-              value={totalFilteredRevenue.toLocaleString() + ' LE'}
-              subtitle={`${payments.length.toLocaleString()} transactions`}
+              value={displayFilteredRevenue.toLocaleString() + ' LE'}
+              subtitle={`${displayFilteredTxCount.toLocaleString()} transactions`}
               icon={DollarSign}
               color="green"
               onClick={() => jumpToReport('income-by-service')}
@@ -848,7 +915,7 @@ export default function Reports() {
             />
             <KPICard
               title={t('reports.active_members')}
-              value={activeCount.toLocaleString()}
+              value={displayActiveCount.toLocaleString()}
               subtitle="Click to view active packages"
               icon={Users}
               color="blue"
@@ -872,7 +939,7 @@ export default function Reports() {
             />
             <KPICard
               title="Total Check-Ins"
-              value={attendances.length.toLocaleString()}
+              value={displayCheckInsCount.toLocaleString()}
               subtitle="Click for attendance report"
               icon={Activity}
               color="amber"

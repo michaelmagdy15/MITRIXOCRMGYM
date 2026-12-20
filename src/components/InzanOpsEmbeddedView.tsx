@@ -42,6 +42,9 @@ import type { LiveActivityItem, PresenceRecord } from '../../apps/inzan-manageme
 import SemaryL1SupportConsole from './SemaryL1SupportConsole';
 import InzanDepartmentManualsHub from './InzanDepartmentManualsHub';
 import InzanMonthlyPlanWizard from './InzanMonthlyPlanWizard';
+import InzanWorkspace8DeptsTab from './InzanWorkspace8DeptsTab';
+import InzanCascadingPlanner from './InzanCascadingPlanner';
+import InzanProbationTracker from './InzanProbationTracker';
 
 const OPS_API_BASE =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_INZAN_OPS_API_URL) ||
@@ -72,7 +75,7 @@ interface MonthlyCycleItem {
   lastBullyPingAt: string | null;
 }
 
-export type InzanOpsSubTab = 'priority' | 'monthly' | 'manuals' | 'insights' | 'support';
+export type InzanOpsSubTab = 'priority' | 'planner' | 'probation' | 'monthly' | 'manuals' | 'workspace8' | 'insights' | 'support';
 
 export interface InzanOpsEmbeddedViewProps {
   initialSubTab?: InzanOpsSubTab;
@@ -205,10 +208,13 @@ export default function InzanOpsEmbeddedView({ initialSubTab }: InzanOpsEmbedded
   useEffect(() => {
     const labelMap: Record<InzanOpsSubTab, string> = {
       priority: '1. Tasks & Smart Priority',
-      monthly: '2. Monthly Plan Wizard',
-      manuals: '3. Department Manuals (8)',
-      insights: '4. CEO Executive Insights',
-      support: '5. On-Site L1 Support',
+      planner: '2. Cascading Weekly Planner',
+      probation: '3. Probation & Ramp Tracker',
+      monthly: '4. Monthly Plan Wizard',
+      manuals: '5. Department Manuals (8)',
+      workspace8: '8-Dept G8 Workspace (185 Files)',
+      insights: '6. CEO Executive Insights',
+      support: '7. On-Site L1 Support',
     };
     opsFetch('/api/presence/heartbeat', {
       method: 'POST',
@@ -427,14 +433,18 @@ export default function InzanOpsEmbeddedView({ initialSubTab }: InzanOpsEmbedded
           isManagerOrExec
             ? ([
                 { id: 'priority', label: `1. Tasks & Smart Priority (${openTasks.length})` },
-                { id: 'monthly', label: `2. Monthly Plan Wizard (${ceoDigest.submittedOrClosedCount}/7)` },
-                { id: 'manuals', label: '3. Department Manuals (8)' },
-                { id: 'insights', label: `4. CEO Executive Insights (${blockedTasks.length})` },
-                { id: 'support', label: '5. On-Site L1 Support (Semary)' },
+                { id: 'planner', label: '2. Weekly Visual Planner' },
+                { id: 'probation', label: '3. Probation Tracker' },
+                { id: 'monthly', label: `4. Monthly Plan Wizard (${ceoDigest.submittedOrClosedCount}/7)` },
+                { id: 'manuals', label: '5. Department Manuals (8)' },
+                { id: 'workspace8', label: '6. 8-Dept Native Workspace (185 Files)' },
+                { id: 'insights', label: `7. CEO Executive Insights (${blockedTasks.length})` },
+                { id: 'support', label: '8. On-Site L1 Support (Semary)' },
               ] as const)
             : ([
                 { id: 'manuals', label: '1. Department Manuals' },
-                { id: 'priority', label: `2. My Tasks (${openTasks.length})` },
+                { id: 'workspace8', label: '2. 8-Dept Native Workspace' },
+                { id: 'priority', label: `3. My Tasks (${openTasks.length})` },
               ] as const)
         ).map((tab) => (
           <button
@@ -781,6 +791,15 @@ export default function InzanOpsEmbeddedView({ initialSubTab }: InzanOpsEmbedded
       {/* TAB 3: INTERACTIVE DEPARTMENT MANUALS HUB */}
       {subTab === 'manuals' && <InzanDepartmentManualsHub />}
 
+      {/* 8-DEPT NATIVE G8 WORKSPACE (ZERO EMBEDS) */}
+      {subTab === 'workspace8' && (
+        <InzanWorkspace8DeptsTab
+          opsFetch={opsFetch}
+          showToast={showToast}
+          defaultDepartment={currentUser?.department}
+        />
+      )}
+
       {/* TAB 4: CEO EXECUTIVE INSIGHTS, BUDGET ROLL-UP, TECH BLOCKERS & LIVE PRESENCE */}
       {subTab === 'insights' && isManagerOrExec && (
         <div className="space-y-5">
@@ -1084,6 +1103,9 @@ export default function InzanOpsEmbeddedView({ initialSubTab }: InzanOpsEmbedded
 
       {/* TAB 5: SEMARY L1 GUARDED SUPPORT CONSOLE */}
       {subTab === 'support' && isManagerOrExec && <SemaryL1SupportConsole />}
+
+      {subTab === 'planner' && isManagerOrExec && <InzanCascadingPlanner />}
+      {subTab === 'probation' && isManagerOrExec && <InzanProbationTracker />}
     </div>
   );
 }

@@ -596,6 +596,7 @@ export default function AdminHub() {
   );
   const [defaultCutoffMinutes, setDefaultCutoffMinutes] = useState(bookingWindow?.defaultCutoffMinutes ?? 60);
   const [allowWalkInsViaAdminOnly, setAllowWalkInsViaAdminOnly] = useState(bookingWindow?.allowWalkInsViaAdminOnly !== false);
+  const [redgitsUnlocked, setRedgitsUnlocked] = useState(false);
 
   // Sync local state whenever Firestore settings update
   useEffect(() => {
@@ -1091,13 +1092,23 @@ export default function AdminHub() {
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
-                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col gap-2">
-                  <div className="text-xs text-emerald-300 font-semibold">
-                    Live Cloud Sync (Direct from inzan.redgits.com → inzan-crm-spark-26)
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs text-amber-300 font-semibold">
+                        Legacy RedGITS Cloud Sync (Locked by Default)
+                      </div>
+                      <p className="text-[11px] text-muted-foreground mt-0.5">
+                        Keep disabled during standalone financial verification so RedGITS numbers cannot mix with live CRM sheets.
+                      </p>
+                    </div>
+                    <Switch checked={redgitsUnlocked} onCheckedChange={setRedgitsUnlocked} />
                   </div>
-                  <div>
-                    <RedgitsLiveSyncDialog variant="admin-card" />
-                  </div>
+                  {redgitsUnlocked && (
+                    <div className="pt-2 border-t border-amber-500/20">
+                      <RedgitsLiveSyncDialog variant="admin-card" />
+                    </div>
+                  )}
                 </div>
                 <div className="flex flex-wrap gap-2 pt-1">
                   <ImportData type="Active" />

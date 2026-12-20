@@ -1,4 +1,4 @@
-import { db, getTenantId } from '../firebase';
+import { auth, db, getTenantId } from '../firebase';
 import {
   collection,
   doc,
@@ -11,7 +11,12 @@ import {
   where,
   Unsubscribe,
 } from 'firebase/firestore';
-import { sendPushNotification } from './pushService';
+import {
+  extractValidExpoTokens,
+  extractValidWebPushSubscriptions,
+  sendPushNotification,
+  type WebPushSubscriptionRecord,
+} from './pushService';
 import { isRunningInNativeApp, requestNativeDial } from '../utils/nativeBridge';
 
 export type CallRequestStatus =
@@ -156,6 +161,19 @@ export async function showDeviceClickToCallNotification(record: CallRequestRecor
       },
     };
 
+    // On Android Chrome / PWA, `new Notification()` throws unless dispatched via ServiceWorkerRegistration.showNotification()
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        if (reg && typeof reg.showNotification === 'function') {
+          await reg.showNotification(title, options);
+          return;
+        }
+      } catch {
+        // Fall through to standard window.Notification
+      }
+    }
+
     const notif = new Notification(title, options);
     notif.onclick = () => {
       window.focus();
@@ -169,10 +187,37 @@ export async function showDeviceClickToCallNotification(record: CallRequestRecor
 }
 
 /**
+ * Parses URL query parameters injected by a Service Worker notification click (?clickToCallDial=...).
+ */
+export function parseClickToCallUrlParams(search: string): {
+  phoneNumber: string;
+  leadName: string;
+  requestId: string;
+  notificationId: string;
+} | null {
+  if (!search) return null;
+  try {
+    const params = new URLSearchParams(search.startsWith('?') ? search : `?${search}`);
+    const rawDial = params.get('clickToCallDial');
+    if (!rawDial) return null;
+    const phoneNumber = normalizeDialPhone(rawDial);
+    if (!phoneNumber) return null;
+    return {
+      phoneNumber,
+      leadName: (params.get('ctcLead') || 'Member').trim() || 'Member',
+      requestId: (params.get('ctcReq') || '').trim(),
+      notificationId: (params.get('ctcNotif') || '').trim(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Dispatches a Cross-Device Click-to-Call notification to the logged-in mobile device:
- * 1. Writes a real-time `callRequests/call_{salespersonId}` document in Firestore.
+ * 1. Writes a real-time `callRequests/call_{salespersonId}` document in Firestore/D1.
  * 2. Writes a notification document to `notifications` so the logged-in mobile device's Notification Center & real-time listener receive it immediately.
- * 3. Sends a high-priority Expo Push Notification if the user has a registered mobile app push token.
+ * 3. Sends a high-priority Push Notification (Native Expo + Android/iOS PWA Web Push).
  */
 export async function initiateClickToCall(params: {
   salespersonId: string;
@@ -186,6 +231,7 @@ export async function initiateClickToCall(params: {
   notificationId: string;
   phoneNumber: string;
   pushSent: boolean;
+  pushError?: string;
   hasRegisteredMobileDevice: boolean;
 }> {
   const formattedPhone = normalizeDialPhone(params.phoneNumber);
@@ -201,21 +247,30 @@ export async function initiateClickToCall(params: {
   const requestId = `call_${params.salespersonId}`;
   const notificationId = `ctc_${params.salespersonId}_${Date.now()}`;
 
-  // Look up salesperson's registered mobile push token in tenant Firestore
-  let expoPushToken = '';
-  try {
-    const userSnap = await getDoc(doc(db, 'users', params.salespersonId));
-    if (userSnap.exists()) {
-      const userData = userSnap.data();
-      if (typeof userData?.expoPushToken === 'string' && userData.expoPushToken.startsWith('ExponentPushToken')) {
-        expoPushToken = userData.expoPushToken;
+  // Look up salesperson's registered native Expo push token(s) AND PWA Web Push subscriptions
+  const tokenCandidates: unknown[] = [];
+  const webSubCandidates: unknown[] = [];
+  const lookupIds = Array.from(
+    new Set(
+      [params.salespersonId, auth.currentUser?.uid]
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    )
+  );
+  for (const uid of lookupIds) {
+    try {
+      const userSnap = await getDoc(doc(db, 'users', uid));
+      if (userSnap.exists()) {
+        const userData = userSnap.data();
+        tokenCandidates.push(userData?.expoPushToken, userData?.fcmToken, userData?.expoPushTokens);
+        webSubCandidates.push(userData?.webPushSubscriptions);
       }
+    } catch (err) {
+      console.warn('[ClickToCall] Could not read user push token:', err);
     }
-  } catch (err) {
-    console.warn('[ClickToCall] Could not read user push token:', err);
   }
-
-  const hasRegisteredMobileDevice = Boolean(expoPushToken);
+  const expoPushTokens = extractValidExpoTokens(tokenCandidates);
+  const webPushSubscriptions: WebPushSubscriptionRecord[] = extractValidWebPushSubscriptions(webSubCandidates);
+  const hasRegisteredMobileDevice = expoPushTokens.length > 0 || webPushSubscriptions.length > 0;
 
   const record: CallRequestRecord & { senderSessionId: string } = {
     id: requestId,
@@ -229,7 +284,7 @@ export async function initiateClickToCall(params: {
     phoneNumber: formattedPhone,
     rawPhone: params.phoneNumber,
     status: 'pending',
-    pushSent: hasRegisteredMobileDevice,
+    pushSent: false,
     createdAt: nowIso,
     updatedAt: nowIso,
     expiresAtMs,
@@ -265,12 +320,14 @@ export async function initiateClickToCall(params: {
     console.warn('[ClickToCall] callRequests write fallback (using notifications doc):', err);
   }
 
-  // 3. Send native Expo Push Notification if user has a registered Expo push token
+  // 3. Send native Expo Push AND PWA Web Push notification to all registered devices
+  // (Native iPhone APNs, Native Android FCM, AND Android/iOS Home Screen PWAs)
   let pushSent = false;
-  if (expoPushToken) {
+  let pushError: string | undefined;
+  if (hasRegisteredMobileDevice) {
     try {
-      await sendPushNotification(
-        expoPushToken,
+      const pushRes = await sendPushNotification(
+        expoPushTokens,
         `📞 Call ${params.leadName || 'Lead'}`,
         `Tap to dial ${formattedPhone} now`,
         {
@@ -282,10 +339,29 @@ export async function initiateClickToCall(params: {
           leadName: params.leadName || 'Lead',
           clientId: params.clientId || '',
           tenantId,
+        },
+        {
+          webPushSubscriptions,
+          userId: params.salespersonId,
+          tag: `click_to_call_${requestId}`,
+          url: `/?clickToCallDial=${encodeURIComponent(formattedPhone)}&ctcLead=${encodeURIComponent(
+            params.leadName || 'Lead'
+          )}&ctcReq=${encodeURIComponent(requestId)}&ctcNotif=${encodeURIComponent(notificationId)}`,
+          ttl: 120,
         }
       );
-      pushSent = true;
-    } catch (pushErr) {
+      pushSent = Boolean(pushRes?.ok && pushRes.sentCount > 0);
+      if (pushSent) {
+        try {
+          await updateDoc(doc(db, 'callRequests', requestId), { pushSent: true });
+        } catch {
+          // Ignore non-critical status sync
+        }
+      } else {
+        pushError = pushRes?.error || 'Push service did not accept notification';
+      }
+    } catch (pushErr: any) {
+      pushError = pushErr?.message || 'Failed to send push notification';
       console.error('[ClickToCall] Failed to send push notification:', pushErr);
     }
   }
@@ -295,6 +371,7 @@ export async function initiateClickToCall(params: {
     notificationId,
     phoneNumber: formattedPhone,
     pushSent,
+    ...(pushError ? { pushError } : {}),
     hasRegisteredMobileDevice,
   };
 }

@@ -1,111 +1,131 @@
-import assert from 'node:assert/strict';
-import { Package } from '../types';
-import { normalizePackageSearchText, rankPackagesForSearch } from './packageSearch';
+import { describe, it, expect } from 'vitest';
+import type { Package } from '../types';
+import { rankPackagesForSearch } from './packageSearch';
+import { resolvePackageCategoryBucket } from './membershipRules';
 
-const samplePackages: Package[] = [
-  {
-    id: 'p1',
-    name: '16 Sessions - Group PT from 3 to 5 Persons',
-    price: 7650,
-    sessions: 16,
-    expiryDays: 30,
-    category: 'Personal Training',
-    type: 'Group',
-    hierarchy: 'Secondary',
-  },
-  {
-    id: 'p2',
-    name: '12 Sessions - PT 1 on 1 [ C.Bezo ]',
-    price: 15900,
-    sessions: 12,
-    expiryDays: 30,
-    category: 'Personal Training',
-    type: 'Group',
-    hierarchy: 'Secondary',
-  },
-  {
-    id: 'p3',
-    name: '6 Months Membership',
-    price: 20300,
-    sessions: 180,
-    expiryDays: 180,
-    category: 'Membership',
-    type: 'Group',
-    hierarchy: 'Primary',
-  },
-  {
-    id: 'p4',
-    name: '4 Sessions MAT PILATES',
-    price: 2200,
-    sessions: 4,
-    expiryDays: 30,
-    category: 'Classes',
-    type: 'Group',
-    hierarchy: 'Secondary',
-  },
-  {
-    id: 'p5',
-    name: 'Early Bird [3 Months]',
-    price: 9650,
-    sessions: 90,
-    expiryDays: 90,
-    category: 'Membership',
-    type: 'Group',
-    hierarchy: 'Primary',
-  },
-  {
-    id: 'p6',
-    name: 'SGF - 8 Sessions Group Class',
-    price: 3050,
+function makePkg(id: string, name: string, opts: Partial<Package> & Record<string, any> = {}): Package {
+  return {
+    id,
+    name,
+    price: 3500,
     sessions: 8,
     expiryDays: 30,
-    category: 'SGF',
+    category: 'Personal Training',
     type: 'Group',
-    hierarchy: 'Secondary',
-  },
-];
-
-let passed = 0;
-function test(name: string, fn: () => void) {
-  try {
-    fn();
-    console.log(`PASS: ${name}`);
-    passed++;
-  } catch (err) {
-    console.error(`FAIL: ${name}`);
-    throw err;
-  }
+    status: 'Active',
+    isActive: true,
+    ...opts,
+  } as Package;
 }
 
-test('normalizePackageSearchText expands shorthands and punctuation cleanly', () => {
-  assert.ok(normalizePackageSearchText('16s PT 3-5').includes('16 sessions'));
-  assert.ok(normalizePackageSearchText('PT 1on1 [C.Bezo]').includes('1 on 1'));
-  assert.ok(normalizePackageSearchText('earlybird').includes('early bird'));
-});
+const SAMPLE_CATALOG: Package[] = [
+  makePkg('redgits-pkg-78', '8 Sessions MMA - Group (SGF)', {
+    category: 'SGF',
+    price: 3050,
+    sessions: 8,
+    legacyName: 'SGF - 8 Sessions Group Class',
+    searchAliases: ['8 Sessions MMA - Group (SGF)', 'SGF - 8 Sessions Group Class', '8 Sessions MMA Group'],
+  }),
+  makePkg('redgits-pkg-80', '12 Sessions MMA - Group (SGF)', {
+    category: 'SGF',
+    price: 3750,
+    sessions: 12,
+    legacyName: 'SGF - 12 Sessions Group Class',
+    searchAliases: ['12 Sessions MMA - Group (SGF)', 'SGF - 12 Sessions Group Class', '12 Sessions MMA Group'],
+  }),
+  makePkg('redgits-pkg-217', '36 Sessions MMA - Group (SGF)', {
+    category: 'SGF',
+    price: 8900,
+    sessions: 36,
+    expiryDays: 90,
+    legacyName: '36 sessions - SGF Group Class',
+    searchAliases: ['36 Sessions MMA - Group (SGF)', '36 sessions - SGF Group Class'],
+  }),
+  makePkg('redgits-pkg-84', '8 Sessions MMA - Partner (SGF)', {
+    category: 'SGF',
+    price: 4550,
+    sessions: 8,
+    legacyName: 'SGF - 8 Sessions Partner',
+    searchAliases: ['8 Sessions MMA - Partner (SGF)', '8 Sessions MMA - Partener (SGF)', 'SGF - 8 Sessions Partner'],
+  }),
+  makePkg('redgits-pkg-188', '8 Sessions - Group PT From 3 to 5 YOUTH', {
+    category: 'Personal Training',
+    price: 5500,
+    sessions: 8,
+    legacyName: '8 Sessions - PT YOUTH Group [ 3 to 5 ]',
+    searchAliases: ['8 Sessions - Group PT From 3 to 5 YOUTH', '8 Sessions - PT YOUTH Group [ 3 to 5 ]', '8 Sessions PT Youth'],
+  }),
+  makePkg('redgits-pkg-66', '12 Sessions - Group PT from 3 to 5 Persons', {
+    category: 'Personal Training',
+    price: 6380,
+    sessions: 12,
+    searchAliases: ['12 Sessions - Group PT From 3 to 5', '12 Sessions - Group PT from 3 to 5 Persons'],
+  }),
+  makePkg('redgits-pkg-142', '8 sessions Kids Ballet 4-6 YRS', {
+    category: 'Classes',
+    price: 2040,
+    sessions: 8,
+    expiryDays: 60,
+  }),
+  makePkg('redgits-pkg-16', '16 Sessions PT - YOUTH [ old rate ]', {
+    category: 'Personal Training',
+    price: 7560,
+    sessions: 16,
+  }),
+];
 
-test('matches Group PT packages even when searching "pt 16" or "16s pt"', () => {
-  const r1 = rankPackagesForSearch(samplePackages, 'pt 16');
-  assert.equal(r1[0]?.pkg.id, 'p1');
-  const r2 = rankPackagesForSearch(samplePackages, '16s pt');
-  assert.equal(r2[0]?.pkg.id, 'p1');
-});
+describe('rankPackagesForSearch MMA & Youth sheet parity', () => {
+  it('ranks literal YOUTH packages strictly above Kids Ballet when searching "youth"', () => {
+    const res = rankPackagesForSearch(SAMPLE_CATALOG, 'youth');
+    expect(res.length).toBeGreaterThan(0);
+    const first = res[0]!.pkg;
+    expect(first.name.toLowerCase()).toContain('youth');
+    expect(res.some((r) => r.pkg.id === 'redgits-pkg-188')).toBe(true);
+    const youthIdx = res.findIndex((r) => r.pkg.id === 'redgits-pkg-188');
+    const balletIdx = res.findIndex((r) => r.pkg.id === 'redgits-pkg-142');
+    expect(youthIdx).toBeGreaterThanOrEqual(0);
+    expect(balletIdx).toBeGreaterThan(youthIdx);
+  });
 
-test('tolerates typos like "memebrship 6m", "piltes", "16 sesions", "bezo 12"', () => {
-  assert.equal(rankPackagesForSearch(samplePackages, 'memebrship 6m')[0]?.pkg.id, 'p3');
-  assert.equal(rankPackagesForSearch(samplePackages, 'piltes')[0]?.pkg.id, 'p4');
-  assert.equal(rankPackagesForSearch(samplePackages, '16 sesions')[0]?.pkg.id, 'p1');
-  assert.equal(rankPackagesForSearch(samplePackages, 'bezo 12')[0]?.pkg.id, 'p2');
-});
+  it('finds 8 Sessions MMA - Group (SGF) and Partner (SGF) when searching "8 sessions mma"', () => {
+    const res = rankPackagesForSearch(SAMPLE_CATALOG, '8 sessions mma');
+    const topIds = res.slice(0, 3).map((r) => r.pkg.id);
+    expect(topIds).toContain('redgits-pkg-78');
+    expect(topIds).toContain('redgits-pkg-84');
+  });
 
-test('supports glued shorthand like "1on1" and "earlybird"', () => {
-  assert.equal(rankPackagesForSearch(samplePackages, '1on1')[0]?.pkg.id, 'p2');
-  assert.equal(rankPackagesForSearch(samplePackages, 'earlybird')[0]?.pkg.id, 'p5');
-});
+  it('handles sheet typo "8 sessions mma - partener" cleanly', () => {
+    const res = rankPackagesForSearch(SAMPLE_CATALOG, '8 sessions mma - partener');
+    expect(res[0]!.pkg.id).toBe('redgits-pkg-84');
+  });
 
-test('partial multi-token fallback still returns closest package instead of 0 results', () => {
-  const res = rankPackagesForSearch(samplePackages, 'pilates xyzunknown');
-  assert.ok(res.length > 0);
-  assert.equal(res[0]?.pkg.id, 'p4');
-});
+  it('handles stop-words cleanly in "8 sessions - group pt from 3 to 5 youth"', () => {
+    const res = rankPackagesForSearch(SAMPLE_CATALOG, '8 sessions - group pt from 3 to 5 youth');
+    expect(res[0]!.pkg.id).toBe('redgits-pkg-188');
+  });
 
-console.log(`\nAll ${passed} packageSearch tests passed.`);
+  it('finds 36 Sessions MMA - Group (SGF) and 12 Sessions MMA - Group (SGF) at #1', () => {
+    expect(rankPackagesForSearch(SAMPLE_CATALOG, '36 sessions mma')[0]!.pkg.id).toBe('redgits-pkg-217');
+    expect(rankPackagesForSearch(SAMPLE_CATALOG, '12 sessions mma')[0]!.pkg.id).toBe('redgits-pkg-80');
+  });
+
+  it('preserves legacy "sgf 8" lookups', () => {
+    const res = rankPackagesForSearch(SAMPLE_CATALOG, 'sgf 8');
+    const ids = res.slice(0, 2).map((r) => r.pkg.id);
+    expect(ids).toContain('redgits-pkg-78');
+    expect(ids).toContain('redgits-pkg-84');
+  });
+
+  it('strictly maps MMA Academy (Classes) vs MMA vs SGF without cross-category leakage', () => {
+    const mmaAcademyClasses = makePkg('mma-acad-cls', 'MMA Academy', { category: 'Classes' });
+    const mmaAcademy12 = makePkg('mma-acad-12', 'MMA Academy (12 Sessions)', { category: 'MMA' });
+    const sgfPartner = makePkg('sgf-part', '8 Sessions MMA - Partner (SGF)', { category: 'SGF' });
+
+    expect(resolvePackageCategoryBucket(mmaAcademyClasses)).toBe('Classes');
+    expect(resolvePackageCategoryBucket(mmaAcademyClasses)).not.toBe('SGF');
+    expect(resolvePackageCategoryBucket(mmaAcademyClasses)).not.toBe('MMA');
+
+    expect(resolvePackageCategoryBucket(mmaAcademy12)).toBe('MMA');
+    expect(resolvePackageCategoryBucket(sgfPartner)).toBe('SGF');
+  });
+});

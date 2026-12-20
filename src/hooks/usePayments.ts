@@ -7,10 +7,12 @@ import { cleanData } from '../utils';
 import { addAuditLog } from '../services/auditService';
 import { useAuth } from '../contexts/AuthContext';
 import { resolvePaymentCategory } from '../utils/paymentCategories';
-import { isPaymentEditableByStaff } from '../utils/permissions';
+import { isPaymentEditableByStaff, isFinanceOrAccountantUser, isGeneralManagerOrCEO } from '../utils/permissions';
 import { isTenantInzan } from '../utils/inzanOrg';
-import { buildSyncedPaymentAmountUpdates } from '../utils/pricing';
-import { removeDeletedPaymentPackageAndSyncClient } from '../utils/inzanNote2Helpers';
+
+
+
+
 
 interface UsePaymentsOptions {
   currentUser: User | null;
@@ -128,15 +130,44 @@ export const usePayments = ({ currentUser, clients, canDeletePayments }: UsePaym
     const user = currentUserRef.current;
     if (!user) return;
     try {
+      const isFinanceOrGm =
+        user.role === 'super_admin' ||
+        user.role === 'crm_admin' ||
+        isGeneralManagerOrCEO(user) ||
+        isFinanceOrAccountantUser(user);
+      const { fetchAccountingConfig, isPeriodBlockedForStaff } = await import('../services/accountingService');
+      const cfg = await fetchAccountingConfig();
+      const payDate = payment.date || new Date().toISOString().slice(0, 10);
+      const lockCheck = isPeriodBlockedForStaff(payDate, cfg, {
+        userId: user.id,
+        branch: (payment as any).branch,
+        isFinanceOrGm,
+      });
+      if (lockCheck.blocked) {
+        throw new Error(
+          lockCheck.reason ||
+            `Accounting period is locked through ${cfg.lockedThroughDate}. Ask the Financial Manager or Super Admin to unlock the period.`
+        );
+      }
       const client = clientsRef.current.find(c => c.id === payment.clientId);
       const clientName = client?.name || payment.clientId;
 
+      const nowIso = new Date().toISOString();
+      const isComplimentaryZero = Boolean(
+        (payment as any).isComplimentary ||
+        (payment.discountType === 'percentage' && Number(payment.discountValue) >= 100) ||
+        Number(payment.amount) <= 0
+      );
+      const effectiveAmount = isComplimentaryZero ? 0 : payment.amount;
       const paymentData = {
         ...payment,
+        amount: effectiveAmount,
         client_name: clientName,
-        amount_paid: payment.amount,
+        amount_paid: effectiveAmount,
+        isComplimentary: isComplimentaryZero,
         sales_rep_id: payment.sales_rep_id || '',
-        created_at: new Date().toISOString(),
+        issueDate: (payment as any).issueDate || nowIso,
+        created_at: nowIso,
         package_category_type: resolvePaymentCategory(payment.packageType),
         deleted_at: null
       };
@@ -170,6 +201,27 @@ export const usePayments = ({ currentUser, clients, canDeletePayments }: UsePaym
         : id;
       const amount = payment?.amount || 'unknown';
       const nowIso = new Date().toISOString();
+      const user = currentUserRef.current;
+      const isFinanceOrGm = Boolean(
+        user &&
+          (user.role === 'super_admin' ||
+            user.role === 'crm_admin' ||
+            isGeneralManagerOrCEO(user) ||
+            isFinanceOrAccountantUser(user))
+      );
+      const { fetchAccountingConfig, isPeriodBlockedForStaff } = await import('../services/accountingService');
+      const cfg = await fetchAccountingConfig();
+      const lockCheck = isPeriodBlockedForStaff(payment?.date || payment?.created_at, cfg, {
+        userId: user?.id,
+        branch: payment?.branch,
+        isFinanceOrGm,
+      });
+      if (lockCheck.blocked) {
+        throw new Error(
+          lockCheck.reason ||
+            `Accounting period is locked through ${cfg.lockedThroughDate}. Issue a Credit Note instead of deleting closed transactions.`
+        );
+      }
 
       await updateDoc(doc(db, 'payments', id), { deleted_at: nowIso });
 
@@ -187,6 +239,7 @@ export const usePayments = ({ currentUser, clients, canDeletePayments }: UsePaym
           ? { ...clientSnap.data(), id: clientSnap.id }
           : clientsRef.current.find(c => c.id === clientId);
         if (authoritativeClient) {
+          const { removeDeletedPaymentPackageAndSyncClient } = await import('../utils/inzanNote2Helpers');
           const { changed, removedPackageNames, clientUpdates } = removeDeletedPaymentPackageAndSyncClient(
             authoritativeClient,
             { ...payment, id }
@@ -217,8 +270,34 @@ export const usePayments = ({ currentUser, clients, canDeletePayments }: UsePaym
     if (!user) return;
     try {
       const payment = paymentsRef.current.find(p => p.id === id);
+      const { isReconciliationOnlyPaymentUpdate } = await import('../utils/accountingEngine');
+      const isReconcileOnly = isReconciliationOnlyPaymentUpdate(updates as Record<string, any>);
+      const isFinanceOrGm =
+        user.role === 'super_admin' ||
+        user.role === 'crm_admin' ||
+        isGeneralManagerOrCEO(user) ||
+        isFinanceOrAccountantUser(user);
+      if (!isReconcileOnly) {
+        const { fetchAccountingConfig, isPeriodBlockedForStaff } = await import('../services/accountingService');
+        const cfg = await fetchAccountingConfig();
+        const lockCheck = isPeriodBlockedForStaff(
+          payment?.date || payment?.created_at || (updates as any).date,
+          cfg,
+          {
+            userId: user.id,
+            branch: payment?.branch || (updates as any).branch,
+            isFinanceOrGm,
+          }
+        );
+        if (lockCheck.blocked) {
+          throw new Error(
+            lockCheck.reason ||
+              `Accounting period is locked through ${cfg.lockedThroughDate}. Ask the Financial Manager or Super Admin to unlock or issue a Credit Note.`
+          );
+        }
+      }
       const isInzan = isTenantInzan() || getTenantId().toLowerCase().includes('inzan');
-      if (payment && isInzan) {
+      if (!isReconcileOnly && payment && isInzan) {
         const editCheck = isPaymentEditableByStaff(payment, user, canDeletePaymentsRef.current);
         if (!editCheck.canEdit) {
           throw new Error(editCheck.reason || 'Unauthorized to modify this payment.');
@@ -228,8 +307,12 @@ export const usePayments = ({ currentUser, clients, canDeletePayments }: UsePaym
         ? (clientsRef.current.find(c => c.id === payment.clientId)?.name || payment.clientId)
         : id;
 
-      const syncedUpdates: Partial<Payment> =
+      const { buildSyncedPaymentAmountUpdates } =
         updates.amount !== undefined && updates.amount_paid === undefined && payment
+          ? await import('../utils/pricing')
+          : { buildSyncedPaymentAmountUpdates: undefined };
+      const syncedUpdates: Partial<Payment> =
+        updates.amount !== undefined && updates.amount_paid === undefined && payment && buildSyncedPaymentAmountUpdates
           ? { ...updates, ...buildSyncedPaymentAmountUpdates(payment, updates.amount) }
           : updates;
 

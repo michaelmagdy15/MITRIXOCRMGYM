@@ -169,22 +169,68 @@ tbody tr {
   * {
     @apply border-border outline-ring/50;
     }
+  html {
+    @apply font-sans;
+    width: 100%;
+    height: -webkit-fill-available;
+    background-color: var(--background);
+    }
   body {
     @apply bg-background text-foreground;
+    width: 100%;
+    min-height: 100%;
+    min-height: 100dvh;
+    min-height: -webkit-fill-available;
     background-image: linear-gradient(to bottom right, oklch(0.99 0 0), oklch(0.965 0 0));
+    }
+  #root {
+    width: 100%;
+    min-height: 100%;
+    min-height: 100dvh;
+    min-height: -webkit-fill-available;
+    background-color: var(--background);
     }
   .dark body {
     background-image: linear-gradient(to bottom right, oklch(0.12 0 0), oklch(0.09 0 0));
   }
-  html {
-    @apply font-sans;
-    }
   .no-scrollbar::-webkit-scrollbar {
     display: none;
   }
   .no-scrollbar {
     -ms-overflow-style: none;
     scrollbar-width: none;
+  }
+
+  /* Grab-friendly visible scrollbars for wide desktop tables & dialogs */
+  .draggable-scrollbar {
+    scrollbar-width: auto !important;
+    -ms-overflow-style: auto !important;
+    scrollbar-color: rgba(100, 116, 139, 0.58) rgba(148, 163, 184, 0.14);
+  }
+  .draggable-scrollbar::-webkit-scrollbar {
+    display: block !important;
+    width: 12px !important;
+    height: 12px !important;
+  }
+  .draggable-scrollbar::-webkit-scrollbar-track {
+    background: rgba(148, 163, 184, 0.16);
+    border-radius: 9999px;
+  }
+  .draggable-scrollbar::-webkit-scrollbar-thumb {
+    background: rgba(100, 116, 139, 0.55);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+    cursor: grab;
+  }
+  .draggable-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: rgba(100, 116, 139, 0.85);
+    background-clip: content-box;
+  }
+  .draggable-scrollbar::-webkit-scrollbar-thumb:active {
+    background: rgba(71, 85, 105, 0.95);
+    background-clip: content-box;
+    cursor: grabbing;
   }
 
   /* ── Mobile utilities ─────────────────────────── */
@@ -504,13 +550,39 @@ tbody tr {
   .border-brand-accent { border-color: var(--brand-accent); }
   .ring-brand-accent { --tw-ring-color: var(--brand-accent); }
 
-  /* Hide scrollbars globally for a native mobile app feel */
-  ::-webkit-scrollbar {
-    display: none !important;
+  /* Visible draggable scrollbars on desktop pointer devices; hide on touch-only screens */
+  @media (pointer: fine) {
+    ::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+    ::-webkit-scrollbar-track {
+      background: rgba(148, 163, 184, 0.1);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(100, 116, 139, 0.45);
+      border-radius: 9999px;
+      border: 2px solid transparent;
+      background-clip: content-box;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(100, 116, 139, 0.78);
+      background-clip: content-box;
+    }
+    html, body, div, main, nav, section, ul {
+      scrollbar-width: thin;
+      scrollbar-color: rgba(100, 116, 139, 0.45) transparent;
+    }
   }
-  html, body, div, main, nav, section, ul {
-    -ms-overflow-style: none !important;
-    scrollbar-width: none !important;
+  @media (pointer: coarse) {
+    ::-webkit-scrollbar {
+      display: none !important;
+    }
+    html, body, div, main, nav, section, ul {
+      -ms-overflow-style: none !important;
+      scrollbar-width: none !important;
+    }
   }
 
   /* ── Print Styles ── */
@@ -574,7 +646,25 @@ html, body, #root {
   touch-action: pan-x pan-y;
   -webkit-text-size-adjust: 100%;
   max-width: 100vw;
-  overflow-x: hidden;
+  overflow-x: clip;
+}
+
+/* Foldable, Small-Phone (Samsung Z Flip <= 340px / iPhone SE / Duo) & iPad Guardrails */
+@media (max-width: 640px) {
+  [data-slot="dialog-content"] {
+    max-width: calc(100vw - 1rem) !important;
+    max-height: 92dvh !important;
+  }
+  [data-slot="select-content"],
+  [data-slot="popover-content"] {
+    max-width: calc(100vw - 1.5rem) !important;
+  }
+}
+
+[data-slot="table-container"] {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 /* Prevent iOS Safari / Android Chrome auto-zoom on input focus */
@@ -586,23 +676,25 @@ html, body, #root {
   }
 }
 
-/* Apple HIG & Material Touch Targets (44x44px min hit box on primary touchscreens; exclude compact inline & segmented pill controls) */
-@media (pointer: coarse) {
-  button:not([data-compact]):not([data-pill]):not([role="tab"]):not([data-slot="tabs-trigger"]):not(.h-6):not(.h-7):not(.h-8),
-  [role="button"]:not([data-compact]):not([data-pill]):not([role="tab"]):not([data-slot="tabs-trigger"]):not(.h-6):not(.h-7):not(.h-8),
-  input[type="button"]:not([data-compact]),
-  input[type="submit"]:not([data-compact]),
-  .touch-target {
-    min-height: 44px;
-    min-width: 44px;
-  }
+/* Apple HIG & Material Touch Targets (44x44px min hit box on primary touchscreens; layered in base so Tailwind utilities override when needed) */
+@layer base {
+  @media (pointer: coarse) {
+    button:not([data-compact]):not([data-pill]):not([role="tab"]):not([data-slot="tabs-trigger"]):not(.absolute):not(.h-6):not(.h-7):not(.h-8),
+    [role="button"]:not([data-compact]):not([data-pill]):not([role="tab"]):not([data-slot="tabs-trigger"]):not(.absolute):not(.h-6):not(.h-7):not(.h-8),
+    input[type="button"]:not([data-compact]),
+    input[type="submit"]:not([data-compact]),
+    .touch-target {
+      min-height: 44px;
+      min-width: 44px;
+    }
 
-  /* Segmented tab & pill controls keep generous touch height inside their bar without overflowing it */
-  [role="tab"],
-  [data-slot="tabs-trigger"],
-  [data-pill] {
-    min-height: 36px;
-    min-width: auto;
+    /* Segmented tab & pill controls keep generous touch height inside their bar without overflowing it */
+    [role="tab"],
+    [data-slot="tabs-trigger"],
+    [data-pill] {
+      min-height: 36px;
+      min-width: auto;
+    }
   }
 }
 
@@ -649,5 +741,264 @@ html, body, #root {
   }
   100% {
     transform: translateX(260%);
+  }
+}
+
+.inzan-virtual-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
+.sales-card-perf {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 128px;
+}
+
+/* Legacy Mac / Low-Spec Dual-Core Windows Laptop Lite Graphics Mode */
+html.inzan-lite-perf {
+  scroll-behavior: auto !important;
+}
+
+html.inzan-lite-perf body {
+  background-image: none !important;
+}
+
+html.inzan-lite-perf [class*="backdrop-blur"],
+html.inzan-lite-perf .apple-glass-bar {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html.inzan-lite-perf .apple-glass-bar {
+  background: var(--card) !important;
+}
+
+html.inzan-lite-perf [class*="animate-"],
+html.inzan-lite-perf [class*="transition"] {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+html.inzan-lite-perf .animate-pulse,
+html.inzan-lite-perf .animate-ping,
+html.inzan-lite-perf .animate-bounce {
+  animation: none !important;
+}
+
+html.inzan-lite-perf .shadow-md,
+html.inzan-lite-perf .shadow-lg,
+html.inzan-lite-perf .shadow-xl,
+html.inzan-lite-perf .shadow-2xl {
+  box-shadow: none !important;
+}
+
+/* ─── Apple Design & Mobile-Native Layer (emilkowalski/skills) ─── */
+:root {
+  --ease-apple-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-apple-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-apple-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+html {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overscroll-behavior-y: none;
+}
+
+button,
+a,
+[role="button"],
+[role="tab"],
+[data-slot="tabs-trigger"],
+.apple-tappable {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+[role="button"],
+[role="tab"],
+[data-slot="tabs-trigger"] {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.apple-glass-bar {
+  background: rgba(248, 250, 252, 0.78);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+}
+
+.dark .apple-glass-bar {
+  background: rgba(14, 14, 17, 0.76);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+}
+
+.apple-glass-card {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.dark .apple-glass-card {
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.06), 0 8px 24px -12px rgba(0, 0, 0, 0.5);
+}
+
+.apple-overscroll-contain {
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+@keyframes apple-tab-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.apple-tab-enter {
+  animation: apple-tab-enter 180ms var(--ease-apple-out) both;
+}
+
+.apple-pressable {
+  transition: transform 120ms var(--ease-apple-out), opacity 120ms var(--ease-apple-out);
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.apple-pressable:active {
+  transform: scale(0.97);
+}
+
+@keyframes apple-pass-sheen {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.22;
+  }
+  70% {
+    opacity: 0.14;
+  }
+  100% {
+    transform: translateX(260%) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+.apple-card-sheen {
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.28) 50%,
+    transparent 100%
+  );
+  pointer-events: none;
+  animation: apple-pass-sheen 1.15s var(--ease-apple-out) 0.15s 1 both;
+}
+
+@keyframes apple-unlock-pulse {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scale(1.25);
+    opacity: 0;
+  }
+}
+
+.apple-unlock-ring {
+  animation: apple-unlock-pulse 1.3s var(--ease-apple-out) 2 both;
+}
+
+@keyframes apple-panel-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.apple-panel-enter {
+  animation: apple-panel-enter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes apple-card-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.apple-card-enter {
+  animation: apple-card-enter 280ms var(--ease-apple-out) both;
+  animation-delay: calc(min(var(--stagger, 0), 8) * 35ms);
+}
+
+.apple-card-interactive {
+  transition: transform 180ms var(--ease-apple-out), border-color 180ms var(--ease-apple-out), box-shadow 180ms var(--ease-apple-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .apple-card-interactive:hover {
+    transform: translate3d(0, -1px, 0);
+  }
+}
+
+.apple-card-interactive:active {
+  transform: scale(0.988);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .apple-tab-enter,
+  .apple-panel-enter,
+  .apple-card-enter,
+  .apple-card-sheen,
+  .apple-unlock-ring {
+    animation: none !important;
+  }
+  .apple-card-sheen {
+    display: none;
+  }
+  .apple-pressable:active,
+  .apple-card-interactive:hover,
+  .apple-card-interactive:active {
+    transform: none !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .apple-glass-bar,
+  .dark .apple-glass-bar {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: var(--background);
+  }
+}
+
+/* Classic Compact iPhones (iPhone 7 / 8 / SE 2 / SE 3 @ 375x667) */
+@media (max-width: 380px) {
+  .iphone-compact-tight {
+    padding-left: 0.625rem !important;
+    padding-right: 0.625rem !important;
   }
 }

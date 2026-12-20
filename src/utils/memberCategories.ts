@@ -1,10 +1,24 @@
-export type MemberCategory = 'Kids Only' | 'Kids Pro' | 'Junior Only' | 'Junior Advanced' | 'Adults';
+export type MemberCategory =
+  | 'Kids Welcome'
+  | 'Kids Only'
+  | 'Kids Pro'
+  | 'Kids Fighter'
+  | 'Junior Welcome'
+  | 'Junior Only'
+  | 'Junior Pro'
+  | 'Junior Fighter'
+  | 'Junior Advanced' // Legacy alias kept for backward compatibility (normalizes to Junior Pro)
+  | 'Adults';
 
 export const MEMBER_CATEGORIES: MemberCategory[] = [
+  'Kids Welcome',
   'Kids Only',
   'Kids Pro',
+  'Kids Fighter',
+  'Junior Welcome',
   'Junior Only',
-  'Junior Advanced',
+  'Junior Pro',
+  'Junior Fighter',
   'Adults'
 ];
 
@@ -12,20 +26,58 @@ export const MEMBER_CATEGORIES: MemberCategory[] = [
 // STRICT TIER & BRANCH ACCESS CONTROL ENGINE (CANONICAL RBAC)
 // ===============================================================
 
-export type CanonicalTier = 'KIDS' | 'KIDS_PRO' | 'JUNIORS' | 'JUNIORS_PRO' | 'ADULT';
+export type CanonicalTier =
+  | 'KIDS_WELCOME'
+  | 'KIDS'
+  | 'KIDS_PRO'
+  | 'KIDS_FIGHTER'
+  | 'JUNIORS_WELCOME'
+  | 'JUNIORS'
+  | 'JUNIORS_PRO'
+  | 'JUNIORS_FIGHTER'
+  | 'ADULT';
 export type CanonicalBranchId = 'strike_maxim' | 'strike_mivida' | 'impact' | 'strike_playa' | 'garden_8' | 'inzan_main';
 
-export const CANONICAL_TIERS: CanonicalTier[] = ['KIDS', 'KIDS_PRO', 'JUNIORS', 'JUNIORS_PRO', 'ADULT'];
+export const CANONICAL_TIERS: CanonicalTier[] = [
+  'KIDS_WELCOME',
+  'KIDS',
+  'KIDS_PRO',
+  'KIDS_FIGHTER',
+  'JUNIORS_WELCOME',
+  'JUNIORS',
+  'JUNIORS_PRO',
+  'JUNIORS_FIGHTER',
+  'ADULT'
+];
+
+export const CANONICAL_TIER_LABELS: Record<CanonicalTier, string> = {
+  KIDS_WELCOME: 'Kids Welcome',
+  KIDS: 'Kids',
+  KIDS_PRO: 'Kids Pro',
+  KIDS_FIGHTER: 'Kids Fighter',
+  JUNIORS_WELCOME: 'Junior Welcome',
+  JUNIORS: 'Juniors',
+  JUNIORS_PRO: 'Juniors Pro',
+  JUNIORS_FIGHTER: 'Junior Fighter',
+  ADULT: 'Adults',
+};
+
 export const ALLOWED_ADULT_BRANCHES: CanonicalBranchId[] = ['strike_maxim', 'strike_mivida', 'impact', 'strike_playa', 'garden_8', 'inzan_main'];
 export const ALLOWED_YOUTH_HOME_BRANCHES: CanonicalBranchId[] = ['strike_maxim', 'strike_mivida', 'strike_playa', 'garden_8', 'inzan_main'];
 
 /**
  * Maps any tier string, category string, or class name to its canonical tier.
- * Rules:
+ * Kids programs (4):
+ * - Kids Welcome -> KIDS_WELCOME
  * - Kids Only / Kids -> KIDS
  * - Kids Pro -> KIDS_PRO
+ * - Kids Fighter -> KIDS_FIGHTER
+ * Juniors programs (4):
+ * - Junior Welcome -> JUNIORS_WELCOME
  * - Junior Only / Juniors -> JUNIORS
- * - Junior Advanced / Juniors Pro -> JUNIORS_PRO
+ * - Junior Pro / Junior Advanced / Juniors Pro -> JUNIORS_PRO
+ * - Junior Fighter -> JUNIORS_FIGHTER
+ * Adults (1):
  * - Adults / Adult -> ADULT
  */
 export function toCanonicalTier(val?: string | null): CanonicalTier {
@@ -33,16 +85,16 @@ export function toCanonicalTier(val?: string | null): CanonicalTier {
   const lower = val.trim().toLowerCase().replace(/[-_]/g, ' ');
 
   if (lower.includes('kid')) {
-    if (lower.includes('pro') || lower.includes('advanced')) {
-      return 'KIDS_PRO';
-    }
+    if (lower.includes('welcome')) return 'KIDS_WELCOME';
+    if (lower.includes('fighter')) return 'KIDS_FIGHTER';
+    if (lower.includes('pro') || lower.includes('advanced')) return 'KIDS_PRO';
     return 'KIDS';
   }
 
   if (lower.includes('junior')) {
-    if (lower.includes('pro') || lower.includes('advanced')) {
-      return 'JUNIORS_PRO';
-    }
+    if (lower.includes('welcome')) return 'JUNIORS_WELCOME';
+    if (lower.includes('fighter')) return 'JUNIORS_FIGHTER';
+    if (lower.includes('pro') || lower.includes('advanced')) return 'JUNIORS_PRO';
     return 'JUNIORS';
   }
 
@@ -122,26 +174,31 @@ export function getSessionAllowedTiers(session: {
 
   const hasKids = combinedStr.includes('kid');
   const hasJuniors = combinedStr.includes('junior');
+  const hasWelcome = combinedStr.includes('welcome');
+  const hasFighter = combinedStr.includes('fighter');
   const hasPro = combinedStr.includes('pro') || combinedStr.includes('advanced');
   const isCombined = combinedStr.includes('/') || combinedStr.includes('&') || combinedStr.includes('and');
 
+  if (hasKids && hasJuniors && isCombined) {
+    if (hasWelcome) return ['KIDS_WELCOME', 'JUNIORS_WELCOME'];
+    if (hasFighter) return ['KIDS_FIGHTER', 'JUNIORS_FIGHTER'];
+    if (hasPro) return ['KIDS_PRO', 'JUNIORS_PRO'];
+    return ['KIDS', 'JUNIORS'];
+  }
+
   if (hasKids) {
-    if (hasPro && isCombined) {
-      return ['KIDS', 'KIDS_PRO'];
-    }
-    if (hasPro) {
-      return ['KIDS_PRO'];
-    }
+    if (hasWelcome) return ['KIDS_WELCOME'];
+    if (hasFighter) return ['KIDS_FIGHTER'];
+    if (hasPro && isCombined) return ['KIDS', 'KIDS_PRO'];
+    if (hasPro) return ['KIDS_PRO'];
     return ['KIDS'];
   }
 
   if (hasJuniors) {
-    if (hasPro && isCombined) {
-      return ['JUNIORS', 'JUNIORS_PRO'];
-    }
-    if (hasPro) {
-      return ['JUNIORS_PRO'];
-    }
+    if (hasWelcome) return ['JUNIORS_WELCOME'];
+    if (hasFighter) return ['JUNIORS_FIGHTER'];
+    if (hasPro && isCombined) return ['JUNIORS', 'JUNIORS_PRO'];
+    if (hasPro) return ['JUNIORS_PRO'];
     return ['JUNIORS'];
   }
 
@@ -157,13 +214,44 @@ export function getSessionAllowedTiers(session: {
  */
 export const normalizeMemberCategory = (val?: string | null): MemberCategory => {
   if (!val) return 'Adults';
-  const lower = val.trim().toLowerCase();
-  if (lower.includes('kids pro')) return 'Kids Pro';
-  if (lower.includes('kid')) return 'Kids Only';
-  if (lower.includes('junior advanced') || lower.includes('juniors advanced') || lower.includes('junior pro') || lower.includes('juniors pro')) return 'Junior Advanced';
-  if (lower.includes('junior')) return 'Junior Only';
+  const lower = val.trim().toLowerCase().replace(/[-_]/g, ' ');
+  if (lower.includes('kid')) {
+    if (lower.includes('welcome')) return 'Kids Welcome';
+    if (lower.includes('fighter')) return 'Kids Fighter';
+    if (lower.includes('pro') || lower.includes('advanced')) return 'Kids Pro';
+    return 'Kids Only';
+  }
+  if (lower.includes('junior')) {
+    if (lower.includes('welcome')) return 'Junior Welcome';
+    if (lower.includes('fighter')) return 'Junior Fighter';
+    if (lower.includes('pro') || lower.includes('advanced')) return 'Junior Pro';
+    return 'Junior Only';
+  }
   return 'Adults';
 };
+
+function inferCategoryFromPackageName(rawName: string): MemberCategory | null {
+  const lower = rawName.trim().toLowerCase().replace(/[-_]/g, ' ');
+  if (!lower) return null;
+  if (lower.includes('kid') && !lower.includes('junior')) {
+    if (lower.includes('welcome')) return 'Kids Welcome';
+    if (lower.includes('fighter')) return 'Kids Fighter';
+    if (lower.includes('pro') || lower.includes('advanced')) return 'Kids Pro';
+    return 'Kids Only';
+  }
+  if (lower.includes('junior') && !lower.includes('kid')) {
+    if (lower.includes('welcome')) return 'Junior Welcome';
+    if (lower.includes('fighter')) return 'Junior Fighter';
+    if (lower.includes('pro') || lower.includes('advanced')) return 'Junior Pro';
+    return 'Junior Only';
+  }
+  if (lower.includes('welcome session')) return 'Kids Welcome';
+  if (lower.includes('fighter team')) return 'Junior Fighter';
+  if (lower.includes('kid') && lower.includes('pro')) return 'Kids Pro';
+  if (lower.includes('kid')) return 'Kids Only';
+  if (lower.includes('adult')) return 'Adults';
+  return null;
+}
 
 /**
  * Derives a member's category from their client record or package name.
@@ -171,27 +259,24 @@ export const normalizeMemberCategory = (val?: string | null): MemberCategory => 
 export const getMemberCategory = (client: any): MemberCategory => {
   if (!client) return 'Adults';
   if (client.memberCategory) return normalizeMemberCategory(client.memberCategory);
-  if (client.category) return normalizeMemberCategory(client.category);
+  if (client.category && /kid|junior|adult/i.test(String(client.category))) {
+    return normalizeMemberCategory(client.category);
+  }
 
   // Check packages array (Strike Gym stores active packages here)
   if (Array.isArray(client.packages) && client.packages.length > 0) {
-    for (const pkg of client.packages) {
-      const name = (pkg.packageName || pkg.name || '').toLowerCase();
-      if (name.includes('kids pro')) return 'Kids Pro';
-      if (name.includes('kids') || name.includes('kid')) return 'Kids Only';
-      if (name.includes('junior advanced') || name.includes('juniors advanced') || name.includes('junior pro') || name.includes('juniors pro')) return 'Junior Advanced';
-      if (name.includes('junior')) return 'Junior Only';
-      if (name.includes('adult')) return 'Adults';
+    const activeFirst = [
+      ...client.packages.filter((p: any) => String(p?.status || '').toLowerCase() === 'active'),
+      ...client.packages.filter((p: any) => String(p?.status || '').toLowerCase() !== 'active'),
+    ];
+    for (const pkg of activeFirst) {
+      const inferred = inferCategoryFromPackageName(String(pkg?.packageName || pkg?.name || ''));
+      if (inferred) return inferred;
     }
   }
 
-  const pkgStr = (client.packageType || '').toLowerCase();
-  if (pkgStr.includes('kids pro')) return 'Kids Pro';
-  if (pkgStr.includes('kids')) return 'Kids Only';
-  if (pkgStr.includes('junior advanced') || pkgStr.includes('juniors advanced') || pkgStr.includes('junior pro') || pkgStr.includes('juniors pro')) return 'Junior Advanced';
-  if (pkgStr.includes('junior')) return 'Junior Only';
-  if (pkgStr.includes('adult')) return 'Adults';
-  return 'Adults';
+  const pkgInferred = inferCategoryFromPackageName(String(client.packageType || ''));
+  return pkgInferred || 'Adults';
 };
 
 /**
@@ -236,21 +321,16 @@ export function normalizeTierCategory(val?: string | null): { tier: MemberCatego
   if (lower.includes('pt') || lower.includes('private')) {
     return { tier: 'PT' as any, slug: 'pt' };
   }
-  if (lower.includes('kids pro') || lower.includes('kid pro')) {
-    return { tier: 'Kids Pro', slug: 'kids_pro' };
-  }
   if (lower.includes('kid')) {
+    if (lower.includes('welcome')) return { tier: 'Kids Welcome', slug: 'kids_welcome' };
+    if (lower.includes('fighter')) return { tier: 'Kids Fighter', slug: 'kids_fighter' };
+    if (lower.includes('pro') || lower.includes('advanced')) return { tier: 'Kids Pro', slug: 'kids_pro' };
     return { tier: 'Kids Only', slug: 'kids_only' };
   }
-  if (
-    lower.includes('junior advanced') ||
-    lower.includes('juniors advanced') ||
-    lower.includes('junior pro') ||
-    lower.includes('juniors pro')
-  ) {
-    return { tier: 'Junior Advanced', slug: 'junior_advanced' };
-  }
-  if (lower.includes('junior') || lower.includes('juniors')) {
+  if (lower.includes('junior')) {
+    if (lower.includes('welcome')) return { tier: 'Junior Welcome', slug: 'junior_welcome' };
+    if (lower.includes('fighter')) return { tier: 'Junior Fighter', slug: 'junior_fighter' };
+    if (lower.includes('pro') || lower.includes('advanced')) return { tier: 'Junior Pro', slug: 'junior_pro' };
     return { tier: 'Junior Only', slug: 'junior_only' };
   }
   return { tier: 'Adults', slug: 'adults' };
@@ -294,38 +374,51 @@ export function isPackageMatchingFilter(
   const isExtraStandardYouth = nameLower.includes('extra') && !nameLower.includes('pro');
   const isAnyYouthProgram = isGoldenYouth || isWelcomeYouth || isFighterTeam || isExtraProYouth || isExtraStandardYouth || nameLower.includes('kid') || nameLower.includes('junior');
 
-  if (targetNorm.tier === 'Junior Only') {
+  if (targetNorm.tier === 'Kids Welcome' || targetNorm.tier === 'Junior Welcome') {
     matchesTier =
       isGoldenYouth ||
       isWelcomeYouth ||
+      pkgTierNorm?.tier === targetNorm.tier ||
+      pkgCategoryNorm?.slug === targetNorm.slug ||
+      (nameLower.includes('welcome') && !nameLower.includes('adult'));
+  } else if (targetNorm.tier === 'Kids Fighter' || targetNorm.tier === 'Junior Fighter') {
+    matchesTier =
+      isGoldenYouth ||
+      isFighterTeam ||
+      isExtraProYouth ||
+      pkgTierNorm?.tier === targetNorm.tier ||
+      pkgCategoryNorm?.slug === targetNorm.slug ||
+      (nameLower.includes('fighter') && !nameLower.includes('adult'));
+  } else if (targetNorm.tier === 'Junior Only') {
+    matchesTier =
+      isGoldenYouth ||
       isExtraStandardYouth ||
       pkgTierNorm?.tier === 'Junior Only' ||
       pkgCategoryNorm?.slug === 'junior_only' ||
-      (nameLower.includes('junior') && !nameLower.includes('advanced') && !nameLower.includes('pro'));
-  } else if (targetNorm.tier === 'Junior Advanced') {
+      (nameLower.includes('junior') && !nameLower.includes('advanced') && !nameLower.includes('pro') && !isWelcomeYouth && !isFighterTeam);
+  } else if (targetNorm.tier === 'Junior Pro' || targetNorm.tier === 'Junior Advanced') {
     matchesTier =
       isGoldenYouth ||
-      isFighterTeam ||
       isExtraProYouth ||
+      pkgTierNorm?.tier === 'Junior Pro' ||
       pkgTierNorm?.tier === 'Junior Advanced' ||
+      pkgCategoryNorm?.slug === 'junior_pro' ||
       pkgCategoryNorm?.slug === 'junior_advanced' ||
-      (nameLower.includes('junior') && (nameLower.includes('advanced') || nameLower.includes('pro')));
+      (nameLower.includes('junior') && (nameLower.includes('advanced') || nameLower.includes('pro')) && !isFighterTeam);
   } else if (targetNorm.tier === 'Kids Only') {
     matchesTier =
       isGoldenYouth ||
-      isWelcomeYouth ||
       isExtraStandardYouth ||
       pkgTierNorm?.tier === 'Kids Only' ||
       pkgCategoryNorm?.slug === 'kids_only' ||
-      (nameLower.includes('kid') && !nameLower.includes('pro'));
+      (nameLower.includes('kid') && !nameLower.includes('pro') && !isWelcomeYouth && !isFighterTeam);
   } else if (targetNorm.tier === 'Kids Pro') {
     matchesTier =
       isGoldenYouth ||
-      isFighterTeam ||
       isExtraProYouth ||
       pkgTierNorm?.tier === 'Kids Pro' ||
       pkgCategoryNorm?.slug === 'kids_pro' ||
-      (nameLower.includes('kid') && nameLower.includes('pro'));
+      (nameLower.includes('kid') && nameLower.includes('pro') && !isFighterTeam);
   } else if (targetNorm.tier === 'Adults') {
     matchesTier =
       !isAnyYouthProgram &&
@@ -507,10 +600,12 @@ export function validateBookingRules(
 
     // Rule 2: Tier check via allowed_tiers inclusion
     if (!sessionAllowedTiers.includes(memberTier)) {
+      const allowedLabels = sessionAllowedTiers.map((t) => CANONICAL_TIER_LABELS[t] || t).join(', ');
+      const memberLabel = CANONICAL_TIER_LABELS[memberTier] || memberTier;
       return {
         allowed: false,
         status: 403,
-        error: `This session is reserved for tiers: ${sessionAllowedTiers.join(', ')}. Your plan is ${memberTier}.`,
+        error: `This session is reserved for ${allowedLabels}. Your plan is ${memberLabel}.`,
         details: {
           memberTier,
           sessionTier,

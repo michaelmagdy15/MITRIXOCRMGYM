@@ -6,15 +6,16 @@ import { handleFirestoreError, OperationType } from '../utils/errorHandler';
 import { cleanData } from '../utils';
 import { addAuditLog } from '../services/auditService';
 import { useAuth } from '../contexts/AuthContext';
+import { isD1AdapterActive } from '../lib/d1FirestoreAdapter';
 
-export const useTasks = () => {
+export const useTasks = (enabled: boolean = true) => {
   const { currentUser, effectiveRole } = useAuth();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!currentUser || effectiveRole === 'client' || effectiveRole === 'coach') {
-      setTasks([]);
+    if (!enabled || !currentUser || effectiveRole === 'client' || effectiveRole === 'coach') {
+      if (!currentUser || effectiveRole === 'client' || effectiveRole === 'coach') setTasks([]);
       setLoading(false);
       return;
     }
@@ -33,17 +34,24 @@ export const useTasks = () => {
       ? collection(db, 'tasks')
       : query(collection(db, 'tasks'), where('assignedTo', '==', currentUser.id));
 
-    const unsub = onSnapshot(tasksQuery, (snapshot) => {
-      setTasks(snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Task)));
-      setLoading(false);
-    }, (error) => {
-      console.error('Failed to fetch tasks', error);
-      handleFirestoreError(error, OperationType.LIST, 'tasks');
-      setLoading(false);
-    });
+    let unsub: (() => void) | null = null;
+    const delayMs = isD1AdapterActive() ? 1500 : 0;
+    const timer = setTimeout(() => {
+      unsub = onSnapshot(tasksQuery, (snapshot) => {
+        setTasks(snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Task)));
+        setLoading(false);
+      }, (error) => {
+        console.error('Failed to fetch tasks', error);
+        handleFirestoreError(error, OperationType.LIST, 'tasks');
+        setLoading(false);
+      });
+    }, delayMs);
 
-    return () => unsub();
-  }, [currentUser?.id, currentUser?.role, effectiveRole]);
+    return () => {
+      clearTimeout(timer);
+      unsub?.();
+    };
+  }, [enabled, currentUser?.id, currentUser?.role, effectiveRole]);
 
   const visibleTasks = useMemo(() => {
     if (!currentUser) return [];

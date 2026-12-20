@@ -1,16 +1,17 @@
 import { useState, useEffect, useCallback } from 'react';
 import { UserSalesTarget, User } from '../types';
 import { db, auth } from '../firebase';
-import { collection, onSnapshot, doc, setDoc, query, where } from 'firebase/firestore';
+import { collection, onSnapshot, getDocs, doc, setDoc, query, where } from 'firebase/firestore';
 import { addAuditLog } from '../services/auditService';
 import { cleanData } from '../utils';
+import { isD1AdapterActive } from '../lib/d1FirestoreAdapter';
 
-export const useUserTargets = (currentUser: User | null) => {
+export const useUserTargets = (currentUser: User | null, enabled: boolean = true) => {
   const [userTargets, setUserTargets] = useState<UserSalesTarget[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!currentUser || currentUser.role === 'client' || currentUser.role === 'coach') {
+    if (!enabled || !currentUser || currentUser.role === 'client' || currentUser.role === 'coach') {
       setLoading(false);
       return;
     }
@@ -22,6 +23,27 @@ export const useUserTargets = (currentUser: User | null) => {
       ? collection(db, 'userTargets')
       : query(collection(db, 'userTargets'), where('userId', '==', currentUser.id));
 
+    if (isD1AdapterActive()) {
+      let cancelled = false;
+      const timer = setTimeout(() => {
+        getDocs(targetsQuery)
+          .then((snapshot) => {
+            if (!cancelled) {
+              setUserTargets(snapshot.docs.map(d => ({ ...d.data(), id: d.id } as UserSalesTarget)));
+              setLoading(false);
+            }
+          })
+          .catch((error) => {
+            console.error('[Targets] Failed to fetch targets:', error);
+            if (!cancelled) setLoading(false);
+          });
+      }, 2000);
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+    }
+
     const unsub = onSnapshot(targetsQuery, (snapshot) => {
       setUserTargets(snapshot.docs.map(d => ({ ...d.data(), id: d.id } as UserSalesTarget)));
       setLoading(false);
@@ -30,7 +52,7 @@ export const useUserTargets = (currentUser: User | null) => {
       setLoading(false);
     });
     return () => unsub();
-  }, [currentUser?.id, currentUser?.role, currentUser?.can_view_global_dashboard]);
+  }, [enabled, currentUser?.id, currentUser?.role, currentUser?.can_view_global_dashboard]);
 
   const updateUserTarget = async (userId: string, month: string, targetAmount: number, ptTarget?: number, classesTarget?: number, membershipsTarget?: number) => {
     if (!currentUser) return;
@@ -50,7 +72,10 @@ export const useUserTargets = (currentUser: User | null) => {
         createdAt: new Date().toISOString()
       };
       await setDoc(doc(db, 'userTargets', targetId), cleanData(targetData));
-      
+      setUserTargets((prev) => {
+        const next = prev.filter((t) => t.id !== targetId);
+        return [targetData, ...next];
+      });
       await addAuditLog('UPDATE', 'TARGET', targetId, `Updated target for user ${userId} for ${month}: ${targetAmount} LE`, currentUser?.name);
     } catch (error) {
       console.error('Failed to update target', error);

@@ -7,6 +7,9 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Calendar, Clock, MapPin, Users as UsersIcon, CheckCircle2, AlertTriangle, Sparkles, ShoppingBag, Star } from 'lucide-react';
 import { format, addDays, parseISO, isToday, isSameDay, startOfDay } from 'date-fns';
+import { toast } from 'sonner';
+import { triggerHaptic } from '../utils/haptics';
+import { AnimatePresence, motion } from 'motion/react';
 
 import { ClassSchedule } from '../types/class';
 import { ClassBookingDialog } from './components/ClassBookingDialog';
@@ -144,7 +147,8 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        alert(data.error || "Failed to cancel booking. Please try again.");
+        triggerHaptic('error');
+        toast.error(data.error || "Failed to cancel booking. Please try again.");
         return;
       }
     } catch (err) {
@@ -165,7 +169,8 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
     );
 
     if (!isBranchAllowed) {
-      alert(`Youth memberships (${memberCategory}) are restricted to their registered facility (${client?.branch || client?.homeBranch || 'Maxim Compound'}).`);
+      triggerHaptic('error');
+      toast.error(`Youth memberships (${memberCategory}) are restricted to their registered facility (${client?.branch || client?.homeBranch || 'Maxim Compound'}).`);
       return;
     }
 
@@ -184,7 +189,8 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
 
         const sTime = c.startTime || '';
         const matchesTime = sTime.includes(`T${slot.startTime}`) || (c as any).time?.includes(slot.timeDisplay);
-        return matchesTime;
+        if (!matchesTime) return false;
+        return slot.tier ? isSessionTierAllowed(c as any, slot.tier) : true;
       } catch {
         return false;
       }
@@ -515,7 +521,7 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
           <div className="relative">
             <div
               ref={dateScrollRef}
-              className="flex gap-1.5 overflow-x-auto no-scrollbar py-1 px-0.5"
+              className="flex gap-1.5 overflow-x-auto snap-x snap-mandatory touch-pan-x no-scrollbar py-1 px-0.5"
             >
               {dateRange.map((date, idx) => {
                 const dateKey = format(date, 'yyyy-MM-dd');
@@ -527,30 +533,42 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
                   <button
                     key={idx}
                     data-today={today ? 'true' : undefined}
-                    onClick={() => setSelectedDate(startOfDay(date))}
-                    className={`flex flex-col items-center min-w-[50px] py-2 px-1 rounded-xl transition-all duration-150 shrink-0 ${
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setSelectedDate(startOfDay(date));
+                    }}
+                    className={`relative snap-center flex flex-col items-center min-w-[52px] py-2 px-1 rounded-xl touch-manipulation select-none active:scale-95 transition-[transform,color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] shrink-0 ${
                       isSelected
-                        ? 'bg-primary text-primary-foreground font-bold shadow-xs'
+                        ? 'text-primary-foreground font-bold'
                         : today
                         ? 'bg-card text-foreground border border-border font-semibold'
                         : 'text-muted-foreground hover:bg-muted/50 font-medium'
                     }`}
                   >
-                    <span className="text-[10px] uppercase tracking-wider opacity-80">
-                      {format(date, 'EEE')}
-                    </span>
-                    <span className="text-base font-bold leading-none mt-1 font-mono">
-                      {format(date, 'd')}
-                    </span>
-                    <span className="text-[9px] mt-0.5 uppercase opacity-70">
-                      {format(date, 'MMM')}
-                    </span>
-                    {/* Activity dot */}
-                    {hasClasses && (
-                      <div className={`h-1 w-1 rounded-full mt-1.5 ${
-                        isSelected ? 'bg-primary-foreground' : 'bg-primary'
-                      }`} />
+                    {isSelected && (
+                      <motion.span
+                        layoutId="classes-active-day-pill"
+                        transition={{ type: 'spring', bounce: 0, duration: 0.32 }}
+                        className="absolute inset-0 rounded-xl bg-primary shadow-xs"
+                      />
                     )}
+                    <span className="relative z-10 flex flex-col items-center">
+                      <span className="text-[10px] uppercase tracking-wider opacity-80">
+                        {format(date, 'EEE')}
+                      </span>
+                      <span className="text-base font-bold leading-none mt-1 font-mono">
+                        {format(date, 'd')}
+                      </span>
+                      <span className="text-[9px] mt-0.5 uppercase opacity-70">
+                        {format(date, 'MMM')}
+                      </span>
+                      {/* Activity dot */}
+                      {hasClasses && (
+                        <div className={`h-1 w-1 rounded-full mt-1.5 ${
+                          isSelected ? 'bg-primary-foreground' : 'bg-primary'
+                        }`} />
+                      )}
+                    </span>
                   </button>
                 );
               })}
@@ -572,7 +590,15 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
           </div>
 
           {/* ─── Class Cards ─── */}
-          <div className="space-y-2.5">
+          <AnimatePresence mode="popLayout" initial={false}>
+            <motion.div
+              key={format(selectedDate, 'yyyy-MM-dd')}
+              initial={{ opacity: 0, transform: 'translateY(8px)' }}
+              animate={{ opacity: 1, transform: 'translateY(0px)' }}
+              exit={{ opacity: 0, transform: 'translateY(-6px)' }}
+              transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
+              className="space-y-2.5"
+            >
             {filteredClasses.length === 0 ? (
               <Card className="border border-border/60 bg-card rounded-2xl">
                 <CardContent className="py-10 text-center text-muted-foreground text-xs space-y-2">
@@ -806,7 +832,8 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
                 );
               })
             )}
-          </div>
+            </motion.div>
+          </AnimatePresence>
         </>
       )}
 

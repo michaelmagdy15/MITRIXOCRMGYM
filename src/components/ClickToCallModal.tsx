@@ -31,6 +31,7 @@ import {
   initiateClickToCall,
   isMobileDeviceSession,
   normalizeDialPhone,
+  parseClickToCallUrlParams,
   showDeviceClickToCallNotification,
   subscribeToCallRequest,
   subscribeToIncomingCallRequests,
@@ -71,7 +72,7 @@ const QUICK_OUTCOMES = [
   { label: 'No Answer', outcome: 'Not Answered' as InteractionOutcome, callType: 'No Answer' as const, icon: PhoneOff },
   { label: 'Follow Up', outcome: 'Scheduled Trial' as InteractionOutcome, callType: 'Follow Up' as const, icon: Star },
   { label: 'Call Later', outcome: 'Other' as InteractionOutcome, callType: 'Call Later' as const, icon: CalendarDays },
-  { label: 'Not Interested', outcome: 'Rejected' as InteractionOutcome, callType: 'Not Interested' as const, icon: ThumbsDown },
+  { label: 'Not Interested', outcome: 'Not Interested' as InteractionOutcome, callType: 'Not Interested' as const, icon: ThumbsDown },
 ] as const;
 
 export function ClickToCallModal() {
@@ -160,7 +161,15 @@ export function ClickToCallModal() {
         expiresAtMs: Date.now() + 120000,
       });
 
-      toast.success(`Click-to-Call notification sent to your logged-in mobile device (${e164})`);
+      if (result.pushSent) {
+        toast.success(`Push sent to your mobile Home Screen (${e164})`);
+      } else {
+        toast.warning(
+          result.pushError
+            ? `In-app call alert sent, but Home Screen push failed: ${result.pushError}`
+            : 'In-app call alert sent (open the INZAN app or tap Enable Home Screen Push on your phone shortcut once).'
+        );
+      }
     } catch (err) {
       console.error('[ClickToCall] Failed to dispatch call:', err);
       toast.error('Failed to send Click-to-Call notification to mobile device.');
@@ -230,6 +239,84 @@ export function ClickToCallModal() {
 
     return () => unsub();
   }, [currentUser?.id, currentUser?.role, isClickToCallEnabled]);
+
+  // Handle Service Worker Web Push click-to-call (both warm focus via postMessage and cold-start URL query params)
+  useEffect(() => {
+    if (!isClickToCallEnabled || typeof window === 'undefined') return;
+
+    const activateCallFromPush = (payload: {
+      phoneNumber: string;
+      leadName: string;
+      requestId?: string;
+      notificationId?: string;
+    }) => {
+      const e164 = normalizeDialPhone(payload.phoneNumber);
+      if (!e164) return;
+      const reqId = payload.requestId || `call_${currentUser?.id || 'pwa'}`;
+      setIncomingMobileCall({
+        id: reqId,
+        notificationId: payload.notificationId || undefined,
+        tenantId: '',
+        salespersonId: currentUser?.id || '',
+        salespersonName: currentUser?.name || '',
+        leadName: payload.leadName || 'Member',
+        phoneNumber: e164,
+        rawPhone: payload.phoneNumber,
+        status: 'dialing',
+        pushSent: true,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        expiresAtMs: Date.now() + 120000,
+      });
+      void updateCallRequestStatus(reqId, 'dialing', {
+        ...(payload.notificationId ? { notificationId: payload.notificationId } : {}),
+      });
+      triggerLocalDeviceDialer(e164, payload.leadName, reqId);
+    };
+
+    // Cold-start launch from Android/iOS PWA notification click (?clickToCallDial=...)
+    const urlPayload = parseClickToCallUrlParams(window.location.search);
+    if (urlPayload) {
+      try {
+        const cleanParams = new URLSearchParams(window.location.search);
+        cleanParams.delete('clickToCallDial');
+        cleanParams.delete('ctcLead');
+        cleanParams.delete('ctcReq');
+        cleanParams.delete('ctcNotif');
+        const qStr = cleanParams.toString();
+        window.history.replaceState(
+          null,
+          '',
+          window.location.pathname + (qStr ? `?${qStr}` : '') + window.location.hash
+        );
+      } catch {
+        // ignore URL cleanup error
+      }
+      activateCallFromPush(urlPayload);
+    }
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const msg = event?.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'SW_CLICK_TO_CALL' && typeof msg.phoneNumber === 'string') {
+        activateCallFromPush({
+          phoneNumber: msg.phoneNumber,
+          leadName: typeof msg.leadName === 'string' ? msg.leadName : 'Member',
+          requestId: typeof msg.requestId === 'string' ? msg.requestId : '',
+          notificationId: typeof msg.notificationId === 'string' ? msg.notificationId : '',
+        });
+      }
+    };
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
+    return () => {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+    };
+  }, [currentUser?.id, currentUser?.name, isClickToCallEnabled]);
 
   const handleSaveDisposition = async () => {
     if (!target) return;

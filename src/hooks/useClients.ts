@@ -23,6 +23,7 @@ import { db, auth, createFirebaseUser, getMemberEmail, getTenantId } from '../fi
 import { Client, CRMComment, InteractionLog, User } from '../types';
 import { handleFirestoreError, OperationType } from '../utils/errorHandler';
 import { cleanData } from '../utils';
+import { isLitePerfActive } from '../utils/lowSpecPerf';
 import { normalizeEgyptPhone, getEgyptPhoneVariants } from '../utils/phoneUtils';
 import { mapOldToNewPackage } from '../utils/packageNameNormalizer';
 import {
@@ -30,26 +31,13 @@ import {
   sanitizeSecondaryBarcodesList,
   extractPreferredLetterCode,
 } from '../utils/inzanNote2Helpers';
+import { isRawDatabaseDocId } from '../constants';
 import { addAuditLog } from '../services/auditService';
 import { computeMemberGlobalStatus } from '../utils/memberLifecycle';
 import { pickNextAvailableNumericId } from '../utils/memberIdAllocator';
 import { useAuth } from '../contexts/AuthContext';
-import {
-  getLocalDb,
-  saveMembers,
-  searchMembersLocal,
-  getMemberById,
-} from '../services/localDb';
-import { isD1AdapterActive, searchClientsFastD1 } from '../lib/d1FirestoreAdapter';
-import { enqueueOperation } from '../services/outbox';
+import { fetchClientBundleD1, isD1AdapterActive, searchClientsFastD1 } from '../lib/d1FirestoreAdapter';
 import { isFirestoreQuotaOrUnavailableError } from '../utils/firestoreQuota';
-import {
-  dispatchQuotaFailoverEvent,
-  fetchTenantBackupSnapshot,
-  hydrateBackupClientsToLocalDb,
-  mergeBackupClients,
-  searchBackupClients,
-} from '../utils/backupFailover';
 
 function isNetworkOrOfflineError(error: any): boolean {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
@@ -153,6 +141,27 @@ function normalizeClientSlice(list: Omit<Client, 'comments' | 'interactions'>[])
       comments: Array.isArray((c as any).comments) ? (c as any).comments : [],
       interactions: Array.isArray((c as any).interactions) ? (c as any).interactions : [],
     };
+    const mIdL = (normalized.memberId || '').toLowerCase().trim();
+    const accNumL = ((normalized as any).accountNumber || '').toString().toLowerCase().trim();
+    const redIdL = ((normalized as any).redgitsId || '').toString().toLowerCase().trim();
+    const isLeadDoc = normalized.status === 'Lead' || !mIdL;
+    const lIdL = isLeadDoc ? ((normalized as any).leadId || '').toString().toLowerCase().trim() : '';
+    const bCodeL = (normalized.barcode || '').toString().toLowerCase().trim();
+    const secBarcodesL = Array.isArray(normalized.secondaryBarcodes)
+      ? normalized.secondaryBarcodes.map((b) => String(b).toLowerCase().trim()).filter(Boolean)
+      : [];
+    const pkgBarcodesL = Array.isArray(normalized.packages)
+      ? normalized.packages.map((p) => String(p.barcode || '').toLowerCase().trim()).filter(Boolean)
+      : [];
+    const allIdsLower = [mIdL, accNumL, redIdL, lIdL, bCodeL, ...secBarcodesL, ...pkgBarcodesL].filter(Boolean);
+    const allIdsCompact = allIdsLower.map((id) => id.replace(/\s|-/g, ''));
+    (normalized as any)._searchIndex = {
+      mIdL,
+      bCodeL,
+      secBarcodesL,
+      allIdsLower,
+      allIdsCompact,
+    };
     (normalized as any)._lifecycle = computeMemberGlobalStatus(normalized as Partial<Client>);
     const typed = normalized as Client;
     normalizedClientCache.set(c as unknown as object, typed);
@@ -225,6 +234,12 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
   const engageQuotaFailover = useCallback(async () => {
     const tid = getTenantId();
     if (!tid) return [];
+    const {
+      dispatchQuotaFailoverEvent,
+      fetchTenantBackupSnapshot,
+      hydrateBackupClientsToLocalDb,
+      mergeBackupClients,
+    } = await import('../utils/backupFailover');
     const snap = await fetchTenantBackupSnapshot(tid);
     const backupClients = snap?.collections?.clients
       ? (Object.values(snap.collections.clients) as any[])
@@ -262,13 +277,15 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
 
 
 
-  // 0. Load cached members immediately from IndexedDB so search & list works instantly (< 10ms)
+  // 0. Load cached members immediately from local IndexedDB for Firebase/non-D1 tenants
+  // (D1 tenants already hydrate via d1OfflineCache in d1FirestoreAdapter, avoiding duplicate IDB scans)
   useEffect(() => {
     let isMounted = true;
     const tenantId = getTenantId();
-    if (!tenantId || effectiveRole === 'client') return;
+    if (!tenantId || effectiveRole === 'client' || isD1AdapterActive()) return;
 
-    getLocalDb(tenantId)
+    import('../services/localDb')
+      .then(({ getLocalDb }) => getLocalDb(tenantId))
       .then((ldb) => ldb.getAll('members'))
       .then((cachedMembers) => {
         if (!isMounted) return;
@@ -297,58 +314,81 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
 
     hasHydratedLocalMembersRef.current = false;
     let hydrationTimer: ReturnType<typeof setTimeout> | null = null;
+    let attachTimer: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+    let unsubClients: (() => void) | null = null;
     const q = query(
       collection(db, 'clients'), 
       where('status', 'in', ['Active', 'Hold', 'Nearly Expired', 'nearly expired', 'hold', 'active', 'HOLD', 'ACTIVE', 'Frozen', 'frozen'])
     );
-    const unsubClients = onSnapshot(
-      q,
-      (snapshot) => {
-        if (backupFailoverActiveRef.current) {
-          backupFailoverActiveRef.current = false;
-          dispatchQuotaFailoverEvent({ active: false });
-        }
-        const fetched = snapshot.docs.map(extractSnapshotClientRecord);
-        setMembersList(fetched);
-        setLoading(false);
+    const attachListener = () => {
+      if (cancelled) return;
+      unsubClients = onSnapshot(
+        q,
+        (snapshot) => {
+          if (backupFailoverActiveRef.current) {
+            backupFailoverActiveRef.current = false;
+            void import('../utils/backupFailover')
+              .then(({ dispatchQuotaFailoverEvent }) => dispatchQuotaFailoverEvent({ active: false }))
+              .catch(() => {});
+          }
+          const fetched = snapshot.docs.map(extractSnapshotClientRecord);
+          setMembersList(fetched);
+          setLoading(false);
 
-        // Sync fetched snapshot members into gymLocalDb in background without blocking initial paint or re-writing unchanged rows
-        const tenantId = getTenantId();
-        if (tenantId) {
-          if (!hasHydratedLocalMembersRef.current) {
-            hasHydratedLocalMembersRef.current = true;
-            if (fetched.length > 0) {
-              if (hydrationTimer) clearTimeout(hydrationTimer);
-              hydrationTimer = setTimeout(() => {
-                saveMembers(tenantId, fetched).catch((err) => {
-                  console.warn('[useClients] Background saveMembers failed:', err);
+          // Sync fetched snapshot members into gymLocalDb only for non-D1 tenants
+          // (D1 tenants persist in d1OfflineCache directly to eliminate duplicate main-thread IDB writes)
+          const tenantId = getTenantId();
+          if (tenantId && !isD1AdapterActive()) {
+            if (!hasHydratedLocalMembersRef.current) {
+              hasHydratedLocalMembersRef.current = true;
+              if (fetched.length > 0) {
+                if (hydrationTimer) clearTimeout(hydrationTimer);
+                hydrationTimer = setTimeout(() => {
+                  void import('../services/localDb')
+                    .then(({ saveMembers }) => saveMembers(tenantId, fetched))
+                    .catch((err) => {
+                    console.warn('[useClients] Background saveMembers failed:', err);
+                  });
+                }, 300);
+              }
+            } else {
+              const changedDocs = snapshot
+                .docChanges()
+                .filter((ch) => ch.type === 'added' || ch.type === 'modified')
+                .map((ch) => ({ ...ch.doc.data(), id: ch.doc.id } as Omit<Client, 'comments' | 'interactions'>));
+              if (changedDocs.length > 0) {
+                void import('../services/localDb')
+                  .then(({ saveMembers }) => saveMembers(tenantId, changedDocs))
+                  .catch((err) => {
+                  console.warn('[useClients] Incremental saveMembers failed:', err);
                 });
-              }, 300);
-            }
-          } else {
-            const changedDocs = snapshot
-              .docChanges()
-              .filter((ch) => ch.type === 'added' || ch.type === 'modified')
-              .map((ch) => ({ ...ch.doc.data(), id: ch.doc.id } as Omit<Client, 'comments' | 'interactions'>));
-            if (changedDocs.length > 0) {
-              saveMembers(tenantId, changedDocs).catch((err) => {
-                console.warn('[useClients] Incremental saveMembers failed:', err);
-              });
+              }
             }
           }
+        },
+        (error) => {
+          if (isFirestoreQuotaOrUnavailableError(error)) {
+            void engageQuotaFailover();
+          }
+          handleFirestoreError(error, OperationType.LIST, 'clients-members');
+          setLoading(false);
         }
-      },
-      (error) => {
-        if (isFirestoreQuotaOrUnavailableError(error)) {
-          void engageQuotaFailover();
-        }
-        handleFirestoreError(error, OperationType.LIST, 'clients-members');
-        setLoading(false);
-      }
-    );
+      );
+    };
+
+    // On D1, defer heavy bulk Active/Hold snapshot by 900ms so cold-boot KPI summary,
+    // 25-row SQL pages, and instant check-in lookup run completely uncontended.
+    if (isD1AdapterActive()) {
+      attachTimer = setTimeout(attachListener, 900);
+    } else {
+      attachListener();
+    }
 
     return () => {
-      unsubClients();
+      cancelled = true;
+      unsubClients?.();
+      if (attachTimer) clearTimeout(attachTimer);
       if (hydrationTimer) clearTimeout(hydrationTimer);
     };
   }, [currentUser?.id, currentUser?.role, effectiveRole, engageQuotaFailover]);
@@ -362,10 +402,12 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
     try {
       const tenantId = getTenantId();
       const isInzanTenant = tenantId.toLowerCase().includes('inzan');
+      const d1Active = isD1AdapterActive();
 
-      // Check local IndexedDB cache first for expired members (0 Firestore reads)
-      if (tenantId) {
+      // Check local IndexedDB cache first for expired members on non-D1 tenants (0 Firestore reads)
+      if (tenantId && !d1Active) {
         try {
+          const { getLocalDb } = await import('../services/localDb');
           const ldb = await getLocalDb(tenantId);
           const cachedAll = await ldb.getAll('members');
           const cachedExpired = (cachedAll || []).filter(
@@ -382,11 +424,16 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
         }
       }
 
-      // Cap Inzan expired batch to 250 docs to stay well inside Spark 50k reads/day quota
-      // (specific ID/phone/barcode searches still query Firestore directly on demand).
-      const q = isInzanTenant
-        ? query(collection(db, 'clients'), where('status', 'in', ['Expired', 'expired']), limit(250))
-        : query(collection(db, 'clients'), where('status', 'in', ['Expired', 'expired']));
+      // On Spark Firestore, cap expired batch to 250 docs to stay inside 50k reads/day quota;
+      // on Cloudflare D1 + Low-Spec Lite Mode, cap to 600 recent docs to protect 3.5 GB RAM laptops
+      // (all full lookups/transfers/blacklist still run server-side across all 32K+ records).
+      const expiredLimit =
+        isInzanTenant && !d1Active
+          ? 250
+          : d1Active && isLitePerfActive()
+          ? 600
+          : 6500;
+      const q = query(collection(db, 'clients'), where('status', 'in', ['Expired', 'expired']), limit(expiredLimit));
       const snap = await getDocs(q);
       const fetchedExpired = snap.docs.map(
         (d) => ({ ...d.data(), id: d.id } as Omit<Client, 'comments' | 'interactions'>)
@@ -394,8 +441,10 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
       setExpiredMembersList(fetchedExpired);
       setExpiredLoaded(true);
 
-      if (tenantId && fetchedExpired.length > 0) {
-        saveMembers(tenantId, fetchedExpired).catch((err) => {
+      if (tenantId && !d1Active && fetchedExpired.length > 0) {
+        void import('../services/localDb')
+          .then(({ saveMembers }) => saveMembers(tenantId, fetchedExpired))
+          .catch((err) => {
           console.warn('[useClients] Background saveMembers (expired) failed:', err);
         });
       }
@@ -464,10 +513,11 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
       try {
         const resultsMap = new Map<string, any>();
 
-        // 1. Immediately search local IndexedDB first for instant results (< 5ms)
+        // 1. Immediately search local IndexedDB first for instant results (< 5ms) on non-D1 tenants
         const tenantId = getTenantId();
-        if (tenantId) {
+        if (tenantId && !isD1AdapterActive()) {
           try {
+            const { searchMembersLocal } = await import('../services/localDb');
             const localMatches = await searchMembersLocal(tenantId, term);
             if (active && localMatches.length > 0) {
               localMatches.forEach((m) => resultsMap.set(m.id, m));
@@ -645,6 +695,7 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
               ? backupClientsCacheRef.current
               : await engageQuotaFailover();
           if (active && pool.length > 0) {
+            const { searchBackupClients } = await import('../utils/backupFailover');
             const backupMatches = searchBackupClients(pool, term, 40);
             backupMatches.forEach((m) => {
               if (!resultsMap.has(m.id)) {
@@ -666,6 +717,7 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
         if (!controller?.signal.aborted && isFirestoreQuotaOrUnavailableError(error)) {
           const pool = await engageQuotaFailover();
           if (active && pool.length > 0) {
+            const { searchBackupClients } = await import('../utils/backupFailover');
             setSearchResults(searchBackupClients(pool, term, 40) as Omit<Client, 'comments' | 'interactions'>[]);
           }
         } else if (!controller?.signal.aborted) {
@@ -688,11 +740,49 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
 
   const fetchClientDetails = useCallback(async (clientId: string) => {
     try {
-      const commentsSnap = await getDocs(collection(db, 'clients', clientId, 'comments'));
-      const interactionsSnap = await getDocs(collection(db, 'clients', clientId, 'interactions'));
-      
-      const comments = commentsSnap.docs.map(d => ({ ...d.data(), id: d.id } as CRMComment));
-      const interactions = interactionsSnap.docs.map(d => ({ ...d.data(), id: d.id } as InteractionLog));
+      let comments: CRMComment[] = [];
+      let interactions: InteractionLog[] = [];
+      let ccLogDocs: Array<{ id: string; data: Record<string, any> }> = [];
+
+      const bundle = isD1AdapterActive() ? await fetchClientBundleD1(clientId) : null;
+      if (bundle) {
+        comments = bundle.comments.map((d) => ({ ...d, id: d.id } as CRMComment));
+        interactions = bundle.interactions.map((d) => ({ ...d, id: d.id } as InteractionLog));
+        ccLogDocs = bundle.callCenterLogs.map((d) => ({ id: d.id, data: d }));
+      } else {
+        const [commentsSnap, interactionsSnap, ccLogSnap] = await Promise.all([
+          getDocs(collection(db, 'clients', clientId, 'comments')),
+          getDocs(collection(db, 'clients', clientId, 'interactions')),
+          getDocs(query(collection(db, 'callCenterLog'), where('clientDocId', '==', clientId), limit(200))).catch(() => null),
+        ]);
+
+        comments = commentsSnap.docs.map(d => ({ ...d.data(), id: d.id } as CRMComment));
+        interactions = interactionsSnap.docs.map(d => ({ ...d.data(), id: d.id } as InteractionLog));
+        if (ccLogSnap) {
+          ccLogDocs = ccLogSnap.docs.map((d) => ({ id: d.id, data: (d.data() || {}) as Record<string, any> }));
+        }
+      }
+
+      if (ccLogDocs.length > 0) {
+        const seenNotes = new Set(interactions.map((ia) => `${String(ia.date || '').slice(0, 10)}|${String(ia.notes || '').trim().toLowerCase()}`));
+        for (const d of ccLogDocs) {
+          const data: any = d.data || {};
+          const noteText = String(data.comment || data.notes || '').trim();
+          if (!noteText) continue;
+          const dt = String(data.createdAt || '');
+          const key = `${dt.slice(0, 10)}|${noteText.toLowerCase()}`;
+          if (seenNotes.has(key)) continue;
+          seenNotes.add(key);
+          interactions.push({
+            id: d.id,
+            date: dt,
+            type: 'Call',
+            outcome: (data.callType as any) || 'Other',
+            notes: `${noteText}${data.createdByName || data.createdBy ? ` (${data.callType || 'Answered'} by ${data.createdByName || data.createdBy})` : ''}`,
+            author: String(data.createdByName || data.createdBy || 'Call Center'),
+          });
+        }
+      }
 
       const existing = baseClientsRef.current.find(c => c.id === clientId);
       if (existing?.lastCall?.text && interactions.length === 0) {
@@ -767,6 +857,57 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
         return `TEMP-${Date.now().toString(36).toUpperCase()}`;
       }
       return String(Math.floor(10000 + Math.random() * 90000));
+    }
+  }, []);
+
+  const generatePrefixedMemberId = useCallback(async (prefix: 'Q' | 'O' | 'C' | 'P'): Promise<string> => {
+    const cleanPrefix = prefix.toUpperCase() as 'Q' | 'O' | 'C' | 'P';
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return `${cleanPrefix}T${Date.now().toString().slice(-5)}`;
+    }
+    const defaults: Record<'Q' | 'O' | 'C' | 'P', number> = { Q: 1934, O: 1492, C: 500, P: 100 };
+    const floor = defaults[cleanPrefix] ?? 1000;
+    const counterRef = doc(db, 'counters', `clients_${cleanPrefix}`);
+    try {
+      const counterSnap = await getDoc(counterRef);
+      const baseLast = counterSnap.exists() ? Number(counterSnap.data()?.lastId || floor) : floor;
+      let cursor = Math.max(Number.isFinite(baseLast) ? Math.floor(baseLast) : floor, floor);
+      let candidateNum = cursor + 1;
+
+      for (let b = 0; b < 50; b++) {
+        const batch = Array.from({ length: 10 }, (_, idx) => `${cleanPrefix}${cursor + 1 + idx}`);
+        const existingSnap = await getDocs(
+          query(collection(db, 'clients'), where('memberId', 'in', batch))
+        );
+        const occupiedNums = new Set<string>(
+          existingSnap.docs
+            .map((d) => String(d.data()?.memberId || '').trim().toUpperCase().replace(new RegExp(`^${cleanPrefix}-?`), ''))
+            .filter(Boolean)
+        );
+        const nextFree = pickNextAvailableNumericId(cursor, occupiedNums, floor + 1);
+        if (nextFree <= cursor + 10) {
+          candidateNum = nextFree;
+          break;
+        }
+        cursor += 10;
+        candidateNum = cursor + 1;
+      }
+
+      const newNum = await runTransaction(db, async (transaction) => {
+        const counterDoc = await transaction.get(counterRef);
+        const txLast = counterDoc.exists() ? Number(counterDoc.data()?.lastId || floor) : floor;
+        const nextNum = Math.max(candidateNum, (Number.isFinite(txLast) ? Math.floor(txLast) : floor) + 1);
+        transaction.set(
+          counterRef,
+          { lastId: nextNum, prefix: cleanPrefix, updatedAt: new Date().toISOString() },
+          { merge: true }
+        );
+        return nextNum;
+      });
+      return `${cleanPrefix}${newNum}`;
+    } catch (error) {
+      console.error(`Error generating ${cleanPrefix}-prefixed member ID:`, error);
+      return `${cleanPrefix}${Math.floor(floor + 100 + Math.random() * 900)}`;
     }
   }, []);
 
@@ -882,6 +1023,7 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
 
     // 1. Save member to local IndexedDB
     try {
+      const { saveMembers } = await import('../services/localDb');
       await saveMembers(tenantId, [finalData]);
     } catch (dbErr) {
       console.warn('[useClients] Failed to save member to local IndexedDB:', dbErr);
@@ -896,6 +1038,7 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
 
     // 3. Enqueue client.create to outbox
     try {
+      const { enqueueOperation } = await import('../services/outbox');
       await enqueueOperation(tenantId, 'client.create', tempClientId, finalData);
     } catch (outboxErr) {
       console.warn('[useClients] Failed to enqueue client.create to outbox:', outboxErr);
@@ -946,10 +1089,26 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
         (clientData as any).normalized_phone = normPhone;
       }
 
-      // Find siblings sharing the same normalized phone
+      // Check exact duplicate (same name + same phone) BEFORE auto-linking siblings
+      const exactSamePerson = normPhone
+        ? baseClientsRef.current.find(c =>
+            !c.isDeleted &&
+            c.status !== 'Merged' &&
+            c.name?.trim().toLowerCase() === clientData.name?.trim().toLowerCase() &&
+            ((c as any).normalized_phone === normPhone || normalizeEgyptPhone(c.phone) === normPhone)
+          )
+        : undefined;
+
+      if (!clientData.linkedAccount && exactSamePerson) {
+        throw new Error(
+          `A client with the name ${clientData.name} and phone number ${clientData.phone} already exists. Check "Linked family account" if this is an intentional linked profile.`
+        );
+      }
+
+      // Find siblings sharing the same normalized phone (exclude merged/deleted)
       const siblings = normPhone
         ? baseClientsRef.current.filter(c => {
-            if (!c.phone) return false;
+            if (!c.phone || c.isDeleted || c.status === 'Merged' || (c as any).mergedInto) return false;
             return (c as any).normalized_phone === normPhone || normalizeEgyptPhone(c.phone) === normPhone;
           })
         : [];
@@ -957,14 +1116,28 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
       // Auto-set linkedAccount if siblings exist
       if (siblings.length > 0) {
         clientData.linkedAccount = true;
-      } else {
-        const isExactDuplicate = !clientData.linkedAccount && baseClientsRef.current.some(c => 
-          c.name?.trim().toLowerCase() === clientData.name?.trim().toLowerCase() && 
-          normPhone && 
-          ((c as any).normalized_phone === normPhone || normalizeEgyptPhone(c.phone) === normPhone)
-        );
-        if (isExactDuplicate) {
-          throw new Error(`A client with the name ${clientData.name} and phone number ${clientData.phone} already exists.`);
+      }
+
+      // Hard uniqueness check on National ID / Passport Number (family members may share phone numbers, never National ID)
+      const normGovId = String(
+        clientData.nationalId || (clientData as any).passportNumber || ''
+      )
+        .trim()
+        .replace(/\s+/g, '')
+        .toUpperCase();
+      if (normGovId.length >= 6) {
+        const dupGovId = baseClientsRef.current.find((c) => {
+          if (c.isDeleted) return false;
+          const existingGovId = String(c.nationalId || (c as any).passportNumber || '')
+            .trim()
+            .replace(/\s+/g, '')
+            .toUpperCase();
+          return existingGovId && existingGovId === normGovId;
+        });
+        if (dupGovId) {
+          throw new Error(
+            `A member with this National ID / Passport (${normGovId}) already exists: ${dupGovId.name}${dupGovId.memberId ? ` (#${dupGovId.memberId})` : ''}`
+          );
         }
       }
 
@@ -983,11 +1156,24 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
         if (isGuestOrLead) {
           // Guests & leads get sequential accountNumber / leadId; membership memberId is assigned when converting to a membership
           delete (clientData as any).memberId;
-          if (!clientData.leadId) {
+          if (!clientData.leadId || isRawDatabaseDocId(clientData.leadId)) {
             clientData.leadId = await generateLeadId();
           }
-        } else if (!clientData.memberId) {
-          clientData.memberId = await generateMemberId();
+        } else if (!clientData.memberId || isRawDatabaseDocId(clientData.memberId)) {
+          const reqPrefix = (clientData as any).memberCodePrefix;
+          if (reqPrefix && ['Q', 'O', 'C', 'P'].includes(String(reqPrefix).toUpperCase())) {
+            const pfx = String(reqPrefix).toUpperCase() as 'Q' | 'O' | 'C' | 'P';
+            const prefixedCode = await generatePrefixedMemberId(pfx);
+            clientData.memberId = prefixedCode;
+            if (!clientData.barcode) {
+              clientData.barcode = prefixedCode;
+            }
+            if (pfx === 'O') {
+              (clientData as any).isUnder16 = true;
+            }
+          } else {
+            clientData.memberId = await generateMemberId();
+          }
         }
 
         // Inherit sales rep from sibling if unassigned
@@ -1036,7 +1222,9 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
         await batch.commit();
 
         // Sync to local IndexedDB to keep it fresh
-        saveMembers(tenantId, [finalData]).catch(() => {});
+        void import('../services/localDb')
+          .then(({ saveMembers }) => saveMembers(tenantId, [finalData]))
+          .catch(() => {});
 
         // Auto-create portal account in background so member creation returns immediately
         if (finalData.memberId) {
@@ -1156,7 +1344,30 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
           } else if (!clientData.memberId) {
             clientData.memberId = (nextMemberId++).toString();
           }
-          if (clientData.paid === undefined) clientData.paid = false;
+          // Hard uniqueness check on National ID / Passport Number (family members may share phone numbers, never National ID)
+      const normGovId = String(
+        clientData.nationalId || (clientData as any).passportNumber || ''
+      )
+        .trim()
+        .replace(/\s+/g, '')
+        .toUpperCase();
+      if (normGovId.length >= 6) {
+        const dupGovId = baseClientsRef.current.find((c) => {
+          if (c.isDeleted) return false;
+          const existingGovId = String(c.nationalId || (c as any).passportNumber || '')
+            .trim()
+            .replace(/\s+/g, '')
+            .toUpperCase();
+          return existingGovId && existingGovId === normGovId;
+        });
+        if (dupGovId) {
+          throw new Error(
+            `A member with this National ID / Passport (${normGovId}) already exists: ${dupGovId.name}${dupGovId.memberId ? ` (#${dupGovId.memberId})` : ''}`
+          );
+        }
+      }
+
+      if (clientData.paid === undefined) clientData.paid = false;
 
           const docRef = id ? doc(db, 'clients', id) : doc(collection(db, 'clients'));
           const finalClient = {
@@ -1202,6 +1413,32 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
     try {
       const updateData: any = { ...updates };
       const existing = baseClientsRef.current.find(c => c.id === id);
+
+      if ('nationalId' in updateData || 'passportNumber' in updateData) {
+        const nextGovId = String(
+          ('nationalId' in updateData ? updateData.nationalId : existing?.nationalId) ||
+          ('passportNumber' in updateData ? updateData.passportNumber : (existing as any)?.passportNumber) ||
+          ''
+        )
+          .trim()
+          .replace(/\s+/g, '')
+          .toUpperCase();
+        if (nextGovId.length >= 6) {
+          const dupGovId = baseClientsRef.current.find((c) => {
+            if (c.id === id || c.isDeleted) return false;
+            const otherGovId = String(c.nationalId || (c as any).passportNumber || '')
+              .trim()
+              .replace(/\s+/g, '')
+              .toUpperCase();
+            return otherGovId && otherGovId === nextGovId;
+          });
+          if (dupGovId) {
+            throw new Error(
+              `A member with this National ID / Passport (${nextGovId}) already exists: ${dupGovId.name}${dupGovId.memberId ? ` (#${dupGovId.memberId})` : ''}`
+            );
+          }
+        }
+      }
 
       // Guard against non-string objects, "{}", or "[object Object]" ever being saved into code fields
       const existingLetterCode = extractPreferredLetterCode([
@@ -1589,8 +1826,10 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
       setExpiredMembersList(prev => prev.map(c => c.id === clientId ? { ...c, ...docUpdates } : c));
       setSearchResults(prev => prev.map(c => c.id === clientId ? { ...c, ...docUpdates } : c));
 
-      await addDoc(collection(db, 'clients', clientId, 'comments'), commentData);
-      await updateDoc(doc(db, 'clients', clientId), docUpdates);
+      const batch = writeBatch(db);
+      batch.set(doc(collection(db, 'clients', clientId, 'comments')), commentData);
+      batch.update(doc(db, 'clients', clientId), docUpdates);
+      await batch.commit();
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `clients/${clientId}/comments`, true);
     }
@@ -1633,12 +1872,14 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
       setExpiredMembersList(prev => prev.map(c => c.id === clientId ? { ...c, ...docUpdates } : c));
       setSearchResults(prev => prev.map(c => c.id === clientId ? { ...c, ...docUpdates } : c));
 
-      await addDoc(collection(db, 'clients', clientId, 'interactions'), {
+      const batch = writeBatch(db);
+      batch.set(doc(collection(db, 'clients', clientId, 'interactions')), {
         ...interaction,
         author: user.name,
         date: nowIso,
       });
-      await updateDoc(doc(db, 'clients', clientId), docUpdates);
+      batch.update(doc(db, 'clients', clientId), docUpdates);
+      await batch.commit();
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `clients/${clientId}/interactions`, true);
     }

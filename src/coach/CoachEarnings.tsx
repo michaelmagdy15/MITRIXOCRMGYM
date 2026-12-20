@@ -114,7 +114,7 @@ export default function CoachEarnings() {
           Private view of your monthly payouts, active athlete count, and commission tier.
         </p>
         <p className="text-xs text-muted-foreground mt-1.5 bg-muted/40 border rounded-lg px-3 py-1.5">
-          <strong>Payable PT Policy:</strong> Attended sessions, client No-Shows, and late cancellations (&lt;24h) count as paid. Cancellations &ge;24h ahead and unscheduled expired package sessions are not paid.
+          <strong>[ PAYOUT RULE ]</strong> Only PT sessions logged on your Schedule count toward payroll — Attended sessions, client No-Shows, and late cancellations [&lt;24h] count as paid. Unscheduled sessions, cancellations &ge;24h ahead, and expired unbooked sessions are excluded.
         </p>
       </div>
 

@@ -67,21 +67,56 @@ export function subscribePermissionTemplates(
         }
       }
 
+      const builtInById = new Map<string, typeof DEFAULT_SYSTEM_TEMPLATES[number]>();
+      for (const tpl of DEFAULT_SYSTEM_TEMPLATES) {
+        builtInById.set(getSystemTemplateId(tpl.name), tpl);
+      }
+
+      const templatesNeedingBackfill: Array<{ id: string; mergedPerms: Record<string, boolean> }> = [];
+
       const templates: PermissionTemplate[] = snapshot.docs.map(docSnap => {
         const data = docSnap.data();
+        const rawPerms: Record<string, boolean> = data.permissions || {};
+        const builtIn = builtInById.get(docSnap.id);
+        let mergedPerms = rawPerms;
+
+        if (builtIn && builtIn.permissions) {
+          const missingEntries = Object.entries(builtIn.permissions).filter(
+            ([key]) => typeof rawPerms[key] !== 'boolean'
+          );
+          if (missingEntries.length > 0) {
+            mergedPerms = { ...rawPerms };
+            for (const [key, val] of missingEntries) {
+              mergedPerms[key] = val;
+            }
+            templatesNeedingBackfill.push({ id: docSnap.id, mergedPerms });
+          }
+        }
+
         return {
           id: docSnap.id,
           name: data.name || 'Unnamed Template',
           description: data.description || '',
           isSystem: !!data.isSystem,
           baseRole: data.baseRole || 'rep',
-          permissions: data.permissions || {},
+          permissions: mergedPerms,
           createdAt: data.createdAt || new Date().toISOString(),
           updatedAt: data.updatedAt || new Date().toISOString(),
           createdBy: data.createdBy || '',
           tenantId: data.tenantId || getTenantId()
         };
       });
+
+      if (templatesNeedingBackfill.length > 0) {
+        const now = new Date().toISOString();
+        Promise.all(
+          templatesNeedingBackfill.map(({ id, mergedPerms }) =>
+            setDoc(doc(colRef, id), { permissions: mergedPerms, updatedAt: now }, { merge: true })
+          )
+        ).catch((backfillErr) => {
+          console.warn('[Permissions] Failed to backfill new permission keys on system templates:', backfillErr);
+        });
+      }
 
       // Sort: System templates first, then alphabetical by name
       templates.sort((a, b) => {

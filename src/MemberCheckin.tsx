@@ -7,7 +7,8 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Branch } from './types';
-import { CheckCircle2, AlertCircle, ArrowLeft, Loader2, Smartphone, Hash, Lock } from 'lucide-react';
+import { CheckCircle2, AlertCircle, ArrowLeft, Loader2, Smartphone, Hash, Lock, QrCode } from 'lucide-react';
+import { getTenantId } from './firebase';
 import { motion, AnimatePresence } from 'motion/react';
 
 export default function MemberCheckin() {
@@ -84,6 +85,20 @@ export default function MemberCheckin() {
           <h1 className="text-2xl font-bold">{branding.companyName}</h1>
         )}
         <div className="h-1 w-12 bg-primary rounded-full" />
+        {getTenantId() === 'inzanathletics' && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              window.location.href = '/?kiosk=inzan';
+            }}
+            className="gap-2 text-xs tracking-wider uppercase"
+          >
+            <QrCode className="h-3.5 w-3.5" />
+            Open Entrance Guest Kiosk
+          </Button>
+        )}
       </motion.div>
 
       <motion.div

@@ -32,13 +32,16 @@ import {
   normalizeBasePackageName,
   resolvePackageUpgradeNote,
 } from '../utils/inzanNote2Helpers';
+import { mergeMemberTimelineEntries } from '../utils/memberTimeline';
 import { Textarea } from '@/components/ui/textarea';
-import { auth, db } from '../firebase';
+import { auth, db, getTenantId } from '../firebase';
+import { filterAssignableCoachUsers } from '../utils/coachDirectory';
 import { uploadTenantAsset, resolveMemberPhotoUrl, getMemberPhotoFallbackUrl } from '../services/storageService';
 import { collection, query, where, onSnapshot, addDoc, orderBy, limit, getDocs, getDoc, doc, updateDoc } from 'firebase/firestore';
 import { SalesTransferLog, TrainerTransferLog } from '../types';
 import { toast } from 'sonner';
-import { MessageSquare, ArrowRightLeft, Heart, Stethoscope, Clock, Palette, ArrowLeft, Gift, Sparkles, ShieldCheck, Edit3, RefreshCw, UserPlus } from 'lucide-react';
+import { MessageSquare, ArrowRightLeft, Heart, Stethoscope, Clock, Palette, ArrowLeft, Gift, Sparkles, ShieldCheck, Edit3, RefreshCw, UserPlus, Users, X } from 'lucide-react';
+import { rankClientsForPicker } from '../utils/memberSearch';
 import { compressImage } from '../utils/imageUtils';
 import EntitlementManager from './EntitlementManager';
 import { AdjustPackageDatesDialog, canOverridePackageDates, buildPackageUpdates } from './AdjustPackageDatesDialog';
@@ -49,7 +52,7 @@ import { canReassignMemberSalesRep, isSalesManagerUser, isGeneralManagerOrCEO, i
 import { Trash2, CalendarClock, TrendingUp, Key, ExternalLink } from 'lucide-react';
 import { MemberGuestInvitationsTab } from './member/MemberGuestInvitationsTab';
 import { createMemberReferralWithProfile } from '../services/guestReferralService';
-import { resolveReferralTargetClient, resolveReferrerClient, buildReferralRelationships } from '../utils/referralLinkHelpers';
+import { resolveReferralTargetClient, resolveReferrerClient, getReferralsByReferrerId } from '../utils/referralLinkHelpers';
 import { MemberDocumentUploader } from './member/MemberDocumentUploader';
 import { isFieldLockedForUser, sanitizeMemberProfileUpdates } from '../utils/memberProfileLocking';
 import { useAppContext } from '../context';
@@ -65,8 +68,6 @@ import {
   isHardwareLockerOnline,
   InzanMemberLockerStatus,
 } from '../utils/inzanLockerClient';
-
-const ARCHIVE_ATTENDANCE_CACHE = new Map<string, any[]>();
 
 const getSafeCleanMemberId = (val: any): string | null => {
   if (!val) return null;
@@ -158,14 +159,116 @@ export function InzanMemberShow({
   const [isResettingPortalPassword, setIsResettingPortalPassword] = useState(false);
   const [showAllProfileFields, setShowAllProfileFields] = useState(false);
   const [showPortalControls, setShowPortalControls] = useState(false);
+  const [familySearchQuery, setFamilySearchQuery] = useState('');
+  const [familyActionBusy, setFamilyActionBusy] = useState(false);
+
+  const familyPool = React.useMemo(() => {
+    return (ctxAllClients || []).filter((c) => c.status !== 'Merged' && !(c as any).mergedInto);
+  }, [ctxAllClients]);
+
+  const linkedFamilyClients = React.useMemo(() => {
+    const ids = Array.isArray(client.linkedClientIds) ? client.linkedClientIds : [];
+    if (ids.length === 0) return [];
+    const byId = new Map(familyPool.map((c) => [c.id, c]));
+    return ids.map((id) => byId.get(id)).filter((c): c is Client => Boolean(c && c.id !== client.id));
+  }, [familyPool, client.linkedClientIds, client.id]);
+
+  const unlinkedSharedPhoneClients = React.useMemo(() => {
+    const linkedSet = new Set(Array.isArray(client.linkedClientIds) ? client.linkedClientIds : []);
+    const p9 = String(client.phone || '').replace(/[^0-9]/g, '').slice(-9);
+    const pp9 = String((client as any).parentPhone || '').replace(/[^0-9]/g, '').slice(-9);
+    const parentId = String((client as any).parentId || '').trim();
+    if (p9.length < 8 && pp9.length < 8 && !parentId) return [];
+    return familyPool.filter((c) => {
+      if (c.id === client.id || linkedSet.has(c.id)) return false;
+      const c9 = String(c.phone || '').replace(/[^0-9]/g, '').slice(-9);
+      const cp9 = String((c as any).parentPhone || '').replace(/[^0-9]/g, '').slice(-9);
+      if (p9.length >= 8 && (c9 === p9 || cp9 === p9)) return true;
+      if (pp9.length >= 8 && (c9 === pp9 || cp9 === pp9)) return true;
+      if (parentId && String((c as any).parentId || '').trim() === parentId) return true;
+      return false;
+    });
+  }, [familyPool, client.id, client.phone, (client as any).parentPhone, (client as any).parentId, client.linkedClientIds]);
+
+  const manualFamilySearchResults = React.useMemo(() => {
+    const q = familySearchQuery.trim();
+    if (q.length < 2) return [];
+    const excluded = new Set([client.id, ...(Array.isArray(client.linkedClientIds) ? client.linkedClientIds : [])]);
+    const candidates = familyPool.filter((c) => !excluded.has(c.id));
+    return rankClientsForPicker(candidates, q, 8).map((r) => r.client);
+  }, [familyPool, familySearchQuery, client.id, client.linkedClientIds]);
+
+  const handleLinkFamilyMember = async (target: Client) => {
+    if (familyActionBusy) return;
+    setFamilyActionBusy(true);
+    try {
+      const hostLinked = Array.from(new Set([...(client.linkedClientIds || []), target.id]));
+      const targetLinked = Array.from(new Set([...(target.linkedClientIds || []), client.id]));
+      await Promise.all([
+        onUpdateClient(client.id, { linkedClientIds: hostLinked }),
+        onUpdateClient(target.id, { linkedClientIds: targetLinked }),
+      ]);
+      toast.success(`Linked ${target.name} as Family / Sibling`);
+      setFamilySearchQuery('');
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to link family member');
+    } finally {
+      setFamilyActionBusy(false);
+    }
+  };
+
+  const handleLinkAllSharedPhone = async () => {
+    if (familyActionBusy || unlinkedSharedPhoneClients.length === 0) return;
+    setFamilyActionBusy(true);
+    try {
+      const householdIds = Array.from(
+        new Set([client.id, ...(client.linkedClientIds || []), ...unlinkedSharedPhoneClients.map((c) => c.id)])
+      );
+      await onUpdateClient(client.id, {
+        linkedClientIds: householdIds.filter((id) => id !== client.id),
+      });
+      await Promise.all(
+        unlinkedSharedPhoneClients.map((sib) =>
+          onUpdateClient(sib.id, {
+            linkedClientIds: Array.from(
+              new Set([...(sib.linkedClientIds || []), ...householdIds.filter((id) => id !== sib.id)])
+            ),
+          })
+        )
+      );
+      toast.success(`Linked ${unlinkedSharedPhoneClients.length} family member(s) sharing this phone`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to link household members');
+    } finally {
+      setFamilyActionBusy(false);
+    }
+  };
+
+  const handleUnlinkFamilyMember = async (target: Client) => {
+    if (familyActionBusy) return;
+    setFamilyActionBusy(true);
+    try {
+      const nextHost = (client.linkedClientIds || []).filter((id) => id !== target.id);
+      const nextTarget = (target.linkedClientIds || []).filter((id) => id !== client.id);
+      await Promise.all([
+        onUpdateClient(client.id, { linkedClientIds: nextHost }),
+        onUpdateClient(target.id, { linkedClientIds: nextTarget }),
+      ]);
+      toast.success(`Unlinked ${target.name} from Family map`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to unlink family member');
+    } finally {
+      setFamilyActionBusy(false);
+    }
+  };
   const preferredMemberCode = getPreferredMemberCode(client, true);
   const memberReferrals: any[] = Array.isArray((client as any).referrals) ? (client as any).referrals : [];
   const referrerInfo = React.useMemo(() => resolveReferrerClient(client, ctxAllClients), [client, ctxAllClients]);
   const allReferredByThisMember = React.useMemo(() => {
-    const withCurrentHost = ctxAllClients.some((c) => c.id === client.id)
+    const pool = ctxAllClients.some((c) => c.id === client.id)
       ? ctxAllClients
       : [client, ...ctxAllClients];
-    return buildReferralRelationships(withCurrentHost).filter((r) => r.referrerClientId === client.id);
+    return getReferralsByReferrerId(pool, client.id);
   }, [ctxAllClients, client]);
   const canAdjustDates = canOverridePackageDates(currentUser);
   const canDeleteMemberPackage = ['crm_admin', 'super_admin', 'admin'].includes((currentUser?.role || '').toLowerCase());
@@ -177,6 +280,17 @@ export function InzanMemberShow({
     isLegacyOnly?: boolean;
   } | null>(null);
   const isLeadAccount = (client.status || '').toLowerCase().trim() === 'lead';
+  const resolvedTypeOfClient = React.useMemo(() => {
+    const explicit = String(client.typeOfClient || '').trim();
+    if (explicit && explicit !== '-' && explicit !== '—') return explicit;
+    const comeFrom = String((client as any).comeFromType || '').trim();
+    if (comeFrom && comeFrom !== '-' && comeFrom !== '—') return comeFrom;
+    const cat = String((client as any).category || '').trim();
+    if (cat && cat.toLowerCase() !== 'none' && cat !== '-') return cat;
+    const adv = String(client.advertisingSource || client.source || '').trim();
+    if (adv && adv !== '-' && adv !== '—') return adv;
+    return isLeadAccount ? 'Walk-in (New Lead)' : (client.memberCategory || 'Direct Member');
+  }, [client, isLeadAccount]);
   const adjustPkg = adjustPkgId ? (client.packages || []).find(p => p.id === adjustPkgId) ?? null : null;
   const [isEditing, setIsEditing] = useState(false);
   const [formData, setFormData] = useState<Partial<Client>>({});
@@ -969,130 +1083,321 @@ export function InzanMemberShow({
   const [isSavingComment, setIsSavingComment] = useState(false);
   const [salesTransfers, setSalesTransfers] = useState<SalesTransferLog[]>([]);
   const [trainerTransfers, setTrainerTransfers] = useState<TrainerTransferLog[]>([]);
+  const [memberUpgrades, setMemberUpgrades] = useState<any[]>([]);
+  const [memberStatusChanges, setMemberStatusChanges] = useState<any[]>([]);
+  const [remoteClientPayments, setRemoteClientPayments] = useState<Payment[]>([]);
+  const [loadingClientPayments, setLoadingClientPayments] = useState(false);
+  const [remotePtRecords, setRemotePtRecords] = useState<any[]>([]);
   const [subcolAttendances, setSubcolAttendances] = useState<any[]>([]);
-  const [archivedAttendances, setArchivedAttendances] = useState<any[]>([]);
   const [loadingArchivedAttendances, setLoadingArchivedAttendances] = useState(false);
   const [activitiesVisibleLimit, setActivitiesVisibleLimit] = useState(50);
+
+  const clientAliasIds = React.useMemo(() => {
+    const raw = (client as any)?.mergedClientIds;
+    const extras = Array.isArray(raw) ? raw.map((x: any) => String(x || '').trim()).filter(Boolean) : [];
+    return Array.from(new Set([client.id, ...extras].filter(Boolean)));
+  }, [client.id, (client as any)?.mergedClientIds]);
 
   React.useEffect(() => {
     setActivitiesVisibleLimit(50);
   }, [client.id]);
 
-  // Fetch attendance_history subcollection only when the Activity tab is open (0 reads on Overview open)
+  // Direct D1 fetch of full historical payments for this member (bypasses usePayments's 30-day realtime window)
   React.useEffect(() => {
-    if (!client?.id || activeTab !== 'activities') return;
-    const qAtt = query(collection(db, 'clients', client.id, 'attendance_history'), limit(250));
-    const unsubAtt = onSnapshot(qAtt, snap => {
-      setSubcolAttendances(snap.docs.map(d => {
-        const data = d.data();
-        return {
-          id: d.id,
-          clientId: client.id,
-          date: data.checkedInAt || data.date || '',
-          checkOutTime: data.checkOutTime || '',
-          packageName: data.packageName || data.sessionType || 'Gym Floor Access',
-          branch: data.branch || 'Garden 8',
-          recordedByName: data.recordedByName || data.recordedBy || '',
-          locker: data.locker || '',
-          status: data.status || 'Checked In',
-        };
-      }));
-    }, () => setSubcolAttendances([]));
-    return unsubAtt;
-  }, [client.id, activeTab]);
-
-  // Lazy-fetch Cloudflare KV historical attendance archive when Activity tab is opened (0 Firestore reads)
-  React.useEffect(() => {
-    if (!client?.id || activeTab !== 'activities') return;
-    const cacheKey = `${client.id}|${client.memberId || ''}`;
-    const cached = ARCHIVE_ATTENDANCE_CACHE.get(cacheKey);
-    if (cached) {
-      setArchivedAttendances(cached);
+    if (!client?.id) {
+      setRemoteClientPayments([]);
       return;
     }
+    let active = true;
+    setLoadingClientPayments(true);
+    (async () => {
+      try {
+        const docsMap = new Map<string, Payment>();
+        const cleanMemberId = client.memberId ? String(client.memberId).replace(/^#/, '').trim() : '';
+        const cleanRgId = (client as any).redgitsId ? String((client as any).redgitsId).trim() : '';
+        const clientNameLower = String(client.name || '').toLowerCase().trim();
 
+        const queries: Array<Promise<any>> = clientAliasIds.slice(0, 6).map((id) =>
+          getDocs(query(collection(db, 'payments'), where('clientId', '==', id), limit(500))).catch(() => null)
+        );
+        if (cleanRgId) {
+          queries.push(
+            getDocs(query(collection(db, 'payments'), where('redgitsId', '==', cleanRgId), limit(250))).catch(() => null)
+          );
+        }
+        if (cleanMemberId) {
+          queries.push(
+            getDocs(query(collection(db, 'payments'), where('memberId', '==', cleanMemberId), limit(150))).catch(() => null)
+          );
+        }
+
+        const snaps = await Promise.all(queries);
+        if (!active) return;
+        for (const snap of snaps) {
+          if (!snap) continue;
+          for (const d of snap.docs) {
+            const p = { id: d.id, ...d.data() } as any;
+            if (p.deleted_at) continue;
+            const belongsByClientId = p.clientId && clientAliasIds.includes(String(p.clientId));
+            const belongsByRgId = cleanRgId && String(p.redgitsId || '').trim() === cleanRgId;
+            const pName = String(p.clientName || p.client_name || '').toLowerCase().trim();
+            const belongsBySafeMemberId =
+              cleanMemberId &&
+              String(p.memberId || '').replace(/^#/, '').trim() === cleanMemberId &&
+              (!p.clientId || clientAliasIds.includes(String(p.clientId))) &&
+              Boolean(clientNameLower && pName && pName === clientNameLower);
+            if (belongsByClientId || belongsByRgId || belongsBySafeMemberId) {
+              docsMap.set(d.id, p as Payment);
+            }
+          }
+        }
+        setRemoteClientPayments(Array.from(docsMap.values()));
+      } catch {
+        // Non-fatal payment history fetch error
+      } finally {
+        if (active) setLoadingClientPayments(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [clientAliasIds, client.memberId, client.name, (client as any).redgitsId]);
+
+  // Fetch attendance_history subcollection + root attendance directly from D1 when Activities tab is open
+  React.useEffect(() => {
+    if (!client?.id || activeTab !== 'activities') return;
     let active = true;
     setLoadingArchivedAttendances(true);
     (async () => {
       try {
-        const token = await auth.currentUser?.getIdToken().catch(() => null);
-        if (!token || !active) return;
-        const params = new URLSearchParams({
-          clientId: client.id,
-          ...(client.memberId ? { memberId: String(client.memberId) } : {}),
-        });
-        const res = await fetch(`/api/archive/member-attendance?${params.toString()}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        const rows = Array.isArray(data?.items)
-          ? data.items.map((item: any) => ({ ...item, isArchived: true }))
-          : [];
-        ARCHIVE_ATTENDANCE_CACHE.set(cacheKey, rows);
-        if (active) setArchivedAttendances(rows);
+        const subPromises = clientAliasIds.slice(0, 6).map((id) =>
+          getDocs(query(collection(db, 'clients', id, 'attendance_history'), limit(500))).catch(() => null)
+        );
+        const rootPromises = clientAliasIds.slice(0, 6).map((id) =>
+          getDocs(query(collection(db, 'attendance'), where('clientId', '==', id), limit(500))).catch(() => null)
+        );
+        const [subSnaps, rootSnaps] = await Promise.all([Promise.all(subPromises), Promise.all(rootPromises)]);
+        if (!active) return;
+        const rows: any[] = [];
+        for (const snap of subSnaps) {
+          if (!snap) continue;
+          snap.docs.forEach((d: any) => {
+            const data = d.data() || {};
+            const notesStr = String(data.notes || '');
+            const lockerM = notesStr.match(/Locker:\s*([^·]+)/i);
+            const outM = notesStr.match(/Out:\s*(\d{2}:\d{2}(?::\d{2})?)/i);
+            rows.push({
+              id: d.id,
+              clientId: client.id,
+              date: data.checkedInAt || data.date || data.sessionDate || '',
+              checkOutTime: data.checkOutTime || outM?.[1] || '',
+              packageName: data.packageName || data.sessionTitle || data.sessionType || 'Gym Floor Access',
+              branch: data.branch || data.branchName || 'Garden 8',
+              recordedByName: data.recordedByName || data.checkedInBy || data.recordedBy || 'Front Desk',
+              locker: data.locker || lockerM?.[1]?.trim() || '',
+              status: data.status || 'Checked In',
+            });
+          });
+        }
+        for (const snap of rootSnaps) {
+          if (!snap) continue;
+          snap.docs.forEach((d: any) => {
+            const data = d.data() || {};
+            rows.push({
+              id: d.id,
+              clientId: client.id,
+              date: data.date || data.checkedInAt || '',
+              checkOutTime: data.checkOutTime || '',
+              packageName: data.packageName || 'Gym Floor Access',
+              branch: data.branch || 'Garden 8',
+              recordedByName: data.recordedByName || data.recordedBy || 'Front Desk',
+              locker: data.locker || '',
+              status: data.status || 'Checked In',
+            });
+          });
+        }
+        setSubcolAttendances(rows);
       } catch {
-        // Ignore transient archive load failure
+        if (active) setSubcolAttendances([]);
       } finally {
         if (active) setLoadingArchivedAttendances(false);
       }
     })();
-
     return () => {
       active = false;
     };
-  }, [client.id, client.memberId, activeTab]);
+  }, [clientAliasIds, activeTab]);
 
-  // Fetch sales transfer logs
+  // Fetch freeze / membership status changes when Freezing tab is opened
   React.useEffect(() => {
-    if (activeTab !== 'transfers') return; const q = query(collection(db, 'salesTransferLogs'), where('clientId', '==', client.id), orderBy('createdAt', 'desc'), limit(50));
-    const unsub = onSnapshot(q, snap => {
-      setSalesTransfers(snap.docs.map(d => ({ id: d.id, ...d.data() } as SalesTransferLog)));
-    }, () => setSalesTransfers([]));
-    return unsub;
+    if (!client?.id || activeTab !== 'freezing') return;
+    let active = true;
+    Promise.all(
+      clientAliasIds.slice(0, 6).map((id) =>
+        getDocs(query(collection(db, 'membership_status_changes'), where('clientId', '==', id), limit(100))).catch(() => null)
+      )
+    ).then((snaps) => {
+      if (!active) return;
+      const list: any[] = [];
+      for (const snap of snaps) {
+        if (!snap) continue;
+        snap.docs.forEach((d: any) => list.push({ id: d.id, ...d.data() }));
+      }
+      setMemberStatusChanges(list);
+    });
+    return () => {
+      active = false;
+    };
+  }, [clientAliasIds, activeTab]);
+
+  // Fetch transfer & upgrade logs when Transfers tab is opened (sorted in JS for D1 compatibility)
+  React.useEffect(() => {
+    if (!client?.id || activeTab !== 'transfers') return;
+    let active = true;
+    Promise.all([
+      getDocs(query(collection(db, 'salesTransferLogs'), where('clientId', '==', client.id), limit(100))).catch(() => null),
+      getDocs(query(collection(db, 'trainerTransferLogs'), where('clientId', '==', client.id), limit(100))).catch(() => null),
+      getDocs(query(collection(db, 'upgrades'), where('clientId', '==', client.id), limit(100))).catch(() => null),
+    ]).then(([stSnap, ttSnap, upgSnap]) => {
+      if (!active) return;
+      const sortDesc = (a: any, b: any) =>
+        (toValidDate(b.createdAt || b.startDate)?.getTime() || 0) - (toValidDate(a.createdAt || a.startDate)?.getTime() || 0);
+      setSalesTransfers(stSnap ? (stSnap.docs.map(d => ({ id: d.id, ...d.data() } as SalesTransferLog))).sort(sortDesc) : []);
+      setTrainerTransfers(ttSnap ? (ttSnap.docs.map(d => ({ id: d.id, ...d.data() } as TrainerTransferLog))).sort(sortDesc) : []);
+      setMemberUpgrades(upgSnap ? (upgSnap.docs.map(d => ({ id: d.id, ...d.data() }))).sort(sortDesc) : []);
+    });
+    return () => {
+      active = false;
+    };
   }, [client.id, activeTab]);
 
-  // Fetch trainer transfer logs
+  // Fetch PT package records when Entitlements tab is opened
   React.useEffect(() => {
-    if (activeTab !== 'transfers') return; const q2 = query(collection(db, 'trainerTransferLogs'), where('clientId', '==', client.id), orderBy('createdAt', 'desc'), limit(50));
-    const unsub2 = onSnapshot(q2, snap => {
-      setTrainerTransfers(snap.docs.map(d => ({ id: d.id, ...d.data() } as TrainerTransferLog)));
-    }, () => setTrainerTransfers([]));
-    return unsub2;
+    if (!client?.id || activeTab !== 'entitlements') return;
+    let active = true;
+    getDocs(query(collection(db, 'ptPackageRecords'), where('clientId', '==', client.id), limit(50)))
+      .then((snap) => {
+        if (!active) return;
+        setRemotePtRecords(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      })
+      .catch(() => {
+        if (active) setRemotePtRecords([]);
+      });
+    return () => {
+      active = false;
+    };
   }, [client.id, activeTab]);
+
+  const [remoteComments, setRemoteComments] = useState<any[]>([]);
+  const [remoteInteractions, setRemoteInteractions] = useState<any[]>([]);
+  const [remoteCallLogs, setRemoteCallLogs] = useState<any[]>([]);
+  const [loadingTimeline, setLoadingTimeline] = useState(false);
+
+  React.useEffect(() => {
+    if (!client?.id) {
+      setRemoteComments([]);
+      setRemoteInteractions([]);
+      setRemoteCallLogs([]);
+      return;
+    }
+    let active = true;
+    setLoadingTimeline(true);
+    Promise.all(
+      clientAliasIds.slice(0, 6).map((id) =>
+        Promise.all([
+          getDocs(collection(db, 'clients', id, 'comments')).catch(() => null),
+          getDocs(collection(db, 'clients', id, 'interactions')).catch(() => null),
+          getDocs(query(collection(db, 'callCenterLog'), where('clientDocId', '==', id), limit(200))).catch(() => null),
+        ])
+      )
+    )
+      .then((groups) => {
+        if (!active) return;
+        const cMap = new Map<string, any>();
+        const iMap = new Map<string, any>();
+        const ccMap = new Map<string, any>();
+        for (const [cSnap, iSnap, ccSnap] of groups) {
+          cSnap?.docs.forEach((d: any) => cMap.set(d.id, { ...d.data(), id: d.id }));
+          iSnap?.docs.forEach((d: any) => iMap.set(d.id, { ...d.data(), id: d.id }));
+          ccSnap?.docs.forEach((d: any) => ccMap.set(d.id, { ...d.data(), id: d.id }));
+        }
+        setRemoteComments(Array.from(cMap.values()));
+        setRemoteInteractions(Array.from(iMap.values()));
+        setRemoteCallLogs(Array.from(ccMap.values()));
+      })
+      .finally(() => {
+        if (active) setLoadingTimeline(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [clientAliasIds]);
+
+  const mergedTimeline = React.useMemo(
+    () =>
+      mergeMemberTimelineEntries({
+        inlineComments: client.comments,
+        subComments: remoteComments,
+        interactions: remoteInteractions,
+        callCenterLogs: remoteCallLogs,
+        legacyNotes: client.legacyNotes,
+        lastCall: (client as any).lastCall,
+      }),
+    [client.comments, client.legacyNotes, (client as any).lastCall, remoteComments, remoteInteractions, remoteCallLogs]
+  );
+
+  // Get merged direct-D1 + realtime payments
+  const clientPayments = React.useMemo(() => {
+    const cMemberId = client.memberId ? String(client.memberId).replace(/^#/, '').trim() : '';
+    const cRgId = (client as any).redgitsId ? String((client as any).redgitsId).trim() : '';
+    const cNameLower = String(client.name || '').toLowerCase().trim();
+    const byId = new Map<string, Payment>();
+    for (const p of [...remoteClientPayments, ...payments]) {
+      if (!p || (p as any).deleted_at) continue;
+      const pClientId = String(p.clientId || '');
+      const pRgId = String((p as any).redgitsId || '').trim();
+      const pMemberId = String((p as any).memberId || '').replace(/^#/, '').trim();
+      const pName = String((p as any).clientName || (p as any).client_name || '').toLowerCase().trim();
+      const matches =
+        (pClientId && clientAliasIds.includes(pClientId)) ||
+        (cRgId && pRgId === cRgId) ||
+        (cMemberId && pMemberId === cMemberId && (!pClientId || clientAliasIds.includes(pClientId)) && Boolean(cNameLower && pName === cNameLower));
+      if (matches && !byId.has(p.id)) {
+        byId.set(p.id, p);
+      }
+    }
+    return Array.from(byId.values());
+  }, [remoteClientPayments, payments, clientAliasIds, client.memberId, client.name, (client as any).redgitsId]);
 
   // Calculate unpaid
-  const unpaidAmount = payments.filter(p => p.clientId === client.id && !p.deleted_at).reduce((sum, p) => sum + (p.amount - p.amount_paid), 0);
+  const unpaidAmount = clientPayments.reduce((sum, p) => sum + Math.max(0, Number(p.amount ?? 0) - Number(p.amount_paid ?? 0)), 0);
 
   // Add comment handler
   const handleAddComment = async () => {
     if (!newComment.trim()) return;
     setIsSavingComment(true);
     try {
-      const comments = [...(client.comments || []), {
+      const nextComment = {
         id: Math.random().toString(36).substring(7),
         text: newComment.trim(),
         date: new Date().toISOString(),
-        author: currentUser?.name || 'System'
-      }];
+        author: currentUser?.name || 'System',
+      };
+      const comments = [...(client.comments || []), nextComment];
       await onUpdateClient(client.id, { comments });
+      setRemoteComments((prev) => [nextComment, ...prev]);
       setNewComment('');
       toast.success('Comment added');
     } catch { toast.error('Failed to add comment'); }
     setIsSavingComment(false);
   };
 
+  const isInzanTenant = getTenantId().toLowerCase().includes('inzan');
+
   // Initialize edit form
   const assignableCoaches = React.useMemo(() => {
-    return users
-      .filter(u => {
-        if (u.status === 'nonworking') return false;
-        const role = (u.role || '').toLowerCase();
-        const dept = ((u as any).department || '').toLowerCase();
-        return role === 'coach' || role === 'trainer' || role === 'fitness_manager' || Boolean(u.isFitnessManager) || dept === 'fitness';
-      })
-      .sort((a, b) => (a.name || a.email || '').localeCompare(b.name || b.email || ''));
-  }, [users]);
+    return filterAssignableCoachUsers(users, isInzanTenant);
+  }, [users, isInzanTenant]);
 
   const [isQuickAssigningCoach, setIsQuickAssigningCoach] = useState(false);
 
@@ -1208,7 +1513,7 @@ export function InzanMemberShow({
       address: client.address || '',
       legacyMemberId: client.legacyMemberId || '',
       gender: client.gender || undefined,
-      typeOfClient: client.typeOfClient || '',
+      typeOfClient: client.typeOfClient || resolvedTypeOfClient,
       guestSerial: client.guestSerial || '',
       advertisingSource: client.advertisingSource || '',
       barcode: getSafeCleanMemberId(client.barcode) || '',
@@ -1272,23 +1577,11 @@ export function InzanMemberShow({
     }));
   };
 
-  // Get mapped data
-  const clientPayments = React.useMemo(() => {
-    const cMemberId = client.memberId ? String(client.memberId).trim() : '';
-    const cRgId = (client as any).redgitsId ? String((client as any).redgitsId).trim() : '';
-    return payments.filter(p => {
-      if ((p as any).deleted_at) return false;
-      if (p.clientId === client.id) return true;
-      if (cMemberId && String((p as any).memberId || '').trim() === cMemberId && String((p as any).clientName || '').toLowerCase().trim() === (client.name || '').toLowerCase().trim()) return true;
-      if (cRgId && String((p as any).redgitsId || '').trim() === cRgId) return true;
-      return false;
-    });
-  }, [payments, client.id, client.memberId, client.name, (client as any).redgitsId]);
   const clientAttendances = React.useMemo(() => {
-    const topLevel = attendances.filter(a => a.clientId === client.id);
+    const topLevel = attendances.filter(a => clientAliasIds.includes(String(a.clientId || '')));
     const seenDates = new Set<string>();
     const merged: any[] = [];
-    for (const item of [...topLevel, ...subcolAttendances, ...archivedAttendances]) {
+    for (const item of [...topLevel, ...subcolAttendances]) {
       const dateKey = (item.date || '').slice(0, 19);
       if (dateKey && seenDates.has(dateKey)) continue;
       if (dateKey) seenDates.add(dateKey);
@@ -1297,7 +1590,7 @@ export function InzanMemberShow({
     return merged.sort(
       (a, b) => (toValidDate(b.date)?.getTime() || 0) - (toValidDate(a.date)?.getTime() || 0)
     );
-  }, [attendances, subcolAttendances, archivedAttendances, client.id]);
+  }, [attendances, subcolAttendances, clientAliasIds]);
 
   // Helper for displaying fields
   const renderField = (
@@ -1422,6 +1715,7 @@ export function InzanMemberShow({
             {[
               { id: 'member_data', label: 'Overview', fullLabel: 'Overview (Details & Actions)' },
               { id: 'package_data', label: 'Packages', fullLabel: 'Packages & Benefits' },
+              { id: 'invitations', label: 'Guests & Referrals', fullLabel: 'Guests, Referrals & Invites' },
               { id: 'financials', label: 'Financials', fullLabel: 'Financials' },
               { id: 'freezing', label: 'Freezing', fullLabel: 'Freezing' },
               { id: 'activities', label: 'Activities', fullLabel: 'Activities' },
@@ -1454,22 +1748,8 @@ export function InzanMemberShow({
         </button>
       </div>
 
-      {/* Inzan Header Section */}
-      <div className="bg-muted/70 dark:bg-zinc-950 px-3 sm:px-6 py-2 flex items-center justify-between flex-shrink-0 text-foreground dark:text-white border-b border-border dark:border-zinc-800 shadow-xs flex-wrap gap-2 text-xs">
-        <div className="flex items-center gap-2 font-mono uppercase tracking-wider text-foreground/80 dark:text-zinc-300">
-          <UserIcon className="h-4 w-4 text-muted-foreground dark:text-zinc-400 shrink-0" />
-          <span className="truncate">Member Profile Management</span>
-        </div>
-        <div className="flex items-center gap-3 sm:gap-4 shrink-0">
-          <span className="font-mono font-bold text-foreground dark:text-zinc-300">
-            ID: {preferredMemberCode ? `#${preferredMemberCode}` : (client.leadId || client.redgitsId || client.id)}
-          </span>
-          <span className="text-[11px] font-mono text-muted-foreground dark:text-zinc-400 hidden xs:inline">TENANT: INZAN ATHLETICS</span>
-        </div>
-      </div>
-
       {/* Main Container */}
-      <div className="flex-1 overflow-y-auto p-5 sm:p-8">
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
         {/* View Header with Action Buttons */}
         <div className="flex flex-col gap-4 mb-8 border-b border-border pb-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-left">
@@ -1597,42 +1877,124 @@ export function InzanMemberShow({
             </div>
           </div>
 
-          {/* Buttons bar */}
+          {/* Above-the-Fold 1-Tap Smart Locker Bar + Core Member Actions */}
           <div className="flex flex-wrap gap-2 items-center">
-            {/* Edit Additional Info toggle button */}
+            {(() => {
+              const topLocker = lockerStatus?.assignedLocker || null;
+              const topPin = issuedPinOverride || lockerStatus?.pin || topLocker?.crmPin || null;
+              const gNorm = String(client.gender || '').toLowerCase();
+              const isFem = gNorm.startsWith('f') || gNorm === 'women';
+              const lGroups = lockerStatus?.groups || [];
+              const targetGrp = isFem
+                ? lGroups.find((g) => /women|female|lad/i.test(`${g.name} ${g.slug || ''}`))
+                : lGroups.find((g) => /men|male|gent/i.test(`${g.name} ${g.slug || ''}`) && !/women|female|lad/i.test(`${g.name} ${g.slug || ''}`));
+
+              if (topLocker) {
+                return (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={isOperatingLocker}
+                    onClick={handleFrontDeskOpenLocker}
+                    className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs gap-1.5 shadow-sm"
+                  >
+                    <Unlock className="h-3.5 w-3.5" />
+                    Locker {topLocker.name}{topPin ? ` · PIN ${topPin}` : ''} (Tap to Open)
+                  </Button>
+                );
+              }
+              if (!isLeadAccount) {
+                return (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={isOperatingLocker}
+                    onClick={() => handleFrontDeskClaimLocker(targetGrp?.id, isFem ? 'Female' : 'Male')}
+                    className="h-9 px-3.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs gap-1.5 shadow-sm"
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    {isOperatingLocker ? 'Assigning...' : `Assign ${isFem ? "Women's" : "Men's"} Locker`}
+                  </Button>
+                );
+              }
+              return null;
+            })()}
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setAppActiveTab('lockers')}
+              className="h-9 px-3 rounded-xl font-bold text-xs gap-1.5 border-teal-500/40 text-teal-600 dark:text-teal-300 hover:bg-teal-500/10"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              Locker Map
+            </Button>
+
             <Button
               variant="outline"
               size="sm"
-              onClick={isEditing ? () => setIsEditing(false) : startEditing}
-              className={`h-8 font-bold text-xs ${
-                isEditing 
-                  ? 'bg-rose-600 hover:bg-rose-700 border-rose-500 text-white' 
-                  : 'bg-background hover:bg-muted text-foreground'
-              }`}
+              className="h-9 px-3.5 rounded-xl font-bold text-xs"
+              onClick={() => {
+                setActiveTab('package_data');
+              }}
             >
-              {isEditing ? (
-                <>
-                  <Lock className="h-3.5 w-3.5 mr-1" />
-                  Lock / Cancel
-                </>
-              ) : (
-                <>
-                  <Unlock className="h-3.5 w-3.5 mr-1" />
-                  Edit User Details
-                </>
-              )}
+              Packages
             </Button>
-            <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-600 bg-amber-500/10 font-semibold">
-              <Lock className="h-3 w-3 mr-1" /> Packages Locked on Profile (&lt;24h rule in Packages tab)
-            </Badge>
+
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                setActiveTab('invitations');
+              }}
+              className="h-10 px-4 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 font-bold text-xs sm:text-sm gap-2 shadow-sm"
+            >
+              <UserPlus className="h-4 w-4 shrink-0" />
+              <span>Guests, Referrals &amp; Invites</span>
+              <span className="hidden sm:inline font-mono text-[11px] opacity-85">
+                [ {Number(client.guestInvitesRemaining ?? (client as any).invitationsRemaining ?? 0)} Passes · {allReferredByThisMember.length} Referrals ]
+              </span>
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 px-3.5 rounded-xl font-bold text-xs gap-1.5 border-emerald-500/40 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/10"
+              onClick={() => openWhatsAppChat({ phone: client.phone })}
+            >
+              WhatsApp
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 px-3.5 rounded-xl font-bold text-xs gap-1.5"
+              onClick={() =>
+                openClickToCallModal({
+                  clientId: client.id,
+                  memberId: client.memberId,
+                  name: client.name,
+                  phone: client.phone,
+                  backupPhone: client.backupPhone,
+                  status: client.status,
+                  branch: client.branch,
+                  packageType: client.packageType,
+                  source: client.source,
+                })
+              }
+            >
+              <Phone className="h-3.5 w-3.5" />
+              Call
+            </Button>
 
             {/* 1-Click Quick Assign Coach Selector */}
-            <div className="flex items-center gap-1.5 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-2.5 h-8">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 shrink-0">
+            <div className="flex items-center gap-1.5 bg-muted/50 border border-border rounded-xl px-3 h-9">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground shrink-0">
                 Coach:
               </span>
               <select
-                className="bg-transparent text-xs font-bold text-foreground focus:outline-none cursor-pointer disabled:opacity-50 max-w-[165px]"
+                className="bg-transparent text-xs font-bold text-foreground focus:outline-none cursor-pointer disabled:opacity-50 max-w-[155px]"
                 value={
                   client.assignedCoachId && assignableCoaches.some(u => u.id === client.assignedCoachId)
                     ? client.assignedCoachId
@@ -1654,69 +2016,25 @@ export function InzanMemberShow({
             <Button
               variant="outline"
               size="sm"
-              className="h-8 bg-teal-600 hover:bg-teal-700 border-teal-500 text-white font-bold text-xs"
-              onClick={() => {
-                setActiveTab('package_data');
-              }}
+              onClick={isEditing ? () => setIsEditing(false) : startEditing}
+              className={`h-9 px-3.5 rounded-xl font-bold text-xs ${
+                isEditing
+                  ? 'bg-rose-600 hover:bg-rose-700 border-rose-500 text-white'
+                  : 'bg-background hover:bg-muted text-foreground'
+              }`}
             >
-              Packages &amp; Invites
+              {isEditing ? (
+                <>
+                  <Lock className="h-3.5 w-3.5 mr-1" />
+                  Cancel Edit
+                </>
+              ) : (
+                <>
+                  <Edit3 className="h-3.5 w-3.5 mr-1" />
+                  Edit Details
+                </>
+              )}
             </Button>
-            
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 bg-blue-600 hover:bg-blue-700 border-blue-500 text-white font-bold text-xs gap-1.5"
-              onClick={() =>
-                openClickToCallModal({
-                  clientId: client.id,
-                  memberId: client.memberId,
-                  name: client.name,
-                  phone: client.phone,
-                  backupPhone: client.backupPhone,
-                  status: client.status,
-                  branch: client.branch,
-                  packageType: client.packageType,
-                  source: client.source,
-                })
-              }
-            >
-              <Phone className="h-3.5 w-3.5" />
-              Call Now
-            </Button>
-
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 bg-indigo-600 hover:bg-indigo-700 border-indigo-500 text-white font-bold text-xs"
-              onClick={() => openWhatsAppChat({ phone: client.phone })}
-            >
-              Staff Whatsapp
-            </Button>
-
-            {!client.portalUserId && (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={isActivatingPortal || isResettingPortalPassword}
-                onClick={async () => {
-                  const effMemberId = preferredMemberCode || client.id;
-                  setIsActivatingPortal(true);
-                  try {
-                    const { uid } = await createClientAccount(client.id, effMemberId, client.name, client.phone);
-                    await onUpdateClient(client.id, { portalUserId: uid });
-                    toast.success(`Portal enabled for ${client.name}! Login ID: #${effMemberId} | Default Pass: 12345678`);
-                  } catch (err: any) {
-                    toast.error(err?.message || 'Failed to enable member portal');
-                  } finally {
-                    setIsActivatingPortal(false);
-                  }
-                }}
-                className="h-8 bg-emerald-600 hover:bg-emerald-700 border-emerald-500 text-white font-bold text-xs gap-1.5"
-              >
-                <Unlock className="h-3.5 w-3.5" />
-                {isActivatingPortal ? 'Activating...' : 'Enable Portal'}
-              </Button>
-            )}
 
             <Button
               variant="outline"
@@ -1736,18 +2054,18 @@ export function InzanMemberShow({
                   if (!client.portalUserId && uid) {
                     await onUpdateClient(client.id, { portalUserId: uid });
                   }
-                  toast.success(`Portal password reset to 12345678 for ${client.name} (Login ID: #${effMemberId})`);
+                  toast.success(`App Login password set to 12345678 for ${client.name} (Login ID: #${effMemberId})`);
                 } catch (err: any) {
                   toast.error(err?.message || 'Failed to reset member password');
                 } finally {
                   setIsResettingPortalPassword(false);
                 }
               }}
-              className="h-8 border-amber-500/50 bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 font-bold text-xs gap-1.5"
-              title="Reset member portal password to 12345678"
+              className="h-9 px-3 rounded-xl border-amber-500/40 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 font-bold text-xs gap-1.5"
+              title="Enable / Reset member mobile app password to 12345678"
             >
               <Key className="h-3.5 w-3.5" />
-              {isResettingPortalPassword ? 'Resetting...' : 'Reset Pass (12345678)'}
+              {isResettingPortalPassword ? 'Resetting...' : client.portalUserId ? 'Reset App Pass' : 'Activate App Login'}
             </Button>
           </div>
         </div>
@@ -2170,7 +2488,7 @@ export function InzanMemberShow({
                     isFieldLockedForUser('assignedCoachId', currentUser, client)
                   )}
                   {renderField('Status', client.status)}
-                  {renderField('Type', client.typeOfClient, 'typeOfClient', 'text', undefined, isFieldLockedForUser('typeOfClient', currentUser, client))}
+                  {renderField('Type', resolvedTypeOfClient, 'typeOfClient', 'text', undefined, isFieldLockedForUser('typeOfClient', currentUser, client))}
                   {renderField('National ID', client.nationalId, 'nationalId', 'text', undefined, isFieldLockedForUser('nationalId', currentUser, client))}
                   {renderField('Email', client.email, 'email', 'text', undefined, isFieldLockedForUser('email', currentUser, client))}
 
@@ -2229,6 +2547,206 @@ export function InzanMemberShow({
               </div>
             </div>
 
+            {/* Family & Siblings (Shared Phone Map) */}
+            <div className="rounded-2xl border border-border/70 bg-card p-5 space-y-4 shadow-xs text-left">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-widest text-primary flex items-center gap-1.5">
+                    <Users className="h-4 w-4 text-primary" />
+                    Family &amp; Siblings (Shared Phone Map)
+                  </h3>
+                  <Badge variant="outline" className="text-[10px] font-bold">
+                    {linkedFamilyClients.length} Linked
+                  </Badge>
+                  {unlinkedSharedPhoneClients.length > 0 && (
+                    <Badge className="bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-[10px] font-bold">
+                      {unlinkedSharedPhoneClients.length} Same Phone Detected
+                    </Badge>
+                  )}
+                </div>
+                {unlinkedSharedPhoneClients.length > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={familyActionBusy}
+                    onClick={handleLinkAllSharedPhone}
+                    className="h-8 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-xl"
+                  >
+                    <Users className="h-3.5 w-3.5 mr-1.5" />
+                    Link All {unlinkedSharedPhoneClients.length} as Family
+                  </Button>
+                )}
+              </div>
+
+              {linkedFamilyClients.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {linkedFamilyClients.map((fam) => {
+                    const famCode = getPreferredMemberCode(fam, true) || fam.memberId || fam.id;
+                    return (
+                      <div
+                        key={fam.id}
+                        className="rounded-xl border border-border bg-muted/25 p-3 flex flex-col justify-between gap-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-bold text-xs text-foreground truncate">{fam.name}</div>
+                            <div className="text-[10px] text-muted-foreground truncate">
+                              #{famCode} · {fam.packageType || fam.status || 'Member'}
+                            </div>
+                            <div className="text-[10px] text-muted-foreground font-mono">
+                              {fam.phone || 'No phone'}
+                            </div>
+                          </div>
+                          <Badge
+                            variant="outline"
+                            className={`text-[9px] shrink-0 ${
+                              fam.status === 'Active'
+                                ? 'border-emerald-500/40 text-emerald-500'
+                                : 'border-rose-500/40 text-rose-500'
+                            }`}
+                          >
+                            {fam.status}
+                          </Badge>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/50">
+                          <button
+                            type="button"
+                            onClick={() => setActiveClientId(fam.id)}
+                            className="px-2 py-1 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 text-[10px] font-bold cursor-pointer"
+                          >
+                            View Profile
+                          </button>
+                          {setRenewDialogClientId && setRenewPkgName && setRenewStartDate && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenewPkgName(fam.packageType || '');
+                                setRenewStartDate(format(new Date(), 'yyyy-MM-dd'));
+                                setRenewDialogClientId(fam.id);
+                              }}
+                              className="px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25 text-[10px] font-bold cursor-pointer"
+                            >
+                              Renew
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={familyActionBusy}
+                            onClick={() => handleUnlinkFamilyMember(fam)}
+                            title="Unlink from family map"
+                            className="ml-auto p-1 rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                unlinkedSharedPhoneClients.length === 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    No family/siblings linked yet. Search below to link relatives sharing a phone number or household.
+                  </p>
+                )
+              )}
+
+              {unlinkedSharedPhoneClients.length > 0 && (
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 space-y-2">
+                  <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                    Registered on the same phone ({client.phone}) — not yet linked:
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {unlinkedSharedPhoneClients.map((sib) => {
+                      const sibCode = getPreferredMemberCode(sib, true) || sib.memberId || sib.id;
+                      return (
+                        <div
+                          key={sib.id}
+                          className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs"
+                        >
+                          <span className="font-bold text-foreground">{sib.name}</span>
+                          <span className="text-[10px] text-muted-foreground font-mono">#{sibCode}</span>
+                          <span className="text-[10px] text-muted-foreground">
+                            ({sib.packageType || sib.status || 'No pkg'})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setActiveClientId(sib.id)}
+                            className="text-[10px] font-bold text-primary hover:underline cursor-pointer"
+                          >
+                            View
+                          </button>
+                          {setRenewDialogClientId && setRenewPkgName && setRenewStartDate && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenewPkgName(sib.packageType || '');
+                                setRenewStartDate(format(new Date(), 'yyyy-MM-dd'));
+                                setRenewDialogClientId(sib.id);
+                              }}
+                              className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                            >
+                              Renew
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={familyActionBusy}
+                            onClick={() => handleLinkFamilyMember(sib)}
+                            className="px-2 py-0.5 rounded bg-primary text-primary-foreground text-[10px] font-bold hover:opacity-90 cursor-pointer"
+                          >
+                            + Link Family
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <Input
+                  value={familySearchQuery}
+                  onChange={(e) => setFamilySearchQuery(e.target.value)}
+                  placeholder="🔍 Search any member by name, phone, or #ID to link as Family / Sibling..."
+                  className="h-9 text-xs rounded-xl bg-background"
+                />
+                {manualFamilySearchResults.length > 0 && (
+                  <div className="rounded-xl border border-border bg-background divide-y divide-border/50 max-h-48 overflow-y-auto">
+                    {manualFamilySearchResults.map((cand) => {
+                      const code = getPreferredMemberCode(cand, true) || cand.memberId || cand.id;
+                      return (
+                        <div
+                          key={cand.id}
+                          className="px-3 py-2 flex items-center justify-between gap-2 text-xs hover:bg-muted/40"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-bold text-foreground">{cand.name}</span>{' '}
+                            <span className="text-[10px] text-muted-foreground font-mono">
+                              #{code} · {cand.phone || 'No phone'}
+                            </span>
+                            {cand.packageType && (
+                              <span className="text-[10px] text-muted-foreground ml-1">· {cand.packageType}</span>
+                            )}
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={familyActionBusy}
+                            onClick={() => handleLinkFamilyMember(cand)}
+                            className="h-7 px-2.5 text-[10px] font-bold shrink-0"
+                          >
+                            + Link
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
             {/* Calm 1-row Guest Invites & Referrals summary bar (full forms live cleanly in Packages & Invites tab) */}
             <div className="rounded-2xl border border-border/70 bg-card px-6 py-4 flex flex-wrap items-center justify-between gap-4 shadow-xs text-left">
               <div className="flex flex-wrap items-center gap-4 text-xs">
@@ -2255,10 +2773,10 @@ export function InzanMemberShow({
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => setActiveTab('package_data')}
+                  onClick={() => setActiveTab('invitations')}
                   className="h-8 text-xs font-semibold text-primary"
                 >
-                  Manage Packages &amp; Referrals →
+                  Open Guests, Referrals &amp; Invites Tab →
                 </Button>
               </div>
             </div>
@@ -2457,6 +2975,16 @@ export function InzanMemberShow({
                         <Button
                           size="sm"
                           variant="outline"
+                          onClick={() => setAppActiveTab('lockers')}
+                          className="h-8 text-xs font-bold gap-1.5"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          Full Locker Map
+                        </Button>
+
+                        <Button
+                          size="sm"
+                          variant="outline"
                           disabled={isOperatingLocker}
                           onClick={handleFrontDeskReleaseLocker}
                           className="h-8 text-xs font-bold border-rose-500/40 text-rose-600 hover:bg-rose-500/10 gap-1.5 ml-auto"
@@ -2543,7 +3071,7 @@ export function InzanMemberShow({
                   : Array.isArray((client as any).freezeLogs)
                   ? (client as any).freezeLogs.length
                   : 0;
-                const cCount = Array.isArray(client.comments) ? client.comments.length : 0;
+                const cCount = Math.max(mergedTimeline.length, Array.isArray(client.comments) ? client.comments.length : 0);
                 const tCount =
                   (Array.isArray((client as any).packageTransferHistory) ? (client as any).packageTransferHistory.length : 0) +
                   (Array.isArray((client as any).salesTransferHistory) ? (client as any).salesTransferHistory.length : 0) +
@@ -2898,9 +3426,9 @@ export function InzanMemberShow({
 
             <div className="flex flex-wrap justify-between items-center gap-2 border-b border-border pb-3">
               <div>
-                <h3 className="text-sm font-bold uppercase text-primary">Packages, Invitations &amp; Referrals Hub</h3>
+                <h3 className="text-sm font-bold uppercase text-primary">Packages &amp; Benefits Hub</h3>
                 <p className="text-xs text-muted-foreground">
-                  View Primary &amp; Secondary packages, who created them &amp; when, upgrade/renew, transfer, edit within 24h, and manage Guest Invitations &amp; Referrals in one place.
+                  View Primary &amp; Secondary packages, who created them &amp; when, upgrade/renew, transfer, and edit within 24h.
                 </p>
               </div>
               <div className="flex gap-2">
@@ -3208,8 +3736,7 @@ export function InzanMemberShow({
                                 variant="outline"
                                 disabled={b.invRem <= 0}
                                 onClick={() => {
-                                  setActiveTab('member_data');
-                                  setShowQuickInviteForm(true);
+                                  setActiveTab('invitations');
                                 }}
                                 className="h-6 w-full text-[10px] font-bold border-sky-500/30 text-sky-600 hover:bg-sky-500/10"
                               >
@@ -3467,15 +3994,26 @@ export function InzanMemberShow({
                 </div>
               );
             })()}
+          </div>
+        )}
 
-            {/* Consolidated Guest Invitations (Package Quota) & Unlimited Member Referrals Inside Packages Tab */}
-            <div className="pt-6 border-t border-border space-y-5">
+        {activeTab === 'invitations' && (
+          <div className="space-y-6 text-left">
+            <div className="flex flex-wrap justify-between items-center gap-3 border-b border-border pb-3">
               <div>
                 <h3 className="text-sm font-bold uppercase text-primary">Guest Pass Invitations &amp; Member Referrals</h3>
                 <p className="text-xs text-muted-foreground">
-                  Manage package-quota Guest Passes and submit unlimited friend/family Referrals directly inside the Packages tab.
+                  Manage package-quota Guest Passes, visitor check-ins, and unlimited friend/family Referrals in one dedicated tab.
                 </p>
               </div>
+              <Button
+                type="button"
+                onClick={() => setShowAddReferralForm(true)}
+                className="h-10 px-4 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 font-bold text-xs sm:text-sm gap-1.5 shadow-sm"
+              >
+                <Plus className="h-4 w-4" /> Add Referral
+              </Button>
+            </div>
 
               {(() => {
                 const primaryPkg = (client.packages || []).find(p => !isSecondaryPackageItem(p) && p.status === 'Active') || (client.packages || [])[0] || { packageName: client.packageType };
@@ -3679,7 +4217,6 @@ export function InzanMemberShow({
 
               {/* Full Guest Invitations & Visitor Check-in Table */}
               <MemberGuestInvitationsTab client={client} />
-            </div>
           </div>
         )}
 
@@ -3688,6 +4225,9 @@ export function InzanMemberShow({
             <div className="flex justify-between items-center border-b border-border pb-3">
               <div className="flex items-center gap-2">
                 <h3 className="text-sm font-bold uppercase text-primary">Financial Accounts / Payments</h3>
+                {loadingClientPayments && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+                )}
                 <Badge variant="secondary" className="border-none">
                   {clientPayments.length} entries
                 </Badge>
@@ -3793,7 +4333,7 @@ export function InzanMemberShow({
                   ) : (
                     <TableRow>
                       <TableCell colSpan={8} className="py-6 text-center text-xs text-muted-foreground">
-                        No financial records found for this member.
+                        {loadingClientPayments ? 'Loading full payment history...' : 'No financial records found for this member.'}
                       </TableCell>
                     </TableRow>
                   )}
@@ -4081,6 +4621,18 @@ export function InzanMemberShow({
                 const rawLogs: any[] = [
                   ...(Array.isArray((client as any).freezeLogs) ? (client as any).freezeLogs : []),
                   ...(Array.isArray((client as any).freezeHistory) ? (client as any).freezeHistory : []),
+                  ...((client.packages || []).flatMap((p: any) => (Array.isArray(p.freezeHistory) ? p.freezeHistory : []))),
+                  ...memberStatusChanges
+                    .filter((sc: any) => /freez|hold/i.test(`${sc.reason || ''} ${sc.newStatus || ''} ${sc.previousStatus || ''}`))
+                    .map((sc: any) => ({
+                      packageName: sc.packageName || 'Membership',
+                      startDate: sc.startDate || sc.changedAt || '',
+                      endDate: sc.endDate || sc.expiryDate || '',
+                      days: sc.days || 0,
+                      reason: sc.reason || `${sc.previousStatus || ''} → ${sc.newStatus || ''}`,
+                      appliedBy: sc.changedByName || sc.changedBy || 'System',
+                      createdAt: sc.changedAt || '',
+                    })),
                 ];
                 const seenFreezeKeys = new Set<string>();
                 const logs = rawLogs.filter(l => {
@@ -4183,70 +4735,44 @@ export function InzanMemberShow({
               </Button>
             </div>
             <div className="space-y-2 max-h-[450px] overflow-y-auto">
-              {(() => {
-                const explicitComments = Array.isArray(client.comments) ? [...client.comments].reverse() : [];
-                const parsedLegacyComments: Array<{ id: string; text: string; date: string; author: string }> = [];
-                const legacyStr = String(client.legacyNotes || '').trim();
-                if (legacyStr) {
-                  // Parse Call Center (N): [YYYY-MM-DD] text (Author) | ...
-                  const ccMatch = legacyStr.match(/Call Center\s*\(\d+\):\s*([\s\S]*?)(?:\n\n|$)/i);
-                  if (ccMatch && ccMatch[1]) {
-                    const parts = ccMatch[1].split('|').map(s => s.trim()).filter(Boolean);
-                    parts.forEach((part, idx) => {
-                      const m = part.match(/^\[([^\]]+)\]\s*(.*?)(?:\(([^)]+)\))?$/);
-                      if (m) {
-                        parsedLegacyComments.push({
-                          id: `cc_${idx}`,
-                          date: m[1]!.trim(),
-                          text: `[Call Center] ${m[2]!.trim()}`,
-                          author: m[3]?.trim() || 'Call Center',
-                        });
-                      } else {
-                        parsedLegacyComments.push({
-                          id: `cc_${idx}`,
-                          date: '',
-                          text: `[Call Center] ${part}`,
-                          author: 'Call Center',
-                        });
-                      }
-                    });
-                  }
-                  // Also include non-Call-Center lines from legacyNotes
-                  const otherLines = legacyStr
-                    .split('\n')
-                    .map(l => l.trim())
-                    .filter(l => l && !l.startsWith('Call Center') && !l.startsWith('Freezes ('));
-                  otherLines.forEach((line, idx) => {
-                    const dateMatch = line.match(/on\s+(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}:\d{2})?|\d{2}-\d{2}-\d{4}(?:\s+\d{2}:\d{2}:\d{2})?)/i);
-                    const byMatch = line.match(/\bby\s+([A-Za-z\s]+)$/i);
-                    parsedLegacyComments.push({
-                      id: `sys_${idx}`,
-                      date: dateMatch ? dateMatch[1]! : '',
-                      text: line,
-                      author: byMatch ? byMatch[1]!.trim() : 'RedGITS History',
-                    });
-                  });
-                }
-                const allTimeline = [...explicitComments, ...parsedLegacyComments];
-                if (allTimeline.length === 0) {
-                  return (
-                    <div className="bg-muted/5 p-8 rounded-xl border border-dashed border-border text-center text-muted-foreground text-xs">
-                      No comments recorded.
-                    </div>
-                  );
-                }
-                return allTimeline.map((c, i) => (
+              {loadingTimeline && mergedTimeline.length === 0 ? (
+                <div className="bg-muted/10 p-6 rounded-xl border border-dashed border-border text-center text-muted-foreground text-xs flex items-center justify-center gap-2">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading full Call Center &amp; notes history...
+                </div>
+              ) : mergedTimeline.length === 0 ? (
+                <div className="bg-muted/5 p-8 rounded-xl border border-dashed border-border text-center text-muted-foreground text-xs">
+                  No comments recorded.
+                </div>
+              ) : (
+                mergedTimeline.map((c, i) => (
                   <div key={c.id || i} className="bg-muted/10 border border-border rounded-lg p-3">
-                    <div className="flex justify-between items-center mb-1">
-                      <span className="text-xs font-bold text-foreground">#{allTimeline.length - i} — {c.author || 'Staff'}</span>
+                    <div className="flex flex-wrap justify-between items-center gap-1.5 mb-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-bold text-foreground">#{mergedTimeline.length - i} — {c.author || 'Staff'}</span>
+                        {c.source === 'call_center' && (
+                          <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-blue-500/40 bg-blue-500/10 text-blue-500">
+                            Call Center
+                          </Badge>
+                        )}
+                        {c.callType && (
+                          <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-emerald-500/40 bg-emerald-500/10 text-emerald-500">
+                            {c.callType}
+                          </Badge>
+                        )}
+                        {c.status && c.status !== c.callType && (
+                          <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-amber-500/40 bg-amber-500/10 text-amber-500">
+                            {c.status}
+                          </Badge>
+                        )}
+                      </div>
                       <span className="text-[10px] text-muted-foreground font-mono">
                         {c.date ? safeFormatDate(c.date, 'dd MMM yyyy HH:mm', c.date) : ''}
                       </span>
                     </div>
-                    <p className="text-xs text-foreground/85">{c.text}</p>
+                    <p className="text-xs text-foreground/90 whitespace-pre-wrap leading-relaxed">{c.text}</p>
                   </div>
-                ));
-              })()}
+                ))
+              )}
             </div>
           </div>
         )}
@@ -4370,6 +4896,36 @@ export function InzanMemberShow({
                     </div>
                   )}
 
+                  {memberUpgrades.length > 0 && (
+                    <div>
+                      <h3 className="text-sm font-bold uppercase text-primary border-b border-border pb-3 mb-3">Package Upgrades & Renewals</h3>
+                      <div className="rounded-xl border border-border bg-background overflow-hidden">
+                        <Table>
+                          <TableHeader className="bg-muted/20 border-b border-border">
+                            <TableRow>
+                              <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">#</TableHead>
+                              <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Upgraded / New Package</TableHead>
+                              <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Start → End</TableHead>
+                              <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Sales Rep</TableHead>
+                              <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-3 px-4">Notes</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {memberUpgrades.map((u, idx) => (
+                              <TableRow key={u.id || idx} className="hover:bg-muted/50 border-b border-border/50">
+                                <TableCell className="py-3 px-4 text-xs">{idx + 1}</TableCell>
+                                <TableCell className="py-3 px-4 text-xs font-bold text-foreground">{u.newPackageName || u.packageName || 'Upgrade'}</TableCell>
+                                <TableCell className="py-3 px-4 text-xs font-mono text-muted-foreground">{u.startDate || '—'} → {u.endDate || '—'}</TableCell>
+                                <TableCell className="py-3 px-4 text-xs text-muted-foreground">{u.salesName || 'Staff'}</TableCell>
+                                <TableCell className="py-3 px-4 text-xs text-muted-foreground">{u.notes || '—'}</TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    </div>
+                  )}
+
                   <div>
                     <h3 className="text-sm font-bold uppercase text-primary border-b border-border pb-3 mb-3">Trainer Transfer History</h3>
                     <div className="rounded-xl border border-border bg-background overflow-hidden">
@@ -4408,6 +4964,81 @@ export function InzanMemberShow({
         {activeTab === 'entitlements' && (
           <div className="space-y-6 text-left">
             <h3 className="text-sm font-bold uppercase text-primary border-b border-border pb-3 mb-3">Booking Entitlements</h3>
+            {(() => {
+              const ptHistory: any[] = Array.isArray((client as any).ptSessionsHistory) ? (client as any).ptSessionsHistory : [];
+              const activePkgs = (client.packages || []).filter((p: any) => p && String(p.status || '').toLowerCase() !== 'expired');
+              const freePtTot = activePkgs.reduce((s, p: any) => s + Number(p.freePtSessions || 0), 0) || Number((client as any).freePtSessionsTotal || 0);
+              const invTot = activePkgs.reduce((s, p: any) => s + Number(p.guestInvitations || p.invitationsTotal || 0), 0) || Number((client as any).guestInvitations || 0);
+              const frzTot = activePkgs.reduce((s, p: any) => s + Number(p.freezeAllowanceDays || p.freezeLimitDays || 0), 0);
+              const clsTot = activePkgs.reduce((s, p: any) => s + Number(p.freeClassTrials || 0), 0);
+              return (
+                <>
+                  {(freePtTot > 0 || invTot > 0 || frzTot > 0 || clsTot > 0) && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="p-3 rounded-xl border border-border bg-muted/15">
+                        <span className="text-[10px] font-bold uppercase text-muted-foreground block">Free PT Sessions</span>
+                        <span className="text-base font-extrabold text-primary">{freePtTot}</span>
+                      </div>
+                      <div className="p-3 rounded-xl border border-border bg-muted/15">
+                        <span className="text-[10px] font-bold uppercase text-muted-foreground block">Guest Invitations</span>
+                        <span className="text-base font-extrabold text-primary">{invTot}</span>
+                      </div>
+                      <div className="p-3 rounded-xl border border-border bg-muted/15">
+                        <span className="text-[10px] font-bold uppercase text-muted-foreground block">Freeze Allowance</span>
+                        <span className="text-base font-extrabold text-primary">{frzTot}d</span>
+                      </div>
+                      <div className="p-3 rounded-xl border border-border bg-muted/15">
+                        <span className="text-[10px] font-bold uppercase text-muted-foreground block">Free Class Trials</span>
+                        <span className="text-base font-extrabold text-primary">{clsTot}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {(ptHistory.length > 0 || remotePtRecords.length > 0) && (
+                    <div className="rounded-xl border border-border bg-background overflow-hidden overflow-x-auto">
+                      <Table>
+                        <TableHeader className="bg-muted/20 border-b border-border">
+                          <TableRow>
+                            <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-2.5 px-4">PT Code</TableHead>
+                            <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-2.5 px-4">Package</TableHead>
+                            <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-2.5 px-4">Type</TableHead>
+                            <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-2.5 px-4">Coach</TableHead>
+                            <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-2.5 px-4">Expires</TableHead>
+                            <TableHead className="text-muted-foreground text-[10px] uppercase font-bold py-2.5 px-4">Status</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {ptHistory.map((pt, i) => (
+                            <TableRow key={`pt-${pt.ptCode || i}`} className="hover:bg-muted/50 border-b border-border/50">
+                              <TableCell className="py-2.5 px-4 text-xs font-mono font-bold text-primary">#{pt.ptCode || '—'}</TableCell>
+                              <TableCell className="py-2.5 px-4 text-xs font-semibold">{pt.pkgName || 'PT Session'}</TableCell>
+                              <TableCell className="py-2.5 px-4 text-xs text-muted-foreground">{pt.type || 'Free'}</TableCell>
+                              <TableCell className="py-2.5 px-4 text-xs text-foreground">{pt.staffName || 'Unassigned'}</TableCell>
+                              <TableCell className="py-2.5 px-4 text-xs font-mono text-muted-foreground">{pt.endDate || '—'}</TableCell>
+                              <TableCell className="py-2.5 px-4 text-xs">
+                                <Badge variant="outline" className="text-[10px] capitalize">{pt.status || 'pending'}</Badge>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                          {remotePtRecords.map((rec, i) => (
+                            <TableRow key={`rec-${rec.id || i}`} className="hover:bg-muted/50 border-b border-border/50">
+                              <TableCell className="py-2.5 px-4 text-xs font-mono font-bold text-primary">#{rec.id?.slice(-6)}</TableCell>
+                              <TableCell className="py-2.5 px-4 text-xs font-semibold">{rec.packageName || 'PT Package'}</TableCell>
+                              <TableCell className="py-2.5 px-4 text-xs text-muted-foreground">{rec.remainingSessions ?? rec.sessionsRemaining ?? 0} sessions left</TableCell>
+                              <TableCell className="py-2.5 px-4 text-xs text-foreground">{rec.coachName || '—'}</TableCell>
+                              <TableCell className="py-2.5 px-4 text-xs font-mono text-muted-foreground">{rec.endDate || '—'}</TableCell>
+                              <TableCell className="py-2.5 px-4 text-xs">
+                                <Badge variant="outline" className="text-[10px]">{rec.status || 'Active'}</Badge>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
             <EntitlementManager memberId={client.id} />
           </div>
         )}

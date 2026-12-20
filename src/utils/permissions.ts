@@ -1,4 +1,4 @@
-import { PermissionCategory, PermissionDefinition, PermissionTemplate, User, UserRole } from '../types';
+import { Payment, PermissionCategory, PermissionDefinition, PermissionTemplate, User, UserRole } from '../types';
 import { isTenantInzan } from './inzanOrg';
 import { getTenantId } from '../firebase';
 
@@ -21,6 +21,12 @@ export const PERMISSION_CATEGORIES: CategoryMetadata[] = [
     label: 'Payments & Billing',
     description: 'Manage point-of-sale checkout, payment records, edits, deletions, refunds, discounts, and receipts.',
     iconName: 'CreditCard'
+  },
+  {
+    id: 'finance',
+    label: 'Accounting & Finance',
+    description: 'Operating expenses, bank & POS reconciliation, P&L statements, VAT, payroll, period close, and ERP exports.',
+    iconName: 'Calculator'
   },
   {
     id: 'members',
@@ -214,6 +220,80 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
     description: 'Export financial transactions to CSV, Excel, and accounting files.',
     category: 'payments'
   },
+  {
+    key: 'payments.reconcile',
+    label: 'Verify & Reconcile Transfers',
+    description: 'Verify InstaPay transfers, POS settlement batches, and bank deposit references without editing transaction totals.',
+    category: 'payments'
+  },
+  {
+    key: 'payments.view_debtors',
+    label: 'View Debtors & Unpaid Balances',
+    description: 'Access unpaid member balances, installment dues, and debtor follow-up lists.',
+    category: 'payments'
+  },
+
+  // 2B. ACCOUNTING & FINANCE HUB
+  {
+    key: 'finance.view_hub',
+    label: 'Access Accounting Hub',
+    description: 'Open the dedicated Accounting & Finance Hub workspace.',
+    category: 'finance'
+  },
+  {
+    key: 'finance.manage_expenses',
+    label: 'Manage Operating Expenses (OPEX)',
+    description: 'Record and settle vendor bills, rent, utilities, maintenance contracts, and VAT/withholding tax invoices.',
+    category: 'finance'
+  },
+  {
+    key: 'finance.bank_reconciliation',
+    label: 'Cash Safe, Bank Deposits & POS Matching',
+    description: 'Reconcile cash drawer deposits to bank accounts, POS terminal MDR fees, and InstaPay batches.',
+    category: 'finance'
+  },
+  {
+    key: 'finance.view_pnl',
+    label: 'View Monthly P&L & Cash Flow',
+    description: 'View true Profit & Loss income statements, net profit, and tender cash-flow summaries.',
+    category: 'finance'
+  },
+  {
+    key: 'finance.view_deferred_revenue',
+    label: 'View Deferred Revenue Schedule',
+    description: 'Inspect unearned vs recognized monthly revenue across multi-month membership packages.',
+    category: 'finance'
+  },
+  {
+    key: 'finance.manage_vat_credit_notes',
+    label: 'Manage 14% VAT & Credit Notes',
+    description: 'Review monthly Output/Input VAT summaries, withholding tax, and issue refund credit notes.',
+    category: 'finance'
+  },
+  {
+    key: 'finance.view_payroll',
+    label: 'Access Staff Payroll & Commissions',
+    description: 'Run unified staff salary sheets, review coach PT payouts, and export sales rep commissions.',
+    category: 'finance'
+  },
+  {
+    key: 'finance.manage_ar_bnpl',
+    label: 'Manage BNPL & Corporate Receivables',
+    description: 'Track ValU, Sympl, Souhoola, and corporate deal aging & settlement batches.',
+    category: 'finance'
+  },
+  {
+    key: 'finance.export_journals',
+    label: 'Export ERP Journal Entries',
+    description: 'Configure chart of accounts and export balanced double-entry journals to CSV / Excel.',
+    category: 'finance'
+  },
+  {
+    key: 'finance.lock_period',
+    label: 'Close & Lock Accounting Periods',
+    description: 'Set the month-end close lock date preventing edits or deletions to closed transactions.',
+    category: 'finance'
+  },
 
   // 3. MEMBERS & CLIENT PROFILES
   {
@@ -256,6 +336,12 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
     key: 'members.delete',
     label: 'Delete Member Records',
     description: 'Permanently delete member accounts and historical profile data.',
+    category: 'members'
+  },
+  {
+    key: 'members.blacklist',
+    label: 'Blacklist / Reject Members',
+    description: 'Move members or leads to Black-List (blocking check-in and dialing), restore accounts, and sync RedGITS Black-List.',
     category: 'members'
   },
   {
@@ -354,6 +440,12 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
     key: 'leads.assign',
     label: 'Assign / Distribute Leads',
     description: 'Reassign leads between sales representatives (formerly can_assign_leads).',
+    category: 'leads'
+  },
+  {
+    key: 'leads.transfer',
+    label: 'Transfer & Rotate Leads / Members',
+    description: 'Access Transfer Leads multi-filter table, Change SalesMan, and Rotation Data.',
     category: 'leads'
   },
   {
@@ -480,6 +572,18 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
     key: 'coaches.manage_profiles',
     label: 'Manage Coach Profiles',
     description: 'Add new trainers, edit working hours, and deactivate coach accounts.',
+    category: 'coaches'
+  },
+  {
+    key: 'coaches.init_portal_login',
+    label: 'Initialize Coach Portal Login',
+    description: 'Create and initialize Coach Portal login credentials for trainers.',
+    category: 'coaches'
+  },
+  {
+    key: 'coaches.assign_members',
+    label: 'Assign Members to Coaches',
+    description: 'Assign or unassign club members to specific coaches and manage coach rosters.',
     category: 'coaches'
   },
   {
@@ -753,7 +857,16 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
   admin: { ...ALL_PERMISSIONS_TRUE },
   manager: {
     ...ALL_PERMISSIONS_TRUE,
-    // Managers can do almost everything except dangerous unlogged system wipe/tools
+    // P0-2 Hardening: untemplated managers never inherit destructive financial or permission-admin tools
+    'payments.delete': false,
+    'payments.edit_amount': false,
+    'payments.refund': false,
+    'members.delete': false,
+    'members.adjust_balances': false,
+    'packages.delete': false,
+    'coaches.edit_payout_rates': false,
+    'settings.manage_permissions': false,
+    'settings.assign_templates': false,
     'settings.system_tools': false
   },
   rep: {
@@ -804,6 +917,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
     'classes.override_capacity': true,
     'coaches.view': true,
     'coaches.manage_profiles': true,
+    'coaches.init_portal_login': true,
+    'coaches.assign_members': true,
     'coaches.schedule_pt': true,
     'coaches.cancel_pt': true,
     'coaches.complete_pt': true,
@@ -979,8 +1094,8 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
       'operations.complaints': true,
       // Tasks
       'tasks.view': true,
-      // History (Audit logs; NOT Reports, NOT Settings)
-      'reports.view_audit_logs': true
+      // Basic Reports (P1-3: removed audit logs from rep/front desk)
+      'reports.view_basic': true
     }
   },
   {
@@ -1030,6 +1145,8 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
       'payments.view': true,
       'payments.create': true,
       'payments.create_guest': true,
+      'payments.edit': true,
+      'payments.apply_discount': true,
       'payments.print_receipt': true,
       'payments.view_branch_totals': true,
       'payments.export': true,
@@ -1053,16 +1170,16 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
       'leads.import_bulk': true,
       'leads.edit': true,
       'leads.assign': true,
+      'leads.transfer': true,
       'leads.convert': true,
       'leads.export': true,
+      'members.blacklist': true,
       'attendance.view': true,
       'attendance.checkin': true,
       'attendance.checkin_guests': true,
       'attendance.export': true,
       'packages.view': true,
-      'packages.create': true,
       'packages.edit': true,
-      'packages.delete': true,
       'reports.view_basic': true,
       'reports.view_advanced': true,
       'reports.view_user_performance': true,
@@ -1070,8 +1187,9 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
       'reports.export_pdf': true,
       'reports.export_excel': true,
       'operations.call_center': true,
-      'settings.access': true,
-      'settings.manage_users': true
+      'operations.quotes': true,
+      'tasks.view': true,
+      'tasks.assign': true
     }
   },
   {
@@ -1103,6 +1221,8 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
       'classes.mark_attendance': true,
       'coaches.view': true,
       'coaches.manage_profiles': true,
+      'coaches.init_portal_login': true,
+      'coaches.assign_members': true,
       'coaches.schedule_pt': true,
       'coaches.cancel_pt': true,
       'coaches.complete_pt': true,
@@ -1153,6 +1273,8 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
       'classes.mark_attendance': true,
       'coaches.view': true,
       'coaches.manage_profiles': true,
+      'coaches.init_portal_login': true,
+      'coaches.assign_members': true,
       'coaches.schedule_pt': true,
       'coaches.complete_pt': true,
       'members.view': true,
@@ -1205,10 +1327,13 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
       'classes.mark_attendance': true,
       'coaches.view': true,
       'coaches.manage_profiles': true,
+      'coaches.init_portal_login': true,
+      'coaches.assign_members': true,
       'coaches.schedule_pt': true,
       'coaches.cancel_pt': true,
       'coaches.complete_pt': true,
       'coaches.view_payouts': true,
+      'members.edit_profile': true,
       'packages.view': true,
       'reports.view_basic': true
     }
@@ -1234,9 +1359,58 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
   },
   {
     name: 'Accountant / Finance Officer',
-    description: 'Full financial transaction oversight, revenue reporting, bank reconciliation, receipts, and audit logs.',
+    description: 'Accounting & finance workspace: P&L, bank/POS/InstaPay reconciliation, OPEX & vendor bills, debtors/BNPL, 14% VAT & credit notes, payroll, period close, and audit trail (segregated from live POS editing/deleting).',
     isSystem: true,
-    baseRole: 'admin',
+    baseRole: 'rep',
+    permissions: {
+      ...ALL_PERMISSIONS_FALSE,
+      'dashboard.view': true,
+      'dashboard.view_financials': true,
+      'dashboard.view_global': true,
+      'dashboard.view_rep_breakdown': true,
+      'dashboard.export_stats': true,
+      'payments.view': true,
+      'payments.view_all_branches': true,
+      'payments.print_receipt': true,
+      'payments.view_branch_totals': true,
+      'payments.export': true,
+      'payments.refund': true,
+      'payments.reconcile': true,
+      'payments.view_debtors': true,
+      'members.view': true,
+      'members.view_all_branches': true,
+      'members.export': true,
+      'packages.view': true,
+      'reports.view_basic': true,
+      'reports.view_advanced': true,
+      'reports.export_csv': true,
+      'reports.export_excel': true,
+      'reports.export_pdf': true,
+      'reports.view_audit_logs': true,
+      'reports.view_user_performance': true,
+      'coaches.view': true,
+      'coaches.view_payouts': true,
+      'operations.petty_cash': true,
+      'operations.shift_handover': true,
+      'operations.club_manuals': true,
+      'tasks.view': true,
+      'finance.view_hub': true,
+      'finance.manage_expenses': true,
+      'finance.bank_reconciliation': true,
+      'finance.view_pnl': true,
+      'finance.view_deferred_revenue': true,
+      'finance.manage_vat_credit_notes': true,
+      'finance.view_payroll': true,
+      'finance.manage_ar_bnpl': true,
+      'finance.export_journals': true,
+      'finance.lock_period': true
+    }
+  },
+  {
+    name: 'Financial Manager',
+    description: 'Department lead for accounting approvals, refunds, credit-note sign-off, coach commission rates, period locks, and full ledger verification.',
+    isSystem: true,
+    baseRole: 'rep',
     permissions: {
       ...ALL_PERMISSIONS_FALSE,
       'dashboard.view': true,
@@ -1247,21 +1421,212 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
       'payments.view': true,
       'payments.view_all_branches': true,
       'payments.edit': true,
+      'payments.edit_amount': true,
+      'payments.refund': true,
+      'payments.hold_freeze': true,
+      'payments.release_hold': true,
       'payments.print_receipt': true,
       'payments.view_branch_totals': true,
       'payments.export': true,
+      'payments.reconcile': true,
+      'payments.view_debtors': true,
+      'members.view': true,
+      'members.view_all_branches': true,
+      'members.export': true,
+      'coaches.view': true,
+      'coaches.view_payouts': true,
+      'coaches.edit_payout_rates': true,
       'packages.view': true,
       'reports.view_basic': true,
       'reports.view_advanced': true,
       'reports.export_csv': true,
-      'reports.export_excel': true,
       'reports.export_pdf': true,
+      'reports.export_excel': true,
       'reports.view_audit_logs': true,
-      'coaches.view_payouts': true,
-      'operations.shift_handover': true
+      'reports.view_user_performance': true,
+      'operations.petty_cash': true,
+      'operations.shift_handover': true,
+      'operations.club_manuals': true,
+      'tasks.view': true,
+      'tasks.assign': true,
+      'finance.view_hub': true,
+      'finance.manage_expenses': true,
+      'finance.bank_reconciliation': true,
+      'finance.view_pnl': true,
+      'finance.view_deferred_revenue': true,
+      'finance.manage_vat_credit_notes': true,
+      'finance.view_payroll': true,
+      'finance.manage_ar_bnpl': true,
+      'finance.export_journals': true,
+      'finance.lock_period': true
+    }
+  },
+  {
+    name: 'Operations / Floor Manager',
+    description: 'Club floor readiness, lockers, maintenance, lost & found, complaints, checklists, and gate oversight.',
+    isSystem: true,
+    baseRole: 'rep',
+    permissions: {
+      ...ALL_PERMISSIONS_FALSE,
+      'dashboard.view': true,
+      'dashboard.view_attendance_trends': true,
+      'members.view': true,
+      'members.view_all_branches': true,
+      'members.log_interactions': true,
+      'attendance.view': true,
+      'attendance.checkin': true,
+      'attendance.checkin_guests': true,
+      'attendance.override_restrictions': true,
+      'attendance.view_live_count': true,
+      'attendance.export': true,
+      'classes.view': true,
+      'classes.view_roster': true,
+      'coaches.view': true,
+      'packages.view': true,
+      'reports.view_basic': true,
+      'reports.view_user_performance': true,
+      'operations.lockers': true,
+      'operations.lost_found': true,
+      'operations.complaints': true,
+      'operations.shift_handover': true,
+      'operations.manage_inventory': true,
+      'operations.guest_invites': true,
+      'operations.petty_cash': true,
+      'operations.club_manuals': true,
+      'tasks.view': true,
+      'tasks.assign': true,
+      'tasks.manage_templates': true
+    }
+  },
+  {
+    name: 'Experience Manager',
+    description: 'Member hospitality, complaints resolution, retention follow-ups, guest passes, and studio bookings.',
+    isSystem: true,
+    baseRole: 'rep',
+    permissions: {
+      ...ALL_PERMISSIONS_FALSE,
+      'dashboard.view': true,
+      'dashboard.view_attendance_trends': true,
+      'dashboard.view_retention_metrics': true,
+      'members.view': true,
+      'members.view_all_branches': true,
+      'members.view_contact_info': true,
+      'members.edit_profile': true,
+      'members.log_interactions': true,
+      'attendance.view': true,
+      'attendance.checkin_guests': true,
+      'attendance.view_live_count': true,
+      'classes.view': true,
+      'classes.book_member': true,
+      'classes.cancel_booking': true,
+      'classes.view_roster': true,
+      'coaches.view': true,
+      'packages.view': true,
+      'reports.view_basic': true,
+      'operations.complaints': true,
+      'operations.lost_found': true,
+      'operations.guest_invites': true,
+      'operations.club_manuals': true,
+      'tasks.view': true,
+      'tasks.assign': true
+    }
+  },
+  {
+    name: 'Marketing Team',
+    description: 'Marketing manager, content creator, and graphic designer access: campaigns, retention stats, quotes, and lead capture without financial mutation.',
+    isSystem: true,
+    baseRole: 'rep',
+    permissions: {
+      ...ALL_PERMISSIONS_FALSE,
+      'dashboard.view': true,
+      'dashboard.view_attendance_trends': true,
+      'dashboard.view_retention_metrics': true,
+      'leads.view_all': true,
+      'leads.create': true,
+      'leads.edit': true,
+      'leads.import_bulk': true,
+      'classes.view': true,
+      'packages.view': true,
+      'operations.quotes': true,
+      'tasks.view': true
+    }
+  },
+  {
+    name: 'Facility / Maintenance & Housekeeping',
+    description: 'Least-privilege facility scope: lockers, lost & found, inventory, shift handover, and checklists with zero member PII or payments.',
+    isSystem: true,
+    baseRole: 'rep',
+    permissions: {
+      ...ALL_PERMISSIONS_FALSE,
+      'dashboard.view': true,
+      'operations.lockers': true,
+      'operations.lost_found': true,
+      'operations.manage_inventory': true,
+      'operations.shift_handover': true,
+      'tasks.view': true
+    }
+  },
+  {
+    name: 'Legal Counsel',
+    description: 'Contract governance, compliance review, incident oversight, and club manuals without POS mutation.',
+    isSystem: true,
+    baseRole: 'rep',
+    permissions: {
+      ...ALL_PERMISSIONS_FALSE,
+      'dashboard.view': true,
+      'members.view': true,
+      'packages.view': true,
+      'reports.view_basic': true,
+      'reports.view_audit_logs': true,
+      'operations.complaints': true,
+      'operations.quotes': true,
+      'operations.club_manuals': true,
+      'tasks.view': true,
+      'tasks.assign': true
     }
   }
 ];
+
+const JOB_TITLE_TEMPLATE_SLUG_MAP: Record<string, string> = {
+  'ceo': 'sys-ceo',
+  'general manager': 'sys-general-manager',
+  'operations manager': 'sys-operations-floor-manager',
+  'floor manager i': 'sys-operations-floor-manager',
+  'floor manager ii': 'sys-operations-floor-manager',
+  'maintenance': 'sys-facility-maintenance-housekeeping',
+  'housekeeping': 'sys-facility-maintenance-housekeeping',
+  'male housekeeping': 'sys-facility-maintenance-housekeeping',
+  'female housekeeping': 'sys-facility-maintenance-housekeeping',
+  'kitchen': 'sys-kitchen-earth-s-kitchen',
+  'marketing manager': 'sys-marketing-team',
+  'content creator': 'sys-marketing-team',
+  'graphic designer': 'sys-marketing-team',
+  'experience manager': 'sys-experience-manager',
+  'front desk': 'sys-front-desk-receptionist',
+  'fitness manager': 'sys-fitness-manager',
+  'studio manager': 'sys-studio-manager',
+  'sgf academy owner': 'sys-sgf-academy-owner',
+  'nutritionist': 'sys-nutritionist',
+  'zone head': 'sys-head-coach-fitness-director',
+  'full-time trainer': 'sys-personal-trainer-coach',
+  'part-time trainer': 'sys-personal-trainer-coach',
+  'senior coach': 'sys-personal-trainer-coach',
+  'coach': 'sys-personal-trainer-coach',
+  'junior coach': 'sys-personal-trainer-coach',
+  'financial manager': 'sys-financial-manager',
+  'accountant': 'sys-accountant-finance-officer',
+  'sales manager': 'sys-sales-manager',
+  'assistant sales manager': 'sys-sales-manager',
+  'client relationship manager': 'sys-sales-representative',
+  'sales representative': 'sys-sales-representative',
+  'legal counsel': 'sys-legal-counsel'
+};
+
+export function getRecommendedTemplateIdForJobTitle(jobTitle?: string | null): string | null {
+  const key = String(jobTitle || '').trim().toLowerCase();
+  if (!key) return null;
+  return JOB_TITLE_TEMPLATE_SLUG_MAP[key] || null;
+}
 
 /**
  * Check if a user possesses a specific permission.
@@ -1291,39 +1656,32 @@ export function hasPermission(
     return user.customPermissions[permissionKey];
   }
 
-  // 3. Check assigned Permission Template (Firestore map or built-in system template fallback)
-  const builtInSystemTemplate = user.permissionTemplateId
-    ? DEFAULT_SYSTEM_TEMPLATES.find(t => getSystemTemplateId(t.name) === user.permissionTemplateId)
+  // 2b. Quick per-user toggle flags for Transfer Leads & Blacklist
+  if (permissionKey === 'leads.transfer' && typeof user.can_transfer_leads === 'boolean') {
+    return user.can_transfer_leads;
+  }
+  if (permissionKey === 'members.blacklist' && typeof user.can_blacklist_members === 'boolean') {
+    return user.can_blacklist_members;
+  }
+
+  // 3. Check assigned Permission Template (or auto-matched INZAN jobTitle template)
+  const effectiveTemplateId =
+    user.permissionTemplateId || getRecommendedTemplateIdForJobTitle(user.jobTitle);
+  const builtInSystemTemplate = effectiveTemplateId
+    ? DEFAULT_SYSTEM_TEMPLATES.find(t => getSystemTemplateId(t.name) === effectiveTemplateId)
     : undefined;
-  const resolvedTemplate = user.permissionTemplateId
-    ? (templatesMap?.[user.permissionTemplateId] || builtInSystemTemplate)
+  const resolvedTemplate = effectiveTemplateId
+    ? (templatesMap?.[effectiveTemplateId] || builtInSystemTemplate)
     : undefined;
 
   if (resolvedTemplate && resolvedTemplate.permissions) {
     const templatePerm = resolvedTemplate.permissions[permissionKey];
     if (typeof templatePerm === 'boolean') {
-      if (templatePerm) return true;
-      // Legacy Front Desk / Receptionist template safeguard (never overrides focused Sales Rep / Front Desk template)
-      if (
-        user.permissionTemplateId !== SALES_REP_FRONT_DESK_TEMPLATE_ID &&
-        isFrontDeskUser(user) &&
-        [
-          'members.view',
-          'members.view_all_branches',
-          'members.view_contact_info',
-          'members.create_portal_account',
-          'members.reset_password',
-          'attendance.view',
-          'attendance.checkin',
-          'attendance.checkin_guests',
-          'dashboard.view_global',
-          'payments.view',
-          'payments.view_all_branches'
-        ].includes(permissionKey)
-      ) {
-        return true;
-      }
-      return false;
+      return templatePerm;
+    }
+    const builtInPerm = builtInSystemTemplate?.permissions?.[permissionKey];
+    if (typeof builtInPerm === 'boolean') {
+      return builtInPerm;
     }
   }
 
@@ -1397,16 +1755,18 @@ export function hasPermission(
       'members.create',
       'members.edit_profile',
       'members.manage_packages',
-      'members.freeze_hold',
-      'members.transfer_membership',
-      'members.reassign_rep',
+      'members.freeze',
+      'payments.upgrade',
+      'members.reassign_sales_rep',
       'members.log_interactions',
       'leads.view_all',
       'leads.view_contact_info',
       'leads.create',
       'leads.edit',
       'leads.assign',
+      'leads.transfer',
       'leads.convert',
+      'members.blacklist',
       'attendance.view',
       'attendance.checkin',
       'attendance.checkin_guests',
@@ -1431,6 +1791,10 @@ export function hasPermission(
       'members.view',
       'members.view_all_branches',
       'members.view_contact_info',
+      'members.edit_profile',
+      'members.manage_packages',
+      'members.adjust_balances',
+      'members.freeze',
       'attendance.view',
       'classes.view',
       'classes.manage_schedule',
@@ -1441,11 +1805,14 @@ export function hasPermission(
       'classes.view_roster',
       'classes.mark_attendance',
       'coaches.view',
-      'coaches.manage',
+      'coaches.manage_profiles',
+      'coaches.init_portal_login',
+      'coaches.assign_members',
       'coaches.schedule_pt',
       'coaches.cancel_pt',
       'coaches.complete_pt',
       'coaches.view_payouts',
+      'coaches.edit_payout_rates',
       'packages.view'
     ].includes(permissionKey)
   ) {
@@ -1478,11 +1845,7 @@ export function hasPermission(
     return roleDefaults[permissionKey];
   }
 
-  // Managers default to true for general features unless restricted
-  if (role === 'manager' || role === 'admin') {
-    return true;
-  }
-
+  // Non-executive roles do not get automatic wildcard access
   return false;
 }
 
@@ -1509,7 +1872,9 @@ export function syncLegacyFlags(permissions: Record<string, boolean>): Partial<U
     can_view_global_dashboard: !!permissions['dashboard.view_global'] || !!permissions['members.view_all_branches'],
     can_access_settings_and_history: !!permissions['settings.access'],
     can_delete_records: !!permissions['members.delete'] || !!permissions['payments.delete'],
-    can_assign_leads: !!permissions['leads.assign']
+    can_assign_leads: !!permissions['leads.assign'],
+    can_transfer_leads: !!permissions['leads.transfer'],
+    can_blacklist_members: !!permissions['members.blacklist'],
   };
 }
 
@@ -1612,10 +1977,21 @@ export function canReassignMemberSalesRep(
  */
 export function isGeneralManagerOrCEO(user: User | null | undefined): boolean {
   if (!user) return false;
-  if (['super_admin', 'crm_admin', 'admin'].includes(user.role)) return true;
+  const roleStr = String(user.role || '').trim().toLowerCase();
+  if (roleStr === 'super_admin' || roleStr === 'crm_admin' || roleStr === 'owner') return true;
   const title = (user.jobTitle || '').trim().toLowerCase();
   const dept = (user.department || '').trim().toLowerCase();
+  const tplId = (user.permissionTemplateId || '').trim().toLowerCase();
+  const isGymOwnerTitle =
+    (title.includes('owner') || title.includes('founder')) &&
+    !title.includes('sgf') &&
+    !title.includes('academy');
   if (
+    isGymOwnerTitle ||
+    tplId === 'sys-owner' ||
+    tplId === 'sys-ceo' ||
+    tplId === 'sys-general-manager' ||
+    tplId === 'sys-super-admin' ||
     title === 'ceo' ||
     title.includes('chief executive') ||
     title === 'general manager' ||
@@ -1625,7 +2001,30 @@ export function isGeneralManagerOrCEO(user: User | null | undefined): boolean {
   ) {
     return true;
   }
+  // P0-1 Fix: Do not let role='admin' bypass assigned non-executive templates or INZAN functional titles (e.g. Accountant)
+  if (user.role === 'admin') {
+    const execTemplateIds = new Set(['sys-super-admin', 'sys-ceo', 'sys-general-manager', 'sys-owner']);
+    const hasScopedTemplate = Boolean(tplId) && !execTemplateIds.has(tplId);
+    const hasNonExecTitle = Boolean(title) && dept !== 'executive';
+    if (!hasScopedTemplate && !hasNonExecTitle) {
+      return true;
+    }
+  }
   return false;
+}
+
+export function isFinanceOrAccountantUser(user: User | null | undefined): boolean {
+  if (!user) return false;
+  const title = (user.jobTitle || '').trim().toLowerCase();
+  const tplId = (user.permissionTemplateId || '').trim().toLowerCase();
+  return (
+    title.includes('accountant') ||
+    title.includes('financial manager') ||
+    title.includes('finance director') ||
+    title.includes('finance officer') ||
+    tplId === 'sys-accountant-finance-officer' ||
+    tplId === 'sys-financial-manager'
+  );
 }
 
 /**
@@ -1668,6 +2067,131 @@ export function isSalesManagerUser(user: User | null | undefined): boolean {
   if ((user.role as string) === 'sales_manager') return true;
   if (user.role === 'manager' && dept === 'sales') return true;
   return false;
+}
+
+/**
+ * Privacy rule: Each sales team member must NOT see other sales members' numbers,
+ * leaderboards, targets, or customer phone numbers. Only the Sales Manager (or CEO / GM / Super Admin)
+ * can view all sales reps' numbers.
+ */
+export function canViewAllSalesRepNumbers(user: User | null | undefined): boolean {
+  if (!user) return false;
+  if (isGeneralManagerOrCEO(user)) return true;
+  if (isSalesManagerUser(user)) return true;
+  const tplId = (user.permissionTemplateId || '').trim().toLowerCase();
+  if (
+    tplId === 'sys-sales-manager' ||
+    tplId === 'sys-assistant-sales-manager' ||
+    tplId === 'sys-sales-team-leader'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Strict revenue isolation: ONLY Gym Owner, General Manager / CEO, Super Admin, and CRM Admin
+ * may view total gym monthly revenue or other sales reps' individual revenue figures.
+ * Sales Reps and Sales Managers may ONLY see their own personal revenue.
+ */
+export function canViewFullGymAndTeamSalesRevenue(
+  user: User | null | undefined,
+  previewRole?: string | null
+): boolean {
+  const preview = String(previewRole || '').trim().toLowerCase();
+  if (preview) {
+    return preview === 'owner' || preview === 'super_admin' || preview === 'crm_admin';
+  }
+  return isGeneralManagerOrCEO(user);
+}
+
+/**
+ * Filters a payment array down strictly to payments closed or collected by `user`.
+ */
+export function filterPaymentsToUser(
+  payments: Payment[],
+  user: User | null | undefined
+): Payment[] {
+  if (!user || !Array.isArray(payments)) return [];
+  const uid = String(user.id || '').trim().toLowerCase();
+  const uname = String(user.name || '').trim().toLowerCase();
+  const uemail = String(user.email || '').trim().toLowerCase();
+  if (!uid && !uname && !uemail) return [];
+
+  return payments.filter((p) => {
+    if (!p || p.deleted_at) return false;
+    const repId = String(p.sales_rep_id || '').trim().toLowerCase();
+    const repLegacy = String(p.salesRep || '').trim().toLowerCase();
+    const repName = String(p.salesName || '').trim().toLowerCase();
+    const collectedBy = String((p as any).collectedById || '').trim().toLowerCase();
+    const createdBy = String((p as any).createdBy || '').trim().toLowerCase();
+
+    if (uid && (repId === uid || repLegacy === uid || collectedBy === uid)) return true;
+    if (uname && (repName === uname || repLegacy === uname || createdBy === uname)) return true;
+    if (uemail && (repId === uemail || repName === uemail || createdBy === uemail)) return true;
+    return false;
+  });
+}
+
+export const SALES_WORKSPACE_ALLOWED_TABS = new Set(['leads', 'clients', 'guests-hub', 'notifications']);
+
+/**
+ * Returns true when the signed-in (or previewed) user should see ONLY the dedicated
+ * Frappe-style Sales Hub left sidebar (hiding non-sales gym operations like lockers,
+ * classes, workouts, accounting, etc.). Gym Owners / GMs / Admins see the full system.
+ */
+export function isDedicatedSalesWorkspaceUser(
+  user: User | null | undefined,
+  previewRole?: string | null
+): boolean {
+  const preview = String(previewRole || '').trim().toLowerCase();
+  if (preview) {
+    return preview === 'rep' || preview === 'sales_manager';
+  }
+  if (!user) return false;
+  if (isGeneralManagerOrCEO(user) || isSgfAcademyOwnerUser(user)) return false;
+  if (isSalesManagerUser(user)) return true;
+
+  const roleStr = String(user.role || '').trim().toLowerCase();
+  const title = (user.jobTitle || '').trim().toLowerCase();
+  const dept = (user.department || '').trim().toLowerCase();
+  const tplId = (user.permissionTemplateId || '').trim().toLowerCase();
+
+  if (roleStr === 'rep' || roleStr === 'sales') return true;
+  if (
+    tplId === 'sys-sales-rep' ||
+    tplId === 'sys-senior-sales' ||
+    tplId === 'sys-sales-team-leader' ||
+    tplId === 'sys-sales-manager' ||
+    tplId === 'sys-assistant-sales-manager'
+  ) {
+    return true;
+  }
+  if (dept === 'sales' || title.includes('sales')) return true;
+  return false;
+}
+
+/**
+ * Returns true if a lead/member record is actively assigned to a DIFFERENT sales rep
+ * (not unassigned, and not owned by `currentUser`).
+ */
+export function isOwnedByAnotherSalesRep(
+  client: { assignedTo?: string; salesName?: string; salesRep?: string } | null | undefined,
+  currentUser: User | null | undefined
+): boolean {
+  if (!client || !currentUser) return false;
+  const assignedId = String(client.assignedTo || '').trim().toLowerCase();
+  const salesName = String(client.salesName || client.salesRep || '').trim().toLowerCase();
+  if ((!assignedId && !salesName) || assignedId === 'unassigned' || salesName === 'unassigned') {
+    return false;
+  }
+  const myId = String(currentUser.id || '').trim().toLowerCase();
+  const myName = String(currentUser.name || '').trim().toLowerCase();
+  const myEmail = String(currentUser.email || '').trim().toLowerCase();
+  if (myId && assignedId === myId) return false;
+  if (myName && (assignedId === myName || salesName === myName)) return false;
+  if (myEmail && (assignedId === myEmail || salesName === myEmail)) return false;
+  return true;
 }
 
 /**

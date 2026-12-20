@@ -6,12 +6,13 @@ import zlib from 'node:zlib';
 import { getRequestHostname, getTenantInfoForHost } from '../utils/tenantDb.js';
 import { getInzanApp, getInzanFirestore, isInzanBridgeOnline, notifyRedgitsJobEnqueued } from './inzanLockerRouter.js';
 import { computeContiguousMaxMemberId } from '../utils/memberIdAllocator.js';
+import { MemberCategory, normalizeMemberCategory } from '../utils/memberCategories.js';
 
 export const redgitsSyncRouter = Router();
 
 const REDGITS_ORIGIN = 'https://inzan.redgits.com';
 const DEFAULT_REDGITS_USER = process.env.REDGITS_USERNAME || 'mi5a';
-const DEFAULT_REDGITS_PASS = process.env.REDGITS_PASSWORD || 'Miko0019_!';
+const DEFAULT_REDGITS_PASS = process.env.REDGITS_PASSWORD || '';
 const FALLBACK_REDGITS_USER = 'trasnfer';
 const FALLBACK_REDGITS_PASS = '12122020Aa$';
 const USER_AGENT =
@@ -247,12 +248,12 @@ function normalizeAdvertisingSource(raw?: string, typeRaw?: string): string {
 function inferMemberCategory(
   packageName?: string,
   memberName?: string
-): 'Kids Only' | 'Kids Pro' | 'Junior Only' | 'Junior Advanced' | 'Adults' {
+): MemberCategory {
   const s = `${packageName || ''} ${memberName || ''}`.toLowerCase();
-  if (s.includes('kids pro')) return 'Kids Pro';
-  if (s.includes('kids') || s.includes('child')) return 'Kids Only';
-  if (s.includes('junior advanced') || s.includes('juniors advanced') || s.includes('junior pro')) return 'Junior Advanced';
-  if (s.includes('junior')) return 'Junior Only';
+  if (s.includes('kid') || s.includes('child')) return normalizeMemberCategory(s);
+  if (s.includes('junior')) return normalizeMemberCategory(s);
+  if (s.includes('welcome')) return 'Kids Welcome';
+  if (s.includes('fighter')) return 'Junior Fighter';
   return 'Adults';
 }
 
@@ -1144,7 +1145,7 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
       inzanDb.collection('users').get(),
       inzanDb
         .collection('clients')
-        .select('phone', 'redgitsId', 'memberId', 'status', 'packages', 'invitationsUsed', 'freezeDaysUsed', 'freePtSessionsUsed', 'lastCall', 'lastComment', 'lastCallText', 'lastCallDate', 'lastCallBy', 'comeFromType', 'createdAt', 'lastContactDate', 'redgitsMobileChecked')
+        .select('phone', 'redgitsId', 'memberId', 'status', 'packages', 'invitationsUsed', 'freezeDaysUsed', 'freePtSessionsUsed', 'lastCall', 'lastComment', 'lastCallText', 'lastCallDate', 'lastCallBy', 'comeFromType', 'typeOfClient', 'gender', 'advertisingSource', 'createdAt', 'lastContactDate', 'redgitsMobileChecked')
         .get(),
     ]);
 
@@ -1577,11 +1578,20 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
       listByRedgitsId.set(rId, { rowType: 'active', row });
     }
 
+    const guestMetaByRedgitsId = new Map<string, { comeFrom: string; source: string; gender: string }>();
     for (const gRow of guestRows) {
       if (!Array.isArray(gRow) || gRow.length < 5) continue;
       const rId = /^\d+$/.test(gRow[0] || '') ? String(gRow[0]).trim() : '';
-      if (!rId || listByRedgitsId.has(rId)) continue;
-      listByRedgitsId.set(rId, { rowType: 'lead', row: gRow });
+      if (!rId) continue;
+      const gCandidate = String(gRow[9] || gRow[8] || '').trim();
+      guestMetaByRedgitsId.set(rId, {
+        comeFrom: String(gRow[2] || '').replace(/\s*Change$/i, '').trim(),
+        source: String(gRow[3] || '').trim(),
+        gender: /fem|انث|أنث/i.test(gCandidate) ? 'Female' : /mal|ذكر/i.test(gCandidate) ? 'Male' : '',
+      });
+      if (!listByRedgitsId.has(rId)) {
+        listByRedgitsId.set(rId, { rowType: 'lead', row: gRow });
+      }
     }
 
     // Fetch unmasked mobile numbers via /admin/member_data/get_mobile/{id} for any member or lead missing a phone
@@ -1691,7 +1701,7 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
       let endDate = '';
       let rawSalesName = natEntry?.salesMan || '';
       let trainerName = '';
-      let genderRaw = 'Male';
+      let genderRaw = '';
       let advSource = 'Walk-in';
 
       if (entry.rowType === 'active') {
@@ -1705,7 +1715,7 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
         endDate = String(row[6] || '').trim();
         rawSalesName = String(row[9] || row[8] || rawSalesName).trim();
         trainerName = row[10] && row[10] !== '0' ? String(row[10]).trim() : '';
-        genderRaw = String(row[12] || row[11] || 'Male').trim();
+        genderRaw = String(row[12] || row[11] || '').trim();
         syncedActiveCount++;
       } else if (entry.rowType === 'expired') {
         // Expired DataTable columns: [Member Name, Member ID, MobileBtn, Package, Start Date, End Date, SalesMan, Corporate, Action]
@@ -1725,7 +1735,7 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
         advSource = normalizeAdvertisingSource(row[3], row[2]);
         startDate = String(row[4] || nowIso).slice(0, 10);
         rawSalesName = String(row[6] || row[7] || rawSalesName).trim();
-        genderRaw = String(row[8] || 'Male').trim();
+        genderRaw = String(row[9] || row[8] || '').trim();
         syncedLeadsCount++;
       }
 
@@ -1955,8 +1965,12 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
       }
 
       const guestReportEntry = guestReportByRedgitsId.get(rId);
+      const guestMeta = guestMetaByRedgitsId.get(rId);
       const resolvedLastCall = guestReportEntry?.lastCall || existingClient.lastCall || undefined;
-      const resolvedComeFrom = guestReportEntry?.comeFrom || existingClient.comeFromType || undefined;
+      const resolvedComeFrom =
+        (guestReportEntry?.comeFrom || guestMeta?.comeFrom || existingClient.comeFromType || existingClient.typeOfClient || '')
+          .replace(/\s*Change$/i, '')
+          .trim() || (status === 'Lead' ? 'Walk-in (New Lead)' : 'Direct Member');
       const resolvedCreatedAt = guestReportEntry?.date || existingClient.createdAt || resolvedPrimaryStart || nowIso;
       const resolvedLastContactDate =
         resolvedLastCall?.date || existingClient.lastContactDate || guestReportEntry?.date || undefined;
@@ -2007,7 +2021,7 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
         photoURL: resolvedPhotoUrl,
         nationalId: nationalId || existingClient.nationalId || undefined,
         dateOfBirth: dateOfBirth || existingClient.dateOfBirth || undefined,
-        gender: /fem|انث|أنث/i.test(genderRaw) ? 'Female' : 'Male',
+        gender: /fem|انث|أنث/i.test(genderRaw || guestMeta?.gender || String(existingClient.gender || '')) ? 'Female' : 'Male',
         memberCategory: inferMemberCategory(resolvedPrimaryPkgName, name),
         status,
         stage: status === 'Lead' ? (existingClient.stage || 'New') : undefined,
@@ -2053,9 +2067,12 @@ export async function runInzanRedgitsSync(options: RunRedgitsSyncOptions): Promi
         salesRep: repInfo?.id || existingClient.salesRep || undefined,
         salesName: repInfo?.name || fallbackSalesName || existingClient.salesName || undefined,
         trainerName: trainerName || existingClient.trainerName || undefined,
-        advertisingSource: guestReportEntry?.source || advSource,
-        source: advSource,
+        advertisingSource:
+          guestReportEntry?.source ||
+          (guestMeta?.source ? normalizeAdvertisingSource(guestMeta.source, resolvedComeFrom) : existingClient.advertisingSource || advSource),
+        source: guestMeta?.source ? normalizeAdvertisingSource(guestMeta.source, resolvedComeFrom) : advSource,
         comeFromType: resolvedComeFrom,
+        typeOfClient: existingClient.typeOfClient || resolvedComeFrom,
         createdAt: resolvedCreatedAt,
         lastContactDate: resolvedLastContactDate,
         lastCall: resolvedLastCall,

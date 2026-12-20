@@ -832,6 +832,16 @@ export default function CoachSchedule({
 
   return (
     <div className="space-y-5 animate-in fade-in duration-300">
+      {isInzan && (
+        <div className="rounded-xl border border-border bg-card px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+          <div>
+            <span className="inzan-eyebrow font-bold text-[10px] tracking-[0.14em] text-foreground">[ PAYOUT RULE ]</span>{' '}
+            <span className="text-muted-foreground">
+              Only PT sessions logged on this Schedule count toward trainer payroll. Unscheduled sessions are excluded.
+            </span>
+          </div>
+        </div>
+      )}
       {/* Top Header & View Toggle */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-card border rounded-2xl p-4 shadow-sm">
         <div>

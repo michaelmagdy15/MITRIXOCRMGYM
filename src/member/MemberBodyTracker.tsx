@@ -21,7 +21,7 @@ import {
   Flame,
   AlertTriangle,
 } from 'lucide-react';
-import { db } from '../firebase';
+import { db, getTenantId } from '../firebase';
 import { collection, query, where, getDocs, addDoc } from 'firebase/firestore';
 import { format, parseISO } from 'date-fns';
 import {
@@ -30,6 +30,11 @@ import {
   computeInBodyTransformation,
   buildWhatsAppInBodyReportUrl,
 } from '../utils/inbodyParser';
+import {
+  buildLifeChangerRoadmap,
+  parseVisbodyPayload,
+  type LifeChangerGoal,
+} from '../utils/visbodyLifeChanger';
 import { openWhatsAppUrl } from '../utils/whatsappTemplates';
 
 export default function MemberBodyTracker({
@@ -39,11 +44,13 @@ export default function MemberBodyTracker({
   client: Client | null;
   clubName?: string;
 }) {
+  const isInzan = getTenantId() === 'inzanathletics' || clubName.toLowerCase().includes('inzan');
   const [records, setRecords] = useState<InBodyScanRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [ocrPasteText, setOcrPasteText] = useState('');
+  const [lifeChangerGoal, setLifeChangerGoal] = useState<LifeChangerGoal>('recomp');
   const [form, setForm] = useState({
     weight: '',
     bodyFat: '',
@@ -86,7 +93,7 @@ export default function MemberBodyTracker({
 
   const handleParseInBodyText = (raw: string) => {
     setOcrPasteText(raw);
-    const parsed = parseInBodyTextReport(raw);
+    const parsed = isInzan ? parseVisbodyPayload(raw) : parseInBodyTextReport(raw);
     setForm((prev) => ({
       ...prev,
       weight: parsed.weight !== undefined ? String(parsed.weight) : prev.weight,
@@ -147,6 +154,10 @@ export default function MemberBodyTracker({
   };
 
   const transformation = useMemo(() => computeInBodyTransformation(records), [records]);
+  const lifeChangerRoadmap = useMemo(() => {
+    if (!isInzan || !transformation.latest) return null;
+    return buildLifeChangerRoadmap(transformation.latest, lifeChangerGoal);
+  }, [isInzan, transformation.latest, lifeChangerGoal]);
   const whatsappReportUrl = useMemo(() => {
     if (!client) return null;
     return buildWhatsAppInBodyReportUrl({
@@ -183,7 +194,7 @@ export default function MemberBodyTracker({
               </div>
               <div>
                 <span className="text-xs font-extrabold uppercase tracking-widest text-cyan-600 dark:text-cyan-400">
-                  InBody 270/570 Composition & Transformation
+                  {isInzan ? 'Visbody / InBody Composition & Transformation' : 'InBody 270/570 Composition & Transformation'}
                 </span>
                 <p className="text-[11px] text-muted-foreground">{transformation.coachingHeadline}</p>
               </div>
@@ -206,7 +217,7 @@ export default function MemberBodyTracker({
               )}
               <Button size="sm" className="h-7 text-xs font-bold" onClick={() => setShowForm(!showForm)}>
                 {showForm ? <Minus className="h-3 w-3 mr-1" /> : <Plus className="h-3 w-3 mr-1" />}
-                {showForm ? 'Cancel' : 'Log InBody Scan'}
+                {showForm ? 'Cancel' : isInzan ? 'Log Visbody / InBody Scan' : 'Log InBody Scan'}
               </Button>
             </div>
           </div>
@@ -313,12 +324,18 @@ export default function MemberBodyTracker({
             <div className="rounded-xl border border-cyan-500/30 bg-background/80 p-3 space-y-1.5">
               <Label className="text-[10px] font-extrabold uppercase tracking-wider text-cyan-600 dark:text-cyan-400 flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5" />
-                Smart InBody Sheet Text / OCR Auto-Fill (Optional)
+                {isInzan
+                  ? 'Smart Visbody JSON / InBody Sheet Auto-Fill (Optional)'
+                  : 'Smart InBody Sheet Text / OCR Auto-Fill (Optional)'}
               </Label>
               <Input
                 value={ocrPasteText}
                 onChange={(e) => handleParseInBodyText(e.target.value)}
-                placeholder="Paste InBody summary text e.g. Weight: 78.4 kg SMM: 36.2 PBF: 14.8% Score: 84 BMR: 1850 Visceral Fat: 5"
+                placeholder={
+                  isInzan
+                    ? 'Paste Visbody JSON or text report e.g. {"weight":78.4,"pbf":14.8,"smm":36.2} or Weight: 78.4 kg...'
+                    : 'Paste InBody summary text e.g. Weight: 78.4 kg SMM: 36.2 PBF: 14.8% Score: 84 BMR: 1850 Visceral Fat: 5'
+                }
                 className="h-8 text-xs bg-background"
               />
             </div>
@@ -478,6 +495,104 @@ export default function MemberBodyTracker({
             )}
           </div>
         )}
+
+      {/* ─── "The Life Changer" — Visual Physique Roadmap (INZAN ONLY) ─── */}
+      {isInzan && (
+        <Card className="rounded-2xl border-emerald-500/30 bg-gradient-to-br from-card via-card to-emerald-500/5">
+          <CardContent className="p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Sparkles className="h-4 w-4 text-emerald-500" />
+                  <h3 className="text-sm font-black tracking-tight">
+                    &ldquo;The Life Changer&rdquo; — Current to Ideal Physique Path
+                  </h3>
+                  <Badge
+                    variant="outline"
+                    className="text-[10px] border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300"
+                  >
+                    Visbody API Sync Ready
+                  </Badge>
+                </div>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  Powered by Visbody/InBody baselines. Automatic live scan sync activates once distributor API keys are linked.
+                </p>
+              </div>
+              <div className="flex items-center gap-1 bg-muted/60 p-1 rounded-xl border">
+                {(
+                  [
+                    { id: 'lean_cut', label: 'Lean Cut' },
+                    { id: 'recomp', label: 'Recomp' },
+                    { id: 'lean_bulk', label: 'Lean Bulk' },
+                  ] as const
+                ).map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => setLifeChangerGoal(g.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                      lifeChangerGoal === g.id
+                        ? 'bg-background text-foreground shadow-2xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {g.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {lifeChangerRoadmap ? (
+              <>
+                <div className="grid grid-cols-3 gap-2.5 text-xs">
+                  <div className="p-3 rounded-xl border bg-background/80">
+                    <div className="text-[10px] uppercase font-bold text-muted-foreground">Weight Path</div>
+                    <div className="font-black text-sm mt-1">
+                      {lifeChangerRoadmap.currentWeightKg} ➜ {lifeChangerRoadmap.targetWeightKg} kg
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl border bg-background/80">
+                    <div className="text-[10px] uppercase font-bold text-muted-foreground">Body Fat % Path</div>
+                    <div className="font-black text-sm text-emerald-500 mt-1">
+                      {lifeChangerRoadmap.currentBodyFatPct}% ➜ {lifeChangerRoadmap.targetBodyFatPct}%
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl border bg-background/80">
+                    <div className="text-[10px] uppercase font-bold text-muted-foreground">Muscle (SMM) Path</div>
+                    <div className="font-black text-sm text-cyan-500 mt-1">
+                      {lifeChangerRoadmap.currentMuscleKg} ➜ {lifeChangerRoadmap.targetMuscleKg} kg
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid sm:grid-cols-4 gap-2">
+                  {lifeChangerRoadmap.milestones.map((m) => (
+                    <div key={m.week} className="p-2.5 rounded-xl border bg-background/60 space-y-1 text-xs">
+                      <div className="flex items-center justify-between">
+                        <Badge variant="secondary" className="text-[10px] font-mono">
+                          Week {m.week}
+                        </Badge>
+                        <span className="text-[10px] font-bold text-emerald-500">
+                          {m.projectedBodyFatPct}% BF
+                        </span>
+                      </div>
+                      <div className="font-bold text-foreground">{m.label}</div>
+                      <div className="text-[11px] text-muted-foreground">
+                        {m.projectedWeightKg}kg · {m.projectedMuscleKg}kg SMM
+                      </div>
+                      <p className="text-[10px] text-muted-foreground leading-snug">{m.focus}</p>
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <div className="p-4 rounded-xl border bg-background/60 text-xs text-muted-foreground">
+                Log your first Visbody or InBody scan above to generate your personalized 4-phase &ldquo;Life Changer&rdquo; transformation roadmap.
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* ─── History ─── */}
       {records.length > 0 && (

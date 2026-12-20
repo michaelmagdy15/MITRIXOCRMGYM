@@ -6,15 +6,31 @@ import { handleFirestoreError, OperationType } from '../utils/errorHandler';
 import { cleanData } from '../utils';
 import { addAuditLog } from '../services/auditService';
 import { useAuth } from '../contexts/AuthContext';
+import { isD1AdapterActive } from '../lib/d1FirestoreAdapter';
 
-export const usePTSessions = (currentUser: User | null, clients: Client[]) => {
+export const usePTSessions = (currentUser: User | null, clients: Client[], enabled: boolean = true) => {
   const { effectiveRole } = useAuth();
   const [ptPackageRecords, setPTPackageRecords] = useState<PTPackageRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [hasActivated, setHasActivated] = useState(enabled);
+
+  useEffect(() => {
+    if (enabled) {
+      setHasActivated(true);
+      return;
+    }
+    if (!isD1AdapterActive()) return;
+    const idleTimer = setTimeout(() => setHasActivated(true), 4000);
+    return () => clearTimeout(idleTimer);
+  }, [enabled]);
 
   useEffect(() => {
     if (!currentUser || effectiveRole === 'client') {
       setPTPackageRecords([]);
+      setLoading(false);
+      return;
+    }
+    if (!hasActivated) {
       setLoading(false);
       return;
     }
@@ -31,7 +47,7 @@ export const usePTSessions = (currentUser: User | null, clients: Client[]) => {
       }
     );
     return () => unsub();
-  }, [currentUser?.id, currentUser?.role, effectiveRole]);
+  }, [hasActivated, currentUser?.id, currentUser?.role, effectiveRole]);
 
   const addPTPackageRecord = async (session: Omit<PTPackageRecord, 'id'>) => {
     try {

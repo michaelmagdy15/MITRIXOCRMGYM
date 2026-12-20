@@ -1,5 +1,6 @@
 import { matchesPhoneSearch, convertArabicNumerals } from './phoneUtils';
 import { scoreNameMatch } from './fuzzyNameSearch';
+import { isLegacyAliasOfDifferentMemberId } from './memberLookup';
 
 export type HeaderSearchScope = 'default' | 'id' | 'account';
 
@@ -62,16 +63,20 @@ export function getMemberIdEntries(client: any): MemberIdEntry[] {
   push('Account #', client.accountNumber);
   push('Lead ID', client.leadId);
   push('Legacy ID', client.redgitsId);
-  push('Barcode', client.barcode);
+  push('Legacy ID', client.cardId);
+  push('Legacy ID', client.memberCode);
+  push(isLegacyAliasOfDifferentMemberId(client, client.barcode) ? 'Legacy ID' : 'Barcode', client.barcode);
 
   if (Array.isArray(client.secondaryBarcodes)) {
     for (const code of client.secondaryBarcodes) {
-      push('Barcode', code);
+      push(isLegacyAliasOfDifferentMemberId(client, code) ? 'Legacy ID' : 'Barcode', code);
     }
   }
   if (Array.isArray(client.packages)) {
     for (const pkg of client.packages) {
-      if (pkg?.barcode) push('Package Barcode', pkg.barcode);
+      if (pkg?.barcode) {
+        push(isLegacyAliasOfDifferentMemberId(client, pkg.barcode) ? 'Legacy ID' : 'Package Barcode', pkg.barcode);
+      }
     }
   }
   if (Array.isArray(client.mergedClientIds)) {
@@ -81,6 +86,25 @@ export function getMemberIdEntries(client: any): MemberIdEntry[] {
   }
 
   return entries;
+}
+
+function getIdTierScores(label: string): { exact: number; prefix: number; includes: number } {
+  switch (label) {
+    case 'Member ID':
+      return { exact: 1200, prefix: 620, includes: 300 };
+    case 'Barcode':
+      return { exact: 1120, prefix: 560, includes: 260 };
+    case 'Account #':
+    case 'Lead ID':
+      return { exact: 1060, prefix: 560, includes: 260 };
+    case 'Package Barcode':
+      return { exact: 980, prefix: 500, includes: 260 };
+    case 'Legacy ID':
+    case 'Merged ID':
+      return { exact: 780, prefix: 420, includes: 200 };
+    default:
+      return { exact: 1000, prefix: 500, includes: 250 };
+  }
 }
 
 function scoreIdEntries(
@@ -103,14 +127,15 @@ function scoreIdEntries(
 
   let best: { score: number; exact: boolean; entry: MemberIdEntry } | null = null;
   for (const entry of entries) {
+    const tier = getIdTierScores(entry.label);
     if (entry.lower === cleanId || entry.compact === compactId) {
-      const candidate = { score: 1000, exact: true, entry };
+      const candidate = { score: tier.exact, exact: true, entry };
       if (!best || candidate.score > best.score) best = candidate;
     } else if (entry.lower.startsWith(cleanId) || entry.compact.startsWith(compactId)) {
-      const candidate = { score: 500, exact: false, entry };
+      const candidate = { score: tier.prefix, exact: false, entry };
       if (!best || candidate.score > best.score) best = candidate;
     } else if (entry.lower.includes(cleanId) || entry.compact.includes(compactId)) {
-      const candidate = { score: 250, exact: false, entry };
+      const candidate = { score: tier.includes, exact: false, entry };
       if (!best || candidate.score > best.score) best = candidate;
     }
   }
@@ -169,7 +194,7 @@ export function matchMemberAccountInfo(client: any, rawQuery: string): MemberMat
   const idEntries = getMemberIdEntries(client);
   const idHit = scoreIdEntries(idEntries, cleanId, compactId);
   if (idHit) {
-    const mappedScore = idHit.exact ? 950 : idHit.score === 500 ? 480 : idHit.score === 900 ? 850 : 360;
+    const mappedScore = idHit.score === 900 ? 850 : idHit.score;
     consider({
       matched: true,
       exact: idHit.exact,
@@ -402,12 +427,26 @@ export function rankClientsForPicker<T extends Record<string, any>>(
       } else {
         for (const entry of idEntries) {
           const isPrimaryMemberId = entry.label === 'Member ID';
+          const isLegacy = entry.label === 'Legacy ID' || entry.label === 'Merged ID';
+          const exactScore =
+            isPrimaryMemberId
+              ? 1200
+              : entry.label === 'Barcode'
+                ? 1120
+                : entry.label === 'Account #' || entry.label === 'Lead ID'
+                  ? 1060
+                  : entry.label === 'Package Barcode'
+                    ? 980
+                    : 780;
+          const prefixScore = isPrimaryMemberId ? 650 : isLegacy ? 460 : 630;
+          const includesScore = isPrimaryMemberId ? 310 : isLegacy ? 220 : 290;
+
           if (entry.lower === cleanId || entry.compact === compactId) {
-            consider(isPrimaryMemberId ? 1020 : 1000, true, entry.label, entry.value);
+            consider(exactScore, true, entry.label, entry.value);
           } else if (entry.lower.startsWith(cleanId) || entry.compact.startsWith(compactId)) {
-            consider(isPrimaryMemberId ? 650 : 630, false, entry.label, entry.value);
+            consider(prefixScore, false, entry.label, entry.value);
           } else if (entry.lower.includes(cleanId) || entry.compact.includes(compactId)) {
-            consider(isPrimaryMemberId ? 310 : 290, false, entry.label, entry.value);
+            consider(includesScore, false, entry.label, entry.value);
           }
         }
       }

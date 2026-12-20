@@ -4,6 +4,33 @@ import { db, getTenantId } from '../firebase';
 let sharedAudioCtx: AudioContext | null = null;
 let audioUnlocked = false;
 
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallback);
+      }
+    }, ms);
+    promise
+      .then((val) => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(val);
+        }
+      })
+      .catch(() => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(fallback);
+        }
+      });
+  });
+}
+
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
   if (!sharedAudioCtx) {
@@ -28,11 +55,11 @@ export function initGlobalAudioUnlock(): void {
   if (typeof window === 'undefined' || audioUnlocked) return;
 
   const unlock = () => {
+    audioUnlocked = true;
     const ctx = getAudioContext();
     if (ctx && ctx.state === 'suspended') {
       ctx.resume().catch(() => {});
     }
-    audioUnlocked = true;
     window.removeEventListener('pointerdown', unlock);
     window.removeEventListener('keydown', unlock);
     window.removeEventListener('touchstart', unlock);
@@ -59,6 +86,9 @@ export function playBrowserNotificationPing(variant: 'default' | 'urgent' = 'def
   } catch {
     // Ignore vibration errors on unsupported browsers
   }
+
+  // Do not synthesize Web Audio before first user gesture (avoids Chrome AudioContext autoplay errors)
+  if (!audioUnlocked) return;
 
   try {
     const ctx = getAudioContext();
@@ -170,10 +200,14 @@ export async function showBrowserNotificationWithPing(params: {
   try {
     // Mobile Chrome / Android & iOS PWA require ServiceWorkerRegistration.showNotification
     if ('serviceWorker' in navigator) {
-      const reg = await navigator.serviceWorker.getRegistration();
+      const reg = await withTimeout(navigator.serviceWorker.getRegistration(), 2000, undefined);
       if (reg && typeof reg.showNotification === 'function') {
-        await reg.showNotification(fullTitle, options);
-        return;
+        const shown = await withTimeout(
+          reg.showNotification(fullTitle, options).then(() => true).catch(() => false),
+          2000,
+          false
+        );
+        if (shown) return;
       }
     }
   } catch {
@@ -208,14 +242,30 @@ export async function requestAndPersistBrowserNotifications(params: {
   }
 
   try {
-    const permission = await Notification.requestPermission();
+    const permission = await withTimeout(
+      Notification.requestPermission(),
+      4000,
+      Notification.permission || 'default'
+    );
     if (permission === 'granted') {
       playBrowserNotificationPing('default');
-      await showBrowserNotificationWithPing({
+      void showBrowserNotificationWithPing({
         id: `welcome_notif_${Date.now()}`,
         title: 'Notifications Enabled!',
         body: 'You will now receive instant alerts and sound pings on this device.',
-      });
+      }).catch(() => {});
+
+      if (params.userId) {
+        void import('./webPushService')
+          .then(({ subscribeAndSaveWebPush }) =>
+            subscribeAndSaveWebPush({
+              userId: params.userId!,
+              clientRecordId: params.clientRecordId,
+              requestPermission: false,
+            })
+          )
+          .catch(() => {});
+      }
     }
 
     if (params.userId) {
@@ -232,12 +282,12 @@ export async function requestAndPersistBrowserNotifications(params: {
         },
       };
 
-      await setDoc(doc(db, 'users', params.userId), deviceMeta, { merge: true }).catch((err) => {
+      void setDoc(doc(db, 'users', params.userId), deviceMeta, { merge: true }).catch((err) => {
         console.warn('[BrowserNotification] Could not save status to user doc:', err);
       });
 
       if (params.clientRecordId) {
-        await setDoc(
+        void setDoc(
           doc(db, 'clients', params.clientRecordId),
           {
             browserNotificationsEnabled: permission === 'granted',

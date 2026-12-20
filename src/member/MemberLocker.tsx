@@ -1,11 +1,16 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { Client, Locker, LockerRequest } from '../types';
 import { db, getTenantId } from '../firebase';
-import { collection, query, where, onSnapshot, addDoc } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, addDoc, doc, getDoc } from 'firebase/firestore';
 import { useSettings } from '../contexts/SettingsContext';
+import { evaluateLockerGeofence, GeoCoords, LockerGeofenceConfig } from '../utils/inzanGeofence';
+import { useLanguage } from '../contexts/LanguageContext';
 import { isTenantInzan } from '../utils/inzanOrg';
 import {
   fetchMemberLockerStatus,
+  getCachedMemberLockerStatus,
+  saveCachedMemberLockerStatus,
   memberClaimLocker,
   memberLinkLockerByPin,
   memberCheckSessionStatus,
@@ -39,6 +44,7 @@ import {
   Smartphone,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { triggerHaptic } from '../utils/haptics';
 
 const GUEST_SESSION_STORAGE_KEY = 'gl_guest_session';
 
@@ -80,6 +86,8 @@ function formatCountdownHms(expiresAt?: string | null, nowMs: number = Date.now(
 
 export default function MemberLocker({ client }: { client: Client | null }) {
   const { branding, branches: contextBranches, features } = useSettings();
+  const { language } = useLanguage();
+  const isAr = language === 'ar';
   const companyDisplayName = branding?.companyName || 'GYM CLUB';
   const branches =
     Array.isArray(contextBranches) && contextBranches.length > 0
@@ -99,10 +107,19 @@ export default function MemberLocker({ client }: { client: Client | null }) {
   const [submitSuccess, setSubmitSuccess] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  // Inzan Smart Locker Phone Key state
-  const [inzanStatus, setInzanStatus] = useState<InzanMemberLockerStatus | null>(null);
-  const [linkedSession, setLinkedSession] = useState<LinkedPinSession | null>(null);
-  const [inzanLoading, setInzanLoading] = useState<boolean>(true);
+  // Inzan Smart Locker Phone Key state (hydrated synchronously for zero lag)
+  const [inzanStatus, setInzanStatus] = useState<InzanMemberLockerStatus | null>(() =>
+    getCachedMemberLockerStatus(client?.id)
+  );
+  const [linkedSession, setLinkedSession] = useState<LinkedPinSession | null>(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem(GUEST_SESSION_STORAGE_KEY) : null;
+      return raw ? (JSON.parse(raw) as LinkedPinSession) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [inzanLoading, setInzanLoading] = useState<boolean>(false);
   const [isBusy, setIsBusy] = useState<boolean>(false);
   const [unassignedTab, setUnassignedTab] = useState<'claim' | 'pin'>('claim');
   const [pinDigits, setPinDigits] = useState<string>('');
@@ -116,14 +133,15 @@ export default function MemberLocker({ client }: { client: Client | null }) {
   const sliderTrackRef = useRef<HTMLDivElement | null>(null);
   const openBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Live 1-second countdown ticker for Inzan Smart Locker session timer
+  // Live 1-second countdown ticker ONLY when an active locker session exists
   useEffect(() => {
-    if (!isInzan) return;
+    const hasSession = Boolean(inzanStatus?.assignedLocker || linkedSession || assignedLocker);
+    if (!isInzan || !hasSession) return;
     const interval = setInterval(() => {
       setNowTick(Date.now());
     }, 1000);
     return () => clearInterval(interval);
-  }, [isInzan]);
+  }, [isInzan, inzanStatus?.assignedLocker, linkedSession, assignedLocker]);
 
   useEffect(() => {
     return () => {
@@ -132,6 +150,99 @@ export default function MemberLocker({ client }: { client: Client | null }) {
       }
     };
   }, []);
+
+  const [geofenceConfig, setGeofenceConfig] = useState<LockerGeofenceConfig | null>(null);
+  const [geofenceBlockedReason, setGeofenceBlockedReason] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isInzan) return;
+    let cancelled = false;
+    getDoc(doc(db, 'settings', 'club_info'))
+      .then((snap) => {
+        if (cancelled || !snap.exists()) return;
+        const lg = (snap.data() as any)?.lockerGeofence;
+        if (lg && typeof lg === 'object') {
+          setGeofenceConfig({
+            enforced: Boolean(lg.enforced),
+            lat: typeof lg.lat === 'number' ? lg.lat : undefined,
+            lng: typeof lg.lng === 'number' ? lg.lng : undefined,
+            radiusMeters: typeof lg.radiusMeters === 'number' ? lg.radiusMeters : 100,
+          });
+        }
+      })
+      .catch(() => {
+        // Non-blocking if club_info is unreachable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isInzan]);
+
+  const verifyLockerAccessOrToast = useCallback(async (): Promise<boolean> => {
+    if (!isInzan) return true;
+
+    const statusNormalized = String(client?.status || '').trim().toLowerCase();
+    const hasActiveMembership =
+      !client || statusNormalized === 'active' || statusNormalized === 'nearly expired';
+
+    if (!hasActiveMembership) {
+      const msg = isAr
+        ? 'استخدام الخزنة الذكية متاح فقط للأعضاء أصحاب الاشتراك الساري داخل النادي.'
+        : 'Smart Locker access requires an Active membership and physical presence within 100m of the club.';
+      setGeofenceBlockedReason(msg);
+      toast.error(msg);
+      return false;
+    }
+
+    if (!geofenceConfig?.enforced) {
+      setGeofenceBlockedReason(null);
+      return true;
+    }
+
+    if (
+      typeof geofenceConfig.lat !== 'number' ||
+      typeof geofenceConfig.lng !== 'number' ||
+      !Number.isFinite(geofenceConfig.lat) ||
+      !Number.isFinite(geofenceConfig.lng)
+    ) {
+      setGeofenceBlockedReason(null);
+      return true;
+    }
+
+    let userCoords: GeoCoords | null = null;
+    if (typeof navigator !== 'undefined' && navigator.geolocation) {
+      userCoords = await new Promise<GeoCoords | null>((resolve) => {
+        navigator.geolocation.getCurrentPosition(
+          (pos) =>
+            resolve({
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+            }),
+          () => resolve(null),
+          { enableHighAccuracy: true, timeout: 5000, maximumAge: 15000 }
+        );
+      });
+    }
+
+    const evaluation = evaluateLockerGeofence({
+      userCoords,
+      clubCoords: { lat: geofenceConfig.lat, lng: geofenceConfig.lng },
+      radiusMeters: geofenceConfig.radiusMeters ?? 100,
+      enforced: true,
+    });
+
+    if (!evaluation.allowed) {
+      const reason =
+        evaluation.reason ||
+        `Smart Locker access requires being within ${geofenceConfig.radiusMeters ?? 100}m of INZAN Athletics.`;
+      setGeofenceBlockedReason(reason);
+      toast.error(reason);
+      return false;
+    }
+
+    setGeofenceBlockedReason(null);
+    return true;
+  }, [isInzan, client, isAr, geofenceConfig]);
 
   const loadInzanLockerState = useCallback(
     async (silent = false) => {
@@ -142,54 +253,63 @@ export default function MemberLocker({ client }: { client: Client | null }) {
       if (!silent) setInzanLoading(true);
 
       try {
-        // 1. Check saved local guest/PIN session token
-        const rawStored = localStorage.getItem(GUEST_SESSION_STORAGE_KEY);
-        if (rawStored) {
-          try {
-            const parsed = JSON.parse(rawStored) as LinkedPinSession;
-            if (parsed?.token) {
-              const sessCheck = await memberCheckSessionStatus(parsed.token);
-              if (sessCheck.state === 'active' && sessCheck.locker_name) {
-                setLinkedSession({
-                  token: parsed.token,
-                  lockerName: sessCheck.locker_name,
-                  expiresAt: sessCheck.expires_at || parsed.expiresAt,
-                  extensionsLeft: sessCheck.extensions_left ?? parsed.extensionsLeft,
-                  pin: parsed.pin,
-                });
-              } else {
-                localStorage.removeItem(GUEST_SESSION_STORAGE_KEY);
-                setLinkedSession(null);
-              }
-            }
-          } catch {
-            // Keep existing or ignore malformed localStorage
+        let storedParsed: LinkedPinSession | null = null;
+        try {
+          const rawStored = localStorage.getItem(GUEST_SESSION_STORAGE_KEY);
+          if (rawStored) storedParsed = JSON.parse(rawStored) as LinkedPinSession;
+        } catch {
+          storedParsed = null;
+        }
+
+        // Run saved session validation & live CRM status concurrently for zero sequential lag
+        const [sessOutcome, statusOutcome] = await Promise.allSettled([
+          storedParsed?.token ? memberCheckSessionStatus(storedParsed.token) : Promise.resolve(null),
+          fetchMemberLockerStatus(client.id),
+        ]);
+
+        if (sessOutcome.status === 'fulfilled' && sessOutcome.value && storedParsed) {
+          const sessCheck = sessOutcome.value;
+          if (sessCheck.state === 'active' && sessCheck.locker_name) {
+            setLinkedSession({
+              token: storedParsed.token,
+              lockerName: sessCheck.locker_name,
+              expiresAt: sessCheck.expires_at || storedParsed.expiresAt,
+              extensionsLeft: sessCheck.extensions_left ?? storedParsed.extensionsLeft,
+              pin: storedParsed.pin,
+            });
+          } else {
+            localStorage.removeItem(GUEST_SESSION_STORAGE_KEY);
+            setLinkedSession(null);
           }
         }
 
-        // 2. Fetch CRM member locker status from server
-        const statusRes = await fetchMemberLockerStatus(client.id);
-        setInzanStatus(statusRes);
-        if (statusRes.pin) {
-          setCachedPin(statusRes.pin);
-        }
-        if (statusRes.sessionToken && statusRes.assignedLocker) {
-          const nextLinked: LinkedPinSession = {
-            token: statusRes.sessionToken,
-            lockerName: statusRes.assignedLocker.name,
-            expiresAt:
-              statusRes.expiresAt ||
-              statusRes.occupant?.valid_until ||
-              new Date(Date.now() + 3 * 3600 * 1000).toISOString(),
-            pin: statusRes.pin || undefined,
-          };
-          setLinkedSession(nextLinked);
-          localStorage.setItem(GUEST_SESSION_STORAGE_KEY, JSON.stringify(nextLinked));
+        if (statusOutcome.status === 'fulfilled') {
+          const statusRes = statusOutcome.value;
+          setInzanStatus(statusRes);
+          saveCachedMemberLockerStatus(client.id, statusRes);
+          if (statusRes.pin) {
+            setCachedPin(statusRes.pin);
+          }
+          if (statusRes.sessionToken && statusRes.assignedLocker) {
+            const nextLinked: LinkedPinSession = {
+              token: statusRes.sessionToken,
+              lockerName: statusRes.assignedLocker.name,
+              expiresAt:
+                statusRes.expiresAt ||
+                statusRes.occupant?.valid_until ||
+                new Date(Date.now() + 3 * 3600 * 1000).toISOString(),
+              pin: statusRes.pin || undefined,
+            };
+            setLinkedSession(nextLinked);
+            localStorage.setItem(GUEST_SESSION_STORAGE_KEY, JSON.stringify(nextLinked));
+          }
+        } else {
+          console.error('Error loading Inzan Smart Locker status:', statusOutcome.reason);
         }
       } catch (err) {
         console.error('Error loading Inzan Smart Locker status:', err);
       } finally {
-        if (!silent) setInzanLoading(false);
+        setInzanLoading(false);
       }
     },
     [client?.id, isInzan]
@@ -197,7 +317,8 @@ export default function MemberLocker({ client }: { client: Client | null }) {
 
   useEffect(() => {
     if (isInzan) {
-      loadInzanLockerState(false);
+      // If cached state exists, refresh quietly in the background without showing spinner
+      loadInzanLockerState(Boolean(inzanStatus || linkedSession));
     }
   }, [isInzan, loadInzanLockerState]);
 
@@ -250,6 +371,7 @@ export default function MemberLocker({ client }: { client: Client | null }) {
   }, [client?.id]);
 
   const triggerOpenConfirmationBanner = useCallback(() => {
+    triggerHaptic('success');
     setOpenBannerVisible(true);
     if (openBannerTimerRef.current) {
       clearTimeout(openBannerTimerRef.current);
@@ -261,6 +383,8 @@ export default function MemberLocker({ client }: { client: Client | null }) {
 
   const handleOpenInzanLocker = useCallback(async () => {
     if (!client || isBusy) return;
+    const accessOk = await verifyLockerAccessOrToast();
+    if (!accessOk) return;
     const hwLocker = inzanStatus?.assignedLocker;
     const token = linkedSession?.token || inzanStatus?.sessionToken || undefined;
 
@@ -280,7 +404,7 @@ export default function MemberLocker({ client }: { client: Client | null }) {
       setIsBusy(false);
       setSlideProgress(0);
     }
-  }, [client, isBusy, inzanStatus, linkedSession, triggerOpenConfirmationBanner]);
+  }, [client, isBusy, inzanStatus, linkedSession, triggerOpenConfirmationBanner, verifyLockerAccessOrToast]);
 
   const handleExtendInzanLocker = async () => {
     if (!client || isBusy) return;
@@ -356,13 +480,16 @@ export default function MemberLocker({ client }: { client: Client | null }) {
 
   const handleClaimInzanLocker = async (groupId?: number, genderHint?: string) => {
     if (!client || isBusy) return;
+    const accessOk = await verifyLockerAccessOrToast();
+    if (!accessOk) return;
     setIsBusy(true);
     try {
+      const resolvedGroupId = groupId ?? (String(genderHint || client.gender || '').toLowerCase().startsWith('f') ? 41 : 40);
       const res = await memberClaimLocker({
         clientId: client.id,
         clientName: client.name,
         gender: genderHint || client.gender,
-        groupId,
+        groupId: resolvedGroupId,
         phone: client.phone,
         email: client.email,
       });
@@ -370,6 +497,19 @@ export default function MemberLocker({ client }: { client: Client | null }) {
         setCachedPin(res.pin);
         setShowPin(true);
       }
+      const nextStatus: InzanMemberLockerStatus = {
+        ok: true,
+        bridgeOffline: false,
+        assignedLocker: res.locker,
+        occupant: res.user || null,
+        pin: res.pin || null,
+        sessionToken: res.sessionToken || null,
+        expiresAt: res.expiresAt || null,
+        unlockUrl: inzanStatus?.unlockUrl || 'https://inzan.tailaf3d90.ts.net/unlock',
+        groups: inzanStatus?.groups || [],
+      };
+      setInzanStatus(nextStatus);
+      saveCachedMemberLockerStatus(client.id, nextStatus);
       if (res.sessionToken) {
         const nextSess: LinkedPinSession = {
           token: res.sessionToken,
@@ -380,11 +520,15 @@ export default function MemberLocker({ client }: { client: Client | null }) {
         setLinkedSession(nextSess);
         localStorage.setItem(GUEST_SESSION_STORAGE_KEY, JSON.stringify(nextSess));
       }
-      toast.success(`Locker ${res.locker.name} assigned to your phone key!`);
-      await loadInzanLockerState(true);
+      toast.success(
+        isAr
+          ? `تم تخصيص الخزنة ${res.locker.name} لهاتفك!`
+          : `Locker ${res.locker.name} assigned to your phone key!`
+      );
+      void loadInzanLockerState(true);
     } catch (err: any) {
       console.error('Failed to claim smart locker:', err);
-      toast.error(err?.message || 'Unable to allocate a smart locker right now.');
+      toast.error(err?.message || (isAr ? 'تعذر حجز خزنة ذكية حالياً.' : 'Unable to allocate a smart locker right now.'));
     } finally {
       setIsBusy(false);
     }
@@ -429,6 +573,7 @@ export default function MemberLocker({ client }: { client: Client | null }) {
 
   const handlePinPadDigit = (digit: string) => {
     if (pinDigits.length >= 8) return;
+    triggerHaptic('light');
     setPinDigits((prev) => prev + digit);
   };
 
@@ -512,20 +657,11 @@ export default function MemberLocker({ client }: { client: Client | null }) {
   if (!client) return null;
 
   // ============================================================================
-  // INZAN ATHLETICS — SMART LOCKER PHONE KEY EXPERIENCE
+  // INZAN ATHLETICS — SMART LOCKER PHONE KEY EXPERIENCE (INSTANT NON-BLOCKING UI)
   // ============================================================================
   if (isInzan) {
-    if (inzanLoading && !inzanStatus && !linkedSession) {
-      return (
-        <div className="flex flex-col items-center justify-center py-14 space-y-3">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
-          <p className="text-xs text-muted-foreground">Connecting to Inzan Smart Lockers...</p>
-        </div>
-      );
-    }
-
     const activeHardwareLocker = inzanStatus?.assignedLocker || null;
-    const activeLockerName = activeHardwareLocker?.name || linkedSession?.lockerName || null;
+    const activeLockerName = activeHardwareLocker?.name || linkedSession?.lockerName || assignedLocker?.number || null;
     const isOnline = activeHardwareLocker ? isHardwareLockerOnline(activeHardwareLocker) : true;
     const activeExpiresAt =
       inzanStatus?.expiresAt ||
@@ -538,6 +674,7 @@ export default function MemberLocker({ client }: { client: Client | null }) {
       inzanStatus?.pin ||
       activeHardwareLocker?.crmPin ||
       linkedSession?.pin ||
+      assignedLocker?.code ||
       null;
     const groups = inzanStatus?.groups || [];
     const menGroup = groups.find(
@@ -548,14 +685,17 @@ export default function MemberLocker({ client }: { client: Client | null }) {
     const womenGroup = groups.find((g) => /women|female|lad/i.test(`${g.name} ${g.slug || ''}`));
 
     return (
-      <div className="space-y-5 animate-in fade-in slide-in-from-bottom-4 duration-300">
-        <div className="flex items-center justify-between">
+      <div className="space-y-5">
+        <div className="flex items-center justify-between gap-2">
           <div>
             <h2 className="text-xl font-bold tracking-tight flex items-center gap-2">
-              <Smartphone className="h-5 w-5 text-primary" /> Smart Locker Phone Key
+              <Smartphone className="h-5 w-5 text-primary" />
+              {isAr ? 'مفتاح الخزنة الذكي' : 'Smart Locker Phone Key'}
             </h2>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Unlock your locker directly from your phone or claim an available locker in seconds.
+              {isAr
+                ? 'افتح خزنتك من هاتفك مباشرة أو احجز خزنة متاحة في ثوانٍ.'
+                : 'Unlock your locker directly from your phone or claim an available locker in seconds.'}
             </p>
           </div>
           <Button
@@ -563,29 +703,49 @@ export default function MemberLocker({ client }: { client: Client | null }) {
             variant="outline"
             disabled={isBusy}
             onClick={() => loadInzanLockerState(false)}
-            className="h-8 px-2.5 text-xs gap-1.5"
+            className="h-9 px-3 text-xs gap-1.5 rounded-xl shrink-0"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${inzanLoading ? 'animate-spin' : ''}`} />
-            Sync
+            {inzanLoading ? (isAr ? 'جاري التحديث' : 'Syncing...') : isAr ? 'تحديث' : 'Sync'}
           </Button>
         </div>
 
-        {/* 5-second green confirmation banner when locker door is pulsed open */}
-        {openBannerVisible && (
-          <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/15 p-4 text-emerald-400 flex items-center gap-3 shadow-lg animate-in fade-in zoom-in-95 duration-200">
-            <div className="h-10 w-10 rounded-full bg-emerald-500/20 flex items-center justify-center shrink-0">
-              <Unlock className="h-5 w-5 text-emerald-400" />
+        {(geofenceConfig?.enforced || geofenceBlockedReason) && (
+          <div className="rounded-xl border border-border bg-card/70 px-4 py-3 text-xs flex flex-col gap-1">
+            <div className="font-mono tracking-[0.14em] uppercase text-[11px] font-semibold text-foreground">
+              [ ACTIVE MEMBERSHIP &amp; {geofenceConfig?.radiusMeters ?? 100}M CLUB PROXIMITY REQUIRED ]
             </div>
-            <div>
-              <p className="text-sm font-black tracking-tight text-emerald-300">
-                Locker is open — pull the door gently
-              </p>
-              <p className="text-[11px] text-emerald-400/90">
-                Relay pulse triggered on Locker {activeLockerName}. Remember to push the door shut when done.
-              </p>
-            </div>
+            {geofenceBlockedReason && (
+              <p className="text-red-400 text-[11px] leading-relaxed">{geofenceBlockedReason}</p>
+            )}
           </div>
         )}
+
+        {/* 5-second green confirmation banner when locker door is pulsed open */}
+        <AnimatePresence>
+          {openBannerVisible && (
+            <motion.div
+              initial={{ opacity: 0, transform: 'translateY(-8px) scale(0.97)' }}
+              animate={{ opacity: 1, transform: 'translateY(0px) scale(1)' }}
+              exit={{ opacity: 0, transform: 'translateY(-6px) scale(0.98)' }}
+              transition={{ type: 'spring', bounce: 0.15, duration: 0.36 }}
+              className="rounded-2xl border border-emerald-500/40 bg-emerald-500/15 p-4 text-emerald-400 flex items-center gap-3 shadow-lg"
+            >
+              <div className="relative h-10 w-10 rounded-full bg-emerald-500/20 flex items-center justify-center shrink-0">
+                <span aria-hidden="true" className="absolute inset-0 rounded-full border-2 border-emerald-400 apple-unlock-ring" />
+                <Unlock className="h-5 w-5 text-emerald-400" />
+              </div>
+              <div>
+                <p className="text-sm font-black tracking-tight text-emerald-300">
+                  Locker is open — pull the door gently
+                </p>
+                <p className="text-[11px] text-emerald-400/90">
+                  Relay pulse triggered on Locker {activeLockerName}. Remember to push the door shut when done.
+                </p>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {activeLockerName ? (
           /* STATE A: Member has an Assigned / Linked Smart Locker */
@@ -629,7 +789,7 @@ export default function MemberLocker({ client }: { client: Client | null }) {
                       Session Remaining:
                     </span>
                     <span
-                      className={`font-mono text-sm font-extrabold ${
+                      className={`font-mono tabular-nums text-sm font-extrabold ${
                         countdown.expired
                           ? 'text-rose-400'
                           : countdown.approaching
@@ -707,10 +867,12 @@ export default function MemberLocker({ client }: { client: Client | null }) {
                     type="button"
                     disabled={isBusy}
                     onClick={handleOpenInzanLocker}
-                    className="w-full h-11 font-black text-xs uppercase tracking-wider bg-emerald-600 hover:bg-emerald-500 text-white gap-2 rounded-xl shadow-md"
+                    className="w-full h-12 font-black text-xs uppercase tracking-wider bg-emerald-600 hover:bg-emerald-500 text-white gap-2 rounded-xl shadow-md"
                   >
                     <Unlock className="h-4 w-4" />
-                    {isBusy ? 'Unlocking Locker...' : `Tap to Open Locker ${activeLockerName}`}
+                    {isBusy
+                      ? (isAr ? 'جاري فتح الخزنة...' : 'Unlocking Locker...')
+                      : (isAr ? `اضغط لفتح الخزنة ${activeLockerName}` : `Tap to Open Locker ${activeLockerName}`)}
                   </Button>
                 </div>
 
@@ -749,29 +911,34 @@ export default function MemberLocker({ client }: { client: Client | null }) {
                 <button
                   type="button"
                   onClick={() => setUnassignedTab('claim')}
-                  className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${
+                  className={`py-2.5 px-3 rounded-lg text-xs font-bold transition-all ${
                     unassignedTab === 'claim'
                       ? 'bg-background text-foreground shadow-xs'
                       : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  Get a Smart Locker Now
+                  {isAr ? 'احجز خزنة ذكية الآن' : 'Get a Smart Locker Now'}
                 </button>
                 <button
                   type="button"
                   onClick={() => setUnassignedTab('pin')}
-                  className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${
+                  className={`py-2.5 px-3 rounded-lg text-xs font-bold transition-all ${
                     unassignedTab === 'pin'
                       ? 'bg-background text-foreground shadow-xs'
                       : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  Have a Kiosk / Reception PIN?
+                  {isAr ? 'لديك رمز PIN من الاستقبال؟' : 'Have a Kiosk / Reception PIN?'}
                 </button>
               </div>
             </CardHeader>
 
             <CardContent className="space-y-4">
+              {inzanStatus?.bridgeOffline && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-700 dark:text-amber-300 font-medium">
+                  At the club? Enter your 6-digit kiosk PIN below or ask Front Desk to assign a locker.
+                </div>
+              )}
               {unassignedTab === 'claim' ? (
                 /* Tab 1: Instant Self-Service Allocation */
                 <div className="space-y-4">
@@ -795,14 +962,14 @@ export default function MemberLocker({ client }: { client: Client | null }) {
                     >
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-black uppercase tracking-wider text-sky-500">
-                          Men&apos;s Locker Zone
+                          {isAr ? 'منطقة خزائن الرجال' : "Men's Locker Zone"}
                         </span>
                         <Badge className="bg-sky-600 text-white text-[10px] font-bold">
-                          {menGroup ? `${menGroup.availableOnline} Available` : 'Online'}
+                          {menGroup ? `${menGroup.availableOnline} ${isAr ? 'متاح' : 'Available'}` : isAr ? 'متاح' : 'Online'}
                         </Badge>
                       </div>
                       <p className="text-lg font-extrabold text-foreground">
-                        Claim Men&apos;s Locker →
+                        {isAr ? 'احجز خزنة للرجال ←' : "Claim Men's Locker →"}
                       </p>
                       <p className="text-[11px] text-muted-foreground">
                         {menGroup
@@ -820,14 +987,14 @@ export default function MemberLocker({ client }: { client: Client | null }) {
                     >
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-black uppercase tracking-wider text-pink-500">
-                          Women&apos;s Locker Zone
+                          {isAr ? 'منطقة خزائن السيدات' : "Women's Locker Zone"}
                         </span>
                         <Badge className="bg-pink-600 text-white text-[10px] font-bold">
-                          {womenGroup ? `${womenGroup.availableOnline} Available` : 'Online'}
+                          {womenGroup ? `${womenGroup.availableOnline} ${isAr ? 'متاح' : 'Available'}` : isAr ? 'متاح' : 'Online'}
                         </Badge>
                       </div>
                       <p className="text-lg font-extrabold text-foreground">
-                        Claim Women&apos;s Locker →
+                        {isAr ? 'احجز خزنة للسيدات ←' : "Claim Women's Locker →"}
                       </p>
                       <p className="text-[11px] text-muted-foreground">
                         {womenGroup
@@ -851,10 +1018,34 @@ export default function MemberLocker({ client }: { client: Client | null }) {
                   </div>
 
                   {/* PIN Display Box */}
-                  <div className="h-14 rounded-2xl border border-border bg-background flex items-center justify-center px-4">
-                    <span className="font-mono text-2xl font-black tracking-[0.35em] text-foreground">
-                      {pinDigits || '••••••'}
-                    </span>
+                  <div className="h-14 rounded-2xl border border-border bg-background flex items-center justify-center gap-2 px-4">
+                    {Array.from({ length: 6 }).map((_, slotIdx) => {
+                      const digitChar = pinDigits[slotIdx];
+                      return (
+                        <div
+                          key={slotIdx}
+                          className={`h-9 w-8 rounded-lg border flex items-center justify-center transition-colors duration-150 ${
+                            digitChar
+                              ? 'border-primary/60 bg-primary/10'
+                              : 'border-border/70 bg-muted/40'
+                          }`}
+                        >
+                          {digitChar ? (
+                            <motion.span
+                              key={`${slotIdx}-${digitChar}`}
+                              initial={{ opacity: 0, transform: 'scale(0.86)' }}
+                              animate={{ opacity: 1, transform: 'scale(1)' }}
+                              transition={{ type: 'spring', bounce: 0.25, duration: 0.22 }}
+                              className="font-mono text-lg font-black text-foreground tabular-nums"
+                            >
+                              {digitChar}
+                            </motion.span>
+                          ) : (
+                            <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/40" />
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
 
                   {/* Interactive 0-9 Keypad */}

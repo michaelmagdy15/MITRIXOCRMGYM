@@ -1,28 +1,94 @@
-/* Inzan-only dark-mode palette. Portalled dialogs inherit these root tokens too.
- *
- * Readability goals (active when html.dark is set):
- *  - No pure #000 surfaces or pure #fff text: soft charcoal + off-white cuts glare.
- *  - Body text ~13-15:1 contrast, secondary text >= 7:1, status colours >= 4.5:1.
- *  - Three clearly separated surface levels: page < card < raised/popover.
- *  - In Light Mode (html:not(.dark)), standard light tokens from index.css apply cleanly!
+/* INZAN Athletics Official Brandbook Theme System (Dark & Light Modes)
+ * Palette: Black #000000, Carbon #1A1A1A, Graphite #2B2B2B, White #FFFFFF
+ * Typography: Michroma (Bank Gothic stand-in) uppercase spaced headings + Mulish (Avenir Light stand-in) body
+ * Strictly scoped to [data-tenant-theme="inzanathletics"] so Strike Boxing stays untouched.
  */
+
+/* ── Global INZAN Brandbook Typography & Multi-Device Guardrails (Light & Dark) ── */
+[data-tenant-theme="inzanathletics"] {
+  --font-inzan-display: 'Michroma', 'Bank Gothic', sans-serif;
+  --font-inzan-body: 'Mulish', 'Geist Variable', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Mulish', 'Geist Variable', system-ui, -apple-system, sans-serif;
+  --font-heading: 'Michroma', 'Bank Gothic', sans-serif;
+}
+
+[data-tenant-theme="inzanathletics"] body {
+  font-family: 'Mulish', 'Geist Variable', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+
+[data-tenant-theme="inzanathletics"] .inzan-display,
+[data-tenant-theme="inzanathletics"] .inzan-eyebrow {
+  font-family: 'Michroma', 'Bank Gothic', sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  overflow-wrap: anywhere;
+}
+
+[data-tenant-theme="inzanathletics"] .inzan-display {
+  font-weight: 400;
+  line-height: 1.28;
+}
+
+[data-tenant-theme="inzanathletics"] .inzan-eyebrow {
+  font-size: 0.6875rem;
+  line-height: 1.45;
+  letter-spacing: 0.18em;
+}
+
+/* Primary page headings adopt Brandbook display voice cleanly without overflowing mobile viewports */
+[data-tenant-theme="inzanathletics"] main h1,
+[data-tenant-theme="inzanathletics"] main > div > h2:first-child,
+[data-tenant-theme="inzanathletics"] main > div > div > h2:first-child {
+  font-family: 'Michroma', 'Bank Gothic', sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+/* Narrow phones, Samsung Flip/Fold cover screens & iPhone SE/Mini responsiveness */
+@media (max-width: 480px) {
+  [data-tenant-theme="inzanathletics"] .inzan-display {
+    letter-spacing: 0.09em;
+  }
+  [data-tenant-theme="inzanathletics"] main h1 {
+    font-size: clamp(1.05rem, 4.4vw, 1.35rem);
+    letter-spacing: 0.06em;
+  }
+}
+
+/* Prevent wide tables or modals from blowing out narrow mobile / foldable viewports */
+[data-tenant-theme="inzanathletics"] [data-slot="table-container"] {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Older Android WebView / Safari viewport fallback */
+[data-tenant-theme="inzanathletics"] .min-h-\[100dvh\] {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+/* ── Official Brandbook DARK Mode (Carbon #1A1A1A, Black #000000, Graphite #2B2B2B, White #FFFFFF) ── */
 html.dark[data-tenant-theme="inzanathletics"] {
   color-scheme: dark;
 
-  /* Surfaces */
-  --inzan-bg: #131315;
-  --inzan-surface: #1c1c1f;
-  --inzan-raised: #232327;
-  --inzan-subtle: #2b2b30;
-  --inzan-line: #36363c;
-  --inzan-line-strong: #4a4a52;
+  --inzan-black: #000000;
+  --inzan-bg: #1A1A1A;
+  --inzan-surface: #1A1A1A;
+  --inzan-raised: #222224;
+  --inzan-subtle: #2B2B2B;
+  --inzan-line: #2B2B2B;
+  --inzan-line-strong: #46464E;
 
-  /* Text */
-  --inzan-text: #e6e6e9;
-  --inzan-text-muted: #a8a8b0;
-  --inzan-text-faint: #8a8a93;
+  --inzan-text: #FFFFFF;
+  --inzan-text-muted: #B0B0B8;
+  --inzan-text-faint: #8C8C96;
 
-  /* Status (tuned for dark surfaces) */
+  /* Status tints (restrained on dark surfaces) */
   --inzan-red: #f28b8b;
   --inzan-green: #6fd69a;
   --inzan-amber: #f2c46d;
@@ -38,8 +104,8 @@ html.dark[data-tenant-theme="inzanathletics"] {
   --card-foreground: var(--inzan-text);
   --popover: var(--inzan-raised);
   --popover-foreground: var(--inzan-text);
-  --primary: var(--inzan-text);
-  --primary-foreground: var(--inzan-bg);
+  --primary: #FFFFFF;
+  --primary-foreground: #000000;
   --secondary: var(--inzan-subtle);
   --secondary-foreground: var(--inzan-text);
   --muted: var(--inzan-subtle);
@@ -49,51 +115,161 @@ html.dark[data-tenant-theme="inzanathletics"] {
   --destructive: var(--inzan-red);
   --border: var(--inzan-line);
   --input: var(--inzan-line);
-  --ring: #8c8c96;
-  --sidebar: #18181b;
+  --ring: #A8A8B0;
+  --sidebar: #0F0F10;
   --sidebar-foreground: var(--inzan-text);
-  --sidebar-primary: var(--inzan-text);
-  --sidebar-primary-foreground: var(--inzan-bg);
+  --sidebar-primary: #FFFFFF;
+  --sidebar-primary-foreground: #000000;
   --sidebar-accent: var(--inzan-subtle);
   --sidebar-accent-foreground: var(--inzan-text);
   --sidebar-border: var(--inzan-line);
-  --sidebar-ring: #8c8c96;
-  --chart-1: #e6e6e9;
-  --chart-2: #b4b4bc;
-  --chart-3: #8a8a93;
-  --chart-4: #64646c;
-  --chart-5: #45454c;
-  --chrome: linear-gradient(135deg, var(--inzan-subtle), var(--inzan-surface), var(--inzan-bg));
+  --sidebar-ring: #A8A8B0;
+  --chart-1: #FFFFFF;
+  --chart-2: #B8B8C0;
+  --chart-3: #888890;
+  --chart-4: #5C5C64;
+  --chart-5: #2B2B2B;
+  --chrome: linear-gradient(135deg, var(--inzan-subtle), var(--inzan-surface), var(--inzan-black));
   --chrome-deep: var(--inzan-subtle);
   --chrome-shine: #ffffff1f;
   --strike-warm: var(--inzan-surface);
   --brand-accent: var(--inzan-subtle) !important;
   --brand-accent-muted: var(--inzan-subtle) !important;
-  --color-zinc-950: var(--inzan-bg);
-  --color-zinc-900: var(--inzan-surface);
+  --color-zinc-950: var(--inzan-black);
+  --color-zinc-900: var(--inzan-bg);
   --color-zinc-800: var(--inzan-subtle);
-  --color-neutral-950: var(--inzan-bg);
-  --color-neutral-900: var(--inzan-surface);
+  --color-neutral-950: var(--inzan-black);
+  --color-neutral-900: var(--inzan-bg);
   --color-neutral-800: var(--inzan-subtle);
 }
 
 html.dark[data-tenant-theme="inzanathletics"] body {
   background: var(--inzan-bg);
+  background-image: none;
   color: var(--inzan-text);
 }
 
-/* ── Legacy light-mode surfaces which predate semantic tokens. QR canvases, SVGs, and studio GIF stages stay intact. ── */
-html.dark[data-tenant-theme="inzanathletics"] :is(.bg-white, .bg-zinc-50, .bg-gray-50, .bg-slate-50, .bg-neutral-50):not([data-gif-stage="true"]) {
+/* ── Official Brandbook LIGHT Mode (#FFFFFF ground, #000000 ink, #2B2B2B secondary/borders) ── */
+html:not(.dark)[data-tenant-theme="inzanathletics"] {
+  color-scheme: light;
+
+  --inzan-black: #000000;
+  --inzan-bg: #FFFFFF;
+  --inzan-surface: #FFFFFF;
+  --inzan-raised: #F8F8FA;
+  --inzan-subtle: #F2F2F4;
+  --inzan-line: #DCDCE0;
+  --inzan-line-strong: #2B2B2B;
+
+  --inzan-text: #000000;
+  --inzan-text-muted: #4A4A52;
+  --inzan-text-faint: #686872;
+
+  --background: var(--inzan-bg);
+  --foreground: var(--inzan-text);
+  --card: var(--inzan-surface);
+  --card-foreground: var(--inzan-text);
+  --popover: #FFFFFF;
+  --popover-foreground: #000000;
+  --primary: #000000;
+  --primary-foreground: #FFFFFF;
+  --secondary: #F2F2F4;
+  --secondary-foreground: #000000;
+  --muted: #F2F2F4;
+  --muted-foreground: #4A4A52;
+  --accent: #F2F2F4;
+  --accent-foreground: #000000;
+  --destructive: #B91C1C;
+  --border: #DCDCE0;
+  --input: #CFCFD6;
+  --ring: #000000;
+  --sidebar: #FAFAFB;
+  --sidebar-foreground: #000000;
+  --sidebar-primary: #000000;
+  --sidebar-primary-foreground: #FFFFFF;
+  --sidebar-accent: #ECECEF;
+  --sidebar-accent-foreground: #000000;
+  --sidebar-border: #E2E2E6;
+  --sidebar-ring: #000000;
+  --chart-1: #000000;
+  --chart-2: #2B2B2B;
+  --chart-3: #686872;
+  --chart-4: #9E9EA8;
+  --chart-5: #D4D4DC;
+  --brand-accent: #000000 !important;
+  --brand-accent-muted: #2B2B2B !important;
+}
+
+html:not(.dark)[data-tenant-theme="inzanathletics"] body {
+  background: #FFFFFF;
+  background-image: none;
+  color: #000000;
+}
+
+/* Light Mode Contrast Guardrails: darken pale dark-only text classes when rendered on light surfaces */
+html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :is(.text-zinc-300, .text-slate-300, .text-gray-300):not([class*="bg-"]):not(button *) {
+  color: #3F3F46;
+}
+html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :is(.text-zinc-400, .text-slate-400, .text-gray-400) {
+  color: #52525B;
+}
+html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :is(.text-amber-300, .text-amber-400, .text-yellow-300, .text-yellow-400) {
+  color: #92400E;
+}
+html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :is(.text-emerald-300, .text-emerald-400, .text-green-400) {
+  color: #047857;
+}
+html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :is(.text-rose-300, .text-rose-400, .text-red-400) {
+  color: #BE123C;
+}
+html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :is(.text-sky-300, .text-sky-400, .text-blue-300, .text-blue-400) {
+  color: #0369A1;
+}
+/* Fix outline buttons accidentally styled with text-white inside Light Mode */
+html:not(.dark)[data-tenant-theme="inzanathletics"] [data-slot="button"].border-border.text-white:not([class*="bg-black"]):not([class*="bg-zinc-9"]):not([class*="bg-emerald-"]):not([class*="bg-rose-"]):not([class*="bg-[#"]) {
+  color: #000000;
+  background-color: #FFFFFF;
+}
+html:not(.dark)[data-tenant-theme="inzanathletics"] :is(input, textarea, select)::placeholder {
+  color: #686872;
+  opacity: 1;
+}
+html:not(.dark)[data-tenant-theme="inzanathletics"] :is(input, textarea, select, button[data-slot="select-trigger"]):is(:disabled, [readonly]) {
+  opacity: 1;
+  color: #27272A;
+  background-color: #F4F4F5;
+  border-color: #D4D4D8;
+  -webkit-text-fill-color: #27272A;
+}
+
+/* Explicitly dark Brandbook portals stay crisp regardless of global Light/Dark switch */
+[data-tenant-theme="inzanathletics"] .inzan-dark-surface {
+  background-color: #1A1A1A;
+  color: #FFFFFF;
+  --background: #1A1A1A;
+  --foreground: #FFFFFF;
+  --card: #1A1A1A;
+  --card-foreground: #FFFFFF;
+  --popover: #222224;
+  --popover-foreground: #FFFFFF;
+  --border: #2B2B2B;
+  --input: #2B2B2B;
+  --muted: #2B2B2B;
+  --muted-foreground: #B0B0B8;
+}
+
+/* ── Dark Mode Legacy Surface Normalization ── */
+html.dark[data-tenant-theme="inzanathletics"] :is(.bg-white, .bg-zinc-50, .bg-gray-50, .bg-slate-50, .bg-neutral-50):not([data-gif-stage="true"]):not([data-slot="button"]) {
   background-color: var(--inzan-surface);
   color: var(--inzan-text);
 }
-html.dark[data-tenant-theme="inzanathletics"] :is(.bg-zinc-100, .bg-gray-100, .bg-slate-100, .bg-neutral-100) {
+html.dark[data-tenant-theme="inzanathletics"] :is(.bg-zinc-100, .bg-gray-100, .bg-slate-100, .bg-neutral-100):not([data-slot="button"]) {
   background-color: var(--inzan-subtle);
 }
-html.dark[data-tenant-theme="inzanathletics"] :is(.bg-black, .bg-zinc-950, .bg-neutral-950) {
+html.dark[data-tenant-theme="inzanathletics"] :is(.bg-black, .bg-zinc-950, .bg-neutral-950):not([data-slot="button"]) {
   background-color: var(--inzan-bg);
 }
-html.dark[data-tenant-theme="inzanathletics"] :is(.text-black, .text-zinc-900, .text-gray-900, .text-slate-900, .text-neutral-900, .text-zinc-800, .text-gray-800, .text-slate-800, .text-zinc-700, .text-gray-700, .text-slate-700) {
+html.dark[data-tenant-theme="inzanathletics"] :is(.text-black, .text-zinc-900, .text-gray-900, .text-slate-900, .text-neutral-900, .text-zinc-800, .text-gray-800, .text-slate-800, .text-zinc-700, .text-gray-700, .text-slate-700):not([data-slot="button"].bg-white) {
   color: var(--inzan-text);
 }
 html.dark[data-tenant-theme="inzanathletics"] :is(.text-zinc-500, .text-zinc-600, .text-gray-500, .text-gray-600, .text-slate-500, .text-slate-600, .text-neutral-500, .text-neutral-600) {
@@ -103,24 +279,21 @@ html.dark[data-tenant-theme="inzanathletics"] :is(.text-zinc-400, .text-gray-400
   color: var(--inzan-text-faint);
 }
 
-/* Light gradients (e.g. from-white to-gray-50) would paint a white card under light text. */
+/* Light gradients → dark surface */
 html.dark[data-tenant-theme="inzanathletics"] :is([class*="from-white"], [class*="from-gray-50"], [class*="from-slate-50"], [class*="from-zinc-50"], [class*="from-gray-100"], [class*="from-slate-100"]):is([class*="bg-gradient-"], [class*="bg-linear-"]) {
   background-image: none;
   background-color: var(--inzan-surface);
 }
-/* Translucent light surfaces at >= 50% opacity read as solid white/gray on dark. Low-alpha (/5–/30) highlights are intentional and left alone. */
 html.dark[data-tenant-theme="inzanathletics"] :is(.bg-white\/50, .bg-white\/60, .bg-white\/70, .bg-white\/80, .bg-white\/90, .bg-white\/95) {
   background-color: var(--inzan-surface);
 }
 html.dark[data-tenant-theme="inzanathletics"] :is(.bg-gray-50\/50, .bg-gray-50\/80, .bg-slate-50\/50, .bg-slate-50\/80, .bg-zinc-50\/50, .bg-zinc-50\/80, .bg-zinc-100\/50, .bg-gray-100\/50) {
   background-color: var(--inzan-raised);
 }
-/* Light pastel tints at partial opacity. */
 html.dark[data-tenant-theme="inzanathletics"] :is(.bg-amber-50\/50, .bg-amber-50\/70) { background-color: rgb(242 196 109 / 0.12); }
 html.dark[data-tenant-theme="inzanathletics"] :is(.bg-red-50\/50) { background-color: rgb(242 139 139 / 0.12); }
 html.dark[data-tenant-theme="inzanathletics"] :is(.bg-emerald-50\/50) { background-color: rgb(111 214 154 / 0.12); }
 html.dark[data-tenant-theme="inzanathletics"] :is(.bg-blue-50\/40, .bg-indigo-50\/30) { background-color: rgb(127 178 245 / 0.10); }
-/* Bright light-mode hairlines look like glowing white lines on dark surfaces. */
 html.dark[data-tenant-theme="inzanathletics"] :is(.border-gray-50, .border-gray-100, .border-gray-200, .border-zinc-100, .border-zinc-200, .border-zinc-200\/50, .border-slate-100, .border-slate-200) {
   border-color: var(--inzan-line);
 }
@@ -128,7 +301,7 @@ html.dark[data-tenant-theme="inzanathletics"] :is(.divide-gray-100, .divide-gray
   border-color: var(--inzan-line);
 }
 
-/* ── Disabled / read-only form fields: stay legible instead of fading to 50%. ── */
+/* Disabled / read-only fields in Dark Mode */
 html.dark[data-tenant-theme="inzanathletics"] :is(input, textarea, select, button[data-slot="select-trigger"]):is(:disabled, [readonly]) {
   opacity: 1;
   color: #c9c9cf;
@@ -141,7 +314,7 @@ html.dark[data-tenant-theme="inzanathletics"] :is(input, textarea)::placeholder 
   opacity: 1;
 }
 
-/* ── Light-mode pastel pills (bg-*-50/100 + text-*-600/700/800) → tinted dark chips. ── */
+/* Light-mode pastel pills → tinted dark chips */
 html.dark[data-tenant-theme="inzanathletics"] :is(.bg-red-50, .bg-red-100, .bg-rose-50, .bg-rose-100) { background-color: rgb(242 139 139 / 0.14); }
 html.dark[data-tenant-theme="inzanathletics"] :is(.bg-green-50, .bg-green-100, .bg-emerald-50, .bg-emerald-100) { background-color: rgb(111 214 154 / 0.14); }
 html.dark[data-tenant-theme="inzanathletics"] :is(.bg-amber-50, .bg-amber-100, .bg-yellow-50, .bg-yellow-100) { background-color: rgb(242 196 109 / 0.14); }
@@ -166,7 +339,6 @@ html.dark[data-tenant-theme="inzanathletics"] :is(.border-amber-200, .border-amb
 html.dark[data-tenant-theme="inzanathletics"] :is(.border-blue-200, .border-blue-300, .border-sky-200, .border-indigo-200) { border-color: rgb(127 178 245 / 0.35); }
 html.dark[data-tenant-theme="inzanathletics"] :is(.border-purple-200, .border-violet-200) { border-color: rgb(196 163 245 / 0.35); }
 
-/* ── Solid saturated status badges (e.g. Active / Expiring / Hold) → calm tinted chips. ── */
 html.dark[data-tenant-theme="inzanathletics"] [class*="group/badge"]:is(.bg-green-500, .bg-green-600, .bg-emerald-500, .bg-emerald-600) {
   background-color: rgb(111 214 154 / 0.16); color: var(--inzan-green); border-color: rgb(111 214 154 / 0.38);
 }
@@ -183,40 +355,42 @@ html.dark[data-tenant-theme="inzanathletics"] [class*="group/badge"]:is(.bg-purp
   background-color: rgb(196 163 245 / 0.16); color: var(--inzan-violet); border-color: rgb(196 163 245 / 0.38);
 }
 
-/* Solid destructive fills keep a dark, readable red with light text (token is now a light red). */
 html.dark[data-tenant-theme="inzanathletics"] :is(.bg-destructive, .bg-red-500, .bg-red-600):not([class*="group/badge"]) {
   background-color: #b83c3c;
   color: #fdf2f2;
 }
 
-/* ── Buttons ── */
-html.dark[data-tenant-theme="inzanathletics"] [data-slot="button"].bg-primary,
+/* Monochrome High-Contrast Primary Buttons in Dark Mode (unless explicitly colored) */
+html.dark[data-tenant-theme="inzanathletics"] [data-slot="button"].bg-primary:not([class*="bg-emerald-"]):not([class*="bg-rose-"]):not([class*="bg-amber-"]):not([class*="bg-blue-"]):not([class*="bg-red-"]):not([class*="bg-zinc-"]) {
+  background: #FFFFFF;
+  color: #000000;
+  border-color: #FFFFFF;
+}
+html.dark[data-tenant-theme="inzanathletics"] [data-slot="button"].bg-primary:not([class*="bg-emerald-"]):not([class*="bg-rose-"]):not([class*="bg-amber-"]):not([class*="bg-blue-"]):not([class*="bg-red-"]):not([class*="bg-zinc-"]):hover {
+  background: #E4E4E7;
+  color: #000000;
+}
 html.dark[data-tenant-theme="inzanathletics"] [data-slot="button"][class*="bg-gradient-"] {
   background: var(--inzan-subtle);
   color: var(--inzan-text);
   border-color: var(--inzan-line-strong);
 }
-html.dark[data-tenant-theme="inzanathletics"] [data-slot="button"].bg-primary:hover { background: #34343a; }
 
-/* High-contrast primary CTA on authentication screens (Login & Sign Up) */
 html.dark[data-tenant-theme="inzanathletics"] [data-slot="button"][data-auth-cta="true"],
 html.dark[data-tenant-theme="inzanathletics"] [data-slot="button"][data-auth-cta="true"].bg-primary {
-  background: var(--inzan-text);
-  color: var(--inzan-bg);
+  background: #FFFFFF;
+  color: #000000;
   border-color: transparent;
 }
 html.dark[data-tenant-theme="inzanathletics"] [data-slot="button"][data-auth-cta="true"]:hover,
 html.dark[data-tenant-theme="inzanathletics"] [data-slot="button"][data-auth-cta="true"].bg-primary:hover {
-  background: #ffffff;
-  color: #0d0d0f;
-}
-html.dark[data-tenant-theme="inzanathletics"] [data-slot="button"][data-auth-cta="true"]:active {
-  background: #d4d4d8;
+  background: #E4E4E7;
+  color: #000000;
 }
 
-/* ── Segmented Tabs & Pill Bars ── */
+/* Segmented Tabs & Pill Bars */
 html.dark[data-tenant-theme="inzanathletics"] [data-slot="tabs-list"]:not(.sr-only):not(.bg-transparent):not([data-variant="line"]) {
-  background-color: var(--inzan-surface);
+  background-color: var(--inzan-black);
   border: 1px solid var(--inzan-line);
   border-radius: 0.75rem;
 }
@@ -229,10 +403,10 @@ html.dark[data-tenant-theme="inzanathletics"] [data-slot="tabs-list"]:not(.sr-on
   background-color: var(--inzan-subtle);
   color: var(--inzan-text);
   border-color: var(--inzan-line-strong);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+  box-shadow: none;
 }
 
-/* ── Logo & splash (Dark Mode) ── */
+/* Logo & splash contrast */
 html.dark img[src="/inzanlogo.png"],
 html.dark img[src*="inzanlogo"],
 html.dark img[src="/strikelogo.png"],
@@ -240,13 +414,11 @@ html.dark img[src*="strikelogo.png"] {
   filter: brightness(0) invert(1);
   opacity: 0.96;
 }
-html.dark[data-tenant-theme="inzanathletics"] #mobile-splash { background: var(--inzan-bg); }
-html.dark[data-tenant-theme="inzanathletics"] :is(.mobile-splash-bg, .mobile-splash-overlay) { background: var(--inzan-bg); }
-html.dark[data-tenant-theme="inzanathletics"] .mobile-splash-glow { background: radial-gradient(circle, var(--inzan-subtle), transparent); }
-html.dark[data-tenant-theme="inzanathletics"] .mobile-splash-bar-fill { background: var(--inzan-text); }
+html.dark[data-tenant-theme="inzanathletics"] #mobile-splash { background: #000000; }
+html.dark[data-tenant-theme="inzanathletics"] :is(.mobile-splash-bg, .mobile-splash-overlay) { background: #000000; }
+html.dark[data-tenant-theme="inzanathletics"] .mobile-splash-bar-fill { background: #FFFFFF; }
 
-/* ── Text selection ── */
-html.dark[data-tenant-theme="inzanathletics"] ::selection { background: rgb(127 178 245 / 0.35); color: #ffffff; }
+html.dark[data-tenant-theme="inzanathletics"] ::selection { background: rgb(255 255 255 / 0.25); color: #ffffff; }
 
 @media print {
   html.dark[data-tenant-theme="inzanathletics"] body { background: white; color: black; }

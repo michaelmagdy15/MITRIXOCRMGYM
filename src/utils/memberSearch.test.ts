@@ -102,4 +102,38 @@ test('Inzan Dual Search Helpers (ID-Only vs Broad Account Info)', async (t) => {
     assert.equal(matchMemberAccountInfo({ ...memberWithPhone821, isDeleted: true }, '821').matched, false);
     assert.equal(matchMemberAccountInfo({ ...memberWithPhone821, mergedInto: 'doc_x' }, '821').matched, false);
   });
+
+  await t.test('5. Primary Member ID 4705 (Lama) strictly outranks legacy redgitsId/cardId/secondaryBarcodes 4705 (Sayed)', () => {
+    const sayed = {
+      id: 'redgits-4705',
+      memberId: 'O451',
+      barcode: 'O451',
+      cardId: '4705',
+      redgitsId: '4705',
+      secondaryBarcodes: ['O451', '4705'],
+      name: 'Sayed el salamony',
+      status: 'Active',
+    };
+    const lama = {
+      id: 'redgits-5575',
+      memberId: '4705',
+      barcode: 'Q1469',
+      cardId: '5575',
+      memberCode: '5575',
+      redgitsId: '5575',
+      secondaryBarcodes: ['4705', '5575', 'Q1469'],
+      name: 'Lama Tourky',
+      status: 'Active',
+    };
+
+    const idLama = matchMemberIdOnly(lama, '4705');
+    const idSayed = matchMemberIdOnly(sayed, '4705');
+    assert.equal(idLama.matched, true);
+    assert.equal(idSayed.matched, true);
+    assert.ok(idLama.score > idSayed.score, `Expected Lama (${idLama.score}) > Sayed (${idSayed.score})`);
+
+    const accLama = matchMemberAccountInfo(lama, '4705');
+    const accSayed = matchMemberAccountInfo(sayed, '4705');
+    assert.ok(accLama.score > accSayed.score, `Expected Lama account score (${accLama.score}) > Sayed (${accSayed.score})`);
+  });
 });

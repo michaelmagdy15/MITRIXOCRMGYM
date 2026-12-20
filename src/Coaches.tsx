@@ -20,6 +20,12 @@ import { format, parseISO } from 'date-fns';
 import PayoutCalculator from './components/PayoutCalculator';
 import { FitnessAssessmentQueue } from './components/FitnessAssessmentQueue';
 import { GymPayrollHub } from './components/GymPayrollHub';
+import {
+  CoachRosterSchedulerModal,
+  CoachRosterSchedulerPanel,
+  CoachTargetRef,
+  clientBelongsToCoach,
+} from './components/CoachRosterSchedulerModal';
 
 export default function Coaches() {
   const { currentUser, canAccessSettings, ptPackageRecords, clients, payments, users, features, coaches, addCoach, updateCoach, deleteCoach, createPortalAccountForCoach } = useAppContext();
@@ -50,6 +56,8 @@ export default function Coaches() {
   const [isCreatingAccount, setIsCreatingAccount] = useState(false);
   const [isResettingPassword, setIsResettingPassword] = useState(false);
   const [copiedCoachId, setCopiedCoachId] = useState<string | null>(null);
+  const [rosterCoachModal, setRosterCoachModal] = useState<CoachTargetRef | null>(null);
+  const [rosterInitialTab, setRosterInitialTab] = useState<'assign' | 'schedule'>('assign');
 
   const handleCreatePortalAccount = async () => {
     if (!managingCoach) return;
@@ -111,14 +119,6 @@ export default function Coaches() {
     { key: 'saturday',  label: 'Saturday' },
     { key: 'sunday',    label: 'Sunday' },
   ];
-
-  if (!canAccessSettings) {
-    return (
-      <div className="flex items-center justify-center h-full">
-        <p className="text-muted-foreground">You do not have permission to view this page.</p>
-      </div>
-    );
-  }
 
   const handleAdd = async () => {
     if (name) {
@@ -322,22 +322,43 @@ export default function Coaches() {
   const activeCoachCount = React.useMemo(() => coaches.filter(c => c.active).length, [coaches]);
   const inactiveCoachCount = React.useMemo(() => coaches.filter(c => !c.active).length, [coaches]);
 
+  if (!canAccessSettings) {
+    return (
+      <div className="flex items-center justify-center h-full">
+        <p className="text-muted-foreground">You do not have permission to view this page.</p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       {isInzan && (
-        <Tabs value={activeCoachTab} onValueChange={(v: any) => setActiveCoachTab(v)} className="w-full">
-          <TabsList className="flex sm:grid w-full sm:max-w-xl sm:grid-cols-3 overflow-x-auto no-scrollbar">
-            <TabsTrigger value="coaches" className="flex items-center gap-2">
-              <Users className="w-4 h-4 shrink-0" /> Trainers & Coaches
-            </TabsTrigger>
-            <TabsTrigger value="assessments" className="flex items-center gap-2">
-              <Briefcase className="w-4 h-4 shrink-0" /> Assessment Queue
-            </TabsTrigger>
-            <TabsTrigger value="payroll" className="flex items-center gap-2">
-              <DollarSign className="w-4 h-4 shrink-0" /> Monthly Payroll
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
+        <div className="grid grid-cols-1 min-[420px]:grid-cols-3 gap-1.5 rounded-xl bg-muted/60 p-1.5 border border-border w-full sm:max-w-2xl">
+          {[
+            { id: 'coaches' as const, label: 'Trainers & Coaches', icon: Users },
+            { id: 'assessments' as const, label: 'Assessment Queue', icon: Briefcase },
+            { id: 'payroll' as const, label: 'Monthly Payroll', icon: DollarSign },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const activeTab = activeCoachTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                data-pill="true"
+                onClick={() => setActiveCoachTab(tab.id)}
+                className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer text-center ${
+                  activeTab
+                    ? 'bg-primary text-primary-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground hover:bg-muted/80'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
       )}
 
       {activeCoachTab === 'assessments' ? (
@@ -347,8 +368,8 @@ export default function Coaches() {
       ) : (
 
         <>
-          <div className="flex justify-between items-center">
-            <h2 className="text-2xl font-bold tracking-tight">Coach Management</h2>
+          <div className="flex flex-wrap justify-between items-center gap-3">
+            <h2 className="text-xl sm:text-2xl font-bold tracking-tight">Coach Management</h2>
         <Dialog open={isAddOpen} onOpenChange={(open) => { setIsAddOpen(open); if (!open) resetForm(); }}>
           <DialogTrigger render={<Button />}>
             <Plus className="mr-2 h-4 w-4" /> Add Coach
@@ -423,7 +444,7 @@ export default function Coaches() {
             </button>
           )}
         </div>
-        <div className="flex items-center gap-1.5 bg-muted/50 p-1 rounded-xl border w-fit">
+        <div className="grid grid-cols-3 sm:flex items-center gap-1 bg-muted/50 p-1 rounded-xl border w-full sm:w-fit">
           {([
             { id: 'all', label: `All (${coaches.length})` },
             { id: 'active', label: `Active (${activeCoachCount})` },
@@ -432,8 +453,9 @@ export default function Coaches() {
             <button
               key={tab.id}
               type="button"
+              data-pill="true"
               onClick={() => setCoachStatusFilter(tab.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer truncate ${
                 coachStatusFilter === tab.id
                   ? 'bg-primary text-primary-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground'
@@ -445,7 +467,171 @@ export default function Coaches() {
         </div>
       </div>
 
-      <Card>
+      {/* Responsive Mobile & Tablet Cards (< lg) — fits 320px foldables, iPhones & iPads with zero horizontal overflow */}
+      <div className="lg:hidden space-y-3">
+        {visibleCoaches.map((coach, idx) => {
+          const coachUser = users.find((u) => u.id === coach.userId || ((u.role === 'coach' || u.role === 'fitness_manager') && u.name?.toLowerCase() === coach.name.toLowerCase()));
+          const rawCoachId = coach.coachId || coachUser?.coachId;
+          const rowCoachId = rawCoachId && /^COACH-\d+$/i.test(rawCoachId) ? rawCoachId : undefined;
+          const rowEmail = coach.email || coachUser?.email;
+          const rowUserId = coach.userId || coachUser?.id;
+          const coachRef: CoachTargetRef = {
+            id: rowUserId || coach.id,
+            userId: rowUserId,
+            coachDocId: coach.id,
+            coachId: rowCoachId || rawCoachId,
+            name: coach.name,
+            email: rowEmail,
+            phone: coach.phone,
+          };
+          const assignedMembersCount = clients.filter((cl) => clientBelongsToCoach(cl, coachRef)).length;
+          const isManagerRole = isInzan && (coach.isFitnessManager || coachUser?.isFitnessManager || coachUser?.role === 'fitness_manager');
+
+          return (
+            <Card
+              key={coach.id}
+              className="overflow-hidden border border-border bg-card apple-card-enter apple-card-interactive"
+              style={{ '--stagger': Math.min(idx, 8) } as React.CSSProperties}
+            >
+              <CardContent className="p-3.5 sm:p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    {rowCoachId ? (
+                      <span className="font-mono font-bold text-xs bg-primary/10 text-primary px-2.5 py-1 rounded-md">
+                        {rowCoachId}
+                      </span>
+                    ) : rowUserId ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-[11px] gap-1 border-dashed border-amber-400/60 text-amber-600 dark:text-amber-300"
+                        onClick={async () => {
+                          try {
+                            const counterRef = doc(db, 'counters', 'coaches');
+                            const nextId = await runTransaction(db, async (transaction) => {
+                              const counterDoc = await transaction.get(counterRef);
+                              const currentId = counterDoc.exists() ? (counterDoc.data().lastId || 0) : 0;
+                              transaction.set(counterRef, { lastId: currentId + 1 }, { merge: true });
+                              return currentId + 1;
+                            });
+                            const newCoachId = `COACH-${String(nextId).padStart(3, '0')}`;
+                            await updateDoc(doc(db, 'coaches', coach.id), { coachId: newCoachId });
+                            await updateDoc(doc(db, 'users', rowUserId), { coachId: newCoachId });
+                            alert(`Assigned Coach ID: ${newCoachId} to ${coach.name}`);
+                          } catch (err: any) {
+                            alert(`Failed to assign ID: ${err?.message || String(err)}`);
+                          }
+                        }}
+                      >
+                        <Sparkles className="h-3 w-3" /> Assign ID
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-[11px] gap-1 border-dashed border-primary/40 text-primary"
+                        onClick={async () => {
+                          const res = await createPortalAccountForCoach(coach);
+                          if (res.success && res.user) {
+                            alert(`Created Coach Portal account for ${coach.name}.\nCoach ID: ${res.user.coachId}\nDefault Password: 12345678`);
+                          } else {
+                            alert(`Failed to create account: ${res.error || 'Unknown error'}`);
+                          }
+                        }}
+                      >
+                        <Sparkles className="h-3 w-3" /> Create ID
+                      </Button>
+                    )}
+                  </div>
+                  {coach.active ? (
+                    <Badge className="bg-green-500/10 text-green-600 dark:text-green-400 border-green-500/20" variant="outline">Active</Badge>
+                  ) : (
+                    <Badge variant="outline" className="text-muted-foreground border-muted-foreground/20">Inactive</Badge>
+                  )}
+                </div>
+
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="font-bold text-sm text-foreground">{coach.name}</p>
+                    {(coach as any).specialty && (
+                      <Badge variant="outline" className="text-[10px] font-medium bg-muted/60 text-muted-foreground">
+                        {(coach as any).specialty}
+                      </Badge>
+                    )}
+                    {isManagerRole && (
+                      <Badge variant="outline" className="bg-amber-500/10 text-amber-600 dark:text-amber-300 border-amber-500/30 text-[10px] gap-1 font-semibold">
+                        <Shield className="w-2.5 h-2.5" /> Fitness Manager
+                      </Badge>
+                    )}
+                  </div>
+                  {rowEmail && (
+                    <p className="text-[11px] text-muted-foreground font-mono break-all">{rowEmail}</p>
+                  )}
+                  <p className="text-xs font-mono text-foreground/80 flex items-center gap-1.5">
+                    <Phone className="h-3 w-3 text-muted-foreground shrink-0" />
+                    <span>{coach.phone || 'No phone on file'}</span>
+                  </p>
+                </div>
+
+                <div className="flex flex-col gap-2 pt-2.5 border-t border-border/60">
+                  <Button
+                    variant="default"
+                    size="sm"
+                    className={`w-full h-10 text-xs gap-1.5 font-bold whitespace-nowrap ${
+                      isInzan ? '' : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                    }`}
+                    onClick={() => {
+                      setRosterInitialTab('assign');
+                      setRosterCoachModal(coachRef);
+                    }}
+                  >
+                    <Users className="h-3.5 w-3.5 shrink-0" />
+                    <span>Members ({assignedMembersCount}) &amp; Schedule</span>
+                  </Button>
+                  <div className="flex items-center gap-1.5">
+                    {rowUserId && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="flex-1 min-w-0 h-9 text-xs gap-1 px-2.5 text-amber-600 dark:text-amber-300 border-amber-500/40 whitespace-nowrap"
+                        onClick={() => handleResetCoachPassword(rowUserId, coach.name)}
+                      >
+                        <RotateCcw className="h-3 w-3 shrink-0" />
+                        <span className="truncate">Reset PW</span>
+                      </Button>
+                    )}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="flex-1 min-w-0 h-9 gap-1.5 px-2.5 text-xs whitespace-nowrap"
+                      onClick={() => openManage(coach)}
+                    >
+                      <Briefcase className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">Manage</span>
+                    </Button>
+                    <Button variant="ghost" size="icon" className="h-9 w-9 shrink-0" onClick={() => openEdit(coach)} aria-label="Edit coach">
+                      <Edit className="h-4 w-4" />
+                    </Button>
+                    <Button variant="ghost" size="icon" className="text-destructive h-9 w-9 shrink-0 hover:bg-destructive/10" onClick={() => handleDelete(coach.id)} aria-label="Delete coach">
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          );
+        })}
+        {visibleCoaches.length === 0 && (
+          <Card>
+            <CardContent className="text-center text-muted-foreground py-8 text-sm">
+              {coaches.length === 0 ? 'No coaches found. Create one to get started.' : 'No coaches match your current search or filter.'}
+            </CardContent>
+          </Card>
+        )}
+      </div>
+
+      {/* Desktop Full Table (>= lg) */}
+      <Card className="hidden lg:block overflow-hidden">
         <CardContent className="p-0">
           <Table>
             <TableHeader>
@@ -466,6 +652,16 @@ export default function Coaches() {
                 const rowEmail = coach.email || coachUser?.email;
                 const rowUserId = coach.userId || coachUser?.id;
                 const rowHasAccount = Boolean(rowUserId);
+                const coachRef: CoachTargetRef = {
+                  id: rowUserId || coach.id,
+                  userId: rowUserId,
+                  coachDocId: coach.id,
+                  coachId: rowCoachId || rawCoachId,
+                  name: coach.name,
+                  email: rowEmail,
+                  phone: coach.phone,
+                };
+                const assignedMembersCount = clients.filter((cl) => clientBelongsToCoach(cl, coachRef)).length;
 
                 return (
                   <TableRow key={coach.id}>
@@ -551,7 +747,18 @@ export default function Coaches() {
                       )}
                     </TableCell>
                     <TableCell className="text-right">
-                      <div className="flex justify-end items-center gap-1.5">
+                      <div className="flex justify-end items-center gap-1.5 flex-wrap">
+                        <Button
+                          variant="default"
+                          size="sm"
+                          className="h-8 text-xs gap-1.5 font-bold bg-emerald-600 hover:bg-emerald-500 text-white"
+                          onClick={() => {
+                            setRosterInitialTab('assign');
+                            setRosterCoachModal(coachRef);
+                          }}
+                        >
+                          <Users className="h-3.5 w-3.5" /> Members ({assignedMembersCount}) &amp; Schedule
+                        </Button>
                         {rowUserId && (
                           <Button
                             variant="outline"
@@ -911,40 +1118,20 @@ export default function Coaches() {
 
               {/* Clients Tab */}
               <TabsContent value="clients" className="space-y-4">
-                {coachClients.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center p-8 bg-muted/20 border border-dashed rounded-lg gap-2 text-center">
-                    <Users className="h-10 w-10 text-muted-foreground/50" />
-                    <p className="text-sm font-medium">No clients found</p>
-                    <p className="text-xs text-muted-foreground">
-                      This coach has not been scheduled for any Private Training sessions yet.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="border rounded-lg overflow-hidden">
-                    <Table>
-                      <TableHeader className="bg-muted/40">
-                        <TableRow>
-                          <TableHead className="py-2.5">Client</TableHead>
-                          <TableHead className="py-2.5">Package Type</TableHead>
-                          <TableHead className="py-2.5 text-center">Sessions Trained</TableHead>
-                          <TableHead className="py-2.5 text-right">Remaining</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {coachClients.map(c => c && (
-                          <TableRow key={c.id}>
-                            <TableCell className="py-2.5">
-                              <p className="font-semibold text-xs">{c.name}</p>
-                              <p className="text-[10px] text-muted-foreground">{c.phone}</p>
-                            </TableCell>
-                            <TableCell className="py-2.5 text-xs max-w-[150px] truncate">{c.packageType}</TableCell>
-                            <TableCell className="py-2.5 text-center text-xs font-semibold">{c.sessionsTrained} attended</TableCell>
-                            <TableCell className="py-2.5 text-right text-xs font-mono font-semibold">{c.sessionsRemaining ?? '-'}</TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
+                {managingCoach && (
+                  <CoachRosterSchedulerPanel
+                    coach={{
+                      id: effectiveUserId || managingCoach.id,
+                      userId: effectiveUserId,
+                      coachDocId: managingCoach.id,
+                      coachId: effectiveCoachId || rawEffectiveCoachId,
+                      name: managingCoach.name,
+                      email: effectiveEmail,
+                      phone: managingCoach.phone,
+                    }}
+                    clients={clients}
+                    currentUserName={currentUser?.name || 'Admin'}
+                  />
                 )}
               </TabsContent>
 
@@ -1035,6 +1222,17 @@ export default function Coaches() {
         onConfirm={confirmDelete}
         variant="destructive"
         confirmText="Delete"
+      />
+
+      <CoachRosterSchedulerModal
+        open={Boolean(rosterCoachModal)}
+        onOpenChange={(open) => {
+          if (!open) setRosterCoachModal(null);
+        }}
+        coach={rosterCoachModal}
+        clients={clients}
+        initialTab={rosterInitialTab}
+        currentUserName={currentUser?.name || 'Admin'}
       />
     </div>
   );

@@ -231,7 +231,31 @@ export function MemberDocumentUploader({
     }
   };
 
-  const documents = Array.isArray(client.documents) ? client.documents : [];
+  const rawDocs = Array.isArray(client.documents) ? client.documents : [];
+  const documents = React.useMemo(() => {
+    const normalizeUrl = (u?: string) => {
+      if (!u) return '';
+      if (u.startsWith('http://') || u.startsWith('https://') || u.startsWith('data:') || u.startsWith('/')) {
+        if (u.startsWith('/uploads/') || u.startsWith('/assets/')) return `https://inzan.redgits.com${u}`;
+        return u;
+      }
+      return `https://inzan.redgits.com/${u}`;
+    };
+    const list: ClientDocument[] = rawDocs.map((d) => ({
+      ...d,
+      url: normalizeUrl(d.url),
+    }));
+    const natUrl = (client as any).nationalIdPhotoUrl;
+    if (natUrl && !list.some((d) => d.url === natUrl)) {
+      list.push({
+        id: `nat-id-${client.id}`,
+        name: 'National ID Scan',
+        url: normalizeUrl(natUrl),
+        uploadDate: client.createdAt || '',
+      });
+    }
+    return list;
+  }, [rawDocs, (client as any).nationalIdPhotoUrl, client.id, client.createdAt]);
 
   return (
     <div className="space-y-6 text-left">

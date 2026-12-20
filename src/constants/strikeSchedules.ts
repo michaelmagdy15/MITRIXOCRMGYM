@@ -5,7 +5,7 @@
  * Split into independent sessions for regular vs. pro tiers (15 spots each).
  */
 
-import { toCanonicalTier, CanonicalTier } from '../utils/memberCategories.js';
+import { toCanonicalTier, CanonicalTier, MemberCategory } from '../utils/memberCategories.js';
 
 export interface StrikeScheduleSlot {
   dayOfWeek: 0 | 1 | 2 | 3 | 4 | 5 | 6; // 0 = Sunday, 1 = Monday, ..., 6 = Saturday
@@ -14,7 +14,7 @@ export interface StrikeScheduleSlot {
   endTime: string;   // "18:00", "19:00", "20:00", "21:00", "22:00"
   timeDisplay: string; // "5:00 PM", "6:00 PM", etc.
   className: string;
-  tier: 'Kids Only' | 'Kids Pro' | 'Junior Only' | 'Junior Advanced' | 'Adults';
+  tier: MemberCategory;
   allowedTiers: string[];
   capacity: number;
   category: 'Kids' | 'Juniors' | 'Adults';
@@ -28,6 +28,40 @@ export interface StrikeBranchSchedule {
   slots: StrikeScheduleSlot[];
 }
 
+function buildKidsProgramSlots(
+  dayOfWeek: StrikeScheduleSlot['dayOfWeek'],
+  dayName: StrikeScheduleSlot['dayName'],
+  startTime: string,
+  endTime: string,
+  timeDisplay: string,
+  branchSuffix = ''
+): StrikeScheduleSlot[] {
+  const sfx = branchSuffix ? ` (${branchSuffix})` : '';
+  return [
+    { dayOfWeek, dayName, startTime, endTime, timeDisplay, className: `Kids Welcome Boxing${sfx}`, tier: 'Kids Welcome', allowedTiers: ['Kids Welcome'], capacity: 15, category: 'Kids' },
+    { dayOfWeek, dayName, startTime, endTime, timeDisplay, className: `Kids Boxing${sfx}`, tier: 'Kids Only', allowedTiers: ['Kids Only'], capacity: 15, category: 'Kids' },
+    { dayOfWeek, dayName, startTime, endTime, timeDisplay, className: `Kids Pro Boxing${sfx}`, tier: 'Kids Pro', allowedTiers: ['Kids Pro'], capacity: 15, category: 'Kids' },
+    { dayOfWeek, dayName, startTime, endTime, timeDisplay, className: `Kids Fighter Boxing${sfx}`, tier: 'Kids Fighter', allowedTiers: ['Kids Fighter'], capacity: 15, category: 'Kids' },
+  ];
+}
+
+function buildJuniorsProgramSlots(
+  dayOfWeek: StrikeScheduleSlot['dayOfWeek'],
+  dayName: StrikeScheduleSlot['dayName'],
+  startTime: string,
+  endTime: string,
+  timeDisplay: string,
+  branchSuffix = ''
+): StrikeScheduleSlot[] {
+  const sfx = branchSuffix ? ` (${branchSuffix})` : '';
+  return [
+    { dayOfWeek, dayName, startTime, endTime, timeDisplay, className: `Junior Welcome Boxing${sfx}`, tier: 'Junior Welcome', allowedTiers: ['Junior Welcome'], capacity: 15, category: 'Juniors' },
+    { dayOfWeek, dayName, startTime, endTime, timeDisplay, className: `Juniors Boxing${sfx}`, tier: 'Junior Only', allowedTiers: ['Junior Only'], capacity: 15, category: 'Juniors' },
+    { dayOfWeek, dayName, startTime, endTime, timeDisplay, className: `Juniors Pro Boxing${sfx}`, tier: 'Junior Pro', allowedTiers: ['Junior Pro'], capacity: 15, category: 'Juniors' },
+    { dayOfWeek, dayName, startTime, endTime, timeDisplay, className: `Junior Fighter Boxing${sfx}`, tier: 'Junior Fighter', allowedTiers: ['Junior Fighter'], capacity: 15, category: 'Juniors' },
+  ];
+}
+
 export const STRIKE_SCHEDULES: Record<'maxim' | 'mivida' | 'impact', StrikeBranchSchedule> = {
   maxim: {
     branchId: 'maxim',
@@ -36,52 +70,40 @@ export const STRIKE_SCHEDULES: Record<'maxim' | 'mivida' | 'impact', StrikeBranc
     displayName: 'Maxim Branch',
     slots: [
       // ── Sunday (0) ──
-      { dayOfWeek: 0, dayName: 'SUN', startTime: '17:00', endTime: '18:00', timeDisplay: '5:00 PM', className: 'Kids Boxing', tier: 'Kids Only', allowedTiers: ['Kids Only'], capacity: 15, category: 'Kids' },
-      { dayOfWeek: 0, dayName: 'SUN', startTime: '17:00', endTime: '18:00', timeDisplay: '5:00 PM', className: 'Kids Pro Boxing', tier: 'Kids Pro', allowedTiers: ['Kids Pro'], capacity: 15, category: 'Kids' },
-      { dayOfWeek: 0, dayName: 'SUN', startTime: '18:00', endTime: '19:00', timeDisplay: '6:00 PM', className: 'Juniors Boxing', tier: 'Junior Only', allowedTiers: ['Junior Only'], capacity: 15, category: 'Juniors' },
-      { dayOfWeek: 0, dayName: 'SUN', startTime: '18:00', endTime: '19:00', timeDisplay: '6:00 PM', className: 'Juniors Pro Boxing', tier: 'Junior Advanced', allowedTiers: ['Junior Advanced'], capacity: 15, category: 'Juniors' },
+      ...buildKidsProgramSlots(0, 'SUN', '17:00', '18:00', '5:00 PM'),
+      ...buildJuniorsProgramSlots(0, 'SUN', '18:00', '19:00', '6:00 PM'),
       { dayOfWeek: 0, dayName: 'SUN', startTime: '20:00', endTime: '21:00', timeDisplay: '8:00 PM', className: 'Adult Boxing & Conditioning', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' },
       { dayOfWeek: 0, dayName: 'SUN', startTime: '21:00', endTime: '22:00', timeDisplay: '9:00 PM', className: 'Adult Boxing & Conditioning', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' },
 
       // ── Monday (1) ──
-      { dayOfWeek: 1, dayName: 'MON', startTime: '18:00', endTime: '19:00', timeDisplay: '6:00 PM', className: 'Kids Boxing', tier: 'Kids Only', allowedTiers: ['Kids Only'], capacity: 15, category: 'Kids' },
-      { dayOfWeek: 1, dayName: 'MON', startTime: '18:00', endTime: '19:00', timeDisplay: '6:00 PM', className: 'Kids Pro Boxing', tier: 'Kids Pro', allowedTiers: ['Kids Pro'], capacity: 15, category: 'Kids' },
-      { dayOfWeek: 1, dayName: 'MON', startTime: '19:00', endTime: '20:00', timeDisplay: '7:00 PM', className: 'Juniors Boxing', tier: 'Junior Only', allowedTiers: ['Junior Only'], capacity: 15, category: 'Juniors' },
-      { dayOfWeek: 1, dayName: 'MON', startTime: '19:00', endTime: '20:00', timeDisplay: '7:00 PM', className: 'Juniors Pro Boxing', tier: 'Junior Advanced', allowedTiers: ['Junior Advanced'], capacity: 15, category: 'Juniors' },
+      ...buildKidsProgramSlots(1, 'MON', '18:00', '19:00', '6:00 PM'),
+      ...buildJuniorsProgramSlots(1, 'MON', '19:00', '20:00', '7:00 PM'),
       { dayOfWeek: 1, dayName: 'MON', startTime: '20:00', endTime: '21:00', timeDisplay: '8:00 PM', className: 'Adult Boxing & Conditioning', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' },
       { dayOfWeek: 1, dayName: 'MON', startTime: '21:00', endTime: '22:00', timeDisplay: '9:00 PM', className: 'Adult Boxing & Conditioning', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' },
 
       // ── Tuesday (2) ──
-      { dayOfWeek: 2, dayName: 'TUE', startTime: '17:00', endTime: '18:00', timeDisplay: '5:00 PM', className: 'Kids Boxing', tier: 'Kids Only', allowedTiers: ['Kids Only'], capacity: 15, category: 'Kids' },
-      { dayOfWeek: 2, dayName: 'TUE', startTime: '17:00', endTime: '18:00', timeDisplay: '5:00 PM', className: 'Kids Pro Boxing', tier: 'Kids Pro', allowedTiers: ['Kids Pro'], capacity: 15, category: 'Kids' },
-      { dayOfWeek: 2, dayName: 'TUE', startTime: '18:00', endTime: '19:00', timeDisplay: '6:00 PM', className: 'Juniors Boxing', tier: 'Junior Only', allowedTiers: ['Junior Only'], capacity: 15, category: 'Juniors' },
-      { dayOfWeek: 2, dayName: 'TUE', startTime: '18:00', endTime: '19:00', timeDisplay: '6:00 PM', className: 'Juniors Pro Boxing', tier: 'Junior Advanced', allowedTiers: ['Junior Advanced'], capacity: 15, category: 'Juniors' },
+      ...buildKidsProgramSlots(2, 'TUE', '17:00', '18:00', '5:00 PM'),
+      ...buildJuniorsProgramSlots(2, 'TUE', '18:00', '19:00', '6:00 PM'),
       { dayOfWeek: 2, dayName: 'TUE', startTime: '20:00', endTime: '21:00', timeDisplay: '8:00 PM', className: 'Adult Boxing & Conditioning', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' },
       { dayOfWeek: 2, dayName: 'TUE', startTime: '21:00', endTime: '22:00', timeDisplay: '9:00 PM', className: 'Adult Boxing & Conditioning', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' },
 
       // ── Wednesday (3) ──
-      { dayOfWeek: 3, dayName: 'WED', startTime: '18:00', endTime: '19:00', timeDisplay: '6:00 PM', className: 'Kids Boxing', tier: 'Kids Only', allowedTiers: ['Kids Only'], capacity: 15, category: 'Kids' },
-      { dayOfWeek: 3, dayName: 'WED', startTime: '18:00', endTime: '19:00', timeDisplay: '6:00 PM', className: 'Kids Pro Boxing', tier: 'Kids Pro', allowedTiers: ['Kids Pro'], capacity: 15, category: 'Kids' },
-      { dayOfWeek: 3, dayName: 'WED', startTime: '19:00', endTime: '20:00', timeDisplay: '7:00 PM', className: 'Juniors Boxing', tier: 'Junior Only', allowedTiers: ['Junior Only'], capacity: 15, category: 'Juniors' },
-      { dayOfWeek: 3, dayName: 'WED', startTime: '19:00', endTime: '20:00', timeDisplay: '7:00 PM', className: 'Juniors Pro Boxing', tier: 'Junior Advanced', allowedTiers: ['Junior Advanced'], capacity: 15, category: 'Juniors' },
+      ...buildKidsProgramSlots(3, 'WED', '18:00', '19:00', '6:00 PM'),
+      ...buildJuniorsProgramSlots(3, 'WED', '19:00', '20:00', '7:00 PM'),
       { dayOfWeek: 3, dayName: 'WED', startTime: '20:00', endTime: '21:00', timeDisplay: '8:00 PM', className: 'Adult Boxing & Conditioning', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' },
       { dayOfWeek: 3, dayName: 'WED', startTime: '21:00', endTime: '22:00', timeDisplay: '9:00 PM', className: 'Adult Boxing & Conditioning', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' },
 
       // ── Thursday (4) ──
-      { dayOfWeek: 4, dayName: 'THU', startTime: '17:00', endTime: '18:00', timeDisplay: '5:00 PM', className: 'Kids Boxing', tier: 'Kids Only', allowedTiers: ['Kids Only'], capacity: 15, category: 'Kids' },
-      { dayOfWeek: 4, dayName: 'THU', startTime: '17:00', endTime: '18:00', timeDisplay: '5:00 PM', className: 'Kids Pro Boxing', tier: 'Kids Pro', allowedTiers: ['Kids Pro'], capacity: 15, category: 'Kids' },
-      { dayOfWeek: 4, dayName: 'THU', startTime: '18:00', endTime: '19:00', timeDisplay: '6:00 PM', className: 'Juniors Boxing', tier: 'Junior Only', allowedTiers: ['Junior Only'], capacity: 15, category: 'Juniors' },
-      { dayOfWeek: 4, dayName: 'THU', startTime: '18:00', endTime: '19:00', timeDisplay: '6:00 PM', className: 'Juniors Pro Boxing', tier: 'Junior Advanced', allowedTiers: ['Junior Advanced'], capacity: 15, category: 'Juniors' },
+      ...buildKidsProgramSlots(4, 'THU', '17:00', '18:00', '5:00 PM'),
+      ...buildJuniorsProgramSlots(4, 'THU', '18:00', '19:00', '6:00 PM'),
       { dayOfWeek: 4, dayName: 'THU', startTime: '20:00', endTime: '21:00', timeDisplay: '8:00 PM', className: 'Adult Boxing & Conditioning', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' },
       { dayOfWeek: 4, dayName: 'THU', startTime: '21:00', endTime: '22:00', timeDisplay: '9:00 PM', className: 'Adult Boxing & Conditioning', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' },
 
       // Friday (5): OFF
 
       // ── Saturday (6) ──
-      { dayOfWeek: 6, dayName: 'SAT', startTime: '18:00', endTime: '19:00', timeDisplay: '6:00 PM', className: 'Kids Boxing', tier: 'Kids Only', allowedTiers: ['Kids Only'], capacity: 15, category: 'Kids' },
-      { dayOfWeek: 6, dayName: 'SAT', startTime: '18:00', endTime: '19:00', timeDisplay: '6:00 PM', className: 'Kids Pro Boxing', tier: 'Kids Pro', allowedTiers: ['Kids Pro'], capacity: 15, category: 'Kids' },
-      { dayOfWeek: 6, dayName: 'SAT', startTime: '19:00', endTime: '20:00', timeDisplay: '7:00 PM', className: 'Juniors Boxing', tier: 'Junior Only', allowedTiers: ['Junior Only'], capacity: 15, category: 'Juniors' },
-      { dayOfWeek: 6, dayName: 'SAT', startTime: '19:00', endTime: '20:00', timeDisplay: '7:00 PM', className: 'Juniors Pro Boxing', tier: 'Junior Advanced', allowedTiers: ['Junior Advanced'], capacity: 15, category: 'Juniors' },
+      ...buildKidsProgramSlots(6, 'SAT', '18:00', '19:00', '6:00 PM'),
+      ...buildJuniorsProgramSlots(6, 'SAT', '19:00', '20:00', '7:00 PM'),
       { dayOfWeek: 6, dayName: 'SAT', startTime: '20:00', endTime: '21:00', timeDisplay: '8:00 PM', className: 'Adult Boxing & Conditioning', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' },
       { dayOfWeek: 6, dayName: 'SAT', startTime: '21:00', endTime: '22:00', timeDisplay: '9:00 PM', className: 'Adult Boxing & Conditioning', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' }
     ]
@@ -127,23 +149,25 @@ export const STRIKE_SCHEDULES: Record<'maxim' | 'mivida' | 'impact', StrikeBranc
     title: 'STRIKE MIVIDA SCHEDULE',
     displayName: 'Mivida Branch',
     slots: [
-      // ── Wednesday (3) ──
-      { dayOfWeek: 3, dayName: 'WED', startTime: '17:00', endTime: '18:00', timeDisplay: '5:00 PM', className: 'Kids Boxing (Mivida)', tier: 'Kids Only', allowedTiers: ['Kids Only'], capacity: 15, category: 'Kids' },
-      { dayOfWeek: 3, dayName: 'WED', startTime: '17:00', endTime: '18:00', timeDisplay: '5:00 PM', className: 'Kids Pro Boxing (Mivida)', tier: 'Kids Pro', allowedTiers: ['Kids Pro'], capacity: 15, category: 'Kids' },
-      { dayOfWeek: 3, dayName: 'WED', startTime: '20:00', endTime: '21:00', timeDisplay: '8:00 PM', className: 'Adult Boxing (Mivida)', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' },
-
-      // ── Saturday (6) ──
-      { dayOfWeek: 6, dayName: 'SAT', startTime: '17:00', endTime: '18:00', timeDisplay: '5:00 PM', className: 'Kids Boxing (Mivida)', tier: 'Kids Only', allowedTiers: ['Kids Only'], capacity: 15, category: 'Kids' },
-      { dayOfWeek: 6, dayName: 'SAT', startTime: '17:00', endTime: '18:00', timeDisplay: '5:00 PM', className: 'Kids Pro Boxing (Mivida)', tier: 'Kids Pro', allowedTiers: ['Kids Pro'], capacity: 15, category: 'Kids' },
-
       // ── Sunday (0) ──
       { dayOfWeek: 0, dayName: 'SUN', startTime: '20:00', endTime: '21:00', timeDisplay: '8:00 PM', className: 'Adult Boxing (Mivida)', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' },
 
       // ── Monday (1) ──
+      ...buildKidsProgramSlots(1, 'MON', '17:00', '18:00', '5:00 PM', 'Mivida'),
+      ...buildJuniorsProgramSlots(1, 'MON', '18:00', '19:00', '6:00 PM', 'Mivida'),
       { dayOfWeek: 1, dayName: 'MON', startTime: '20:00', endTime: '21:00', timeDisplay: '8:00 PM', className: 'Adult Boxing (Mivida)', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' },
 
       // ── Tuesday (2) ──
-      { dayOfWeek: 2, dayName: 'TUE', startTime: '20:00', endTime: '21:00', timeDisplay: '8:00 PM', className: 'Adult Boxing (Mivida)', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' }
+      { dayOfWeek: 2, dayName: 'TUE', startTime: '20:00', endTime: '21:00', timeDisplay: '8:00 PM', className: 'Adult Boxing (Mivida)', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' },
+
+      // ── Wednesday (3) ──
+      ...buildKidsProgramSlots(3, 'WED', '17:00', '18:00', '5:00 PM', 'Mivida'),
+      ...buildJuniorsProgramSlots(3, 'WED', '18:00', '19:00', '6:00 PM', 'Mivida'),
+      { dayOfWeek: 3, dayName: 'WED', startTime: '20:00', endTime: '21:00', timeDisplay: '8:00 PM', className: 'Adult Boxing (Mivida)', tier: 'Adults', allowedTiers: ['Adults'], capacity: 20, category: 'Adults' },
+
+      // ── Saturday (6) ──
+      ...buildKidsProgramSlots(6, 'SAT', '17:00', '18:00', '5:00 PM', 'Mivida'),
+      ...buildJuniorsProgramSlots(6, 'SAT', '18:00', '19:00', '6:00 PM', 'Mivida')
     ]
   }
 };
@@ -178,11 +202,11 @@ export function generateStrikeClassesForDateRange(
       for (const slot of matchingSlots) {
         const startIso = `${dateStr}T${slot.startTime}:00`;
         const endIso = `${dateStr}T${slot.endTime}:00`;
-        // Deterministic ID includes tier slug to prevent collisions between concurrent sessions
-        const tierSlug = (slot.tier || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const id = `strike_${key}_${dateStr}_${slot.startTime.replace(':', '')}_${tierSlug}`;
-
         const canonicalTiers: CanonicalTier[] = slot.allowedTiers.map(toCanonicalTier);
+        // Deterministic ID includes tier slug (preserving legacy 'junioradvanced' ID for JUNIORS_PRO)
+        const tierSlug = (slot.tier || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const idTierSlug = canonicalTiers[0] === 'JUNIORS_PRO' ? 'junioradvanced' : tierSlug;
+        const id = `strike_${key}_${dateStr}_${slot.startTime.replace(':', '')}_${idTierSlug}`;
 
         generated.push({
           id,

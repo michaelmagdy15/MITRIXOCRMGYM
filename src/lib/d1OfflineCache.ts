@@ -22,12 +22,83 @@ export interface OfflineOutboxEntry {
 export interface OfflineCachedDoc {
   id: string;
   data: Record<string, unknown>;
+  updatedAt?: number;
 }
 
-const DB_NAME = 'inzan-d1-cache-v1';
 const DB_VERSION = 1;
 const STORE_DOCS = 'docs';
 const STORE_OUTBOX = 'outbox';
+
+let explicitCacheTenantId: string | null = null;
+
+function sanitizeCacheTenantSlug(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.trim().toLowerCase();
+  if (!clean) return null;
+  if (clean === 'inzan') return 'inzanathletics';
+  if (clean === 'strikeboxing') return 'strike';
+  return /^[a-z0-9][a-z0-9_-]{0,62}$/.test(clean) ? clean : null;
+}
+
+export function resolveOfflineCacheTenantId(): string {
+  if (explicitCacheTenantId) return explicitCacheTenantId;
+  try {
+    if (typeof window !== 'undefined') {
+      const dynCfg = (window as unknown as { __FIREBASE_CONFIG__?: { tenantId?: string } })
+        .__FIREBASE_CONFIG__;
+      const fromCfg = sanitizeCacheTenantSlug(dynCfg?.tenantId);
+
+      const search = window.location?.search || '';
+      if (search) {
+        const qTenant = sanitizeCacheTenantSlug(new URLSearchParams(search).get('tenant'));
+        if (qTenant) return qTenant;
+      }
+
+      const host = (window.location?.hostname || '').toLowerCase();
+      if (host === 'localhost' || host === '127.0.0.1') {
+        try {
+          const devTenant = sanitizeCacheTenantSlug(sessionStorage.getItem('__dev_tenant__'));
+          if (devTenant) return devTenant;
+        } catch {
+          // ignore sessionStorage restrictions
+        }
+      }
+
+      if (fromCfg) return fromCfg;
+      if (host.includes('inzanathletics') || host.includes('inzan')) return 'inzanathletics';
+      if (host.includes('strike-egy') || host.includes('strikeboxing') || host.startsWith('strike.')) {
+        return 'strike';
+      }
+      if (host.startsWith('vbt.') || host.includes('vbt-camp')) return 'vbt';
+
+      const parts = host.split('.');
+      if (
+        parts.length >= 3 &&
+        !['www', 'admin', 'app', 'portal', 'db', 'api'].includes(parts[0] || '')
+      ) {
+        const sub = sanitizeCacheTenantSlug(parts[0]);
+        if (sub) return sub;
+      }
+    }
+  } catch {
+    // non-browser / SSR fallback
+  }
+  return 'inzanathletics';
+}
+
+export function getOfflineCacheDbName(tenantId?: string): string {
+  const resolved = sanitizeCacheTenantSlug(tenantId) || resolveOfflineCacheTenantId();
+  return `mitrixo-cache-${resolved}-v2`;
+}
+
+export function setOfflineCacheTenantId(tenantId: string | null): void {
+  const next = tenantId ? sanitizeCacheTenantSlug(tenantId) : null;
+  if (next !== explicitCacheTenantId) {
+    explicitCacheTenantId = next;
+    dbPromise = null;
+    dbPromiseName = null;
+  }
+}
 
 // In-memory fallback store for SSR / Node / Vitest environments without IndexedDB
 const memDocs = new Map<string, CachedDocRecord>();
@@ -35,10 +106,14 @@ const hydratedCollections = new Set<string>();
 const lastColCacheWriteMs = new Map<string, number>();
 const LARGE_COL_CACHE_THRESHOLD = 250;
 const LARGE_COL_CACHE_COOLDOWN_MS = 60_000;
+const pendingCacheQueue = new Map<string, { colPath: string; records: CachedDocRecord[] }>();
+let pendingCacheTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingCacheIdleHandle: number | null = null;
 let memOutbox: OfflineOutboxEntry[] = [];
 let memOutboxSeq = 1;
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
+let dbPromiseName: string | null = null;
 
 function hasIndexedDb(): boolean {
   return typeof indexedDB !== 'undefined';
@@ -46,8 +121,10 @@ function hasIndexedDb(): boolean {
 
 async function getDb(): Promise<IDBPDatabase | null> {
   if (!hasIndexedDb()) return null;
-  if (!dbPromise) {
-    dbPromise = openDB(DB_NAME, DB_VERSION, {
+  const targetDbName = getOfflineCacheDbName();
+  if (!dbPromise || dbPromiseName !== targetDbName) {
+    dbPromiseName = targetDbName;
+    dbPromise = openDB(targetDbName, DB_VERSION, {
       upgrade(db) {
         if (!db.objectStoreNames.contains(STORE_DOCS)) {
           const docsStore = db.createObjectStore(STORE_DOCS, { keyPath: 'key' });
@@ -135,6 +212,55 @@ export async function cacheDoc(
   }
 }
 
+function scheduleIdlePersistence(fn: () => void, fallbackMs = 180): void {
+  if (typeof window !== 'undefined' && typeof (window as any).requestIdleCallback === 'function') {
+    if (pendingCacheIdleHandle !== null && typeof (window as any).cancelIdleCallback === 'function') {
+      (window as any).cancelIdleCallback(pendingCacheIdleHandle);
+    }
+    pendingCacheIdleHandle = (window as any).requestIdleCallback(
+      () => {
+        pendingCacheIdleHandle = null;
+        fn();
+      },
+      { timeout: 1200 }
+    );
+    return;
+  }
+  if (pendingCacheTimer !== null) {
+    clearTimeout(pendingCacheTimer);
+  }
+  pendingCacheTimer = setTimeout(() => {
+    pendingCacheTimer = null;
+    fn();
+  }, fallbackMs);
+}
+
+async function flushPendingIdbWrites(): Promise<void> {
+  if (pendingCacheQueue.size === 0) return;
+  const jobs = Array.from(pendingCacheQueue.values());
+  pendingCacheQueue.clear();
+  try {
+    const db = await getDb();
+    if (!db) return;
+    const chunkSize = 100;
+    for (const job of jobs) {
+      for (let i = 0; i < job.records.length; i += chunkSize) {
+        const chunk = job.records.slice(i, i + chunkSize);
+        const tx = db.transaction(STORE_DOCS, 'readwrite');
+        for (const rec of chunk) {
+          void tx.store.put(rec);
+        }
+        await tx.done;
+        if (i + chunkSize < job.records.length) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 16));
+        }
+      }
+    }
+  } catch {
+    // Non-fatal cache write error
+  }
+}
+
 export async function cacheDocs(
   colPath: string,
   docs: OfflineCachedDoc[]
@@ -148,7 +274,7 @@ export async function cacheDocs(
       docId: d.id,
       data: d.data,
       deleted: false,
-      updatedAt: nowMs,
+      updatedAt: typeof d.updatedAt === 'number' && d.updatedAt > 0 ? d.updatedAt : nowMs,
     };
     memDocs.set(rec.key, rec);
     return rec;
@@ -163,25 +289,16 @@ export async function cacheDocs(
   }
   lastColCacheWriteMs.set(colPath, nowMs);
 
-  try {
-    const db = await getDb();
-    if (db) {
-      const chunkSize = 250;
-      for (let i = 0; i < records.length; i += chunkSize) {
-        const chunk = records.slice(i, i + chunkSize);
-        const tx = db.transaction(STORE_DOCS, 'readwrite');
-        for (const rec of chunk) {
-          void tx.store.put(rec);
-        }
-        await tx.done;
-        if (i + chunkSize < records.length) {
-          await new Promise<void>((resolve) => setTimeout(resolve, 0));
-        }
-      }
-    }
-  } catch {
-    // Non-fatal cache write error
+  // Defer IndexedDB batch writes to browser idle time so frame rendering stays responsive
+  if (typeof window === 'undefined') {
+    pendingCacheQueue.set(colPath, { colPath, records });
+    await flushPendingIdbWrites();
+    return;
   }
+  pendingCacheQueue.set(colPath, { colPath, records });
+  scheduleIdlePersistence(() => {
+    void flushPendingIdbWrites();
+  });
 }
 
 export async function removeCachedDoc(colPath: string, docId: string): Promise<void> {
@@ -244,20 +361,62 @@ export async function getCachedDoc(
   return { hit: false, exists: false };
 }
 
+export function markCollectionHydrated(colPath: string): void {
+  if (colPath) hydratedCollections.add(colPath);
+}
+
+export async function restoreCachedDocState(
+  colPath: string,
+  docId: string,
+  prev: { hit: boolean; exists: boolean; data?: Record<string, unknown> }
+): Promise<void> {
+  if (prev.exists && prev.data) {
+    await cacheDoc(colPath, docId, prev.data);
+    return;
+  }
+  if (prev.hit && !prev.exists) {
+    await removeCachedDoc(colPath, docId);
+    return;
+  }
+  const key = docKey(colPath, docId);
+  memDocs.delete(key);
+  try {
+    const db = await getDb();
+    if (db) {
+      await db.delete(STORE_DOCS, key);
+    }
+  } catch {
+    // Non-fatal rollback delete error
+  }
+}
+
+function collectMemDocsForCol(colPath: string): CachedDocRecord[] {
+  const list: CachedDocRecord[] = [];
+  for (const r of memDocs.values()) {
+    if (r.colPath === colPath && !r.deleted) {
+      list.push(r);
+    }
+  }
+  return list;
+}
+
+function listCachedColRecordsSync(colPath: string): CachedDocRecord[] | null {
+  if (!hydratedCollections.has(colPath) && hasIndexedDb()) {
+    return null;
+  }
+  return collectMemDocsForCol(colPath);
+}
+
 async function listCachedColRecords(colPath: string): Promise<CachedDocRecord[]> {
   if (hydratedCollections.has(colPath)) {
-    const memList: CachedDocRecord[] = [];
-    for (const r of memDocs.values()) {
-      if (r.colPath === colPath && !r.deleted) {
-        memList.push(r);
-      }
-    }
-    return memList;
+    return collectMemDocsForCol(colPath);
   }
   try {
     const db = await getDb();
     if (db) {
       const rows = (await db.getAllFromIndex(STORE_DOCS, 'by_col', colPath)) as CachedDocRecord[];
+      // Yield off the IDBRequest success handler before hydrating thousands of records into memory
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
       for (const r of rows) {
         memDocs.set(r.key, r);
       }
@@ -267,13 +426,7 @@ async function listCachedColRecords(colPath: string): Promise<CachedDocRecord[]>
   } catch {
     // Fall back to memory map
   }
-  const list: CachedDocRecord[] = [];
-  for (const r of memDocs.values()) {
-    if (r.colPath === colPath && !r.deleted) {
-      list.push(r);
-    }
-  }
-  return list;
+  return collectMemDocsForCol(colPath);
 }
 
 // ---------------------------------------------------------------------------
@@ -368,16 +521,10 @@ function matchesFilterNode(doc: CachedDocRecord, node: unknown): boolean {
   return true;
 }
 
-export async function queryCachedDocs(
+function filterAndSortCachedRecords(
+  all: CachedDocRecord[],
   serialized: Record<string, unknown>
-): Promise<{ hit: boolean; docs: OfflineCachedDoc[] }> {
-  const colPath = String(serialized.colPath || '');
-  if (!colPath) return { hit: false, docs: [] };
-  const all = await listCachedColRecords(colPath);
-  if (all.length === 0) {
-    return { hit: false, docs: [] };
-  }
-
+): OfflineCachedDoc[] {
   const filters = Array.isArray(serialized.filters) ? serialized.filters : [];
   let filtered = all.filter((rec) => filters.every((node) => matchesFilterNode(rec, node)));
 
@@ -405,9 +552,38 @@ export async function queryCachedDocs(
     filtered = filtered.slice(-limitToLastVal);
   }
 
+  return filtered.map((rec) => ({ id: rec.docId, data: rec.data, updatedAt: rec.updatedAt }));
+}
+
+export function queryCachedDocsSync(
+  serialized: Record<string, unknown>
+): { hit: boolean; docs: OfflineCachedDoc[] } {
+  const colPath = String(serialized.colPath || '');
+  if (!colPath) return { hit: false, docs: [] };
+  const all = listCachedColRecordsSync(colPath);
+  if (!all) return { hit: false, docs: [] };
+  if (all.length === 0) {
+    return hydratedCollections.has(colPath) ? { hit: true, docs: [] } : { hit: false, docs: [] };
+  }
   return {
     hit: true,
-    docs: filtered.map((rec) => ({ id: rec.docId, data: rec.data })),
+    docs: filterAndSortCachedRecords(all, serialized),
+  };
+}
+
+export async function queryCachedDocs(
+  serialized: Record<string, unknown>
+): Promise<{ hit: boolean; docs: OfflineCachedDoc[] }> {
+  const colPath = String(serialized.colPath || '');
+  if (!colPath) return { hit: false, docs: [] };
+  const all = await listCachedColRecords(colPath);
+  if (all.length === 0) {
+    return hydratedCollections.has(colPath) ? { hit: true, docs: [] } : { hit: false, docs: [] };
+  }
+
+  return {
+    hit: true,
+    docs: filterAndSortCachedRecords(all, serialized),
   };
 }
 

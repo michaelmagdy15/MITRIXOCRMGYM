@@ -37,6 +37,7 @@ import * as sharedService from '../services/sharedServices';
 import * as outboxProcessor from '../services/outbox/outboxProcessor';
 import { useAuth } from './AuthContext';
 import { useSettings } from './SettingsContext';
+import { useHeaderSearch } from './HeaderSearchContext';
 import { cleanData } from '../utils';
 import { exportDatabaseToJson } from '../services/backupService';
 
@@ -84,7 +85,8 @@ const CRMContext = createContext<CRMContextType | undefined>(undefined);
 
 export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { currentUser, effectiveRole, isSuperUser } = useAuth();
-  const { searchQuery, setSalesTarget } = useSettings();
+  const { setSalesTarget } = useSettings();
+  const { searchQuery } = useHeaderSearch();
 
   const [baseClients, setBaseClients] = useState<Omit<Client, 'comments'>[]>([]);
   const [payments, setPayments] = useState<Payment[]>([]);

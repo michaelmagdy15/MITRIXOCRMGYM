@@ -10,7 +10,7 @@ import {
   getDocs
 } from 'firebase/firestore';
 import { db, auth, createFirebaseUser } from '../firebase';
-import { User, UserRole, UserId, InzanDepartment, InzanJobTitle } from '../types';
+import { User, UserRole, UserId, InzanDepartment, InzanJobTitle, UiModePolicy } from '../types';
 import { cleanData } from '../utils';
 import { addAuditLog } from './auditService';
 
@@ -48,6 +48,7 @@ export interface InviteUserOptions {
   can_assign_leads?: boolean;
   isFitnessManager?: boolean;
   coachId?: string;
+  uiModePolicy?: UiModePolicy;
 }
 
 export const inviteUser = async (
@@ -92,7 +93,8 @@ export const inviteUser = async (
     ...(options?.can_delete_records !== undefined ? { can_delete_records: options.can_delete_records } : {}),
     ...(options?.can_assign_leads !== undefined ? { can_assign_leads: options.can_assign_leads } : {}),
     ...(options?.isFitnessManager !== undefined ? { isFitnessManager: options.isFitnessManager } : (role === 'fitness_manager' ? { isFitnessManager: true } : {})),
-    ...(options?.coachId ? { coachId: options.coachId } : {})
+    ...(options?.coachId ? { coachId: options.coachId } : {}),
+    uiModePolicy: options?.uiModePolicy || 'simple_only'
   };
 
   await setDoc(doc(db, 'users', uid), cleanData(newUser));

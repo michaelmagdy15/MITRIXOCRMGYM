@@ -4,7 +4,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Clock, MapPin, Sparkles, RefreshCw, CheckCircle2, Users, LayoutGrid, CalendarDays, ArrowRight } from 'lucide-react';
-import { doc, writeBatch } from 'firebase/firestore';
+import { doc, getDoc, writeBatch } from 'firebase/firestore';
 import { db } from '../firebase';
 import { toast } from 'sonner';
 
@@ -75,14 +75,20 @@ export default function StrikeWeeklyScheduleView({
 
     try {
       const classesToSeed = generateStrikeClassesForDateRange(new Date(), 60, selectedBranch);
-      const chunkSize = 400;
+      const chunkSize = 200;
       for (let i = 0; i < classesToSeed.length; i += chunkSize) {
         const chunk = classesToSeed.slice(i, i + chunkSize);
+        const snaps = await Promise.all(chunk.map(item => getDoc(doc(db, 'classSchedules', item.id))));
         const batch = writeBatch(db);
-        for (const item of chunk) {
+        chunk.forEach((item, idx) => {
           const ref = doc(db, 'classSchedules', item.id);
-          batch.set(ref, item, { merge: true });
-        }
+          if (snaps[idx]?.exists()) {
+            const { attendees, waitlist, bookedSpots, createdAt, ...metadata } = item;
+            batch.set(ref, metadata, { merge: true });
+          } else {
+            batch.set(ref, item, { merge: true });
+          }
+        });
         await batch.commit();
       }
 
@@ -463,8 +469,8 @@ export default function StrikeWeeklyScheduleView({
             K
           </div>
           <div>
-            <div className="font-bold text-xs text-foreground">Kids / Pro Classes</div>
-            <p className="text-[10px] text-muted-foreground">All Kids & Kids Pro members</p>
+            <div className="font-bold text-xs text-foreground">Kids Programs (4 Tiers)</div>
+            <p className="text-[10px] text-muted-foreground">Welcome · Kids · Kids Pro · Fighter</p>
           </div>
         </div>
 
@@ -473,8 +479,8 @@ export default function StrikeWeeklyScheduleView({
             J
           </div>
           <div>
-            <div className="font-bold text-xs text-foreground">Juniors / Advanced</div>
-            <p className="text-[10px] text-muted-foreground">All Junior members</p>
+            <div className="font-bold text-xs text-foreground">Juniors Programs (4 Tiers)</div>
+            <p className="text-[10px] text-muted-foreground">Welcome · Juniors · Pro · Fighter</p>
           </div>
         </div>
 

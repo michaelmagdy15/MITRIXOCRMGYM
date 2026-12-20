@@ -19,7 +19,7 @@ import { getEffectivePaymentCollected } from '../utils/pricing';
 
 
 const CommissionReport: React.FC = () => {
-  const { commissionRates, updateCommissionRates, users, branding, clients, payments } = useAppContext();
+  const { commissionRates, updateCommissionRates, users, branding, clients, payments, can } = useAppContext();
   const { currentUser } = useAuth();
 
   const [selectedMonth, setSelectedMonth] = useState(format(new Date(), 'yyyy-MM'));
@@ -29,7 +29,12 @@ const CommissionReport: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
 
-  const isManager = currentUser?.role === 'admin' || currentUser?.role === 'manager';
+  const isManager =
+    currentUser?.role === 'admin' ||
+    currentUser?.role === 'manager' ||
+    currentUser?.role === 'super_admin' ||
+    currentUser?.role === 'crm_admin' ||
+    can('coaches.edit_payout_rates');
 
   const handleSaveRates = async () => {
     setSaving(true);

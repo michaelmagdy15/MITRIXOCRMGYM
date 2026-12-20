@@ -138,7 +138,8 @@ export const addComment = async (clientId: ClientId, text: string, author: strin
 
   await addDoc(collection(db, 'clients', clientId, 'comments'), commentData);
   await updateDoc(doc(db, 'clients', clientId), {
-    lastContactDate: new Date().toISOString()
+    lastContactDate: commentData.date,
+    lastComment: commentData,
   });
 };
 

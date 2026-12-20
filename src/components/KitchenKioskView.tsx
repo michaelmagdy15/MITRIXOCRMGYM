@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { collection, onSnapshot, query, orderBy, updateDoc, doc, addDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { JuiceBarOrder, Client } from '../types';
@@ -12,11 +12,41 @@ import {
   Hash,
   User as UserIcon,
   Bell,
+  BellRing,
   LogOut,
   Search,
   Sparkles,
-  Check
+  Check,
+  Copy,
+  Volume2,
+  Smartphone,
 } from 'lucide-react';
+
+function playKitchenAlertChime(): void {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const notes = [880, 1174.66, 1396.91]; // A5 -> D6 -> F6 crisp kitchen ping
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const start = ctx.currentTime + idx * 0.14;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.exponentialRampToValueAtTime(0.28, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.3);
+    });
+    setTimeout(() => ctx.close().catch(() => {}), 1000);
+  } catch {
+    // Audio playback can be blocked until user interaction
+  }
+}
 
 interface KitchenKioskViewProps {
   onLogout?: () => void;
@@ -30,13 +60,89 @@ export function KitchenKioskView({ onLogout, isEmbedded = false }: KitchenKioskV
   const [searchQuery, setSearchQuery] = useState('');
   const [processingOrderId, setProcessingOrderId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [onShift, setOnShift] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const knownOrderIdsRef = useRef<Set<string>>(new Set());
+  const hasLoadedInitialRef = useRef(false);
+  const wakeLockRef = useRef<any>(null);
+  const onShiftRef = useRef(false);
+  onShiftRef.current = onShift;
+
+  const triggerShiftPing = useCallback((headline: string, detail: string) => {
+    playKitchenAlertChime();
+    try {
+      navigator.vibrate?.([220, 100, 220, 100, 320]);
+    } catch {
+      // Ignore if vibrate unsupported
+    }
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try {
+        new Notification(headline, { body: detail });
+      } catch {
+        // Ignore on mobile contexts without Notification constructor
+      }
+    }
+    showToast(`${headline} · ${detail}`);
+  }, []);
+
+  useEffect(() => {
+    const ticker = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(ticker);
+  }, []);
+
+  useEffect(() => {
+    let released = false;
+    const syncWakeLock = async () => {
+      if (!onShift) {
+        if (wakeLockRef.current) {
+          wakeLockRef.current.release().catch(() => {});
+          wakeLockRef.current = null;
+        }
+        return;
+      }
+      try {
+        if ('wakeLock' in navigator && !released) {
+          wakeLockRef.current = await (navigator as any).wakeLock.request('screen');
+        }
+      } catch {
+        // Ignore if battery saver blocks wake lock
+      }
+    };
+    syncWakeLock();
+    return () => {
+      released = true;
+      if (wakeLockRef.current) {
+        wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+    };
+  }, [onShift]);
 
   useEffect(() => {
     const q = query(collection(db, 'juiceBarOrders'), orderBy('createdAt', 'desc'));
     const unsubOrders = onSnapshot(
       q,
       (snap) => {
-        setOrders(snap.docs.map((d) => ({ id: d.id, ...d.data() } as JuiceBarOrder)));
+        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as JuiceBarOrder));
+        if (!hasLoadedInitialRef.current) {
+          list.forEach((o) => knownOrderIdsRef.current.add(o.id));
+          hasLoadedInitialRef.current = true;
+        } else {
+          const brandNewPending = list.filter(
+            (o) => !knownOrderIdsRef.current.has(o.id) && o.status === 'Pending'
+          );
+          list.forEach((o) => knownOrderIdsRef.current.add(o.id));
+          if (brandNewPending.length > 0 && onShiftRef.current) {
+            const first = brandNewPending[0]!;
+            const itemsPreview = (first.items || []).map((i) => `${i.quantity}x ${i.name}`).join(', ');
+            triggerShiftPing(
+              `New Earth's Kitchen Order (${brandNewPending.length})`,
+              `${first.clientName || 'Member'}: ${itemsPreview || 'View queue'}`
+            );
+          }
+        }
+        setOrders(list);
       },
       (err) => {
         console.error('[KitchenKioskView] Failed to load juiceBarOrders:', err);
@@ -217,8 +323,68 @@ export function KitchenKioskView({ onLogout, isEmbedded = false }: KitchenKioskV
           </div>
         </div>
 
-        <div className="flex items-center gap-3 w-full md:w-auto">
-          <div className="relative flex-1 md:w-72">
+        <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
+          <button
+            type="button"
+            onClick={async () => {
+              const next = !onShift;
+              setOnShift(next);
+              if (next) {
+                playKitchenAlertChime();
+                if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+                  try {
+                    await Notification.requestPermission();
+                  } catch {
+                    // Ignore permission error
+                  }
+                }
+                showToast('Shift phone alerts ON — chime, vibrate & screen wake active');
+              } else {
+                showToast('Shift alerts muted');
+              }
+            }}
+            className={`flex items-center gap-2 px-3.5 py-2.5 rounded-xl border text-xs font-black uppercase tracking-wider transition-all ${
+              onShift
+                ? 'bg-emerald-500 text-black border-emerald-400 shadow-lg shadow-emerald-500/20'
+                : 'bg-amber-500/15 text-amber-300 border-amber-500/40 hover:bg-amber-500/25'
+            }`}
+          >
+            {onShift ? <BellRing className="w-4 h-4 animate-pulse" /> : <Smartphone className="w-4 h-4" />}
+            <span>{onShift ? 'Shift Alerts ON' : 'Start Shift Alerts'}</span>
+          </button>
+
+          {onShift && (
+            <button
+              type="button"
+              onClick={() => triggerShiftPing("Earth's Kitchen Test Ping", 'Phone chime + vibration verified')}
+              className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#161616] hover:bg-[#222] text-gray-200 border border-[#2a2a2a] text-xs font-bold"
+              title="Test phone chime and vibration"
+            >
+              <Volume2 className="w-4 h-4 text-emerald-400" />
+              <span>Test Ping</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={async () => {
+              const url = `${window.location.origin}/kitchen`;
+              try {
+                await navigator.clipboard.writeText(url);
+                setCopiedLink(true);
+                showToast(`Copied mobile kitchen link: ${url}`);
+                setTimeout(() => setCopiedLink(false), 2500);
+              } catch {
+                showToast(url);
+              }
+            }}
+            className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#161616] hover:bg-[#222] text-gray-200 border border-[#2a2a2a] text-xs font-bold"
+          >
+            {copiedLink ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+            <span>{copiedLink ? 'Link Copied' : 'Copy Phone Link'}</span>
+          </button>
+
+          <div className="relative flex-1 md:w-64">
             <Search className="w-4 h-4 text-gray-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -311,21 +477,43 @@ export function KitchenKioskView({ onLogout, isEmbedded = false }: KitchenKioskV
                 }`}
               >
                 <div>
-                  {/* Top Bar: Status Badge & Pickup Time */}
+                  {/* Top Bar: Status Badge, Wait Timer & Pickup Time */}
                   <div className="flex items-center justify-between gap-2 pb-4 mb-4 border-b border-white/10">
-                    <span
-                      className={`px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-widest border ${
-                        isPending
-                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                          : isPreparing
-                          ? 'bg-blue-500/20 text-blue-300 border-blue-500/40'
-                          : isReady
-                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                          : 'bg-gray-800 text-gray-400 border-gray-700'
-                      }`}
-                    >
-                      {order.status}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-widest border ${
+                          isPending
+                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                            : isPreparing
+                            ? 'bg-blue-500/20 text-blue-300 border-blue-500/40'
+                            : isReady
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                            : 'bg-gray-800 text-gray-400 border-gray-700'
+                        }`}
+                      >
+                        {order.status}
+                      </span>
+                      {!isCompleted && (() => {
+                        const rawTs = (order as unknown as { createdAt?: string; orderedAt?: string }).createdAt || (order as unknown as { orderedAt?: string }).orderedAt;
+                        if (!rawTs) return null;
+                        const parsed = new Date(rawTs).getTime();
+                        if (Number.isNaN(parsed)) return null;
+                        const mins = Math.max(0, Math.floor((nowMs - parsed) / 60000));
+                        return (
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              mins >= 10
+                                ? 'bg-rose-500/25 text-rose-300'
+                                : mins >= 5
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : 'bg-white/10 text-gray-300'
+                            }`}
+                          >
+                            {mins}m ago
+                          </span>
+                        );
+                      })()}
+                    </div>
 
                     <div className="flex items-center gap-1.5 text-xs font-bold text-gray-300 bg-black/40 px-3 py-1 rounded-lg border border-white/10">
                       <Clock className="w-3.5 h-3.5 text-emerald-400" />

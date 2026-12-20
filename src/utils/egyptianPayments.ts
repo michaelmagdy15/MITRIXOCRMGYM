@@ -2,6 +2,7 @@ import type { Client, Payment, PaymentMethodType } from '../types';
 import { getTenantId } from '../firebase';
 import { normalizeWhatsAppPhone } from './whatsappTemplates';
 import { getEffectivePaymentCollected } from './pricing';
+import { getPaymentTenderColumns } from './paymentTenders';
 
 const getDefaultClubName = () => {
   try {
@@ -177,6 +178,10 @@ export interface EtaTaxExportRow {
   packageType: string;
   category: string;
   method: string;
+  cashEgp: number;
+  cardEgp: number;
+  instapayEgp: number;
+  otherEgp: number;
   instapayRef: string;
   instapayVerified: string;
   netBeforeVatEgp: number;
@@ -218,10 +223,21 @@ export function generateEgyptianEtaTaxCsv(
     totalNetEgp += netBeforeVat;
     totalVatEgp += vatAmount;
 
+    const tenderCols = getPaymentTenderColumns(p);
     const methodDesc =
-      p.secondaryMethod && p.secondaryTenderAmount
-        ? `${p.method} (${p.primaryTenderAmount || 0}) + ${p.secondaryMethod} (${p.secondaryTenderAmount})`
+      tenderCols.legs.length >= 2
+        ? tenderCols.legs.map((l) => `${l.method} (${l.amount})`).join(' + ')
         : p.method;
+    const refs = Array.from(
+      new Set(
+        [
+          p.instapayRef,
+          ...tenderCols.legs.map((l) => l.instapayRef),
+        ]
+          .filter(Boolean)
+          .map((s) => String(s).trim())
+      )
+    ).join(' / ');
 
     rows.push({
       receiptSerial: p.receiptSerial || p.id.substring(0, 8).toUpperCase(),
@@ -233,8 +249,12 @@ export function generateEgyptianEtaTaxCsv(
       packageType: p.packageType || '',
       category: p.package_category_type || 'Memberships',
       method: methodDesc,
-      instapayRef: p.instapayRef || '',
-      instapayVerified: p.method === 'Instapay' || p.secondaryMethod === 'Instapay'
+      cashEgp: tenderCols.cash,
+      cardEgp: tenderCols.card,
+      instapayEgp: tenderCols.instapay,
+      otherEgp: tenderCols.other,
+      instapayRef: refs,
+      instapayVerified: tenderCols.hasInstapay
         ? p.instapayVerified
           ? 'Verified'
           : 'Pending'
@@ -264,6 +284,10 @@ export function generateEgyptianEtaTaxCsv(
     'Package',
     'Category',
     'Payment Method',
+    'Cash (EGP)',
+    'Credit / Visa (EGP)',
+    'InstaPay (EGP)',
+    'Other Tender (EGP)',
     'InstaPay Reference',
     'InstaPay Verification',
     'Net Before VAT (EGP)',
@@ -285,6 +309,10 @@ export function generateEgyptianEtaTaxCsv(
         r.packageType,
         r.category,
         r.method,
+        r.cashEgp.toFixed(2),
+        r.cardEgp.toFixed(2),
+        r.instapayEgp.toFixed(2),
+        r.otherEgp.toFixed(2),
         r.instapayRef,
         r.instapayVerified,
         r.netBeforeVatEgp.toFixed(2),

@@ -4,6 +4,7 @@ import {
   isUpdateAvailable,
   buildCacheBustUrl,
   shouldAllowAutoReload,
+  isChunkLoadErrorMessage,
 } from './appUpdateManager';
 
 function createMemoryStorage(initial: Record<string, string> = {}) {
@@ -53,4 +54,18 @@ test('buildCacheBustUrl adds or replaces _v while preserving path, query params,
     '/attendance?_v=new456&branch=1'
   );
   assert.equal(buildCacheBustUrl('/', 'xyz'), '/?_v=xyz');
+});
+
+test('isChunkLoadErrorMessage identifies Safari, Chrome, Firefox, and MIME chunk errors without false positives', () => {
+  assert.equal(isChunkLoadErrorMessage('Importing a module script failed.'), true);
+  assert.equal(
+    isChunkLoadErrorMessage('Failed to fetch dynamically imported module: https://admin.inzanathletics.com/assets/Clients-r3-123.js'),
+    true
+  );
+  assert.equal(isChunkLoadErrorMessage('error loading dynamically imported module'), true);
+  assert.equal(isChunkLoadErrorMessage('Expected a JavaScript-or-Wasm module script but the server responded with a MIME type of "text/html".'), true);
+  assert.equal(isChunkLoadErrorMessage('Module export is undefined'), true);
+  assert.equal(isChunkLoadErrorMessage('Loading chunk 42 failed.'), true);
+  assert.equal(isChunkLoadErrorMessage('TypeError: Cannot read properties of null (reading \'price\')'), false);
+  assert.equal(isChunkLoadErrorMessage(''), false);
 });

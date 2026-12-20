@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { db } from '../firebase';
-import { useAppContext } from '../context';
-import { collection, onSnapshot, doc, updateDoc } from 'firebase/firestore';
+import { useClientsSlice } from '../context';
+import { collection, onSnapshot, doc, updateDoc, setDoc } from 'firebase/firestore';
 import { Client } from '../types';
 import { rankClientsForPicker } from '../utils/memberSearch';
 import {
@@ -23,6 +23,7 @@ import {
   extendInzanLockerUserExpiry,
   fetchInzanLockerUserLogs,
   bulkUnlockInzanLockers,
+  resetAllInzanLockerRelays,
   runInzanGroupBulkOperation,
   saveInzanLockerGroup,
   deleteInzanLockerGroup,
@@ -73,10 +74,21 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  PowerOff,
 } from 'lucide-react';
 
 type SubTab = 'lockers' | 'quick-register' | 'controllers' | 'readers' | 'groups' | 'settings';
 type GenderRoomTab = 'split' | 'male' | 'female';
+
+export interface InzanLockerConsoleProps {
+  isSimpleMode?: boolean;
+  isActiveTab?: boolean;
+  initialClientId?: string | null;
+  onClearInitialClient?: () => void;
+}
+
+let cachedLockerOverviewSnapshot: InzanLockerOverviewResponse | null = null;
+let cachedFrontdeskLogsSnapshot: InzanFrontdeskLogsResponse | null = null;
 
 function isLockerFemale(locker: InzanHardwareLocker): boolean {
   const name = String(locker.name || locker.locker_id || '').trim();
@@ -117,16 +129,188 @@ function isLockerOccupied(l?: InzanHardwareLocker | null): boolean {
   );
 }
 
-export default function InzanLockerConsole() {
+interface LockerCardProps {
+  locker: InzanHardwareLocker;
+  isSelected: boolean;
+  isFrontdeskMode: boolean;
+  isBusyOpen: boolean;
+  isBusyUnassign: boolean;
+  matchedCrmClient?: Client;
+  onSelect: (locker: InzanHardwareLocker, matchedClient?: Client, occupantDisplayName?: string | null) => void;
+  onOpenCommand: (locker: InzanHardwareLocker) => void;
+  onUnassign: (locker: InzanHardwareLocker) => void;
+}
+
+const LockerCard = React.memo(function LockerCard({
+  locker,
+  isSelected,
+  isFrontdeskMode,
+  isBusyOpen,
+  isBusyUnassign,
+  matchedCrmClient,
+  onSelect,
+  onOpenCommand,
+  onUnassign,
+}: LockerCardProps) {
+  const online = isHardwareLockerOnline(locker);
+  const isFemale = isLockerFemale(locker);
+  const isMaint = locker.status === 'maintenance';
+  const isOccupied = isLockerOccupied(locker);
+  const timeRem = isOccupied ? formatLockerTimeRemaining(locker.occupant?.valid_until) : null;
+
+  const occupantDisplayName =
+    matchedCrmClient?.name ||
+    locker.crmClientName ||
+    (locker.occupant
+      ? `${locker.occupant.first_name || ''} ${locker.occupant.last_name || ''}`.trim() || locker.occupant.username
+      : null);
+  const occupantMemberId = matchedCrmClient?.memberId ? `#${matchedCrmClient.memberId}` : null;
+
+  return (
+    <div
+      onClick={() => onSelect(locker, matchedCrmClient, occupantDisplayName)}
+      className={`inzan-virtual-row cursor-pointer rounded-2xl border p-3 transition-colors flex flex-col justify-between gap-2.5 min-h-[124px] ${
+        isSelected ? 'ring-2 ring-primary ' : ''
+      }${
+        isMaint
+          ? 'border-rose-500/40 bg-rose-950/20'
+          : isOccupied
+          ? 'border-amber-500/60 bg-amber-500/10 shadow-sm'
+          : isFemale
+          ? 'border-pink-500/25 bg-card dark:bg-zinc-950/70 hover:border-pink-500/50'
+          : 'border-sky-500/25 bg-card dark:bg-zinc-950/70 hover:border-sky-500/50'
+      }`}
+    >
+      <div>
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="font-mono text-lg font-black tracking-tight text-foreground">{locker.name}</span>
+          <div className="flex items-center gap-1.5">
+            {locker.crmPin && (
+              <span className="text-[10px] font-mono font-bold text-amber-500 flex items-center gap-0.5 bg-amber-500/10 px-1.5 py-0.5 rounded-md">
+                <Key className="h-2.5 w-2.5" /> {locker.crmPin}
+              </span>
+            )}
+            <span
+              className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+                online ? 'bg-emerald-400 shadow-[0_0_6px_#34d399]' : 'bg-zinc-500/60'
+              }`}
+              title={online ? 'Online via MQTT' : 'Offline'}
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between mt-1.5 gap-1">
+          <Badge
+            variant="outline"
+            className={`text-[10px] px-1.5 py-0 font-bold ${
+              isMaint
+                ? 'border-rose-500/40 text-rose-400 bg-rose-500/10'
+                : isOccupied
+                ? 'border-amber-500/40 text-amber-500 bg-amber-500/15'
+                : 'border-emerald-500/40 text-emerald-500 bg-emerald-500/10'
+            }`}
+          >
+            {isMaint ? 'Maintenance' : isOccupied ? 'Assigned' : 'Available'}
+          </Badge>
+          {timeRem && (
+            <span
+              className={`text-[10px] font-mono font-semibold ${
+                timeRem.expired ? 'text-rose-400' : timeRem.approaching ? 'text-amber-400' : 'text-emerald-400'
+              }`}
+            >
+              {timeRem.expired ? 'Expired' : timeRem.text}
+            </span>
+          )}
+        </div>
+
+        {(isOccupied || occupantDisplayName) && (
+          <div className="mt-2 rounded-lg bg-background/70 dark:bg-zinc-900/90 border border-amber-500/30 px-2 py-1">
+            <p className="text-xs font-extrabold text-foreground truncate" title={occupantDisplayName || 'Occupied'}>
+              {occupantDisplayName || 'Assigned Member'}{' '}
+              {occupantMemberId && <span className="font-mono text-primary">{occupantMemberId}</span>}
+            </p>
+          </div>
+        )}
+      </div>
+
+      <div
+        className={`grid ${
+          isOccupied ? 'grid-cols-2' : isFrontdeskMode ? 'grid-cols-1' : 'grid-cols-2'
+        } gap-1.5 pt-1.5 border-t border-border/60 dark:border-white/5`}
+      >
+        {(isOccupied || !isFrontdeskMode) && (
+          <Button
+            type="button"
+            size="sm"
+            variant="default"
+            disabled={isBusyOpen}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenCommand(locker);
+            }}
+            className="h-8 px-2 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg"
+          >
+            <Unlock className="h-3 w-3 mr-1" />
+            {isBusyOpen ? '...' : 'Open'}
+          </Button>
+        )}
+
+        {isOccupied ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="destructive"
+            disabled={isBusyUnassign}
+            onClick={(e) => {
+              e.stopPropagation();
+              onUnassign(locker);
+            }}
+            className="h-8 px-2 text-[11px] font-bold rounded-lg"
+            title="Release / Unassign this locker"
+          >
+            {isBusyUnassign ? '...' : 'Release'}
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            size="sm"
+            variant={isFrontdeskMode ? 'default' : 'outline'}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelect(locker, matchedCrmClient, occupantDisplayName);
+            }}
+            className={`h-8 px-2 text-[11px] font-bold rounded-lg ${
+              isFrontdeskMode
+                ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+                : 'border-input dark:border-zinc-700 hover:bg-muted dark:hover:bg-zinc-800'
+            }`}
+          >
+            <UserPlus className={`h-3 w-3 mr-1 ${isFrontdeskMode ? '' : 'text-primary'}`} />
+            {isFrontdeskMode ? 'Assign & Open' : 'Assign'}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+});
+
+function InzanLockerConsole({
+  isSimpleMode = false,
+  isActiveTab = true,
+  initialClientId = null,
+  onClearInitialClient,
+}: InzanLockerConsoleProps = {}) {
   // All useState hooks declared at top before any useEffect (AGENTS.md rule)
   const [subTab, setSubTab] = useState<SubTab>('lockers');
-  const [genderRoomTab, setGenderRoomTab] = useState<GenderRoomTab>('split');
-  const [overview, setOverview] = useState<InzanLockerOverviewResponse | null>(null);
+  const [genderRoomTab, setGenderRoomTab] = useState<GenderRoomTab>(isSimpleMode ? 'male' : 'split');
+  const [showHardwareAdminTabs, setShowHardwareAdminTabs] = useState<boolean>(!isSimpleMode);
+  const [showAllCards, setShowAllCards] = useState<boolean>(false);
+  const [overview, setOverview] = useState<InzanLockerOverviewResponse | null>(() => cachedLockerOverviewSnapshot);
   const [firestoreLockers, setFirestoreLockers] = useState<InzanHardwareLocker[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(() => !cachedLockerOverviewSnapshot);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
-  const { clients } = useAppContext();
+  const { clients } = useClientsSlice();
 
   // Lockers tab filters & drawer
   const [searchQuery, setSearchQuery] = useState('');
@@ -202,7 +386,7 @@ export default function InzanLockerConsole() {
   const [serverAdminUser, setServerAdminUser] = useState('admin');
   const [serverAdminPass, setServerAdminPass] = useState('');
   const [tick, setTick] = useState(0);
-  const [frontdeskLogs, setFrontdeskLogs] = useState<InzanFrontdeskLogsResponse | null>(null);
+  const [frontdeskLogs, setFrontdeskLogs] = useState<InzanFrontdeskLogsResponse | null>(() => cachedFrontdeskLogsSnapshot);
   const [frontdeskLogsPeriod, setFrontdeskLogsPeriod] = useState<'1h' | '6h' | '24h' | '7d' | '30d' | '90d'>('24h');
   const [loadingFrontdeskLogs, setLoadingFrontdeskLogs] = useState(false);
   const [expandedStoryId, setExpandedStoryId] = useState<string | null>(null);
@@ -288,15 +472,27 @@ export default function InzanLockerConsole() {
     return () => unsub();
   }, []);
 
-  // 2. Live Hardware Server Overview Polling
+  useEffect(() => {
+    setShowHardwareAdminTabs(!isSimpleMode);
+    if (isSimpleMode && !['lockers', 'quick-register'].includes(subTab)) {
+      setSubTab('lockers');
+    }
+  }, [isSimpleMode, subTab]);
+
+  useEffect(() => {
+    setShowAllCards(false);
+  }, [genderRoomTab, statusFilter, searchQuery]);
+
+  // 2. Live Hardware Server Overview Polling (silent background updates only when visible)
   const loadOverview = useCallback(async (silent = false) => {
     if (!silent) setRefreshing(true);
     try {
-      const data = await fetchInzanLockerOverview();
+      const data = await fetchInzanLockerOverview({ force: !silent });
       // Filter out any reader entries and sort naturally
       data.lockers = (data.lockers || [])
         .filter((l) => !/reader/i.test(String(l.name || l.locker_id || '')))
         .sort(naturalCompareLocker);
+      cachedLockerOverviewSnapshot = data;
       setOverview(data);
       if (data.groups.length > 0 && !data.groups.some((g) => g.id === qrGroupId)) {
         setQrGroupId(data.groups[0]!.id);
@@ -317,6 +513,7 @@ export default function InzanLockerConsole() {
   }, [qrGroupId]);
 
   useEffect(() => {
+    if (!isActiveTab) return;
     loadOverview(false);
     const interval = window.setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
@@ -324,13 +521,14 @@ export default function InzanLockerConsole() {
       }
     }, 15000);
     return () => window.clearInterval(interval);
-  }, [loadOverview]);
+  }, [loadOverview, isActiveTab]);
 
   const loadFrontdeskLogs = useCallback(
     async (period: '1h' | '6h' | '24h' | '7d' | '30d' | '90d', silent = true) => {
       setLoadingFrontdeskLogs(true);
       try {
         const res = await fetchInzanFrontdeskLogs(period);
+        cachedFrontdeskLogsSnapshot = res;
         setFrontdeskLogs(res);
       } catch (err: any) {
         if (!silent) {
@@ -359,15 +557,6 @@ export default function InzanLockerConsole() {
     }
   }, [showRoomQrModal]);
 
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        setTick((t) => t + 1);
-      }
-    }, 10000);
-    return () => window.clearInterval(timer);
-  }, []);
-
   // Map CRM clients by id, memberId, and normalized name for instant lookup
   const clientByIdMap = useMemo(() => {
     const map = new Map<string, Client>();
@@ -377,6 +566,25 @@ export default function InzanLockerConsole() {
     });
     return map;
   }, [clients]);
+
+  const preselectedClient = useMemo(() => {
+    if (!initialClientId) return null;
+    return clientByIdMap.get(initialClientId) || clients.find((c) => c.id === initialClientId) || null;
+  }, [initialClientId, clientByIdMap, clients]);
+
+  useEffect(() => {
+    if (!preselectedClient) return;
+    const isFemale =
+      String(preselectedClient.gender || '').toLowerCase().startsWith('f') ||
+      String(preselectedClient.gender || '').toLowerCase() === 'women';
+    setSubTab('lockers');
+    setGenderRoomTab(isFemale ? 'female' : 'male');
+    setQrGroupId(isFemale ? 41 : 40);
+    setQrClientId(preselectedClient.id);
+    setQrClientSearch(preselectedClient.name || '');
+    setSelectedClientId(preselectedClient.id);
+    setDrawerMemberSearch(preselectedClient.name || '');
+  }, [preselectedClient]);
 
   // Merge live hardware lockers with Firestore CRM member assignments
   const activeLockers = useMemo(() => {
@@ -438,6 +646,16 @@ export default function InzanLockerConsole() {
       maintenance,
     };
   }, [activeLockers]);
+
+  useEffect(() => {
+    if (!isActiveTab || stats.occupied === 0) return;
+    const timer = window.setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        setTick((t) => t + 1);
+      }
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [isActiveTab, stats.occupied]);
 
   const areaCounts = useMemo(() => {
     const areas = overview?.areas || [];
@@ -521,16 +739,33 @@ export default function InzanLockerConsole() {
             : `Locker ${locker.name} returned to normal service`
         );
       }
-      await loadOverview(true);
-    } catch (err: any) {
-      // Fallback: update Firestore status if maintenance/normal
       if (command === 'maintenance' || command === 'normal') {
-        try {
-          await updateDoc(doc(db, 'lockers', String(locker.id)), {
+        await setDoc(
+          doc(db, 'lockers', String(locker.id)),
+          {
             status: command === 'maintenance' ? 'Maintenance' : 'Available',
             hardwareStatus: command === 'maintenance' ? 'maintenance' : 'available',
+            outOfOrderSince: command === 'maintenance' ? new Date().toISOString() : null,
             updatedAt: new Date().toISOString(),
-          });
+          },
+          { merge: true }
+        ).catch(() => {});
+      }
+      await loadOverview(true);
+    } catch (err: any) {
+      // Fallback: update Firestore status + outOfOrderSince if maintenance/normal
+      if (command === 'maintenance' || command === 'normal') {
+        try {
+          await setDoc(
+            doc(db, 'lockers', String(locker.id)),
+            {
+              status: command === 'maintenance' ? 'Maintenance' : 'Available',
+              hardwareStatus: command === 'maintenance' ? 'maintenance' : 'available',
+              outOfOrderSince: command === 'maintenance' ? new Date().toISOString() : null,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          );
           toast.success(`Updated Locker ${locker.name} status`);
           return;
         } catch {
@@ -693,6 +928,36 @@ export default function InzanLockerConsole() {
     }
   };
 
+  const FRONTDESK_RELAY_MSG =
+    'Relay OFF requires Admin credentials + Local Bridge (http://192.168.10.31:3701) — Tailscale Frontdesk mode blocks /api/controllers. Open Heartbeat & Settings to switch to Admin, or power-cycle the controller board (e.g. Male1) for 5 seconds.';
+
+  const handleBulkResetRelays = async (options?: { controllerId?: number; controllerName?: string }) => {
+    if (isFrontdeskMode) {
+      toast.warning(FRONTDESK_RELAY_MSG, { duration: 9000 });
+      return;
+    }
+    const scopeLabel = options?.controllerId
+      ? `all channels on controller ${options.controllerName || `#${options.controllerId}`}`
+      : 'all online locker relays';
+    if (!window.confirm(`Send Relay OFF to ${scopeLabel}? This clears any latch stuck in the unlock/ON state.`)) return;
+    setActionBusy(options?.controllerId ? `reset-ctrl-${options.controllerId}` : 'bulk-reset-relays');
+    try {
+      const res = await resetAllInzanLockerRelays({
+        ...(options?.controllerId ? { controllerId: options.controllerId } : {}),
+        onlineOnly: true,
+      });
+      toast.success(
+        `Reset ${res.resetCount} locker relay${res.resetCount === 1 ? '' : 's'} to OFF` +
+          (res.failedCount ? ` (${res.failedCount} failed)` : '')
+      );
+      await loadOverview(true);
+    } catch (err: any) {
+      toast.error(err?.message || 'Relay reset failed');
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
   const handleQuickRfidSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const converted = convertRfidUid(rfidInput);
@@ -763,6 +1028,10 @@ export default function InzanLockerConsole() {
   };
 
   const handleRelayAction = async (controllerId: number, channel: number, action: 'open' | 'on' | 'off') => {
+    if (isFrontdeskMode) {
+      toast.warning(FRONTDESK_RELAY_MSG, { duration: 9000 });
+      return;
+    }
     setActionBusy(`relay-${controllerId}-${channel}-${action}`);
     try {
       await sendInzanControllerRelayCommand(controllerId, channel, action);
@@ -955,183 +1224,81 @@ export default function InzanLockerConsole() {
     }
   };
 
+  const handleQuickAssignPreselected = async () => {
+    if (!preselectedClient) return;
+    const isFemale =
+      String(preselectedClient.gender || '').toLowerCase().startsWith('f') ||
+      String(preselectedClient.gender || '').toLowerCase() === 'women';
+    const targetGroupId = isFemale ? 41 : 40;
+    setActionBusy(`quick-preselect-${preselectedClient.id}`);
+    try {
+      const res = await assignInzanLockerCardless({
+        groupId: targetGroupId,
+        clientId: preselectedClient.id,
+        clientName: preselectedClient.name,
+        phone: preselectedClient.phone,
+        email: preselectedClient.email,
+      });
+      toast.success(
+        `Assigned Locker ${res.locker?.name || 'Lock'} to ${preselectedClient.name}${res.pin ? ` (PIN: ${res.pin})` : ''}`
+      );
+      await loadOverview(true);
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to auto-assign locker');
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleCardSelect = useCallback(
+    (locker: InzanHardwareLocker, matchedClient?: Client, occupantDisplayName?: string | null) => {
+      setSelectedLockerId(locker.id);
+      setDrawerPin(locker.crmPin || null);
+      if (matchedClient?.id) {
+        setSelectedClientId(matchedClient.id);
+        setDrawerMemberSearch(occupantDisplayName || matchedClient.name || '');
+      } else if (preselectedClient && !isLockerOccupied(locker)) {
+        setSelectedClientId(preselectedClient.id);
+        setDrawerMemberSearch(preselectedClient.name || '');
+      } else {
+        setSelectedClientId('');
+        setDrawerMemberSearch(occupantDisplayName || '');
+      }
+    },
+    [preselectedClient]
+  );
+
+  const handleCardOpen = useCallback(
+    (locker: InzanHardwareLocker) => {
+      void handleLockerCommand(locker, 'openlock');
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [selectedLockerId]
+  );
+
+  const handleCardUnassign = useCallback(
+    (locker: InzanHardwareLocker) => {
+      void handleUnassign(locker);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
   const renderLockerCard = (locker: InzanHardwareLocker) => {
-    const online = isHardwareLockerOnline(locker);
-    const isFemale = isLockerFemale(locker);
-    const isMaint = locker.status === 'maintenance';
-    const isOccupied = isLockerOccupied(locker);
-    const timeRem = formatLockerTimeRemaining(locker.occupant?.valid_until);
-
     const matchedCrmClient = locker.crmClientId ? clientByIdMap.get(String(locker.crmClientId)) : undefined;
-    const occupantDisplayName =
-      matchedCrmClient?.name ||
-      locker.crmClientName ||
-      (locker.occupant
-        ? `${locker.occupant.first_name || ''} ${locker.occupant.last_name || ''}`.trim() || locker.occupant.username
-        : null);
-    const occupantMemberId = matchedCrmClient?.memberId ? `#${matchedCrmClient.memberId}` : null;
-    const isOpeningThis = actionBusy === `cmd-${locker.id}-openlock`;
-
     return (
-      <div
+      <LockerCard
         key={locker.id}
-        onClick={() => {
-          setSelectedLockerId(locker.id);
-          setDrawerPin(locker.crmPin || null);
-          setSelectedClientId(matchedCrmClient?.id || '');
-          setDrawerMemberSearch(occupantDisplayName || '');
-        }}
-        className={`cursor-pointer rounded-xl border p-3 transition-all hover:scale-[1.01] flex flex-col justify-between gap-2.5 ${
-          selectedLockerId === locker.id ? 'ring-2 ring-primary ' : ''
-        }${
-          isMaint
-            ? 'border-rose-500/40 bg-rose-950/20'
-            : isOccupied
-            ? 'border-amber-500/50 bg-amber-950/25'
-            : isFemale
-            ? 'border-pink-500/25 bg-card dark:bg-zinc-950/70 hover:border-pink-500/50'
-            : 'border-sky-500/25 bg-card dark:bg-zinc-950/70 hover:border-sky-500/50'
-        }`}
-      >
-        {/* Top Row: Locker Code (M1 / F1) + M/F Gender Badge + Online Dot */}
-        <div>
-          <div className="flex items-center justify-between gap-1">
-            <div className="flex items-center gap-1.5">
-              <span className="font-mono text-base font-black text-foreground">{locker.name}</span>
-              <span
-                className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${
-                  isFemale
-                    ? 'bg-pink-500/20 text-pink-400 border border-pink-500/30'
-                    : 'bg-sky-500/20 text-sky-400 border border-sky-500/30'
-                }`}
-              >
-                {isFemale ? '♀ Female (F)' : '♂ Male (M)'}
-              </span>
-            </div>
-            <span
-              className={`h-2.5 w-2.5 rounded-full shrink-0 ${
-                online ? 'bg-emerald-400 shadow-[0_0_6px_#34d399]' : 'bg-zinc-600'
-              }`}
-              title={online ? 'Online via MQTT' : 'Offline'}
-            />
-          </div>
-
-          <div className="flex items-center justify-between mt-1.5">
-            <Badge
-              variant="outline"
-              className={`text-[9px] px-1.5 py-0 font-bold ${
-                isMaint
-                  ? 'border-rose-500/40 text-rose-400 bg-rose-500/10'
-                  : isOccupied
-                  ? 'border-amber-500/40 text-amber-400 bg-amber-500/10'
-                  : 'border-emerald-500/40 text-emerald-400 bg-emerald-500/10'
-              }`}
-            >
-              {isMaint ? 'Maintenance' : isOccupied ? 'Assigned' : 'Available'}
-            </Badge>
-            {locker.crmPin && (
-              <span className="text-[10px] font-mono font-bold text-amber-400 flex items-center gap-0.5">
-                <Key className="h-2.5 w-2.5" /> {locker.crmPin}
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Middle Row: Assigned Member Name & Countdown */}
-        {isOccupied || occupantDisplayName ? (
-          <div className="rounded-lg bg-muted/80 dark:bg-zinc-900/90 border border-amber-500/30 px-2.5 py-1.5 space-y-0.5">
-            <p className="text-[9px] uppercase font-bold tracking-wider text-amber-400/90">Assigned Member</p>
-            <p className="text-xs font-extrabold text-foreground truncate" title={occupantDisplayName || 'Occupied'}>
-              👤 {occupantDisplayName || 'Assigned Member'}{' '}
-              {occupantMemberId && <span className="font-mono text-primary">{occupantMemberId}</span>}
-            </p>
-            {timeRem && (
-              <p
-                className={`text-[10px] font-mono font-semibold ${
-                  timeRem.expired ? 'text-rose-400' : timeRem.approaching ? 'text-amber-400' : 'text-emerald-400'
-                }`}
-              >
-                {timeRem.expired ? 'Session Expired' : `⏱ ${timeRem.text} left`}
-              </p>
-            )}
-          </div>
-        ) : (
-          <div className="rounded-lg bg-muted/35 dark:bg-zinc-900/40 border border-border/80 dark:border-zinc-800/80 px-2.5 py-1.5">
-            <p className="text-[9px] uppercase font-bold tracking-wider text-muted-foreground">Assigned Member</p>
-            <p className="text-[11px] text-muted-foreground dark:text-zinc-500 italic">Unassigned — Free</p>
-          </div>
-        )}
-
-        {/* Bottom Row: Direct Open Locker + Quick Release (when assigned) + Assign/Manage Member */}
-        <div
-          className={`grid ${
-            isOccupied ? 'grid-cols-3' : isFrontdeskMode ? 'grid-cols-1' : 'grid-cols-2'
-          } gap-1.5 pt-1 border-t border-border dark:border-white/5`}
-        >
-          {(isOccupied || !isFrontdeskMode) && (
-            <Button
-              type="button"
-              size="sm"
-              variant="default"
-              disabled={isOpeningThis}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleLockerCommand(locker, 'openlock');
-              }}
-              className="h-7 px-2 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white"
-            >
-              <Unlock className="h-3 w-3 mr-1" />
-              {isOpeningThis ? '...' : 'Open'}
-            </Button>
-          )}
-
-          {isOccupied && (
-            <Button
-              type="button"
-              size="sm"
-              variant="destructive"
-              disabled={actionBusy === `unassign-${locker.id}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleUnassign(locker);
-              }}
-              className="h-7 px-1.5 text-[10px] font-bold"
-              title="Release / Unassign this locker"
-            >
-              {actionBusy === `unassign-${locker.id}` ? '...' : 'Release'}
-            </Button>
-          )}
-
-          <Button
-            type="button"
-            size="sm"
-            variant={isFrontdeskMode && !isOccupied ? 'default' : 'outline'}
-            onClick={(e) => {
-              e.stopPropagation();
-              setSelectedLockerId(locker.id);
-              setDrawerPin(locker.crmPin || null);
-              setSelectedClientId(matchedCrmClient?.id || '');
-              setDrawerMemberSearch(occupantDisplayName || '');
-            }}
-            className={`h-7 px-2 text-[10px] font-bold ${
-              isFrontdeskMode && !isOccupied
-                ? 'bg-primary text-primary-foreground hover:bg-primary/90'
-                : 'border-input dark:border-zinc-700 hover:bg-muted dark:hover:bg-zinc-800'
-            }`}
-          >
-            {isOccupied ? (
-              <>
-                <UserCheck className="h-3 w-3 mr-1 text-amber-400" /> Member
-              </>
-            ) : (
-              <>
-                <UserPlus className={`h-3 w-3 mr-1 ${isFrontdeskMode ? '' : 'text-primary'}`} />{' '}
-                {isFrontdeskMode ? 'Assign & Open' : 'Assign'}
-              </>
-            )}
-          </Button>
-        </div>
-      </div>
+        locker={locker}
+        isSelected={selectedLockerId === locker.id}
+        isFrontdeskMode={isFrontdeskMode}
+        isBusyOpen={actionBusy === `cmd-${locker.id}-openlock`}
+        isBusyUnassign={actionBusy === `unassign-${locker.id}`}
+        matchedCrmClient={matchedCrmClient}
+        onSelect={handleCardSelect}
+        onOpenCommand={handleCardOpen}
+        onUnassign={handleCardUnassign}
+      />
     );
   };
 
@@ -1151,7 +1318,81 @@ export default function InzanLockerConsole() {
   }
 
   return (
-    <div className="space-y-5" data-tick={tick}>
+    <div className="space-y-4" data-tick={tick}>
+      {preselectedClient && (() => {
+        const existingLocker = activeLockers.find(
+          (l) => isLockerOccupied(l) && String(l.crmClientId || '') === String(preselectedClient.id)
+        );
+        const isFemale =
+          String(preselectedClient.gender || '').toLowerCase().startsWith('f') ||
+          String(preselectedClient.gender || '').toLowerCase() === 'women';
+        return (
+          <div className="rounded-2xl border-2 border-emerald-500/50 bg-emerald-500/10 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+            <div className="min-w-0">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-500">
+                1-Tap Member Locker Quick Assign
+              </p>
+              <p className="text-sm sm:text-base font-extrabold text-foreground truncate">
+                {preselectedClient.name} {preselectedClient.memberId ? `(#${preselectedClient.memberId})` : ''}
+                <span className="ml-2 text-xs font-semibold text-muted-foreground">
+                  · {isFemale ? "Women's Room (F)" : "Men's Room (M)"}
+                </span>
+              </p>
+              {existingLocker && (
+                <p className="text-xs font-bold text-amber-500 mt-0.5">
+                  Currently assigned: Locker {existingLocker.name}{existingLocker.crmPin ? ` · PIN ${existingLocker.crmPin}` : ''}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {existingLocker ? (
+                <>
+                  <Button
+                    size="sm"
+                    onClick={() => handleLockerCommand(existingLocker, 'openlock')}
+                    disabled={actionBusy === `cmd-${existingLocker.id}-openlock`}
+                    className="h-9 px-4 rounded-xl font-bold bg-emerald-600 hover:bg-emerald-500 text-white"
+                  >
+                    <Unlock className="h-4 w-4 mr-1.5" /> Open {existingLocker.name}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => handleUnassign(existingLocker)}
+                    disabled={actionBusy === `unassign-${existingLocker.id}`}
+                    className="h-9 px-3 rounded-xl font-bold"
+                  >
+                    Release
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  size="sm"
+                  onClick={handleQuickAssignPreselected}
+                  disabled={actionBusy === `quick-preselect-${preselectedClient.id}`}
+                  className="h-9 px-4 rounded-xl font-bold bg-emerald-600 hover:bg-emerald-500 text-white"
+                >
+                  <Zap className="h-4 w-4 mr-1.5" />
+                  {actionBusy === `quick-preselect-${preselectedClient.id}`
+                    ? 'Assigning...'
+                    : `Auto-Assign & Open ${isFemale ? 'Women (F)' : 'Men (M)'}`}
+                </Button>
+              )}
+              {onClearInitialClient && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={onClearInitialClient}
+                  className="h-9 px-2.5 rounded-xl text-xs"
+                >
+                  Clear
+                </Button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Live Hardware Telemetry Header */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <Card className="border border-sky-500/30 bg-sky-950/15">
@@ -1258,64 +1499,93 @@ export default function InzanLockerConsole() {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border dark:border-zinc-800 pb-2">
         <div className="flex flex-wrap gap-1.5">
           {[
-            { id: 'lockers', label: `Lockers (${stats.total})`, icon: <Lock className="h-3.5 w-3.5" /> },
-            { id: 'quick-register', label: 'Quick Register (RFID & PIN)', icon: <Zap className="h-3.5 w-3.5" /> },
+            { id: 'lockers', label: `Locker Map (${stats.total})`, icon: <Lock className="h-3.5 w-3.5" />, hardware: false },
+            { id: 'quick-register', label: 'Quick Register (RFID & PIN)', icon: <Zap className="h-3.5 w-3.5" />, hardware: false },
             {
               id: 'controllers',
               label: `Controllers (${overview?.controllers?.length || 6})`,
               icon: <Cpu className="h-3.5 w-3.5" />,
+              hardware: true,
             },
             {
               id: 'readers',
               label: `RFID Readers (${overview?.readers?.length || 0})`,
               icon: <Radio className="h-3.5 w-3.5" />,
+              hardware: true,
             },
             {
               id: 'groups',
               label: `Groups (Men & Women)`,
               icon: <Layers className="h-3.5 w-3.5" />,
+              hardware: true,
             },
-            { id: 'settings', label: 'Heartbeat & Settings', icon: <Activity className="h-3.5 w-3.5" /> },
-          ].map((t) => (
-            <button
-              key={t.id}
-              onClick={() => setSubTab(t.id as SubTab)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                subTab === t.id
-                  ? 'bg-primary text-primary-foreground shadow-xs'
-                  : 'bg-muted/50 dark:bg-zinc-900/60 text-muted-foreground hover:text-foreground border border-border dark:border-zinc-800'
-              }`}
-            >
-              {t.icon} {t.label}
-              {t.id === 'settings' && ongoingHealthAlerts && (
-                <span className="ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-black bg-amber-500/20 text-amber-400 border border-amber-500/40">
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
-                  {frontdeskLogs?.windowSummary?.counts?.ongoing || '!'}
-                </span>
-              )}
-            </button>
-          ))}
+            { id: 'settings', label: 'Heartbeat & Settings', icon: <Activity className="h-3.5 w-3.5" />, hardware: true },
+          ]
+            .filter((t) => showHardwareAdminTabs || !t.hardware)
+            .map((t) => (
+              <button
+                key={t.id}
+                onClick={() => setSubTab(t.id as SubTab)}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                  subTab === t.id
+                    ? 'bg-primary text-primary-foreground shadow-xs'
+                    : 'bg-muted/50 dark:bg-zinc-900/60 text-muted-foreground hover:text-foreground border border-border dark:border-zinc-800'
+                }`}
+              >
+                {t.icon} {t.label}
+                {t.id === 'settings' && ongoingHealthAlerts && (
+                  <span className="ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-black bg-amber-500/20 text-amber-400 border border-amber-500/40">
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+                    {frontdeskLogs?.windowSummary?.counts?.ongoing || '!'}
+                  </span>
+                )}
+              </button>
+            ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             size="sm"
             variant="outline"
-            className="h-8 text-xs font-bold border-amber-500/30 text-amber-400 hover:bg-amber-500/10"
+            className="h-9 text-xs font-bold border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10 rounded-xl"
+            onClick={() => handleBulkResetRelays()}
+            disabled={actionBusy === 'bulk-reset-relays'}
+            title="Send Relay OFF to all online channels to clear any latch stuck open"
+          >
+            <PowerOff className="h-3.5 w-3.5 mr-1.5" />
+            {actionBusy === 'bulk-reset-relays' ? 'Resetting...' : 'Reset All Relays (OFF)'}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-9 text-xs font-bold border-amber-500/30 text-amber-500 hover:bg-amber-500/10 rounded-xl"
             onClick={() => setShowRoomQrModal(true)}
           >
-            <QrCode className="h-3.5 w-3.5 mr-1.5" /> Room Unlock QR
+            <QrCode className="h-3.5 w-3.5 mr-1.5" /> Room QR
           </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-8 text-xs font-bold border-rose-500/30 text-rose-400 hover:bg-rose-500/10"
-            onClick={handleBulkUnlockAll}
-            disabled={actionBusy === 'bulk-unlock-all' || isFrontdeskMode}
-            title={isFrontdeskMode ? 'Bulk unlock requires an Admin locker server account' : undefined}
-          >
-            <Unlock className="h-3.5 w-3.5 mr-1.5" /> Unlock All Online
-          </Button>
+          {isSimpleMode && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-9 text-xs font-bold rounded-xl"
+              onClick={() => setShowHardwareAdminTabs((v) => !v)}
+            >
+              <Settings className="h-3.5 w-3.5 mr-1.5" />
+              {showHardwareAdminTabs ? 'Hide Hardware' : 'Hardware Admin'}
+            </Button>
+          )}
+          {showHardwareAdminTabs && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-9 text-xs font-bold border-rose-500/30 text-rose-400 hover:bg-rose-500/10 rounded-xl"
+              onClick={handleBulkUnlockAll}
+              disabled={actionBusy === 'bulk-unlock-all' || isFrontdeskMode}
+              title={isFrontdeskMode ? 'Bulk unlock requires an Admin locker server account' : undefined}
+            >
+              <Unlock className="h-3.5 w-3.5 mr-1.5" /> Unlock All Online
+            </Button>
+          )}
         </div>
       </div>
 
@@ -1330,36 +1600,59 @@ export default function InzanLockerConsole() {
             <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
-                onClick={() => setGenderRoomTab('split')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition-all border ${
-                  genderRoomTab === 'split'
-                    ? 'bg-primary text-primary-foreground border-primary'
-                    : 'bg-muted/60 dark:bg-zinc-900 text-muted-foreground border-border dark:border-zinc-800 hover:text-foreground'
-                }`}
-              >
-                All Rooms (M & F Split View)
-              </button>
-              <button
-                type="button"
-                onClick={() => setGenderRoomTab('male')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition-all border flex items-center gap-1.5 ${
-                  genderRoomTab === 'male'
+                onClick={() => {
+                  setGenderRoomTab('male');
+                  if (statusFilter === 'occupied') setStatusFilter('all');
+                }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all border flex items-center gap-1.5 cursor-pointer ${
+                  genderRoomTab === 'male' && statusFilter !== 'occupied'
                     ? 'bg-sky-500 text-white border-sky-400'
                     : 'bg-sky-950/30 text-sky-400 border-sky-500/30 hover:bg-sky-950/50'
                 }`}
               >
-                ♂ Male Lockers — M ({stats.maleTotal})
+                ♂ Men&apos;s Lockers ({stats.maleTotal})
               </button>
               <button
                 type="button"
-                onClick={() => setGenderRoomTab('female')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition-all border flex items-center gap-1.5 ${
-                  genderRoomTab === 'female'
+                onClick={() => {
+                  setGenderRoomTab('female');
+                  if (statusFilter === 'occupied') setStatusFilter('all');
+                }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all border flex items-center gap-1.5 cursor-pointer ${
+                  genderRoomTab === 'female' && statusFilter !== 'occupied'
                     ? 'bg-pink-500 text-white border-pink-400'
                     : 'bg-pink-950/30 text-pink-400 border-pink-500/30 hover:bg-pink-950/50'
                 }`}
               >
-                ♀ Female Lockers — F ({stats.femaleTotal})
+                ♀ Women&apos;s Lockers ({stats.femaleTotal})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setGenderRoomTab('split');
+                  setStatusFilter('occupied');
+                }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all border flex items-center gap-1.5 cursor-pointer ${
+                  statusFilter === 'occupied'
+                    ? 'bg-amber-500 text-black border-amber-400'
+                    : 'bg-amber-500/10 text-amber-500 border-amber-500/30 hover:bg-amber-500/20'
+                }`}
+              >
+                🔑 Assigned Active ({stats.occupied})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setGenderRoomTab('split');
+                  setStatusFilter('all');
+                }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all border cursor-pointer ${
+                  genderRoomTab === 'split' && statusFilter !== 'occupied'
+                    ? 'bg-primary text-primary-foreground border-primary'
+                    : 'bg-muted/60 dark:bg-zinc-900 text-muted-foreground border-border dark:border-zinc-800 hover:text-foreground'
+                }`}
+              >
+                All Rooms
               </button>
             </div>
 
@@ -1431,9 +1724,27 @@ export default function InzanLockerConsole() {
               </div>
 
               {maleFilteredLockers.length > 0 ? (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7 gap-3">
-                  {maleFilteredLockers.map(renderLockerCard)}
-                </div>
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7 gap-3">
+                    {(showAllCards || searchQuery.trim() || statusFilter === 'occupied'
+                      ? maleFilteredLockers
+                      : maleFilteredLockers.slice(0, 72)
+                    ).map(renderLockerCard)}
+                  </div>
+                  {!showAllCards && !searchQuery.trim() && statusFilter !== 'occupied' && maleFilteredLockers.length > 72 && (
+                    <div className="pt-2 flex justify-center">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setShowAllCards(true)}
+                        className="rounded-xl font-bold text-xs"
+                      >
+                        Show All {maleFilteredLockers.length} Male Lockers
+                      </Button>
+                    </div>
+                  )}
+                </>
               ) : (
                 <p className="text-xs text-muted-foreground italic py-6 text-center">
                   No Male (M) lockers match the current filter.
@@ -1476,9 +1787,27 @@ export default function InzanLockerConsole() {
               </div>
 
               {femaleFilteredLockers.length > 0 ? (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7 gap-3">
-                  {femaleFilteredLockers.map(renderLockerCard)}
-                </div>
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7 gap-3">
+                    {(showAllCards || searchQuery.trim() || statusFilter === 'occupied'
+                      ? femaleFilteredLockers
+                      : femaleFilteredLockers.slice(0, 72)
+                    ).map(renderLockerCard)}
+                  </div>
+                  {!showAllCards && !searchQuery.trim() && statusFilter !== 'occupied' && femaleFilteredLockers.length > 72 && (
+                    <div className="pt-2 flex justify-center">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setShowAllCards(true)}
+                        className="rounded-xl font-bold text-xs"
+                      >
+                        Show All {femaleFilteredLockers.length} Female Lockers
+                      </Button>
+                    </div>
+                  )}
+                </>
               ) : (
                 <p className="text-xs text-muted-foreground italic py-6 text-center">
                   No Female (F) lockers match the current filter.
@@ -1517,8 +1846,9 @@ export default function InzanLockerConsole() {
                       </Badge>
                     </div>
                     <p className="text-xs text-muted-foreground mt-0.5">
-                      Hardware ID: {selectedLocker.locker_id} • Channel {selectedLocker.channel ?? 'N/A'} • Protocol:{' '}
-                      {selectedLocker.protocol || 'aywana'}
+                      Hardware ID: {selectedLocker.locker_id || `#${selectedLocker.id}`}
+                      {selectedLocker.location ? ` • Board ${selectedLocker.location}` : ''} • Channel{' '}
+                      {selectedLocker.channel ?? 'N/A'} • Protocol: {selectedLocker.protocol || 'aywana'}
                     </p>
                   </div>
                   <Button
@@ -1567,11 +1897,44 @@ export default function InzanLockerConsole() {
                       </Button>
                     )}
                   </div>
-                  {isFrontdeskMode && !isLockerOccupied(selectedLocker) && (
-                    <p className="text-[11px] text-amber-400/90 leading-snug rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5">
-                      Frontdesk mode: Assign a member below to open and issue a 6-digit PIN. Direct empty-door unlock
-                      requires an Admin locker server account.
-                    </p>
+                  {selectedLocker.controller_id && selectedLocker.channel && (
+                    <Button
+                      variant="outline"
+                      onClick={() =>
+                        handleRelayAction(selectedLocker.controller_id!, selectedLocker.channel!, 'off')
+                      }
+                      disabled={
+                        actionBusy ===
+                        `relay-${selectedLocker.controller_id}-${selectedLocker.channel}-off`
+                      }
+                      className="w-full font-bold text-xs h-9 border-amber-500/40 text-amber-400 hover:bg-amber-500/10"
+                    >
+                      <PowerOff className="h-3.5 w-3.5 mr-1.5" />
+                      {actionBusy ===
+                      `relay-${selectedLocker.controller_id}-${selectedLocker.channel}-off`
+                        ? 'Resetting Relay...'
+                        : `Reset Relay OFF (Ch ${selectedLocker.channel})`}
+                    </Button>
+                  )}
+                  {isFrontdeskMode && (
+                    <div className="text-[11px] text-amber-400/90 leading-snug rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 flex items-start justify-between gap-2">
+                      <span>
+                        {!isLockerOccupied(selectedLocker)
+                          ? 'Frontdesk mode: Assign a member below to open/PIN, and Relay OFF requires Admin + Local Bridge (or power-cycle the board for 5s).'
+                          : 'Frontdesk mode: Relay OFF requires Admin credentials + Local Bridge (or power-cycle the controller board for 5s).'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowHardwareAdminTabs(true);
+                          setSubTab('settings');
+                          setSelectedLockerId(null);
+                        }}
+                        className="shrink-0 px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-bold text-[10px] transition-colors cursor-pointer"
+                      >
+                        Open Settings
+                      </button>
+                    </div>
                   )}
                   {isLockerOccupied(selectedLocker) && (
                     <Button
@@ -2002,7 +2365,22 @@ export default function InzanLockerConsole() {
                           {ctrl.protocol}
                         </CardDescription>
                       </div>
-                      <div className="flex gap-1">
+                      <div className="flex flex-wrap gap-1">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2 text-[10px] border-amber-500/40 text-amber-400 hover:bg-amber-500/10"
+                          disabled={actionBusy === `reset-ctrl-${ctrl.id}`}
+                          onClick={() =>
+                            handleBulkResetRelays({
+                              controllerId: ctrl.id,
+                              controllerName: ctrl.name || ctrl.hostname,
+                            })
+                          }
+                        >
+                          <PowerOff className="h-3 w-3 mr-1" />
+                          {actionBusy === `reset-ctrl-${ctrl.id}` ? 'Resetting...' : 'Reset All OFF'}
+                        </Button>
                         <Button
                           size="sm"
                           variant="outline"
@@ -2055,13 +2433,24 @@ export default function InzanLockerConsole() {
                             <div className="text-[10px] font-mono font-bold text-foreground truncate">
                               {mappedLocker ? mappedLocker.name : `CH${ch}`}
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => handleRelayAction(ctrl.id, ch, 'open')}
-                              className="w-full py-0.5 rounded bg-primary/20 text-primary hover:bg-primary hover:text-primary-foreground text-[9px] font-bold transition-colors"
-                            >
-                              Pulse
-                            </button>
+                            <div className="flex gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleRelayAction(ctrl.id, ch, 'open')}
+                                className="flex-1 py-0.5 rounded bg-primary/20 text-primary hover:bg-primary hover:text-primary-foreground text-[9px] font-bold transition-colors"
+                              >
+                                Pulse
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRelayAction(ctrl.id, ch, 'off')}
+                                disabled={actionBusy === `relay-${ctrl.id}-${ch}-off`}
+                                className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 hover:bg-amber-500 hover:text-white text-[9px] font-bold transition-colors"
+                                title={`Send Relay OFF to Ch ${ch}`}
+                              >
+                                OFF
+                              </button>
+                            </div>
                           </div>
                         );
                       })}
@@ -2943,3 +3332,5 @@ export default function InzanLockerConsole() {
     </div>
   );
 }
+
+export default React.memo(InzanLockerConsole);

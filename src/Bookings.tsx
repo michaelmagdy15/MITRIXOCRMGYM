@@ -158,6 +158,29 @@ export default function Bookings() {
   // =========================================================================
   const [ptSessions, setPtSessions] = useState<PTSessionRecord[]>([]);
   const [loadingPt, setLoadingPt] = useState(true);
+  const safeFormatBookingDate = (raw: any): string => {
+    if (!raw) return '—';
+    try {
+      const d = typeof raw?.toDate === 'function' ? raw.toDate() : new Date(raw);
+      if (isNaN(d.getTime())) return '—';
+      return d.toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+    } catch {
+      return '—';
+    }
+  };
+
+  const safeRequestTotal = (req: any): number => {
+    const direct = Number(req?.totalPrice ?? req?.price ?? req?.amount);
+    if (Number.isFinite(direct) && direct >= 0) return direct;
+    if (Array.isArray(req?.items)) {
+      return req.items.reduce(
+        (sum: number, item: any) => sum + (Number(item?.price) || 0) * (Number(item?.quantity) || 1),
+        0
+      );
+    }
+    return 0;
+  };
+
   const [ptSearchQuery, setPtSearchQuery] = useState('');
   const [ptStatusFilter, setPtStatusFilter] = useState<'all' | 'Scheduled' | 'Attended' | 'Cancelled' | 'No Show'>('all');
   const [ptDateFilter, setPtDateFilter] = useState<'all' | 'today' | 'tomorrow' | 'week' | 'upcoming' | 'past'>('all');
@@ -244,7 +267,7 @@ export default function Bookings() {
       for (const r of requestsA) mergedMap.set(r.id, r);
 
       const list = Array.from(mergedMap.values());
-      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
       setRequests(list);
       setLoadingStore(false);
     };
@@ -1279,7 +1302,7 @@ export default function Bookings() {
 
                             {/* Booked At */}
                             <TableCell className="font-mono text-[11px] text-muted-foreground">
-                              {b.bookedAt ? new Date(b.bookedAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'}
+                              {safeFormatBookingDate(b.bookedAt)}
                             </TableCell>
 
                             {/* Status Badge */}
@@ -1665,7 +1688,7 @@ export default function Bookings() {
                       {filteredRequests.map(req => (
                         <TableRow key={req.id}>
                           <TableCell className="font-mono text-[11px] text-muted-foreground">
-                            {new Date(req.createdAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                            {safeFormatBookingDate(req.createdAt)}
                           </TableCell>
                           <TableCell className="space-y-0.5">
                             <p className="font-extrabold text-xs uppercase text-foreground">{req.clientName}</p>
@@ -1688,7 +1711,7 @@ export default function Bookings() {
                             )}
                           </TableCell>
                           <TableCell className="font-black text-xs text-primary">
-                            {req.totalPrice.toLocaleString()} EGP
+                            {safeRequestTotal(req).toLocaleString()} EGP
                           </TableCell>
                           <TableCell className="space-y-0.5">
                             <Badge variant="secondary" className="text-[9px] font-black uppercase tracking-wider">{req.paymentMethod}</Badge>
@@ -1901,19 +1924,19 @@ export default function Bookings() {
                 selectedRequest.items.map((item, idx) => (
                   <div key={idx} className="flex justify-between text-xs font-semibold">
                     <span className="uppercase text-foreground">{item.packageName} x{item.quantity}</span>
-                    <span className="text-primary">{(item.price * item.quantity).toLocaleString()} EGP</span>
+                    <span className="text-primary">{(Number(item?.price || 0) * Number(item?.quantity || 1)).toLocaleString()} EGP</span>
                   </div>
                 ))
               ) : (
                 <div className="flex justify-between text-xs font-semibold">
                   <span className="uppercase text-foreground">{selectedRequest?.packageName || 'Selected Package'}</span>
-                  <span className="text-primary">{(selectedRequest?.totalPrice || 0).toLocaleString()} EGP</span>
+                  <span className="text-primary">{safeRequestTotal(selectedRequest).toLocaleString()} EGP</span>
                 </div>
               )}
             </div>
 
             <PricingDiscountControls
-              grossAmount={selectedRequest?.totalPrice || 0}
+              grossAmount={safeRequestTotal(selectedRequest)}
               value={bookingPricing}
               onChange={setBookingPricing}
               canApplyDiscount={can('payments.apply_discount')}

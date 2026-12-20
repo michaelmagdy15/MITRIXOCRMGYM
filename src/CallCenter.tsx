@@ -5,11 +5,12 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { useAppContext } from './context';
+import { useAppData } from './context';
+import { fetchClientsPageD1, isD1AdapterActive, searchClientsFastD1 } from './lib/d1FirestoreAdapter';
 import { useSettings } from './contexts/SettingsContext';
 import { useLanguage } from './contexts/LanguageContext';
 import { db, auth, getTenantId } from './firebase';
-import { collection, query, onSnapshot, orderBy, limit, getDocs, setDoc, doc } from 'firebase/firestore';
+import { collection, query, onSnapshot, orderBy, limit, getDocs, setDoc, doc, where } from 'firebase/firestore';
 import { Client, CallCenterLog } from './types';
 import { downloadFile } from './utils/download';
 import { openClickToCallModal } from './services/clickToCallService';
@@ -140,7 +141,7 @@ function formatDateTime(iso: string | undefined): string {
 /* ─────────────────────── Component ─────────────────────── */
 
 export default function CallCenter() {
-  const { clients, currentUser, users, payments, attendances } = useAppContext();
+  const { clients, currentUser, users, payments, attendances } = useAppData();
   const { branches } = useSettings();
   const { isRtl } = useLanguage();
   const isInzan = true;
@@ -153,6 +154,7 @@ export default function CallCenter() {
   const [comment, setComment] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [callLogs, setCallLogs] = useState<CallCenterLog[]>([]);
+  const [selectedMemberRemoteLogs, setSelectedMemberRemoteLogs] = useState<CallCenterLog[]>([]);
   const [filterDateFrom, setFilterDateFrom] = useState('');
   const [filterDateTo, setFilterDateTo] = useState('');
   const [filterCallType, setFilterCallType] = useState('All');
@@ -163,13 +165,50 @@ export default function CallCenter() {
   const [targetSegment, setTargetSegment] = useState<'Active' | 'Expired' | 'Last Seen' | 'Leads' | 'Churn Radar'>('Active');
   const [targetDateFrom, setTargetDateFrom] = useState('');
   const [targetDateTo, setTargetDateTo] = useState('');
+  const [d1SegmentClients, setD1SegmentClients] = useState<Client[]>([]);
+
+  useEffect(() => {
+    if (!isD1AdapterActive()) return;
+    let cancelled = false;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const statusMap: Record<'Active' | 'Expired' | 'Last Seen' | 'Leads' | 'Churn Radar', 'active' | 'expired' | 'leads' | 'all'> = {
+      Active: 'active',
+      'Churn Radar': 'active',
+      Expired: 'expired',
+      Leads: 'leads',
+      'Last Seen': 'all',
+    };
+    fetchClientsPageD1<Client>(
+      {
+        status: statusMap[targetSegment] || 'all',
+        page: 1,
+        pageSize: 100,
+      },
+      controller?.signal
+    )
+      .then((res) => {
+        if (!cancelled) {
+          setD1SegmentClients(Array.isArray(res?.docs) ? res.docs : []);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      controller?.abort();
+    };
+  }, [targetSegment]);
 
   const availableCallTypes = isInzan ? CALL_TYPES : CALL_TYPES.filter((type) => type !== 'Call Later');
 
   /* ── Fetch tenant call logs ── */
   const fetchCallLogs = useCallback(async () => {
     try {
-      const snap = await getDocs(query(collection(db, 'callCenterLog'), limit(500)));
+      let snap;
+      try {
+        snap = await getDocs(query(collection(db, 'callCenterLog'), orderBy('createdAt', 'desc'), limit(500)));
+      } catch {
+        snap = await getDocs(query(collection(db, 'callCenterLog'), limit(500)));
+      }
       const logs = snap.docs.map((d) => ({ ...d.data(), id: d.id } as CallCenterLog));
       // Sort by createdAt desc locally (if missing index)
       logs.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
@@ -183,6 +222,27 @@ export default function CallCenter() {
   useEffect(() => {
     fetchCallLogs();
   }, [fetchCallLogs]);
+
+  useEffect(() => {
+    if (!selectedClient?.id) {
+      setSelectedMemberRemoteLogs([]);
+      return;
+    }
+    let active = true;
+    getDocs(query(collection(db, 'callCenterLog'), where('clientDocId', '==', selectedClient.id), limit(200)))
+      .then((snap) => {
+        if (!active) return;
+        const rows = snap.docs.map((d) => ({ ...d.data(), id: d.id } as CallCenterLog));
+        rows.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+        setSelectedMemberRemoteLogs(rows);
+      })
+      .catch(() => {
+        if (active) setSelectedMemberRemoteLogs([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedClient?.id]);
 
   useEffect(() => {
     if (!isInzan) return;
@@ -238,7 +298,14 @@ export default function CallCenter() {
     const lastSeenTo = targetDateTo || today;
     if (lastSeenFrom > lastSeenTo) return [];
 
-    return clients.filter((client) => {
+    const mergedById = new Map<string, Client>();
+    for (const c of clients) {
+      if (c?.id) mergedById.set(c.id, c);
+    }
+    for (const c of d1SegmentClients) {
+      if (c?.id && !mergedById.has(c.id)) mergedById.set(c.id, c);
+    }
+    return Array.from(mergedById.values()).filter((client) => {
       if (getCooldownUntil(client) > Date.now()) return false;
       const lifecycle = computeMemberGlobalStatus(client); const status = String(client.status || '').toLowerCase();
       if (targetSegment === 'Active' && lifecycle.globalStatus !== 'ACTIVE' && lifecycle.globalStatus !== 'EXPIRING_SOON') return false;
@@ -265,7 +332,7 @@ export default function CallCenter() {
       if (targetDateTo && (!targetDate || targetDate > targetDateTo)) return false;
       return true;
     }).slice(0, 100);
-  }, [clients, getCooldownUntil, isInzan, lastAttendanceByClient, targetDateFrom, targetDateTo, targetSegment]);
+  }, [clients, d1SegmentClients, getCooldownUntil, isInzan, lastAttendanceByClient, targetDateFrom, targetDateTo, targetSegment]);
 
   const pendingFollowUps = useMemo(() => {
     const today = format(new Date(), 'yyyy-MM-dd');
@@ -285,16 +352,28 @@ export default function CallCenter() {
   const targetDateRangeInvalid = Boolean(targetDateRangeFrom && targetDateRangeTo && targetDateRangeFrom > targetDateRangeTo);
 
   /* ── Search handlers ── */
-  const handleSearchById = useCallback(() => {
-    if (!searchById.trim()) {
+  const handleSearchById = useCallback(async () => {
+    const rawTerm = searchById.trim();
+    if (!rawTerm) {
       setSearchResults([]);
       setShowResults(false);
       return;
     }
-    const term = searchById.trim().toLowerCase();
-    const results = clients.filter(
+    const term = rawTerm.toLowerCase();
+    let results = clients.filter(
       (c) => String(c.memberId || '').toLowerCase() === term || String(c.id || '').toLowerCase() === term,
     );
+    if (results.length === 0 && isD1AdapterActive()) {
+      try {
+        const res = await searchClientsFastD1<Client>(rawTerm, 'id', 10);
+        const exactHits = (res.docs || []).filter(
+          (c) => String(c.memberId || '').toLowerCase() === term || String(c.id || '').toLowerCase() === term,
+        );
+        results = exactHits.length > 0 ? exactHits : (res.docs || []);
+      } catch {
+        // Ignore transient network errors and fall back to local matches
+      }
+    }
     if (results.length === 1) {
       setSelectedClient(results[0] ?? null);
       setSearchResults([]);
@@ -309,20 +388,39 @@ export default function CallCenter() {
     }
   }, [searchById, clients]);
 
-  const handleSearchByName = useCallback(() => {
-    if (!searchByName.trim()) {
+  const handleSearchByName = useCallback(async () => {
+    const rawTerm = searchByName.trim();
+    if (!rawTerm) {
       setSearchResults([]);
       setShowResults(false);
       return;
     }
-    const term = searchByName.trim().toLowerCase();
-    const results = clients
+    const term = rawTerm.toLowerCase();
+    const localResults = clients
       .filter(
         (c) =>
           String(c.name || '').toLowerCase().includes(term) ||
           String(c.phone || '').toLowerCase().includes(term),
       )
       .slice(0, 5);
+    let results = localResults;
+    if (isD1AdapterActive() && localResults.length < 5) {
+      try {
+        const res = await searchClientsFastD1<Client>(rawTerm, 'all', 10);
+        const seen = new Set(localResults.map((c) => c.id));
+        const merged = [...localResults];
+        for (const item of res.docs || []) {
+          if (item?.id && !seen.has(item.id)) {
+            seen.add(item.id);
+            merged.push(item);
+          }
+          if (merged.length >= 10) break;
+        }
+        results = merged;
+      } catch {
+        // Keep local results if offline
+      }
+    }
     if (results.length > 0) {
       setSearchResults(results);
       setShowResults(true);
@@ -414,6 +512,7 @@ export default function CallCenter() {
           return log;
         }),
       ]);
+      setSelectedMemberRemoteLogs((prev) => [logEntry, ...prev]);
       toast.success('Call log saved successfully');
       setCallType('');
       setComment('');
@@ -463,8 +562,15 @@ export default function CallCenter() {
   const memberLogs = useMemo(() => {
     if (!selectedClient) return [];
     const targetId = selectedClient.memberId || selectedClient.id;
-    return callLogs.filter((l) => l.clientDocId === selectedClient.id || l.memberId === targetId).slice(0, 10);
-  }, [selectedClient, callLogs]);
+    const localMatches = callLogs.filter((l) => l.clientDocId === selectedClient.id || l.memberId === targetId);
+    const mergedMap = new Map<string, CallCenterLog>();
+    for (const row of [...selectedMemberRemoteLogs, ...localMatches]) {
+      if (row?.id && !mergedMap.has(row.id)) mergedMap.set(row.id, row);
+    }
+    return Array.from(mergedMap.values())
+      .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
+      .slice(0, 30);
+  }, [selectedClient, callLogs, selectedMemberRemoteLogs]);
 
   /* ────────────────────── RENDER ────────────────────── */
   return (

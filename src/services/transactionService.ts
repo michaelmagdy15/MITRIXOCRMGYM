@@ -2,12 +2,13 @@ import { runTransaction, doc, collection, query, where, getDoc, getDocs, setDoc,
 import { pickNextAvailableNumericId } from '../utils/memberIdAllocator';
 import { db, getTenantId, auth } from '../firebase';
 import { cleanData } from '../utils';
-import { Payment, Package } from '../types';
+import { Payment, Package, PaymentTenderLeg } from '../types';
+import { buildPaymentTenderPayload } from '../utils/paymentTenders';
 import { addAuditLog } from './auditService';
 import { buildEntitlementPayload, inferEntitlementType } from './entitlementService';
 import { buildPackageSnapshotForClient } from '../utils/packageVersioning';
 import { PaymentCategory, resolvePaymentCategory } from '../utils/paymentCategories';
-import { toCanonicalBranchId } from '../utils/memberCategories';
+import { toCanonicalBranchId, MemberCategory, normalizeMemberCategory } from '../utils/memberCategories';
 import { normalizeBranchName } from '../utils/branchUtils';
 import { toValidDate, safeIsoDate, safeAddDays, safeFormatDate } from '../utils/dateUtils';
 import {
@@ -21,7 +22,14 @@ import {
   extractPreferredLetterCode,
 } from '../utils/inzanNote2Helpers';
 import { isAcademyOrExemptPackage } from '../utils/membershipRules';
+import {
+  isPrimaryGymMembershipPackage,
+  getUpgradableAccountPrefix,
+  hasStalePrefixedFlagOnNumericMember,
+  buildGymMemberUpgradeIdentityUpdate,
+} from '../utils/inzanPricingEngine';
 import { awardSpendLoyaltyForPayment, awardPaidReferralBonus } from './pointsService';
+import { fetchAccountingConfig, isPeriodBlockedForStaff } from './accountingService';
 
 /**
  * Session-based, Secondary, PT, SGF, and Academy packages can be purchased
@@ -402,8 +410,14 @@ export interface PaymentTransactionParams {
   secondaryMethod?: Payment['method'];
   primaryTenderAmount?: number;
   secondaryTenderAmount?: number;
+  paymentTenders?: PaymentTenderLeg[];
   /** Idempotency key. If a payment already exists with this key, the transaction is skipped. */
   operationId?: string;
+  discountApprovalStatus?: Payment['discountApprovalStatus'];
+  discountApprovedBy?: string;
+  discountApprovedByName?: string;
+  discountApprovedAt?: string;
+  isFinanceOrGmActor?: boolean;
 }
 
 export interface ResolvedCoachAssignment {
@@ -577,7 +591,43 @@ export async function notifyCoachClientAssigned(params: {
 }
 
 export const processPaymentTransaction = async (params: PaymentTransactionParams): Promise<void> => {
-  const actualAmountPaid = params.amount_paid !== undefined ? params.amount_paid : params.amount;
+  const isComplimentaryZero = Boolean(
+    params.isComplimentary ||
+      (params.discountType === 'percentage' && Number(params.discountValue) >= 100) ||
+      Number(params.amount) <= 0
+  );
+  const effectiveAmount = isComplimentaryZero ? 0 : params.amount;
+  const rawPaid = params.amount_paid !== undefined ? params.amount_paid : effectiveAmount;
+  const actualAmountPaid = isComplimentaryZero ? 0 : rawPaid;
+  const effectiveDiscountedAmount = isComplimentaryZero ? 0 : params.discountedAmount;
+  const nowIssueIso = new Date().toISOString();
+
+  // Enforce accounting period lock & month-end grace window
+  try {
+    const cfg = await fetchAccountingConfig();
+    const lockCheck = isPeriodBlockedForStaff(params.paymentDate, cfg, {
+      userId: params.recordedBy,
+      branch: params.branch || params.clientBranch,
+      isFinanceOrGm: params.isFinanceOrGmActor,
+    });
+    if (lockCheck.blocked) {
+      throw new Error(lockCheck.reason || `Accounting period is locked through ${cfg.lockedThroughDate}.`);
+    }
+  } catch (lockErr: any) {
+    if (lockErr?.message && (lockErr.message.includes('locked') || lockErr.message.includes('grace'))) {
+      throw lockErr;
+    }
+  }
+
+  const hasDiscountApplied = Boolean(
+    isComplimentaryZero ||
+      Number(params.discountValue || 0) > 0 ||
+      (params.originalAmount && Number(effectiveAmount) < Number(params.originalAmount) - 0.5)
+  );
+  const resolvedDiscountApprovalStatus: Payment['discountApprovalStatus'] =
+    params.discountApprovalStatus ||
+    (!hasDiscountApplied ? 'not_required' : params.isFinanceOrGmActor ? 'approved' : 'pending_gm');
+
   const isGuestClient = params.isGuest || !params.clientId || params.clientId === 'WALK-IN-GUEST' || params.clientId === 'GUEST' || params.clientId === 'GUEST-LEAD';
 
   // Fuzzy duplicate guard for non-guest payments without an explicit operationId.
@@ -608,6 +658,11 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
   const effectiveBranch = normalizeBranchName(rawBranch);
   const effectiveBranchId = params.branchId || toCanonicalBranchId(effectiveBranch) || undefined;
   const effectiveCategory = params.packageCategory || resolvePaymentCategory(params.packageType);
+  const isPrimaryGymMembershipBuy = isPrimaryGymMembershipPackage(
+    params.systemPackage,
+    params.packageType,
+    effectiveCategory
+  );
   const lockRef = params.operationId ? doc(db, 'operationLocks', params.operationId) : null;
   const resolvedCoachInfo = await resolveCoachAssignmentInfo(params.coachName, params.coachId);
   let resolvedClientMemberId = '';
@@ -615,22 +670,23 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
   if (isGuestClient) {
     const paymentRef = doc(collection(db, 'payments'));
     const clientNameVal = params.clientName || 'Walk-in Guest';
-    const remainingBalance = Math.max(0, params.amount - actualAmountPaid);
+    const remainingBalance = Math.max(0, effectiveAmount - actualAmountPaid);
     const paymentData: Partial<Payment> = {
       id: paymentRef.id,
       clientId: params.clientId || 'WALK-IN-GUEST',
       client_name: clientNameVal,
       clientName: clientNameVal,
       guestName: clientNameVal,
-      amount: params.amount,
+      amount: effectiveAmount,
       originalAmount: params.originalAmount,
       amount_paid: actualAmountPaid,
       remainingBalance,
       isPartialPayment: remainingBalance > 0,
-      isComplimentary: params.isComplimentary || (params.amount === 0 && actualAmountPaid === 0),
+      isComplimentary: isComplimentaryZero,
       status: params.paymentStatus || 'paid',
       method: params.method,
       date: resolveTransactionDateIso(params.paymentDate),
+      issueDate: nowIssueIso,
       instapayRef: params.instapayRef,
       packageType: params.packageType,
       package_category_type: effectiveCategory,
@@ -647,17 +703,21 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       clientBranch: effectiveBranch || undefined,
       discountType: params.discountType,
       discountValue: params.discountValue,
-      discountedAmount: params.discountedAmount,
+      discountedAmount: effectiveDiscountedAmount,
+      discountApprovalStatus: resolvedDiscountApprovalStatus,
+      discountApprovedBy: resolvedDiscountApprovalStatus === 'approved' ? (params.discountApprovedBy || params.recordedBy) : undefined,
+      discountApprovedByName: resolvedDiscountApprovalStatus === 'approved' ? (params.discountApprovedByName || params.recordedByName) : undefined,
+      discountApprovedAt: resolvedDiscountApprovalStatus === 'approved' ? (params.discountApprovedAt || nowIssueIso) : undefined,
       corporateProofUrl: params.corporateProofUrl || undefined,
       discountReason: params.discountReason || undefined,
       discountReasonText: params.discountReasonText || undefined,
       isUpgradePayment: false,
       isOnHold: params.isMemberOnHold || false,
       holdReason: params.isMemberOnHold ? (params.notes || 'Placed on hold at payment checkout') : undefined,
-      holdDate: params.isMemberOnHold ? new Date().toISOString() : undefined,
+      holdDate: params.isMemberOnHold ? nowIssueIso : undefined,
       heldBy: params.isMemberOnHold ? params.recordedBy : undefined,
       operationId: params.operationId,
-      created_at: new Date().toISOString(),
+      created_at: nowIssueIso,
       deleted_at: null
     } as any;
 
@@ -708,11 +768,11 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
     }
   }
 
-  // 1b. Pre-probe next sequential Member ID ONLY when converting a Lead or when clientStatus is unknown,
-  // avoiding redundant getDoc/counter round trips for existing active/expired members.
+  // 1b. Pre-probe next sequential Member ID when converting a Lead, upgrading Q/O/C -> Gym Member,
+  // or when clientStatus is unknown.
   let probedNextMemberId: number | null = null;
   if (
-    (!params.clientStatus || params.clientStatus === 'Lead') &&
+    (!params.clientStatus || params.clientStatus === 'Lead' || isPrimaryGymMembershipBuy) &&
     params.paymentStatus !== 'pending' &&
     params.paymentStatus !== 'failed'
   ) {
@@ -727,11 +787,13 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
           preData.secondaryBarcodes,
         ]);
         const preLeadId = sanitizeMemberCodeValue(preData.leadId || preData.redgitsId);
+        const preUpgradablePrefix = isPrimaryGymMembershipBuy ? getUpgradableAccountPrefix(preData) : null;
         const preNeedsNewId =
-          !preLetterCode &&
-          (preData.status === 'Lead' ||
-            !preExistingMemberId ||
-            (preLeadId !== '' && preExistingMemberId === preLeadId));
+          Boolean(preUpgradablePrefix) ||
+          (!preLetterCode &&
+            (preData.status === 'Lead' ||
+              !preExistingMemberId ||
+              (preLeadId !== '' && preExistingMemberId === preLeadId)));
 
         if (preNeedsNewId) {
           const preCounterSnap = await getDoc(doc(db, 'counters', 'clients'));
@@ -772,15 +834,41 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
   await runTransaction(db, async (transaction) => {
     const isPrimaryWallet = params.method === 'Wallet Balance';
     const isSecondaryWallet = params.secondaryMethod === 'Wallet Balance';
-    const walletDeductionEGP =
-      (isPrimaryWallet ? (params.primaryTenderAmount !== undefined ? Number(params.primaryTenderAmount) : actualAmountPaid) : 0) +
-      (isSecondaryWallet ? Number(params.secondaryTenderAmount || 0) : 0);
+    const explicitLegs =
+      Array.isArray(params.paymentTenders) && params.paymentTenders.length > 0
+        ? params.paymentTenders
+        : params.secondaryMethod && Number(params.secondaryTenderAmount) > 0
+          ? [
+              {
+                method: params.method,
+                amount: Number(params.primaryTenderAmount ?? Math.max(0, actualAmountPaid - Number(params.secondaryTenderAmount))),
+                instapayRef: params.method === 'Instapay' ? params.instapayRef : undefined,
+              },
+              {
+                method: params.secondaryMethod,
+                amount: Number(params.secondaryTenderAmount),
+                instapayRef: params.secondaryMethod === 'Instapay' ? params.instapayRef : undefined,
+              },
+            ]
+          : undefined;
+    const tenderPayload = buildPaymentTenderPayload(
+      explicitLegs,
+      params.method,
+      actualAmountPaid,
+      params.instapayRef
+    );
+    const walletDeductionEGP = explicitLegs
+      ? explicitLegs
+          .filter((l) => l.method === 'Wallet Balance')
+          .reduce((sum, l) => sum + Math.max(0, Number(l.amount) || 0), 0)
+      : (isPrimaryWallet ? (params.primaryTenderAmount !== undefined ? Number(params.primaryTenderAmount) : actualAmountPaid) : 0) +
+        (isSecondaryWallet ? Number(params.secondaryTenderAmount || 0) : 0);
     const nonWalletCashCollected = Math.max(0, actualAmountPaid - walletDeductionEGP);
     const pointsEarned = isInzanTenant ? 0 : Math.floor(nonWalletCashCollected / 100);
     const walletRef = doc(db, 'pointsWallets', params.clientId);
     const memberCounterRef = doc(db, 'counters', 'clients');
     const shouldPreFetchCounter =
-      (!params.clientStatus || params.clientStatus === 'Lead') &&
+      (!params.clientStatus || params.clientStatus === 'Lead' || isPrimaryGymMembershipBuy) &&
       params.paymentStatus !== 'pending' &&
       params.paymentStatus !== 'failed';
 
@@ -821,11 +909,14 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       clientData.secondaryBarcodes,
     ]);
     const existingLeadId = sanitizeMemberCodeValue(clientData.leadId || clientData.redgitsId);
+    const upgradablePrefix = isPrimaryGymMembershipBuy ? getUpgradableAccountPrefix(clientData) : null;
+    const isUpgradingPrefixedToGymMember = Boolean(upgradablePrefix);
     const needsNewMemberId =
-      !existingLetterCode &&
-      (clientData.status === 'Lead' ||
-        !existingMemberId ||
-        (existingLeadId !== '' && existingMemberId === existingLeadId));
+      isUpgradingPrefixedToGymMember ||
+      (!existingLetterCode &&
+        (clientData.status === 'Lead' ||
+          !existingMemberId ||
+          (existingLeadId !== '' && existingMemberId === existingLeadId)));
     let memberCounterSnap: any = preFetchedCounterSnap;
     if (!memberCounterSnap && needsNewMemberId && params.paymentStatus !== 'pending' && params.paymentStatus !== 'failed') {
       try {
@@ -897,7 +988,7 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
     }
 
     const isPendingOrFailed = params.paymentStatus === 'pending' || params.paymentStatus === 'failed';
-    const remainingBalance = Math.max(0, params.amount - actualAmountPaid);
+    const remainingBalance = Math.max(0, effectiveAmount - actualAmountPaid);
 
     // D. Create Payment and Entitlement documents atomically
     const paymentRef = doc(collection(db, 'payments'));
@@ -911,16 +1002,17 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       clientId: params.clientId,
       client_name: params.clientName,
       clientName: params.clientName,
-      amount: params.amount,
+      amount: effectiveAmount,
       originalAmount: params.originalAmount,
       amount_paid: actualAmountPaid,
       remainingBalance,
       isPartialPayment: remainingBalance > 0,
-      isComplimentary: params.isComplimentary || (params.amount === 0 && actualAmountPaid === 0),
+      isComplimentary: isComplimentaryZero,
       status: params.paymentStatus || 'paid',
-      method: params.method,
+      method: tenderPayload.method,
       date: resolveTransactionDateIso(params.paymentDate),
-      instapayRef: params.instapayRef,
+      issueDate: nowIssueIso,
+      instapayRef: tenderPayload.instapayRef ?? params.instapayRef,
       packageType: params.packageType,
       package_category_type: effectiveCategory,
       coachName: resolvedCoachInfo?.coachName || (params.coachName && params.coachName !== 'unassigned' ? params.coachName : undefined),
@@ -937,7 +1029,11 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       clientBranch: effectiveBranch || undefined,
       discountType: params.discountType,
       discountValue: params.discountValue,
-      discountedAmount: params.discountedAmount,
+      discountedAmount: effectiveDiscountedAmount,
+      discountApprovalStatus: resolvedDiscountApprovalStatus,
+      discountApprovedBy: resolvedDiscountApprovalStatus === 'approved' ? (params.discountApprovedBy || params.recordedBy) : undefined,
+      discountApprovedByName: resolvedDiscountApprovalStatus === 'approved' ? (params.discountApprovedByName || params.recordedByName) : undefined,
+      discountApprovedAt: resolvedDiscountApprovalStatus === 'approved' ? (params.discountApprovedAt || nowIssueIso) : undefined,
       corporateProofUrl: params.corporateProofUrl || undefined,
       discountReason: params.discountReason || undefined,
       discountReasonText: params.discountReasonText || params.discountExplanation || undefined,
@@ -952,9 +1048,14 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       holdDate: params.isMemberOnHold ? new Date().toISOString() : undefined,
       heldBy: params.isMemberOnHold ? params.recordedBy : undefined,
       installments: params.installments && params.installments.length > 0 ? params.installments : undefined,
-      secondaryMethod: params.secondaryMethod || undefined,
-      primaryTenderAmount: params.primaryTenderAmount,
-      secondaryTenderAmount: params.secondaryTenderAmount,
+      secondaryMethod: tenderPayload.secondaryMethod ?? params.secondaryMethod ?? undefined,
+      primaryTenderAmount: tenderPayload.primaryTenderAmount ?? params.primaryTenderAmount,
+      secondaryTenderAmount: tenderPayload.secondaryTenderAmount ?? params.secondaryTenderAmount,
+      paymentTenders: tenderPayload.paymentTenders,
+      cashAmount: tenderPayload.cashAmount,
+      cardAmount: tenderPayload.cardAmount,
+      instapayAmount: tenderPayload.instapayAmount,
+      otherTenderAmount: tenderPayload.otherTenderAmount,
       operationId: params.operationId,
       linkedEntitlementId: (!isPendingOrFailed && entitlementRef) ? entitlementRef.id : undefined,
       created_at: new Date().toISOString(),
@@ -1055,17 +1156,13 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       }
 
       const pkgStr = (params.packageType || '').toLowerCase();
-      let inferredCategory: 'Kids Only' | 'Kids Pro' | 'Junior Only' | 'Junior Advanced' | 'Adults' | undefined;
-      if (pkgStr.includes('kids pro')) {
-        inferredCategory = 'Kids Pro';
-      } else if (pkgStr.includes('kids')) {
-        inferredCategory = 'Kids Only';
-      } else if (pkgStr.includes('junior advanced') || pkgStr.includes('juniors advanced') || pkgStr.includes('junior pro')) {
-        inferredCategory = 'Junior Advanced';
-      } else if (pkgStr.includes('junior')) {
-        inferredCategory = 'Junior Only';
-      } else if (pkgStr.includes('adult')) {
-        inferredCategory = 'Adults';
+      let inferredCategory: MemberCategory | undefined;
+      if (pkgStr.includes('kid') || pkgStr.includes('junior')) {
+        inferredCategory = normalizeMemberCategory(pkgStr);
+      } else if (pkgStr.includes('welcome session')) {
+        inferredCategory = 'Kids Welcome';
+      } else if (pkgStr.includes('fighter team')) {
+        inferredCategory = 'Junior Fighter';
       } else {
         inferredCategory = 'Adults';
       }
@@ -1230,7 +1327,28 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       if (clientData.status === 'Lead') {
         clientUpdate.stage = 'Converted';
       }
-      if (existingLetterCode && (!existingMemberId || existingMemberId === existingLeadId || clientData.status === 'Lead')) {
+      if (isUpgradingPrefixedToGymMember) {
+        const lastId = memberCounterSnap?.exists?.() ? Number(memberCounterSnap.data()?.lastId || 111) : 111;
+        const nextMemberId = Math.max(
+          probedNextMemberId || 0,
+          (Number.isFinite(lastId) ? Math.floor(lastId) : 111) + 1,
+          112
+        );
+        transaction.set(memberCounterRef, { lastId: nextMemberId, updatedAt: nowIso }, { merge: true });
+        const upgradeIdentity = buildGymMemberUpgradeIdentityUpdate(clientData, String(nextMemberId));
+        clientUpdate.memberId = upgradeIdentity.memberId;
+        clientUpdate.barcode = upgradeIdentity.barcode;
+        clientUpdate.memberCodePrefix = '';
+        clientUpdate.secondaryBarcodes = upgradeIdentity.secondaryBarcodes;
+        if (upgradeIdentity.previousPrefixedMemberId) {
+          clientUpdate.previousPrefixedMemberId = upgradeIdentity.previousPrefixedMemberId;
+        }
+        if (upgradeIdentity.upgradedFromPrefix) {
+          clientUpdate.upgradedFromPrefix = upgradeIdentity.upgradedFromPrefix;
+        }
+        clientUpdate.upgradedToGymMemberAt = nowIso;
+        resolvedClientMemberId = upgradeIdentity.memberId;
+      } else if (existingLetterCode && (!existingMemberId || existingMemberId === existingLeadId || clientData.status === 'Lead')) {
         clientUpdate.memberId = existingLetterCode;
         clientUpdate.memberCodePrefix = existingLetterCode[0]!;
         if (!sanitizeMemberCodeValue(clientData.barcode)) {
@@ -1254,16 +1372,21 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
         resolvedClientMemberId = existingMemberId || existingLetterCode;
       }
 
+      if (!isUpgradingPrefixedToGymMember && isPrimaryGymMembershipBuy && hasStalePrefixedFlagOnNumericMember(clientData)) {
+        clientUpdate.memberCodePrefix = '';
+      }
+
       if (!sanitizeMemberCodeValue(clientData.memberId) && !clientUpdate.memberId && resolvedClientMemberId) {
         clientUpdate.memberId = resolvedClientMemberId;
       }
-      if (!sanitizeMemberCodeValue(clientData.barcode)) {
+      if (!isUpgradingPrefixedToGymMember && !sanitizeMemberCodeValue(clientData.barcode)) {
         const repairedBarcode = existingLetterCode || resolvedClientMemberId || existingLeadId;
         if (repairedBarcode) {
           clientUpdate.barcode = repairedBarcode;
         }
       }
       if (
+        !isUpgradingPrefixedToGymMember &&
         Array.isArray(clientData.secondaryBarcodes) &&
         clientData.secondaryBarcodes.some((b: unknown) => !sanitizeMemberCodeValue(b))
       ) {

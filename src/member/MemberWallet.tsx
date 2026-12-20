@@ -38,6 +38,7 @@ import {
   getMemberRefundRequests,
   transferCashBalance,
   debitPoints,
+  getLoyaltyConfig,
   WALLET_REFUND_WINDOW_DAYS,
   type PointsWallet,
   type PointsTransaction,
@@ -45,6 +46,12 @@ import {
   type WalletDepositRequest,
   type WalletRefundRequest,
 } from '../services/pointsService';
+import {
+  DEFAULT_INZAN_LOYALTY_CONFIG,
+  evaluateMonthlySpendTier,
+  getCairoMonthKey,
+  type LoyaltyProgramConfig,
+} from '../utils/inzanLoyaltyRules';
 import { db } from '../firebase';
 import { collection, getDocs, addDoc, query, where, orderBy, startAt, endAt, limit } from 'firebase/firestore';
 import { getPreferredMemberCode, getMemberCodeSearchVariants } from '../constants';
@@ -111,6 +118,7 @@ export default function MemberWallet({ client }: { client: Client | null }) {
   const [bundles, setBundles] = useState<PointsBundle[]>([]);
   const [depositRequests, setDepositRequests] = useState<WalletDepositRequest[]>([]);
   const [refundRequests, setRefundRequests] = useState<WalletRefundRequest[]>([]);
+  const [loyaltyConfig, setLoyaltyConfig] = useState<LoyaltyProgramConfig>(DEFAULT_INZAN_LOYALTY_CONFIG);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'overview' | 'deposit' | 'services' | 'transfer' | 'history'>('overview');
   const [historyFilter, setHistoryFilter] = useState<'all' | 'cash' | 'points'>('all');
@@ -147,18 +155,20 @@ export default function MemberWallet({ client }: { client: Client | null }) {
       return;
     }
     try {
-      const [w, txns, b, depReqs, refReqs] = await Promise.all([
+      const [w, txns, b, depReqs, refReqs, lCfg] = await Promise.all([
         getOrCreateWallet(client.id),
         getTransactionHistory(client.id, 40),
         getActiveBundles(),
         getMemberDepositRequests(client.id).catch(() => []),
         getMemberRefundRequests(client.id).catch(() => []),
+        getLoyaltyConfig().catch(() => DEFAULT_INZAN_LOYALTY_CONFIG),
       ]);
       setWallet(w);
       setTransactions(txns);
       setBundles(b);
       setDepositRequests(depReqs);
       setRefundRequests(refReqs);
+      setLoyaltyConfig(lCfg);
     } catch (err) {
       console.error('Failed to load wallet:', err);
     } finally {
@@ -171,6 +181,17 @@ export default function MemberWallet({ client }: { client: Client | null }) {
   }, [client?.id]);
 
   const refundEligibility = useMemo(() => getCashRefundEligibility(wallet), [wallet]);
+
+  const currentMonthSpendEGP = useMemo(() => {
+    const monthKey = getCairoMonthKey();
+    if (!wallet || wallet.monthlySpendKey !== monthKey) return 0;
+    return wallet.monthlyEligibleSpendEGP || 0;
+  }, [wallet]);
+
+  const tierStatus = useMemo(
+    () => evaluateMonthlySpendTier(currentMonthSpendEGP, loyaltyConfig),
+    [currentMonthSpendEGP, loyaltyConfig]
+  );
 
   const filteredTransactions = useMemo(() => {
     if (historyFilter === 'all') return transactions;
@@ -542,6 +563,64 @@ export default function MemberWallet({ client }: { client: Client | null }) {
       {/* ─── TAB 1: OVERVIEW ─── */}
       {activeTab === 'overview' && (
         <div className="space-y-4">
+          {loyaltyConfig.enabled && (
+            <Card className="border-amber-500/25 bg-gradient-to-br from-amber-500/5 via-card to-card">
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="text-sm font-bold flex items-center gap-2">
+                    <TrendingUp className="h-4 w-4 text-amber-500" />
+                    Monthly Extra-Spend Tier ({getCairoMonthKey()})
+                  </CardTitle>
+                  <Badge variant="outline" className="text-[10px] font-bold border-amber-500/40 text-amber-600 dark:text-amber-300">
+                    {tierStatus.currentTier ? tierStatus.currentTier.label : 'Starter Tier'}
+                  </Badge>
+                </div>
+                <CardDescription className="text-[11px]">
+                  Extra club spend beyond base membership (PT, Earth’s Kitchen, Cure Clinic &amp; passes) unlocks higher point multipliers and milestone bonuses.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2.5">
+                <div className="flex items-baseline justify-between text-xs">
+                  <span className="text-muted-foreground">
+                    This month’s qualifying spend:{' '}
+                    <strong className="text-foreground font-mono">
+                      {currentMonthSpendEGP.toLocaleString()} EGP
+                    </strong>
+                  </span>
+                  <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-300">
+                    {tierStatus.nextTier
+                      ? `${tierStatus.amountToNextTierEGP.toLocaleString()} EGP to ${tierStatus.nextTier.label}`
+                      : 'Top VIP Tier Unlocked'}
+                  </span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                  <div
+                    className="h-full bg-amber-500 transition-all duration-300"
+                    style={{ width: `${tierStatus.progressPercent}%` }}
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-2 pt-1 text-[10px]">
+                  {loyaltyConfig.spendTiers.map((tier) => {
+                    const reached = currentMonthSpendEGP >= tier.minMonthlySpendEGP;
+                    return (
+                      <div
+                        key={tier.id}
+                        className={`p-2 rounded-lg border ${
+                          reached
+                            ? 'bg-amber-500/15 border-amber-500/40 text-foreground'
+                            : 'bg-muted/30 border-border text-muted-foreground'
+                        }`}
+                      >
+                        <div className="font-bold truncate">{tier.minMonthlySpendEGP.toLocaleString()}+ EGP</div>
+                        <div>{tier.multiplier}x PTS · +{tier.monthlyBonusPoints}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
           <div className="grid grid-cols-2 gap-2.5">
             <Button
               variant="outline"

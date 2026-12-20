@@ -14,7 +14,7 @@ import { canDeleteClassSession } from '../utils/classDeletionGuardrail';
 import { ClassAnalytics } from './ClassAnalytics';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { collection, getDocs, doc, updateDoc, setDoc, arrayUnion, arrayRemove, query, where, increment } from 'firebase/firestore';
-import { isTenantInzan } from '../utils/inzanOrg';
+import { isTenantInzan, getScopedManagementHubCapabilities } from '../utils/inzanOrg';
 import { isSgfAcademyOwnerUser, isPaymentInRevenueScope } from '../utils/permissions';
 import { addAuditLog } from '../services/auditService';
 import { db, auth } from '../firebase';
@@ -54,17 +54,21 @@ import { useSettings } from '../contexts/SettingsContext';
 import { useAppContext } from '../context';
 import { format, addWeeks, isToday, isTomorrow, isThisWeek, parseISO } from 'date-fns';
 import { safeFormatDate, safeFormatTime, safeFormatDistanceToNow, toValidDate } from '../utils/dateUtils';
-import { getSessionAllowedTiers, toCanonicalTier, CanonicalTier } from '../utils/memberCategories';
+import { getSessionAllowedTiers, toCanonicalTier, CanonicalTier, CANONICAL_TIER_LABELS } from '../utils/memberCategories';
 import { resolveAttendee } from '../utils/attendeeUtils';
 import { promoteNextWaitlistedMember } from '../utils/memberBenefitsWallet';
 import { buildWhatsAppWaitlistPromotionUrl, openWhatsAppUrl } from '../utils/whatsappTemplates';
 import { toast } from 'sonner';
 
 export const TIER_OPTIONS: { id: CanonicalTier; label: string }[] = [
-  { id: 'KIDS', label: 'Kids Standard' },
+  { id: 'KIDS_WELCOME', label: 'Kids Welcome' },
+  { id: 'KIDS', label: 'Kids' },
   { id: 'KIDS_PRO', label: 'Kids Pro' },
-  { id: 'JUNIORS', label: 'Juniors Standard' },
+  { id: 'KIDS_FIGHTER', label: 'Kids Fighter' },
+  { id: 'JUNIORS_WELCOME', label: 'Junior Welcome' },
+  { id: 'JUNIORS', label: 'Juniors' },
   { id: 'JUNIORS_PRO', label: 'Juniors Pro' },
+  { id: 'JUNIORS_FIGHTER', label: 'Junior Fighter' },
   { id: 'ADULT', label: 'Adults' }
 ];
 
@@ -89,7 +93,36 @@ export const ClassManager: React.FC = () => {
   const { currentUser } = useAuth();
   const { branches, branding, bookingWindow } = useSettings();
   const defaultCutoffMinutes = bookingWindow?.defaultCutoffMinutes ?? 60;
-  const { clients, payments, setActiveTab, setActiveClientId } = useAppContext();
+  const { clients, payments, setActiveTab, setActiveClientId, addCoach } = useAppContext();
+  const isInzanClassTenant = isTenantInzan(branding?.companyName);
+  const mgmtCaps = useMemo(() => getScopedManagementHubCapabilities(currentUser as any), [currentUser]);
+  const [quickAddRoleModal, setQuickAddRoleModal] = useState<'trainer' | 'instructor' | null>(null);
+  const [quickStaffName, setQuickStaffName] = useState('');
+  const [quickStaffPhone, setQuickStaffPhone] = useState('');
+  const [quickStaffSaving, setQuickStaffSaving] = useState(false);
+
+  const handleQuickAddClassStaff = async () => {
+    if (!quickStaffName.trim() || !quickAddRoleModal) return;
+    setQuickStaffSaving(true);
+    try {
+      await addCoach({
+        name: quickStaffName.trim(),
+        phone: quickStaffPhone.trim() || undefined,
+        active: true,
+        specialties: quickAddRoleModal === 'instructor' ? ['Group Classes'] : ['Personal Training'],
+      } as any);
+      toast.success(
+        `${quickAddRoleModal === 'instructor' ? 'Instructor' : 'Trainer'} added & Team Login ready (Default Password: 12345678).`
+      );
+      setQuickAddRoleModal(null);
+      setQuickStaffName('');
+      setQuickStaffPhone('');
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not add trainer/instructor.');
+    } finally {
+      setQuickStaffSaving(false);
+    }
+  };
   const isSgfOwner = isSgfAcademyOwnerUser(currentUser);
   const [sgfTarget, setSgfTarget] = useState<string>(() => localStorage.getItem('sgf_monthly_target') || '150000');
   const [newSgfCoachName, setNewSgfCoachName] = useState('');
@@ -197,14 +230,19 @@ export const ClassManager: React.FC = () => {
       try {
         const snap = await getDocs(collection(db, 'users'));
         const users = snap.docs.map(d => ({ id: d.id, ...d.data() } as User));
-        const activeCoaches = users.filter(
-          u =>
+        const activeCoaches = users.filter((u) => {
+          const isInactive = u.status === 'nonworking' || (u as any).active === false;
+          if (isInactive) return false;
+          return (
             u.role === 'coach' ||
             (u.role as string) === 'trainer' ||
             u.role === 'fitness_manager' ||
+            u.role === 'studio_manager' ||
             Boolean(u.isFitnessManager) ||
-            u.role === 'admin'
-        );
+            u.role === 'admin' ||
+            /instructor|trainer|coach/i.test(String(u.jobTitle || ''))
+          );
+        });
         setCoaches(activeCoaches);
         if (activeCoaches.length > 0 && !instructorId) {
           setInstructorId(activeCoaches[0]?.id || '');
@@ -1239,7 +1277,7 @@ export const ClassManager: React.FC = () => {
             Manage studio classes, weekly recurring slots, coach assignments, eligible membership tiers, and live attendee rosters.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
             onClick={() => {
@@ -1252,6 +1290,26 @@ export const ClassManager: React.FC = () => {
           >
             <FileSpreadsheet className="h-4 w-4" /> Paper Reconciliation
           </Button>
+          {isInzanClassTenant && mgmtCaps.canAddTrainers && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setQuickAddRoleModal('trainer')}
+              className="gap-1.5 text-xs font-bold h-9"
+            >
+              <UserPlus className="h-3.5 w-3.5" /> + Add Trainer
+            </Button>
+          )}
+          {isInzanClassTenant && mgmtCaps.canAddInstructors && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setQuickAddRoleModal('instructor')}
+              className="gap-1.5 text-xs font-bold h-9"
+            >
+              <UserPlus className="h-3.5 w-3.5" /> + Add Instructor
+            </Button>
+          )}
           <Button onClick={openCreateDialog} className="gap-1.5 shadow-sm text-xs font-bold h-9">
             <Plus className="h-4 w-4" /> Schedule New Class
           </Button>
@@ -1470,7 +1528,7 @@ export const ClassManager: React.FC = () => {
                                 )}
                                 {(cls.allowed_tiers && cls.allowed_tiers.length > 0 ? cls.allowed_tiers : getSessionAllowedTiers(cls)).map(t => (
                                   <Badge key={t} variant="secondary" className="text-[9px] px-1.5 py-0 h-4 font-medium bg-muted text-muted-foreground">
-                                    {t}
+                                    {CANONICAL_TIER_LABELS[toCanonicalTier(t)] || t}
                                   </Badge>
                                 ))}
                               </div>
@@ -2552,6 +2610,43 @@ export const ClassManager: React.FC = () => {
       </Dialog>
 
       {/* Historical Paper Attendance Reconciliation Engine Modal */}
+      {/* Quick Add Trainer / Instructor Dialog */}
+      <Dialog open={quickAddRoleModal !== null} onOpenChange={(o) => !o && setQuickAddRoleModal(null)}>
+        <DialogContent className="sm:max-w-md border-border bg-card">
+          <DialogHeader>
+            <DialogTitle>{quickAddRoleModal === 'instructor' ? '+ Add Studio Instructor' : '+ Add Personal Trainer'}</DialogTitle>
+            <DialogDescription className="text-xs">
+              Adds directly to INZAN Schedules and initializes Team Login (Default Password: 12345678).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="space-y-1">
+              <Label className="text-xs font-semibold">Full Name *</Label>
+              <Input
+                value={quickStaffName}
+                onChange={(e) => setQuickStaffName(e.target.value)}
+                placeholder="e.g. Coach Tarek"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs font-semibold">Mobile Phone</Label>
+              <Input
+                type="tel"
+                value={quickStaffPhone}
+                onChange={(e) => setQuickStaffPhone(e.target.value)}
+                placeholder="010xxxxxxxx"
+              />
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" onClick={() => setQuickAddRoleModal(null)}>Cancel</Button>
+            <Button onClick={handleQuickAddClassStaff} disabled={quickStaffSaving || !quickStaffName.trim()}>
+              {quickStaffSaving ? 'Saving...' : quickAddRoleModal === 'instructor' ? 'Save Instructor' : 'Save Trainer'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <AttendanceReconciliationModal
         isOpen={isReconciliationOpen}
         onClose={() => setIsReconciliationOpen(false)}

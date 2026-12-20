@@ -104,6 +104,38 @@ export function getEffectivePackageCategory(
   return 'Membership';
 }
 
+export type PackageCategoryBucket =
+  | 'Membership'
+  | 'Personal Training'
+  | 'SGF'
+  | 'MMA'
+  | 'Classes'
+  | 'Gymnastics'
+  | 'Nutrition'
+  | 'Physiotherapy'
+  | 'Complimentary'
+  | 'Other';
+
+/**
+ * Strict 1-to-1 package category bucket resolver honoring explicit `pkg.category`
+ * so packages like "MMA Academy" (category: "Classes") never leak into SGF/MMA filters.
+ */
+export function resolvePackageCategoryBucket(
+  pkg?: Package | null | { category?: string; name?: string; packageName?: string; type?: string }
+): PackageCategoryBucket {
+  const effCat = getEffectivePackageCategory(pkg).toLowerCase().trim();
+  if (effCat === 'membership' || effCat === 'memberships') return 'Membership';
+  if (effCat === 'personal training' || effCat === 'pt' || effCat.includes('personal training')) return 'Personal Training';
+  if (effCat === 'sgf' || effCat.includes('sgf')) return 'SGF';
+  if (effCat === 'mma' || effCat.includes('martial')) return 'MMA';
+  if (effCat === 'classes' || effCat.includes('class')) return 'Classes';
+  if (effCat.includes('gymnastic')) return 'Gymnastics';
+  if (effCat.includes('nutrition')) return 'Nutrition';
+  if (effCat.includes('physio') || effCat.includes('recovery')) return 'Physiotherapy';
+  if (effCat === 'complimentary' || effCat.includes('drop')) return 'Complimentary';
+  return 'Other';
+}
+
 /**
  * Checks whether a package is a Personal Training (PT) package that requires an active
  * Primary Membership for adult members.
@@ -134,7 +166,7 @@ export function isPersonalTrainingPackage(
   // Explicit Academy / SGF / MMA / Gymnastics / Martial Arts / Studio Class packages are never gym PT
   // (Checked before PT keyword match so items like "8 Sessions - PT 1 on 1 [Ballet]" or "SGF - 1 Session Private" stay exempt)
   if (
-    /\b(sgf|academy|mma|gymnastics?|kickboxing|boxing|jiu[\s-]?jitsu|bjj|muay\s+thai|calisthenics|ballet|pilates|yoga|flexibility|dance|dancing|jumprope|jump\s+rope|jumprobe|peachy|afro\s+dancing)\b/i.test(
+    /\b(sgf|academy|mma|gymnastics?|kickboxing|boxing|jiu[\s-]?jitsu|bjj|muay\s+thai|calisthenics|ballet|pilates|yoga|flexibility|dance|dancing|jumprope|jump\s+rope|jumprobe|peachy|afro\s+dancing|inversion|workshop)\b/i.test(
       name
     )
   ) {
@@ -191,6 +223,9 @@ export function isAcademyOrExemptPackage(
 export function isClientUnder16OrJunior(client?: Client | null): boolean {
   if (!client) return false;
   if ((client as any).isUnder16 === true) return true;
+  if ((client as any).memberCodePrefix === 'O') return true;
+  const code = String(client.memberId || client.barcode || '').replace(/^#/, '').trim();
+  if (/^O\s*-?\s*\d+$/i.test(code)) return true;
   
   // 1. Check memberCategory
   const cat = (client.memberCategory || '').toLowerCase();

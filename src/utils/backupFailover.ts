@@ -4,6 +4,8 @@
  * can run in Node without initializing browser Firebase SDKs.
  */
 
+import { resolveClientForCheckIn } from './memberLookup';
+
 export interface BackupSnapshotPayload {
   version: number;
   tenantId: string;
@@ -64,6 +66,11 @@ export function findMemberInBackupClients<T extends Record<string, any>>(
   if (!Array.isArray(clients) || clients.length === 0) return null;
   const raw = String(lookupToken || '').trim();
   if (!raw) return null;
+
+  const prioritized = resolveClientForCheckIn(clients, raw);
+  if (prioritized?.client) {
+    return prioritized.client;
+  }
 
   const { lower, compact } = normalizeLookupToken(raw);
   const digitsOnly = compact.replace(/\D/g, '');

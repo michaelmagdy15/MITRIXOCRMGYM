@@ -10,6 +10,18 @@ const AUTO_UPDATE_BUILD_KEY = 'mitrixo_auto_update_build';
 const AUTO_UPDATE_AT_KEY = 'mitrixo_auto_update_at';
 
 /**
+ * Detects stale-chunk, dynamic-import, Safari WebKit module-script failures, and MIME mismatches
+ * that occur when an older cached tab attempts to load a lazy chunk from a superseded deploy.
+ */
+export function isChunkLoadErrorMessage(msg?: string | null): boolean {
+  const s = String(msg || '').trim();
+  if (!s) return false;
+  return /failed to fetch dynamically imported module|importing a module script failed|error loading dynamically imported module|unable to preload css|mime type|expected a javascript-or-wasm module|module export is undefined|loading chunk|reading 'default'|cannot read propert.*default/i.test(
+    s
+  );
+}
+
+/**
  * Returns true when a valid deployed remote build differs from the active build.
  */
 export function isUpdateAvailable(currentBuildId: string, remoteBuildId?: string | null): boolean {

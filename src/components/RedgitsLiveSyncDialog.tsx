@@ -301,17 +301,36 @@ export const RedgitsLiveSyncDialog: React.FC<RedgitsLiveSyncDialogProps> = ({
     }
   };
 
+  const formatSyncAge = (iso?: string) => {
+    if (!iso) return '';
+    const diffMs = Date.now() - new Date(iso).getTime();
+    if (!Number.isFinite(diffMs) || diffMs < 0) return '';
+    const mins = Math.floor(diffMs / 60000);
+    if (mins < 1) return 'just now';
+    if (mins < 60) return `${mins}m ago`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs}h ago`;
+    return `${Math.floor(hrs / 24)}d ago`;
+  };
+
   const renderTrigger = () => {
     if (variant === 'header') {
+      const syncAge = formatSyncAge(statusRecord?.lastSyncAt);
       return (
         <button
           type="button"
           onClick={() => setIsOpen(true)}
-          title="Diff-sync missing members, leads, packages, payments & check-ins from inzan.redgits.com"
+          title={
+            statusRecord?.lastSyncAt
+              ? `Last synced ${new Date(statusRecord.lastSyncAt).toLocaleString()} — click to diff-sync from inzan.redgits.com`
+              : 'Diff-sync missing members, leads, packages, payments & check-ins from inzan.redgits.com'
+          }
           className="inline-flex items-center gap-1.5 px-2 py-1.5 sm:px-3 rounded-lg text-xs font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 transition-all shadow-sm shrink-0"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-          <span className="hidden sm:inline">Sync RedGITS</span>
+          <span className="hidden sm:inline">
+            {isSyncing ? 'Syncing…' : syncAge ? `RedGITS · ${syncAge}` : 'Sync RedGITS'}
+          </span>
           <span className="sm:hidden text-[10px]">Sync</span>
         </button>
       );

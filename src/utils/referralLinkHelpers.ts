@@ -240,12 +240,21 @@ export function resolveReferrerClient(
   };
 }
 
+const referralCache = new WeakMap<
+  object,
+  { all: ReferralRelationship[]; byReferrerId: Map<string, ReferralRelationship[]> }
+>();
+
 /**
  * Builds a unified, deduplicated list of all "Who Referred Whom" pairs across
  * client-level attribution fields and host `referrals[]` arrays, sorted newest-first.
- * Uses O(N) hash-map indexing so even 10,000+ client records resolve in <5ms.
+ * Uses O(N) hash-map indexing + WeakMap memoization per array reference.
  */
 export function buildReferralRelationships(clients: Client[] | null | undefined): ReferralRelationship[] {
+  if (Array.isArray(clients)) {
+    const cached = referralCache.get(clients);
+    if (cached) return cached.all;
+  }
   const list = (Array.isArray(clients) ? clients : []).filter((c) => c && !c.isDeleted);
   if (list.length === 0) return [];
 
@@ -460,7 +469,38 @@ export function buildReferralRelationships(clients: Client[] | null | undefined)
     return a.referredName.localeCompare(b.referredName);
   });
 
+  if (Array.isArray(clients)) {
+    const byReferrerId = new Map<string, ReferralRelationship[]>();
+    for (const rel of relationships) {
+      if (rel.referrerClientId) {
+        let arr = byReferrerId.get(rel.referrerClientId);
+        if (!arr) {
+          arr = [];
+          byReferrerId.set(rel.referrerClientId, arr);
+        }
+        arr.push(rel);
+      }
+    }
+    referralCache.set(clients, { all: relationships, byReferrerId });
+  }
+
   return relationships;
+}
+
+/**
+ * Returns cached referral relationships for a specific referring member in O(1).
+ */
+export function getReferralsByReferrerId(
+  clients: Client[] | null | undefined,
+  referrerClientId: string
+): ReferralRelationship[] {
+  if (!referrerClientId || !Array.isArray(clients)) return [];
+  const all = buildReferralRelationships(clients);
+  const cached = referralCache.get(clients);
+  if (cached) {
+    return cached.byReferrerId.get(referrerClientId) ?? [];
+  }
+  return all.filter((r) => r.referrerClientId === referrerClientId);
 }
 
 /**

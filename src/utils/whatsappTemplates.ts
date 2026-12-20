@@ -460,8 +460,19 @@ export interface NotifyPaymentWhatsAppParams {
   clubName?: string;
 }
 
+export const POST_PAYMENT_CONTRACT_EVENT = 'inzan:post-payment-contract';
+
+export interface PostPaymentContractEventDetail {
+  title: string;
+  description?: string;
+  payment: Payment;
+  client: Client;
+  clubName?: string;
+}
+
 /**
- * Displays a success toast after payment/renewal/upgrade with a 1-click "WhatsApp Receipt" button.
+ * Displays a success toast after payment/renewal/upgrade with a 1-click "WhatsApp Receipt" button,
+ * and broadcasts the post-payment event so the automatic contract pop-up modal opens for staff.
  */
 export function notifyPaymentWithWhatsAppReceipt({
   title,
@@ -470,6 +481,24 @@ export function notifyPaymentWithWhatsAppReceipt({
   client,
   clubName,
 }: NotifyPaymentWhatsAppParams): void {
+  if (typeof window !== 'undefined' && client && payment) {
+    try {
+      window.dispatchEvent(
+        new CustomEvent<PostPaymentContractEventDetail>(POST_PAYMENT_CONTRACT_EVENT, {
+          detail: {
+            title,
+            description,
+            payment: payment as Payment,
+            client: client as Client,
+            clubName,
+          },
+        })
+      );
+    } catch {
+      // ignore CustomEvent dispatch errors
+    }
+  }
+
   const waUrl = buildWhatsAppPaymentReceiptUrl({
     payment: payment as Payment,
     client: client as Client | null | undefined,

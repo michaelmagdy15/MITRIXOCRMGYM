@@ -13,6 +13,7 @@ import {
   endAt,
   getDoc,
   getDocs,
+  getLastD1Bookmark,
   increment,
   initializeFirestore,
   limit,
@@ -44,6 +45,10 @@ class MockD1Backend {
   docs = new Map<string, Map<string, StoredDoc>>();
   versions = new Map<string, number>();
   transient503Count = 0;
+  delayNextWriteMs = 0;
+  failNextWriteStatus: number | null = null;
+  bookmarkSeq = 0;
+  receivedRequestHeaders: Array<Record<string, string>> = [];
   lastQueryPayloads: Array<Record<string, unknown>> = [];
 
   private getCol(colPath: string): Map<string, StoredDoc> {
@@ -64,11 +69,38 @@ class MockD1Backend {
   async handleFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     const url = new URL(typeof input === 'string' ? input : input.toString());
     const method = (init?.method || 'GET').toUpperCase();
-    const jsonRes = (body: unknown, status = 200) =>
-      new Response(JSON.stringify(body), {
+    const hdrObj: Record<string, string> = {};
+    if (init?.headers && typeof init.headers === 'object') {
+      for (const [k, v] of Object.entries(init.headers as Record<string, string>)) {
+        hdrObj[k] = String(v);
+      }
+    }
+    this.receivedRequestHeaders.push(hdrObj);
+
+    const jsonRes = (body: unknown, status = 200) => {
+      this.bookmarkSeq += 1;
+      return new Response(JSON.stringify(body), {
         status,
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-D1-Bookmark': `bk_${this.bookmarkSeq}`,
+        },
       });
+    };
+
+    const isMutation =
+      (url.pathname === '/v1/doc' && (method === 'POST' || method === 'PATCH' || method === 'DELETE')) ||
+      (url.pathname === '/v1/batch' && method === 'POST');
+    if (isMutation && this.delayNextWriteMs > 0) {
+      const waitMs = this.delayNextWriteMs;
+      this.delayNextWriteMs = 0;
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+    if (isMutation && this.failNextWriteStatus !== null) {
+      const failStatus = this.failNextWriteStatus;
+      this.failNextWriteStatus = null;
+      return jsonRes({ error: `Simulated server reject (${failStatus})`, code: 'permission-denied' }, failStatus);
+    }
 
     if (this.transient503Count > 0 && (method === 'GET' || url.pathname === '/v1/query')) {
       this.transient503Count -= 1;
@@ -407,6 +439,51 @@ async function runTests() {
   const recoveredSnap = await getDoc(doc(db, 'clients', 'c1'));
   assert.equal(recoveredSnap.exists(), true);
   assert.equal(backend.transient503Count, 0);
+
+  // 11. Optimistic write updates UI synchronously (< 5ms) BEFORE slow Worker responds
+  const optAmounts: number[] = [];
+  const unsubOpt = onSnapshot(doc(db, 'payments', 'p1'), (s) => {
+    if (s.exists()) optAmounts.push(Number(s.data()?.amount));
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(optAmounts[optAmounts.length - 1], 3000);
+
+  backend.delayNextWriteMs = 90;
+  const slowWritePromise = updateDoc(doc(db, 'payments', 'p1'), { amount: 4444 });
+  // Check within 10ms — long before the 90ms network response returns!
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(
+    optAmounts[optAmounts.length - 1],
+    4444,
+    'Expected optimistic UI update to fire immediately before delayed fetch resolves'
+  );
+  await slowWritePromise;
+  assert.equal((await getDoc(doc(db, 'payments', 'p1'))).data()?.amount, 4444);
+
+  // 12. Rejected server write (403) cleanly rolls back optimistic cache + UI listener
+  backend.failNextWriteStatus = 403;
+  await assert.rejects(() => updateDoc(doc(db, 'payments', 'p1'), { amount: 9999 }));
+  assert.equal(
+    optAmounts[optAmounts.length - 1],
+    4444,
+    'Expected rejected optimistic write to roll back listener state cleanly to 4444'
+  );
+  assert.equal((await getDoc(doc(db, 'payments', 'p1'))).data()?.amount, 4444);
+
+  // Also test rejected setDoc on non-existent document leaves no ghost cache record
+  backend.failNextWriteStatus = 403;
+  await assert.rejects(() => setDoc(doc(db, 'payments', 'ghost_doc'), { amount: 111 }));
+  assert.equal((await getDoc(doc(db, 'payments', 'ghost_doc'))).exists(), false);
+  unsubOpt();
+
+  // 13. D1 Read-Replica session bookmark (X-D1-Bookmark) captured and propagated
+  const bk = getLastD1Bookmark();
+  assert.ok(bk && bk.startsWith('bk_'), `Expected X-D1-Bookmark captured, got ${bk}`);
+  const lastHeaders = backend.receivedRequestHeaders[backend.receivedRequestHeaders.length - 1] || {};
+  assert.ok(
+    lastHeaders['X-D1-Bookmark']?.startsWith('bk_'),
+    'Expected follow-up Worker request to send X-D1-Bookmark header'
+  );
 
   console.log('✅ All d1FirestoreAdapter integration tests passed!');
 }

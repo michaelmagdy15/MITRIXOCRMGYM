@@ -218,6 +218,41 @@ export function getInzanMemberCodeMeta(rawMemberId?: string | number | null): In
 }
 
 /**
+ * Detects raw auto-generated database document IDs (e.g. 20-char Firestore IDs like
+ * "olfjiJBxlkUEq5nJB9V4" or UUIDs) so they are never shown as user-facing Member/Lead #IDs.
+ */
+export function isRawDatabaseDocId(val: unknown): boolean {
+  if (val === null || val === undefined || typeof val === 'object') return false;
+  const s = String(val).replace(/^#/, '').trim();
+  if (!s) return false;
+  if (/^[QCPO]\s*-?\s*\d+$/i.test(s)) return false;
+  if (/^\d+$/.test(s)) return false;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) return true;
+  if (/^[A-Za-z0-9_-]{18,32}$/.test(s) && /[a-z]/.test(s) && /[A-Z0-9]/.test(s)) return true;
+  return false;
+}
+
+/**
+ * Returns the safest human-readable Lead ID / account number for UI badges and tables,
+ * skipping any raw Firestore document IDs. Returns empty string if none is available.
+ */
+export function getSafeDisplayLeadId(lead: any): string {
+  if (!lead || typeof lead !== 'object') return '';
+  const candidates = [lead.leadId, lead.accountNumber, lead.redgitsId];
+  for (const raw of candidates) {
+    if (raw === null || raw === undefined || typeof raw === 'object') continue;
+    const s = String(raw).replace(/^#/, '').trim();
+    if (!s || s === 'null' || s === 'undefined' || s.includes('[object Object]') || /^code\s*\(/i.test(s)) {
+      continue;
+    }
+    if (isRawDatabaseDocId(s)) continue;
+    if (lead.id && s === String(lead.id) && isRawDatabaseDocId(lead.id)) continue;
+    return s;
+  }
+  return '';
+}
+
+/**
  * Returns the canonical member code to display in UI / portal / QR pass.
  * When Inzan RedGITS imports store a letter-prefixed code (e.g. Q1496, C238, P20, O851)
  * in `barcode` while `memberId` holds the internal `redgitsId` / `cardId` (e.g. 27137),
@@ -231,6 +266,7 @@ export function getPreferredMemberCode(client: any, _isInzanTenant = false): str
     if (!s || s === 'null' || s === 'undefined' || s.includes('[object Object]') || /^code\s*\(/i.test(s)) {
       return '';
     }
+    if (isRawDatabaseDocId(s)) return '';
     return s;
   };
   const mid = cleanStr(client.memberId);

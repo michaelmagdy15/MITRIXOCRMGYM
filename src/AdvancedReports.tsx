@@ -13,12 +13,17 @@ import { useAuth } from './contexts/AuthContext';
 import { useLanguage } from './contexts/LanguageContext';
 import { useSettings } from './contexts/SettingsContext';
 import { format, parseISO, isAfter, isBefore, differenceInDays, subDays } from 'date-fns';
-import { Download, Star, Users, DollarSign, TrendingUp, UserPlus, Activity, Award, Globe, Briefcase, BarChart3, ShieldAlert, Camera, Search, ArrowUpDown, ArrowUp, ArrowDown, RefreshCw, MessageSquarePlus, CheckCircle2, Clock, AlertCircle, PauseCircle, X } from 'lucide-react';
+import { Download, Star, Users, DollarSign, TrendingUp, UserPlus, Activity, Award, Globe, Briefcase, BarChart3, ShieldAlert, Camera, Search, ArrowUpDown, ArrowUp, ArrowDown, RefreshCw, MessageSquarePlus, CheckCircle2, Clock, AlertCircle, PauseCircle, X, ChevronLeft, ChevronRight, PhoneOff } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, PieChart, Pie, Legend } from 'recharts';
 import { findSimilarPhoneClusters } from './utils/phoneSimilarity';
 import { computeMemberGlobalStatus, GlobalMemberLifecycleStatus } from './utils/memberLifecycle';
 import { getEffectivePaymentCollected } from './utils/pricing';
 import { MemberReferralsDirectory } from './components/MemberReferralsDirectory';
+import {
+  isD1AdapterActive,
+  fetchGuestConversionReportD1,
+  type GuestConversionReportResponse,
+} from './lib/d1FirestoreAdapter';
 
 function inferPackageClassification(
   name: string,
@@ -140,11 +145,21 @@ export default function AdvancedReports({
   const [quickNoteFollowUpDate, setQuickNoteFollowUpDate] = useState('');
   const [quickNoteSaving, setQuickNoteSaving] = useState(false);
 
+  // Server-side D1 Global Database Totals & RedGITS Guest Conversion Report state
+  const d1Active = isD1AdapterActive();
+  const [d1GuestReport, setD1GuestReport] = useState<GuestConversionReportResponse | null>(null);
+  const [loadingGuestReport, setLoadingGuestReport] = useState(false);
+  const [guestComeFromFilter, setGuestComeFromFilter] = useState('all');
+  const [guestOnlyNoCall, setGuestOnlyNoCall] = useState(false);
+  const [guestPage, setGuestPage] = useState(1);
+  const [guestReportRefreshTick, setGuestReportRefreshTick] = useState(0);
+  const [exportingAllGuests, setExportingAllGuests] = useState(false);
+
   // Ensure expired members / historical payments are loaded when needed (avoid burning Spark quota on Inzan mount)
   useEffect(() => {
     const isInzan = getTenantId() === 'inzanathletics';
     const thirtyDaysAgoStr = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-    const needsExpired = !isInzan || activeReport === 'expired-members' || activeReport === 'referrals';
+    const needsExpired = !isInzan || d1Active || activeReport === 'expired-members' || activeReport === 'referrals';
     const needsHistorical = !isInzan || (Boolean(dateFrom) && dateFrom < thirtyDaysAgoStr);
 
     if (needsExpired && !expiredLoaded && !loadingExpired && typeof fetchExpiredMembers === 'function') {
@@ -156,12 +171,67 @@ export default function AdvancedReports({
   }, [
     activeReport,
     dateFrom,
+    d1Active,
     expiredLoaded,
     loadingExpired,
     fetchExpiredMembers,
     historicalPaymentsLoaded,
     loadingHistoricalPayments,
     fetchHistoricalPayments,
+  ]);
+
+  // Fetch global D1 totals on mount and full server-side Guest Conversion metrics when viewing guest-members
+  useEffect(() => {
+    if (!d1Active) return;
+    let active = true;
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const isGuestView = activeReport === 'guest-members';
+    const delayMs = isGuestView ? 200 : 0;
+    const timer = setTimeout(async () => {
+      if (isGuestView && active) setLoadingGuestReport(true);
+      try {
+        const res = await fetchGuestConversionReportD1(
+          isGuestView
+            ? {
+                dateFrom: dateFrom || undefined,
+                dateTo: dateTo || undefined,
+                salesRep: staffFilter !== 'all' ? staffFilter : undefined,
+                comeFrom: guestComeFromFilter !== 'all' ? guestComeFromFilter : undefined,
+                search: searchQuery.trim() || undefined,
+                onlyNoCall: guestOnlyNoCall,
+                page: guestPage,
+                pageSize: Math.min(2000, Math.max(20, rowLimit || 50)),
+              }
+            : { page: 1, pageSize: 20 },
+          ctrl?.signal
+        );
+        if (active) setD1GuestReport(res);
+      } catch (err) {
+        if ((err as Error)?.name !== 'AbortError') {
+          console.warn('[AdvancedReports] D1 guest conversion report fetch failed:', err);
+        }
+      } finally {
+        if (active && isGuestView) setLoadingGuestReport(false);
+      }
+    }, delayMs);
+
+    return () => {
+      active = false;
+      ctrl?.abort();
+      clearTimeout(timer);
+    };
+  }, [
+    d1Active,
+    activeReport,
+    dateFrom,
+    dateTo,
+    staffFilter,
+    guestComeFromFilter,
+    searchQuery,
+    guestOnlyNoCall,
+    guestPage,
+    rowLimit,
+    guestReportRefreshTick,
   ]);
 
   // Audit logs are fetched on-demand (this page mounts lazily). Pass the report's
@@ -440,7 +510,11 @@ export default function AdvancedReports({
   };
 
   // --- Helper: advanced client filter (Package, Trainer, Type, Category, Gender, Renewal, Search) ---
-  const matchesAdvancedClientFilters = (c: any, details = getClientReportDetails(c)): boolean => {
+  const matchesAdvancedClientFilters = (
+    c: any,
+    details = getClientReportDetails(c),
+    options?: { applyRenewalFilter?: boolean }
+  ): boolean => {
     // Trainer filter
     if (trainerFilter !== 'all') {
       const tLower = trainerFilter.toLowerCase();
@@ -483,7 +557,8 @@ export default function AdvancedReports({
     }
 
     // Renewal filter (OFF = did not renew / purged of active renewals, ON = renewed after prior expiry)
-    if (renewalFilter !== 'all') {
+    // Scoped strictly to Expired Members report so Active & Expiring Soon reports are never masked out
+    if (options?.applyRenewalFilter && renewalFilter !== 'all') {
       if (renewalFilter === 'ON' && !details.hasActiveRenewal) return false;
       if (renewalFilter === 'OFF' && details.hasActiveRenewal) return false;
     }
@@ -591,9 +666,11 @@ export default function AdvancedReports({
         if (renewalFilter === 'ON') {
           // Auditing historical expired members who have since renewed
           if (!details.isRenewedFromExpired && details.globalStatus !== 'EXPIRED') return false;
-        } else {
+        } else if (renewalFilter === 'OFF') {
           // CRITICAL FIX: Strictly purge any member who holds an active, hold, or upcoming package!
           if (details.hasActiveOrUpcomingPackage || details.globalStatus !== 'EXPIRED') return false;
+        } else {
+          if (!details.isRenewedFromExpired && details.globalStatus !== 'EXPIRED') return false;
         }
       } else if (statusFilter === 'Active') {
         if (details.globalStatus !== 'ACTIVE' && details.globalStatus !== 'EXPIRING_SOON') return false;
@@ -613,7 +690,7 @@ export default function AdvancedReports({
 
       if (!matchBranch(c.branch)) return false;
       if (!matchStaff(details.salesRepName, c.salesRep)) return false;
-      if (!matchesAdvancedClientFilters(c, details)) return false;
+      if (!matchesAdvancedClientFilters(c, details, { applyRenewalFilter: statusFilter === 'Expired' })) return false;
       return true;
     });
     return sortClientRows(filtered);
@@ -674,9 +751,9 @@ export default function AdvancedReports({
       if (!isGlobalActiveOrHold) return false;
 
       if (activeSubSegment === 'expiring-7d') {
-        if (details.globalStatus === 'HOLD' || details.daysRemaining < 0 || details.daysRemaining > 7) return false;
+        if (details.globalStatus !== 'EXPIRING_SOON') return false;
       } else if (activeSubSegment === 'expiring-30d') {
-        if (details.globalStatus === 'HOLD' || details.daysRemaining < 0 || details.daysRemaining > 30) return false;
+        if (details.globalStatus === 'HOLD' || !details.effectiveExpiry || details.daysRemaining < 0 || details.daysRemaining > 30) return false;
       } else if (activeSubSegment === 'hold') {
         if (details.globalStatus !== 'HOLD') return false;
       }
@@ -684,7 +761,8 @@ export default function AdvancedReports({
       if ((dateFrom || dateTo) && !isInDateRange(details.effectiveExpiry)) return false;
       if (!matchBranch(c.branch)) return false;
       if (!matchStaff(details.salesRepName, c.salesRep)) return false;
-      if (!matchesAdvancedClientFilters(c, details)) return false;
+      // Never apply the Expired-tab renewalFilter ('OFF' = purge active renewals) to Active/Expiring members
+      if (!matchesAdvancedClientFilters(c, details, { applyRenewalFilter: false })) return false;
       return true;
     });
     return sortClientRows(filtered);
@@ -1110,7 +1188,7 @@ export default function AdvancedReports({
     setTrainerFilter('all');
     setPackageFilter('all');
     setHierarchyFilter('all');
-    setStatusFilter('Expired');
+    setStatusFilter(activeReport === 'package-members' ? 'Active' : 'Expired');
     setRenewalFilter('OFF');
     setActiveSubSegment('all-active');
     setCategoryFilter('all');
@@ -1118,6 +1196,9 @@ export default function AdvancedReports({
     setSearchQuery('');
     setSortBy('expiry-desc');
     setColFilters({});
+    setGuestComeFromFilter('all');
+    setGuestOnlyNoCall(false);
+    setGuestPage(1);
   };
 
   const handleSaveQuickNote = async () => {
@@ -1145,6 +1226,7 @@ export default function AdvancedReports({
       setQuickNoteText('');
       setQuickNoteOutcome('Comment');
       setQuickNoteFollowUpDate('');
+      setGuestReportRefreshTick(t => t + 1);
     } finally {
       setQuickNoteSaving(false);
     }
@@ -2250,7 +2332,551 @@ export default function AdvancedReports({
     </>
   );
 
-  const renderGuestMembers = () => (
+  const handleExportAllMatchingGuestsCsv = async () => {
+    if (exportingAllGuests) return;
+    setExportingAllGuests(true);
+    try {
+      const res = await fetchGuestConversionReportD1({
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
+        salesRep: staffFilter !== 'all' ? staffFilter : undefined,
+        comeFrom: guestComeFromFilter !== 'all' ? guestComeFromFilter : undefined,
+        search: searchQuery.trim() || undefined,
+        onlyNoCall: guestOnlyNoCall,
+        page: 1,
+        pageSize: 2000,
+      });
+      exportToCSV(
+        res.rows.map(r => ({
+          Code: r.code,
+          MemberName: r.name,
+          Phone: r.phone || '',
+          SalesMan: r.salesName || 'Unassigned',
+          ComeFrom: r.comeFrom || '',
+          Source: r.source || '',
+          Date: r.createdAt || '',
+          LastCall: r.lastCallText || '',
+          LastCallDate: r.lastCallDate || '',
+          LastCallBy: r.lastCallAuthor || '',
+        })),
+        'guest_members_report'
+      );
+    } finally {
+      setExportingAllGuests(false);
+    }
+  };
+
+  const renderGuestMembers = () => {
+    if (d1Active && d1GuestReport) {
+      const { summary, bySalesperson, byLeadSource, noCallNewest, rows, totalMatchingGuests, salesOptions, comeFromOptions } = d1GuestReport;
+      const totalFunnel = summary.stillGuests + summary.becameMembers;
+      const guestSharePct = totalFunnel > 0 ? Math.max(0, 100 - summary.conversionPct) : 0;
+      const pageSizeUsed = Math.min(2000, Math.max(20, rowLimit || 50));
+      const totalPages = Math.max(1, Math.ceil(totalMatchingGuests / pageSizeUsed));
+      const mergedSalesOptions = Array.from(new Set([...(salesOptions || []), ...staffList])).filter(Boolean).sort();
+
+      return (
+        <div className="space-y-6">
+          {/* SECTION 1: GUEST CONVERSION & DIRECTORY FILTERS */}
+          <div className="rounded-2xl border-2 border-primary/25 bg-card shadow-md overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-primary/10 border-b border-primary/20 px-4 py-2.5">
+              <div className="flex items-center gap-2">
+                <Badge className="bg-primary text-primary-foreground text-[10px] font-black uppercase tracking-wider">
+                  Live D1 Report
+                </Badge>
+                <span className="text-xs font-black uppercase tracking-wider text-foreground">
+                  Guest Conversion &amp; Directory Filter Criteria
+                </span>
+                {loadingGuestReport && (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-primary" />
+                )}
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 text-xs font-semibold"
+                onClick={resetAllFilters}
+              >
+                Clear All Filters
+              </Button>
+            </div>
+            <div className="p-4 flex flex-wrap items-end gap-3">
+              <div className="space-y-1 flex-1 min-w-[200px]">
+                <label className="text-xs font-medium text-muted-foreground">Search (Name, Code, Phone, Call Note)</label>
+                <div className="relative">
+                  <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <Input
+                    type="text"
+                    placeholder="Search across all 25,621+ guests..."
+                    value={searchQuery}
+                    onChange={e => {
+                      setSearchQuery(e.target.value);
+                      setGuestPage(1);
+                    }}
+                    className="pl-8 h-9 bg-background text-xs"
+                  />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-muted-foreground">From Date</label>
+                <Input
+                  type="date"
+                  value={dateFrom}
+                  onChange={e => {
+                    setDateFrom(e.target.value);
+                    setGuestPage(1);
+                  }}
+                  className="w-38 h-9 bg-background text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-muted-foreground">To Date</label>
+                <Input
+                  type="date"
+                  value={dateTo}
+                  onChange={e => {
+                    setDateTo(e.target.value);
+                    setGuestPage(1);
+                  }}
+                  className="w-38 h-9 bg-background text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-muted-foreground">Salesperson</label>
+                <Select
+                  value={staffFilter}
+                  onValueChange={v => {
+                    setStaffFilter(v || 'all');
+                    setGuestPage(1);
+                  }}
+                >
+                  <SelectTrigger className="w-44 h-9 bg-background text-xs">
+                    <SelectValue placeholder="All Sales Reps" />
+                  </SelectTrigger>
+                  <SelectContent className="max-h-72">
+                    <SelectItem value="all">All Sales Reps</SelectItem>
+                    {mergedSalesOptions.map(s => (
+                      <SelectItem key={s} value={s}>{s}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-muted-foreground">Come From (Source)</label>
+                <Select
+                  value={guestComeFromFilter}
+                  onValueChange={v => {
+                    setGuestComeFromFilter(v || 'all');
+                    setGuestPage(1);
+                  }}
+                >
+                  <SelectTrigger className="w-44 h-9 bg-background text-xs">
+                    <SelectValue placeholder="All Sources" />
+                  </SelectTrigger>
+                  <SelectContent className="max-h-72">
+                    <SelectItem value="all">All Lead Sources</SelectItem>
+                    {(comeFromOptions || []).map(cf => (
+                      <SelectItem key={cf} value={cf}>{cf}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <Button
+                type="button"
+                variant={guestOnlyNoCall ? 'default' : 'outline'}
+                size="sm"
+                className="h-9 text-xs font-semibold gap-1.5"
+                onClick={() => {
+                  setGuestOnlyNoCall(prev => !prev);
+                  setGuestPage(1);
+                }}
+              >
+                <PhoneOff className="h-3.5 w-3.5" />
+                {guestOnlyNoCall ? 'Showing No-Call Only' : 'Filter: No Call on File'}
+              </Button>
+            </div>
+          </div>
+
+          {/* 4 SUMMARY KPI CARDS + CONVERSION PROGRESS BAR */}
+          <div className="rounded-2xl border border-border bg-card p-4 space-y-4">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="p-3.5 rounded-xl border border-border bg-muted/15">
+                <p className="text-2xl font-black text-foreground">{summary.stillGuests.toLocaleString()}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Still guests{dateFrom || dateTo ? ` (${dateFrom || '...'} to ${dateTo || 'today'})` : ' (all-time)'}
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl border border-emerald-500/25 bg-emerald-500/5">
+                <p className="text-2xl font-black text-emerald-600 dark:text-emerald-400">{summary.becameMembers.toLocaleString()}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">Became members in selected scope</p>
+              </div>
+              <div className="p-3.5 rounded-xl border border-amber-500/25 bg-amber-500/5">
+                <p className="text-2xl font-black text-amber-600 dark:text-amber-400">{summary.conversionPct}%</p>
+                <p className="text-xs text-muted-foreground mt-0.5">Share that became members</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setGuestOnlyNoCall(prev => !prev);
+                  setGuestPage(1);
+                }}
+                className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                  guestOnlyNoCall
+                    ? 'border-red-500 bg-red-500/10'
+                    : 'border-red-500/25 bg-red-500/5 hover:border-red-500/50'
+                }`}
+              >
+                <p className="text-2xl font-black text-red-600 dark:text-red-400">{summary.guestsNoCall.toLocaleString()}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">Guests with no call on file</p>
+              </button>
+            </div>
+
+            {totalFunnel > 0 && (
+              <div className="space-y-1.5">
+                <div className="h-2.5 w-full rounded-full overflow-hidden bg-muted flex">
+                  <div
+                    className="h-full bg-amber-500 transition-all"
+                    style={{ width: `${guestSharePct}%` }}
+                  />
+                  <div
+                    className="h-full bg-emerald-500 transition-all"
+                    style={{ width: `${summary.conversionPct}%` }}
+                  />
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Still guests <span className="font-bold text-foreground">{summary.stillGuests.toLocaleString()}</span> ({guestSharePct}%), Became members{' '}
+                  <span className="font-bold text-emerald-600 dark:text-emerald-400">{summary.becameMembers.toLocaleString()}</span> ({summary.conversionPct}%).{' '}
+                  <span className="font-bold text-red-500">{summary.guestsNoCall.toLocaleString()}</span> guests have no call on file.
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* BY SALESPERSON & BY LEAD SOURCE TABLES */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-xl border border-border bg-card overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-border bg-muted/20 flex items-center justify-between">
+                <h4 className="text-xs font-black uppercase tracking-wider text-foreground">By Salesperson</h4>
+                <span className="text-[11px] text-muted-foreground">Click row to filter</span>
+              </div>
+              <div className="max-h-72 overflow-y-auto">
+                <TableWrapper>
+                  <thead>
+                    <tr>
+                      <Th>Salesperson</Th>
+                      <Th>Guests</Th>
+                      <Th>Members</Th>
+                      <Th>Became Members</Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {bySalesperson.map(rep => (
+                      <tr
+                        key={rep.salesRep}
+                        onClick={() => {
+                          setStaffFilter(prev => (prev === rep.salesRep ? 'all' : rep.salesRep));
+                          setGuestPage(1);
+                        }}
+                        className={`border-t border-border cursor-pointer transition-colors ${
+                          staffFilter.toLowerCase() === rep.salesRep.toLowerCase()
+                            ? 'bg-primary/15 font-semibold'
+                            : 'hover:bg-muted/30'
+                        }`}
+                      >
+                        <Td className="font-medium">{rep.salesRep}</Td>
+                        <Td>{rep.guests.toLocaleString()}</Td>
+                        <Td className="text-emerald-600 dark:text-emerald-400 font-semibold">{rep.members.toLocaleString()}</Td>
+                        <Td><Badge variant="outline" className="text-[11px]">{rep.conversionPct}%</Badge></Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </TableWrapper>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-border bg-card overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-border bg-muted/20 flex items-center justify-between">
+                <h4 className="text-xs font-black uppercase tracking-wider text-foreground">By Lead Source (Come From)</h4>
+                <span className="text-[11px] text-muted-foreground">Click row to filter</span>
+              </div>
+              <div className="max-h-72 overflow-y-auto">
+                <TableWrapper>
+                  <thead>
+                    <tr>
+                      <Th>Come From</Th>
+                      <Th>Guests</Th>
+                      <Th>Members</Th>
+                      <Th>Became Members</Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {byLeadSource.map(src => (
+                      <tr
+                        key={src.comeFrom}
+                        onClick={() => {
+                          setGuestComeFromFilter(prev => (prev === src.comeFrom ? 'all' : src.comeFrom));
+                          setGuestPage(1);
+                        }}
+                        className={`border-t border-border cursor-pointer transition-colors ${
+                          guestComeFromFilter.toLowerCase() === src.comeFrom.toLowerCase()
+                            ? 'bg-primary/15 font-semibold'
+                            : 'hover:bg-muted/30'
+                        }`}
+                      >
+                        <Td className="font-medium">{src.comeFrom}</Td>
+                        <Td>{src.guests.toLocaleString()}</Td>
+                        <Td className="text-emerald-600 dark:text-emerald-400 font-semibold">{src.members.toLocaleString()}</Td>
+                        <Td><Badge variant="outline" className="text-[11px]">{src.conversionPct}%</Badge></Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </TableWrapper>
+              </div>
+            </div>
+          </div>
+
+          {/* GUESTS WITH NO CALL, NEWEST FIRST */}
+          <div className="rounded-xl border border-border bg-card overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-border bg-red-500/5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <PhoneOff className="h-4 w-4 text-red-500" />
+                <h4 className="text-xs font-black uppercase tracking-wider text-foreground">
+                  Guests With No Call, Newest First
+                </h4>
+              </div>
+              <Badge variant="secondary">{summary.guestsNoCall.toLocaleString()} no call logged</Badge>
+            </div>
+            {noCallNewest.length === 0 ? (
+              <div className="p-6 text-center text-xs text-muted-foreground">All matching guests have a call logged!</div>
+            ) : (
+              <div className="max-h-72 overflow-y-auto">
+                <TableWrapper>
+                  <thead>
+                    <tr>
+                      <Th>Member</Th>
+                      <Th>Phone</Th>
+                      <Th>Sales</Th>
+                      <Th>Come From</Th>
+                      <Th>Added</Th>
+                      <Th>Reading / Action</Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {noCallNewest.map(g => (
+                      <tr key={g.id} className="border-t border-border hover:bg-muted/30 transition-colors">
+                        <Td className="font-medium">
+                          <button
+                            type="button"
+                            onClick={() => openAccountDetails(g.id)}
+                            className="text-left font-semibold text-foreground hover:text-primary hover:underline cursor-pointer"
+                          >
+                            {g.name}
+                          </button>
+                        </Td>
+                        <Td className="font-mono text-xs">{g.phone || '—'}</Td>
+                        <Td>{g.salesName || 'Unassigned'}</Td>
+                        <Td>{g.comeFrom || 'Other'}</Td>
+                        <Td className="font-mono text-xs">{g.createdAt ? String(g.createdAt).slice(0, 10) : '—'}</Td>
+                        <Td>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs text-muted-foreground">
+                              Added on {g.createdAt ? String(g.createdAt).slice(0, 10) : 'unknown date'}. No call on file.
+                            </span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-6 px-1.5 text-[10px] text-primary hover:bg-primary/10 shrink-0"
+                              onClick={() => {
+                                setQuickNoteClient({ id: g.id, name: g.name });
+                                setQuickNoteText('');
+                                setQuickNoteOutcome('Follow Up');
+                                setQuickNoteFollowUpDate('');
+                              }}
+                            >
+                              <MessageSquarePlus className="h-3.5 w-3.5 mr-0.5" /> Note
+                            </Button>
+                          </div>
+                        </Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </TableWrapper>
+              </div>
+            )}
+          </div>
+
+          {/* FULL SERVER-PAGINATED REPORTS FOR GUEST TABLE */}
+          <div className="rounded-2xl border-2 border-blue-500/25 bg-card shadow-md overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-blue-500/10 border-b border-blue-500/20 px-4 py-3">
+              <div className="flex items-center gap-2 flex-wrap">
+                <Badge className="bg-blue-600 text-white text-[10px] font-black uppercase tracking-wider">
+                  Reports For Guest
+                </Badge>
+                <span className="text-sm font-black uppercase tracking-wider text-foreground">
+                  Full Guest / Lead Directory
+                </span>
+                <Badge variant="secondary">{totalMatchingGuests.toLocaleString()} matching guests</Badge>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <Select
+                  value={String(pageSizeUsed)}
+                  onValueChange={v => {
+                    setRowLimit(Number(v) || 50);
+                    setGuestPage(1);
+                  }}
+                >
+                  <SelectTrigger className="w-32 h-8 text-xs bg-background">
+                    <SelectValue placeholder="Rows" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="25">25 / page</SelectItem>
+                    <SelectItem value="50">50 / page</SelectItem>
+                    <SelectItem value="100">100 / page</SelectItem>
+                    <SelectItem value="250">250 / page</SelectItem>
+                    <SelectItem value="500">500 / page</SelectItem>
+                    <SelectItem value="1000">1,000 / page</SelectItem>
+                    <SelectItem value="2000">2,000 / page</SelectItem>
+                  </SelectContent>
+                </Select>
+                <ExportMenu
+                  data={rows.map(r => ({
+                    Code: r.code,
+                    MemberName: r.name,
+                    Phone: r.phone || '',
+                    SalesMan: r.salesName || '',
+                    ComeFrom: r.comeFrom || '',
+                    Source: r.source || '',
+                    Date: r.createdAt || '',
+                    LastCall: r.lastCallText || '',
+                    LastCallDate: r.lastCallDate || '',
+                    LastCallBy: r.lastCallAuthor || '',
+                  }))}
+                  filename="guest_members_page"
+                >
+                  <Download className="h-4 w-4 mr-1" /> Export Page ({rows.length})
+                </ExportMenu>
+                {totalMatchingGuests > rows.length && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-8 text-xs"
+                    disabled={exportingAllGuests}
+                    onClick={handleExportAllMatchingGuestsCsv}
+                  >
+                    <Download className="h-3.5 w-3.5 mr-1" />
+                    {exportingAllGuests ? 'Exporting...' : `Export ${Math.min(2000, totalMatchingGuests).toLocaleString()} CSV`}
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            <div className="p-4 space-y-4">
+              {rows.length === 0 ? (
+                <EmptyState message="No guest members match these filters." />
+              ) : (
+                <TableWrapper>
+                  <thead>
+                    <tr>
+                      <Th>Code</Th>
+                      <Th>Member Name</Th>
+                      <Th>Phone</Th>
+                      <Th>Sales Man</Th>
+                      <Th>Come From</Th>
+                      <Th>Source</Th>
+                      <Th>Date</Th>
+                      <Th>Last Call</Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map(r => {
+                      const fakeDetails = {
+                        lastCallText: r.lastCallText || '',
+                        followUpStatus: r.lastCallOutcome || '',
+                        lastCallMeta: [r.lastCallDate ? String(r.lastCallDate).slice(0, 16) : '', r.lastCallAuthor || '']
+                          .filter(Boolean)
+                          .join(' • '),
+                        nextFollowUp: '',
+                      } as any;
+                      return (
+                        <tr key={r.id} className="border-t border-border hover:bg-muted/30 transition-colors">
+                          <Td>
+                            <button
+                              type="button"
+                              onClick={() => openAccountDetails(r.id)}
+                              className="font-mono text-xs text-primary hover:underline cursor-pointer"
+                            >
+                              {r.code || '—'}
+                            </button>
+                          </Td>
+                          <Td className="font-medium">
+                            <button
+                              type="button"
+                              onClick={() => openAccountDetails(r.id)}
+                              className="text-left font-semibold text-foreground hover:text-primary hover:underline cursor-pointer"
+                            >
+                              {r.name}
+                            </button>
+                          </Td>
+                          <Td>
+                            <button
+                              type="button"
+                              onClick={() => openAccountDetails(r.id)}
+                              className="font-mono text-xs hover:text-primary hover:underline cursor-pointer"
+                            >
+                              {r.phone || '—'}
+                            </button>
+                          </Td>
+                          <Td>{r.salesName || 'Unassigned'}</Td>
+                          <Td>{r.comeFrom || 'Other'}</Td>
+                          <Td>{r.source || '—'}</Td>
+                          <Td className="font-mono text-xs">{r.createdAt ? String(r.createdAt).slice(0, 16) : '—'}</Td>
+                          <Td>{renderLastNoteCell({ id: r.id, name: r.name }, fakeDetails)}</Td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </TableWrapper>
+              )}
+
+              {totalPages > 1 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
+                  <span className="text-xs text-muted-foreground">
+                    Page <span className="font-bold text-foreground">{guestPage}</span> of{' '}
+                    <span className="font-bold text-foreground">{totalPages.toLocaleString()}</span> ({totalMatchingGuests.toLocaleString()} total matching guests)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs"
+                      disabled={guestPage <= 1 || loadingGuestReport}
+                      onClick={() => setGuestPage(p => Math.max(1, p - 1))}
+                    >
+                      <ChevronLeft className="h-4 w-4 mr-1" /> Previous
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs"
+                      disabled={guestPage >= totalPages || loadingGuestReport}
+                      onClick={() => setGuestPage(p => Math.min(totalPages, p + 1))}
+                    >
+                      Next <ChevronRight className="h-4 w-4 ml-1" />
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return (
     <>
       <FilterRow showStaff showDateRange showSearchAndSort />
       <div className="flex items-center justify-between mb-3">
@@ -2333,7 +2959,8 @@ export default function AdvancedReports({
         </TableWrapper>
       )}
     </>
-  );
+    );
+  };
 
   const renderMarketingReport = () => (
     <>
@@ -2892,6 +3519,14 @@ export default function AdvancedReports({
             </p>
           </div>
         </div>
+        {d1Active && d1GuestReport?.dbTotals && (
+          <Badge variant="outline" className="text-xs font-bold px-3 py-1.5 border-primary/35 bg-primary/5">
+            {d1GuestReport.dbTotals.totalAccounts.toLocaleString()} Total CRM Accounts •{' '}
+            {d1GuestReport.dbTotals.leadCount.toLocaleString()} Leads •{' '}
+            {d1GuestReport.dbTotals.activeCount.toLocaleString()} Active •{' '}
+            {d1GuestReport.dbTotals.expiredCount.toLocaleString()} Expired
+          </Badge>
+        )}
       </div>
 
       {/* Unified Member Lifecycle Segment Switcher (Consolidates Guest, Active, and Expired into 1-click access) */}
@@ -2901,6 +3536,7 @@ export default function AdvancedReports({
           onClick={() => {
             setActiveReport('guest-members');
             setColFilters({});
+            setGuestPage(1);
           }}
           className={`flex items-center justify-between p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
             activeReport === 'guest-members'
@@ -2912,7 +3548,12 @@ export default function AdvancedReports({
             <p className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
               1. Guest Members (Unpaid)
             </p>
-            <p className="text-2xl font-black text-foreground mt-0.5">{lifecycleCounts.guests}</p>
+            <p className="text-2xl font-black text-foreground mt-0.5">
+              {(d1Active && d1GuestReport?.dbTotals
+                ? d1GuestReport.dbTotals.leadCount
+                : lifecycleCounts.guests
+              ).toLocaleString()}
+            </p>
             <p className="text-[11px] text-muted-foreground">Registered leads &amp; walk-ins</p>
           </div>
           <UserPlus className="h-6 w-6 text-blue-500 opacity-80" />
@@ -2923,6 +3564,7 @@ export default function AdvancedReports({
           onClick={() => {
             setActiveReport('package-members');
             setActiveSubSegment('all-active');
+            setStatusFilter('Active');
             setColFilters({});
           }}
           className={`flex items-center justify-between p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
@@ -2935,7 +3577,7 @@ export default function AdvancedReports({
             <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
               2. Active Members (With Notes)
             </p>
-            <p className="text-2xl font-black text-foreground mt-0.5">{lifecycleCounts.active}</p>
+            <p className="text-2xl font-black text-foreground mt-0.5">{lifecycleCounts.active.toLocaleString()}</p>
             <p className="text-[11px] text-muted-foreground">
               {lifecycleCounts.hold} on hold • Last comment visible
             </p>
@@ -2948,6 +3590,7 @@ export default function AdvancedReports({
           onClick={() => {
             setActiveReport('package-members');
             setActiveSubSegment('expiring-7d');
+            setStatusFilter('Active');
             setColFilters({});
           }}
           className={`flex items-center justify-between p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
@@ -2960,7 +3603,7 @@ export default function AdvancedReports({
             <p className="text-[11px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
               3. Expiring Soon (≤ 7 Days)
             </p>
-            <p className="text-2xl font-black text-foreground mt-0.5">{lifecycleCounts.expiringSoon}</p>
+            <p className="text-2xl font-black text-foreground mt-0.5">{lifecycleCounts.expiringSoon.toLocaleString()}</p>
             <p className="text-[11px] text-muted-foreground">Proactive renewal call queue</p>
           </div>
           <Clock className="h-6 w-6 text-amber-500 opacity-80" />
@@ -2984,7 +3627,7 @@ export default function AdvancedReports({
             <p className="text-[11px] font-bold uppercase tracking-wider text-red-600 dark:text-red-400">
               4. Expired Members (Clean)
             </p>
-            <p className="text-2xl font-black text-foreground mt-0.5">{lifecycleCounts.expiredClean}</p>
+            <p className="text-2xl font-black text-foreground mt-0.5">{lifecycleCounts.expiredClean.toLocaleString()}</p>
             <p className="text-[11px] text-muted-foreground">Active renewals strictly purged</p>
           </div>
           <AlertCircle className="h-6 w-6 text-red-500 opacity-80" />
@@ -3004,6 +3647,15 @@ export default function AdvancedReports({
                 setDateTo('');
                 setBranchFilter('all');
                 setStaffFilter('all');
+                setGuestComeFromFilter('all');
+                setGuestOnlyNoCall(false);
+                setGuestPage(1);
+                if (tab.id === 'package-members') {
+                  setStatusFilter('Active');
+                } else if (tab.id === 'expired-members') {
+                  setStatusFilter('Expired');
+                  setRenewalFilter('OFF');
+                }
               }}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors text-left ${
                 activeReport === tab.id

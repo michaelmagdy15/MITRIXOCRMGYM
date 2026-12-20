@@ -71,7 +71,7 @@ export const STANDARD_PACKAGE_CATEGORIES = [
 export const PACKAGE_CATEGORIES = INZAN_PACKAGE_CATEGORIES;
 
 export default function Packages() {
-  const { currentUser, branches, features, packages, addPackage, updatePackage, togglePackageHold, deletePackage, restorePackage } = useAppContext();
+  const { currentUser, branches, features, packages, addPackage, updatePackage, togglePackageHold, deletePackage, restorePackage, clearHeaderSearch } = useAppContext();
   const { categoryNames } = usePackageCategories();
   const isInzanTenant = isTenantInzan() || getTenantId().toLowerCase().includes('inzan');
   const isInzan =
@@ -94,6 +94,8 @@ export default function Packages() {
   const [sessions, setSessions] = useState<number | ''>('');
   const [unlimitedSessions, setUnlimitedSessions] = useState(false);
   const [price, setPrice] = useState<number | ''>('');
+  const [memberPrice, setMemberPrice] = useState<number | ''>('');
+  const [withPtPrice, setWithPtPrice] = useState<number | ''>('');
   const [expiryDays, setExpiryDays] = useState<number | ''>('');
   const [branch, setBranch] = useState<Branch | 'ALL'>('ALL');
   const [packageType, setPackageType] = useState<Package['type']>('Group');
@@ -198,11 +200,27 @@ export default function Packages() {
         const resolvedStoredType: Package['type'] = isInzan
           ? (getEffectivePackageCategory({ name, category }) === 'Personal Training' ? 'Private' : 'Group')
           : packageType;
+        const dualPricingFields: Partial<Package> = {};
+        if (isInzan) {
+          const isNutr = category.toLowerCase().includes('nutrition') || name.toLowerCase().includes('nutrition');
+          if (memberPrice !== '' && Number(memberPrice) > 0) {
+            dualPricingFields.memberPrice = Number(memberPrice);
+            dualPricingFields.outsiderPrice = numericPrice;
+          }
+          if (withPtPrice !== '' && Number(withPtPrice) > 0) {
+            dualPricingFields.withPtPrice = Number(withPtPrice);
+            dualPricingFields.withoutPtPrice = numericPrice;
+          } else if (isNutr && memberPrice !== '' && Number(memberPrice) > 0) {
+            dualPricingFields.withPtPrice = Number(memberPrice);
+            dualPricingFields.withoutPtPrice = numericPrice;
+          }
+        }
         await addPackage({
           name,
           benefitSubtitle: benefitSubtitle.trim() || undefined,
           sessions: unlimitedSessions ? 0 : Number(sessions),
           price: numericPrice,
+          ...dualPricingFields,
           expiryDays: Number(expiryDays),
           branch,
           category,
@@ -228,11 +246,19 @@ export default function Packages() {
         const resolvedStoredType: Package['type'] = isInzan
           ? (getEffectivePackageCategory({ name, category }) === 'Personal Training' ? 'Private' : 'Group')
           : packageType;
+        const dualPricingFields: Partial<Package> = {};
+        if (isInzan) {
+          dualPricingFields.memberPrice = memberPrice !== '' && Number(memberPrice) > 0 ? Number(memberPrice) : undefined;
+          if (memberPrice !== '' && Number(memberPrice) > 0) dualPricingFields.outsiderPrice = numericPrice;
+          dualPricingFields.withPtPrice = withPtPrice !== '' && Number(withPtPrice) > 0 ? Number(withPtPrice) : undefined;
+          if (withPtPrice !== '' && Number(withPtPrice) > 0) dualPricingFields.withoutPtPrice = numericPrice;
+        }
         await updatePackage(editingPackage.id, {
           name,
           benefitSubtitle: benefitSubtitle.trim() || undefined,
           sessions: unlimitedSessions ? 0 : Number(sessions),
           price: numericPrice,
+          ...dualPricingFields,
           expiryDays: Number(expiryDays),
           branch,
           category,
@@ -369,6 +395,8 @@ export default function Packages() {
     setUnlimitedSessions(isUnlimited);
     setSessions(isUnlimited ? '' : pkg.sessions);
     setPrice(pkg.price);
+    setMemberPrice(pkg.memberPrice ?? '');
+    setWithPtPrice(pkg.withPtPrice ?? '');
     setExpiryDays(pkg.expiryDays);
     setBranch(pkg.branch);
     setCategory(pkg.category || (pkg.type === 'Private' ? 'Personal Training (PT)' : 'Gym Memberships'));
@@ -408,6 +436,8 @@ export default function Packages() {
     setSessions('');
     setUnlimitedSessions(false);
     setPrice('');
+    setMemberPrice('');
+    setWithPtPrice('');
     setExpiryDays('');
     setBranch('ALL');
     setCategory(effectiveCategories[0] || 'Gym Memberships');
@@ -657,6 +687,18 @@ export default function Packages() {
                     <Input type="number" value={price} onChange={e => setPrice(e.target.value ? Number(e.target.value) : '')} />
                   </div>
                 </div>
+                {isInzan && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <Label>Member Rate (LE, Optional)</Label>
+                      <Input type="number" placeholder="e.g. 2750" value={memberPrice} onChange={e => setMemberPrice(e.target.value ? Number(e.target.value) : '')} />
+                    </div>
+                    <div className="space-y-2">
+                      <Label>With PT Rate (LE, Optional)</Label>
+                      <Input type="number" placeholder="e.g. 2750 for Nutrition" value={withPtPrice} onChange={e => setWithPtPrice(e.target.value ? Number(e.target.value) : '')} />
+                    </div>
+                  </div>
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label>Expiry (Days)</Label>
@@ -775,6 +817,7 @@ export default function Packages() {
             <Input
               placeholder="Search packages by name, category, Primary/Secondary, or price..."
               value={searchQuery}
+              onFocus={() => clearHeaderSearch()}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="pl-9 h-9 bg-background rounded-xl text-sm"
             />
@@ -807,13 +850,14 @@ export default function Packages() {
             </div>
             <div className="flex items-center gap-1 bg-background border rounded-xl p-1">
               {([
-                { id: 'ALL', label: 'All Statuses' },
-                { id: 'Active', label: 'Active' },
-                { id: 'Hold', label: 'On Hold' },
+                { id: 'ALL', label: 'All Statuses', title: 'Show all packages' },
+                { id: 'Active', label: 'Active', title: 'Available for new sales & renewals' },
+                { id: 'Hold', label: 'On Hold', title: 'Temporarily paused from new sales — 1-click reactivate anytime' },
               ] as const).map((sf) => (
                 <button
                   key={sf.id}
                   type="button"
+                  title={sf.title}
                   onClick={() => setStatusFilter(sf.id)}
                   className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors ${
                     statusFilter === sf.id
@@ -972,9 +1016,19 @@ export default function Packages() {
                       <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="font-bold text-sm text-foreground">{pkg.name}</span>
                       {archived ? (
-                        <span className="inline-flex items-center rounded-full bg-rose-500/10 border border-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-600">Archived</span>
+                        <span
+                          title="Permanently retired from catalog while preserving historical member/payment records"
+                          className="inline-flex items-center rounded-full bg-rose-500/10 border border-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-600"
+                        >
+                          Archived
+                        </span>
                       ) : onHold ? (
-                        <span className="inline-flex items-center rounded-full bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-600">On Hold</span>
+                        <span
+                          title="Temporarily paused from new sales — 1-click reactivate anytime"
+                          className="inline-flex items-center rounded-full bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-600"
+                        >
+                          On Hold
+                        </span>
                       ) : (
                         <span className="inline-flex items-center rounded-full bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-600">Active</span>
                       )}
@@ -988,6 +1042,11 @@ export default function Packages() {
                     <div className="text-base font-extrabold text-emerald-600 dark:text-emerald-400">
                       {pkg.price.toLocaleString()} LE
                     </div>
+                    {(pkg.memberPrice || pkg.withPtPrice) && (
+                      <div className="text-[10px] font-semibold text-primary">
+                        {pkg.memberPrice ? `Member: ${pkg.memberPrice.toLocaleString()} LE` : `With PT: ${pkg.withPtPrice?.toLocaleString()} LE`}
+                      </div>
+                    )}
                     <div className="text-[11px] text-muted-foreground font-medium">
                       {pkg.sessions === 0 ? '∞ Unlimited' : `${pkg.sessions} sessions`} • {pkg.expiryDays}d
                     </div>
@@ -1130,11 +1189,17 @@ export default function Packages() {
                           </span>
                           {isInzan && (
                             archived ? (
-                              <span className="inline-flex items-center rounded-full bg-rose-500/10 border border-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-600">
+                              <span
+                                title="Permanently retired from catalog while preserving historical member/payment records"
+                                className="inline-flex items-center rounded-full bg-rose-500/10 border border-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-600"
+                              >
                                 Archived
                               </span>
                             ) : onHold ? (
-                              <span className="inline-flex items-center rounded-full bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-600">
+                              <span
+                                title="Temporarily paused from new sales — 1-click reactivate anytime"
+                                className="inline-flex items-center rounded-full bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-600"
+                              >
                                 On Hold
                               </span>
                             ) : (
@@ -1172,6 +1237,11 @@ export default function Packages() {
                         <span className="font-extrabold text-sm sm:text-base text-emerald-600 dark:text-emerald-400">
                           {pkg.price.toLocaleString()} LE
                         </span>
+                        {(pkg.memberPrice || pkg.withPtPrice) && (
+                          <span className="text-[10px] font-semibold text-primary">
+                            {pkg.memberPrice ? `Member: ${pkg.memberPrice.toLocaleString()} LE` : `With PT: ${pkg.withPtPrice?.toLocaleString()} LE`}
+                          </span>
+                        )}
                         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                           {pkg.sessions === 0 ? (
                             <span className="text-emerald-600 dark:text-emerald-400 font-semibold">∞ Unlimited</span>
@@ -1326,6 +1396,18 @@ export default function Packages() {
                 <Input type="number" value={price} onChange={e => setPrice(e.target.value ? Number(e.target.value) : '')} />
               </div>
             </div>
+            {isInzan && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Member Rate (LE, Optional)</Label>
+                  <Input type="number" placeholder="e.g. 2750" value={memberPrice} onChange={e => setMemberPrice(e.target.value ? Number(e.target.value) : '')} />
+                </div>
+                <div className="space-y-2">
+                  <Label>With PT Rate (LE, Optional)</Label>
+                  <Input type="number" placeholder="e.g. 2750 for Nutrition" value={withPtPrice} onChange={e => setWithPtPrice(e.target.value ? Number(e.target.value) : '')} />
+                </div>
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label>Expiry (Days)</Label>

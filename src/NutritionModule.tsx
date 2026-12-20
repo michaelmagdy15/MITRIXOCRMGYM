@@ -3,6 +3,8 @@ import { useNutrition } from './hooks/useNutrition';
 import { matchesFuzzyNameSearch } from './utils/fuzzyNameSearch';
 import { useAuth } from './contexts/AuthContext';
 import { useAppContext } from './context';
+import { getTenantId } from './firebase';
+import InzanNutritionGuidelines from './components/InzanNutritionGuidelines';
 import { isNutritionistUser, isFitnessManagerUser, isGeneralManagerOrCEO, isPaymentInRevenueScope } from './utils/permissions';
 import {
   Calendar,
@@ -30,7 +32,8 @@ import {
   ArrowUpRight,
   ShieldCheck,
   ChevronDown,
-  Download
+  Download,
+  BookOpen
 } from 'lucide-react';
 import {
   NutritionAppointment,
@@ -58,7 +61,7 @@ import {
   Legend
 } from 'recharts';
 
-type ModuleTab = 'appointments' | 'nutritionists' | 'clients' | 'analytics';
+type ModuleTab = 'appointments' | 'nutritionists' | 'clients' | 'analytics' | 'guidelines';
 
 const STATUS_COLORS: Record<NutritionAppointmentStatus, { bg: string; text: string; border: string }> = {
   Scheduled: { bg: 'bg-blue-500/10', text: 'text-blue-500', border: 'border-blue-500/20' },
@@ -89,6 +92,10 @@ export default function NutritionModule() {
 
   const { currentUser, isSuperUser } = useAuth();
   const { clients, coaches, payments, branding } = useAppContext();
+  const isInzan = useMemo(() => {
+    const t = getTenantId().toLowerCase();
+    return t.includes('inzan') || t === 'db-inzanathletics' || (branding?.companyName || '').toLowerCase().includes('inzan');
+  }, [branding?.companyName]);
 
   const canViewNutritionFinancials =
     isSuperUser ||
@@ -577,19 +584,19 @@ export default function NutritionModule() {
   }
 
   return (
-    <div className="p-4 md:p-8 max-w-7xl mx-auto space-y-6">
+    <div className="p-3 sm:p-4 md:p-8 max-w-7xl mx-auto space-y-4 sm:space-y-6">
       {/* Header */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-card p-6 rounded-2xl border border-border shadow-xs">
-        <div>
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-primary/10 rounded-xl text-primary">
-              <Activity className="h-6 w-6" />
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 sm:gap-4 bg-card p-4 sm:p-6 rounded-2xl border border-border shadow-xs">
+        <div className="min-w-0">
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="p-2.5 bg-primary/10 rounded-xl text-primary shrink-0">
+              <Activity className="h-5 w-5 sm:h-6 sm:w-6" />
             </div>
-            <div>
-              <h1 className="text-2xl md:text-3xl font-bold font-logo text-primary tracking-wide">
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-2xl md:text-3xl font-bold font-logo text-primary tracking-wide leading-tight">
                 NUTRITION & BODY COMPOSITION
               </h1>
-              <p className="text-muted-foreground text-sm">
+              <p className="text-muted-foreground text-xs sm:text-sm">
                 Consultation queue, nutritionist rosters, clinical notes & longitudinal body metrics
               </p>
             </div>
@@ -599,25 +606,25 @@ export default function NutritionModule() {
         <div className="flex items-center gap-3 w-full md:w-auto">
           <button
             onClick={() => setShowBookingDialog(true)}
-            className="flex-1 md:flex-initial flex items-center justify-center gap-2 px-4 py-2.5 bg-primary text-primary-foreground hover:bg-primary/90 rounded-xl text-sm font-semibold shadow-sm transition-all"
+            className="flex-1 md:flex-initial flex items-center justify-center gap-2 px-4 py-2.5 bg-primary text-primary-foreground hover:bg-primary/90 rounded-xl text-xs sm:text-sm font-semibold shadow-sm transition-all shrink-0 whitespace-nowrap"
           >
-            <Plus className="h-4 w-4" />
+            <Plus className="h-4 w-4 shrink-0" />
             Book Consultation
           </button>
         </div>
       </div>
 
       {/* Tabs Navigation */}
-      <div className="flex flex-wrap bg-card p-1.5 rounded-xl border border-border gap-1 w-full md:w-max">
+      <div className="flex flex-nowrap md:flex-wrap overflow-x-auto no-scrollbar bg-card p-1.5 rounded-xl border border-border gap-1 w-full max-w-full">
         <button
           onClick={() => setActiveTab('appointments')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${
+          className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-all shrink-0 whitespace-nowrap ${
             activeTab === 'appointments'
               ? 'bg-primary text-primary-foreground shadow-xs'
               : 'hover:bg-muted text-muted-foreground'
           }`}
         >
-          <Calendar className="h-4 w-4" />
+          <Calendar className="h-4 w-4 shrink-0" />
           Appointments Queue
           {queueStats.scheduledCount > 0 && (
             <span
@@ -634,39 +641,53 @@ export default function NutritionModule() {
 
         <button
           onClick={() => setActiveTab('nutritionists')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${
+          className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-all shrink-0 whitespace-nowrap ${
             activeTab === 'nutritionists'
               ? 'bg-primary text-primary-foreground shadow-xs'
               : 'hover:bg-muted text-muted-foreground'
           }`}
         >
-          <User className="h-4 w-4" />
+          <User className="h-4 w-4 shrink-0" />
           Nutritionists ({profiles.length})
         </button>
 
         <button
           onClick={() => setActiveTab('clients')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${
+          className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-all shrink-0 whitespace-nowrap ${
             activeTab === 'clients'
               ? 'bg-primary text-primary-foreground shadow-xs'
               : 'hover:bg-muted text-muted-foreground'
           }`}
         >
-          <Scale className="h-4 w-4" />
+          <Scale className="h-4 w-4 shrink-0" />
           Client History & Metrics
         </button>
 
         {isManagerOrSama && (
           <button
             onClick={() => setActiveTab('analytics')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${
+            className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-all shrink-0 whitespace-nowrap ${
               activeTab === 'analytics'
                 ? 'bg-primary text-primary-foreground shadow-xs'
                 : 'hover:bg-muted text-muted-foreground'
             }`}
           >
-            <TrendingUp className="h-4 w-4" />
+            <TrendingUp className="h-4 w-4 shrink-0" />
             Analytics & Reports
+          </button>
+        )}
+
+        {isInzan && (
+          <button
+            onClick={() => setActiveTab('guidelines')}
+            className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-all shrink-0 whitespace-nowrap ${
+              activeTab === 'guidelines'
+                ? 'bg-primary text-primary-foreground shadow-xs'
+                : 'hover:bg-muted text-muted-foreground'
+            }`}
+          >
+            <BookOpen className="h-4 w-4 shrink-0" />
+            Nutrition Guidelines
           </button>
         )}
       </div>
@@ -1593,6 +1614,13 @@ export default function NutritionModule() {
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* TAB 5: INZAN NUTRITION GUIDELINES */}
+      {activeTab === 'guidelines' && isInzan && (
+        <div className="-mx-3 sm:mx-0">
+          <InzanNutritionGuidelines clients={clients} scopeKey="crm-nutrition" />
         </div>
       )}
 

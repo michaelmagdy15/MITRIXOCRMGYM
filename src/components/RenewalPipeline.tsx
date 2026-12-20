@@ -11,10 +11,14 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { format, parseISO, isBefore, addDays, differenceInDays, startOfDay } from 'date-fns';
-import { Client, Payment } from '../types';
+import { Client, Payment, PaymentMethodType, PaymentTenderLeg } from '../types';
 import { resolveUserDisplay } from '../utils/resolveUserDisplay';
-import { AlertTriangle, Clock, Phone, DollarSign, User, Calendar } from 'lucide-react';
+import { AlertTriangle, Clock, Phone, DollarSign, User, Calendar, RotateCcw } from 'lucide-react';
 import { computeMemberGlobalStatus } from '../utils/memberLifecycle';
+import { SplitTenderBuilder } from './SplitTenderBuilder';
+import CascadingPackageSelector from './CascadingPackageSelector';
+import { buildPaymentTenderPayload } from '../utils/paymentTenders';
+import { splitInstallmentsEvenly } from '../utils/installmentSplitter';
 
 export default function RenewalPipeline() {
   const {
@@ -29,7 +33,20 @@ export default function RenewalPipeline() {
   } = useAppContext();
 
 
-  const activePackages = useMemo(() => packages.filter(p => p.isActive !== false && p.is_active !== false && !p.archivedAt), [packages]);
+  const activePackages = useMemo(
+    () =>
+      packages.filter(
+        (p) =>
+          p.status !== 'Hold' &&
+          (p.status as string) !== 'Inactive' &&
+          p.isActive !== false &&
+          (p.isActive as any) !== 0 &&
+          p.is_active !== false &&
+          (p.is_active as any) !== 0 &&
+          !p.archivedAt
+      ),
+    [packages]
+  );
 
   // Dialog states
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
@@ -37,12 +54,31 @@ export default function RenewalPipeline() {
   
   // Payment form states
   const [amount, setAmount] = useState('');
+  const [paidAmount, setPaidAmount] = useState('');
   const [method, setMethod] = useState<Payment['method']>('Cash');
   const [instapayRef, setInstapayRef] = useState('');
+  const [tenders, setTenders] = useState<PaymentTenderLeg[]>([{ method: 'Cash', amount: 0 }]);
+  const [installmentCount, setInstallmentCount] = useState(2);
+  const [firstDueDate, setFirstDueDate] = useState(() => format(addDays(new Date(), 30), 'yyyy-MM-dd'));
   const [packageType, setPackageType] = useState('');
   const [coachName, setCoachName] = useState('');
   const [notes, setNotes] = useState('');
   const [startDate, setStartDate] = useState(format(new Date(), 'yyyy-MM-dd'));
+
+  const findMatchingPipelinePkg = (rawName?: string | null) => {
+    const clean = String(rawName || '').trim().toLowerCase();
+    if (!clean) return undefined;
+    return (
+      packages.find((p) => p.name === rawName) ||
+      packages.find((p) => String(p.name || '').trim().toLowerCase() === clean) ||
+      packages.find((p) => String((p as any).legacyName || '').trim().toLowerCase() === clean) ||
+      packages.find(
+        (p) =>
+          Array.isArray((p as any).searchAliases) &&
+          (p as any).searchAliases.some((a: any) => String(a || '').trim().toLowerCase() === clean)
+      )
+    );
+  };
 
   const now = startOfDay(new Date());
 
@@ -92,35 +128,95 @@ export default function RenewalPipeline() {
 
   const handleOpenPayment = (client: Client) => {
     setSelectedClient(client);
-    setPackageType(client.packageType || '');
-    const pkg = packages.find(p => p.name === client.packageType);
-    if (pkg) {
-      setAmount(pkg.price.toString());
-    }
+    const pkg = findMatchingPipelinePkg(client.packageType);
+    const resolvedName = pkg?.name || client.packageType || '';
+    const pkgPrice = Number(pkg?.price || 0);
+    setPackageType(resolvedName);
+    setAmount(pkg ? pkgPrice.toString() : '');
+    setPaidAmount(pkg ? pkgPrice.toString() : '');
+    setMethod('Cash');
+    setInstapayRef('');
+    setTenders([{ method: 'Cash', amount: pkgPrice }]);
+    setInstallmentCount(2);
+    setFirstDueDate(format(addDays(new Date(), 30), 'yyyy-MM-dd'));
+    setStartDate(format(new Date(), 'yyyy-MM-dd'));
     setPaymentDialogOpen(true);
   };
 
   const handlePackageChange = (val: string) => {
-    setPackageType(val);
-    const pkg = activePackages.find(p => p.name === val);
+    const pkg = findMatchingPipelinePkg(val) || activePackages.find(p => p.name === val);
+    setPackageType(pkg?.name || val);
     if (pkg) {
-      setAmount(pkg.price.toString());
+      const priceStr = pkg.price.toString();
+      setAmount(priceStr);
+      setPaidAmount(priceStr);
+      setTenders([{ method: (tenders[0]?.method || 'Cash') as PaymentMethodType, amount: pkg.price }]);
     }
   };
 
   const handleRecordPayment = async () => {
-    if (!selectedClient || !amount || !packageType) return;
+    if (!selectedClient || !packageType) return;
 
-    const parsedAmount = parseFloat(amount);
-    if (isNaN(parsedAmount) || parsedAmount <= 0) {
-      alert('Invalid Amount: The payment amount must be greater than zero. Free payments are not permitted.');
+    const netCost = Math.max(0, parseFloat(amount || '0') || 0);
+    const paidNow = Math.max(0, Math.min(netCost, parseFloat(paidAmount !== '' ? paidAmount : String(netCost)) || 0));
+    if (isNaN(netCost) || netCost <= 0) {
+      alert('Invalid Package Cost: Package cost must be greater than zero.');
       return;
     }
 
-    if (method === 'Instapay' && instapayRef && !/^\d{12}$/.test(instapayRef)) {
+    if (tenders.length >= 2) {
+      for (const leg of tenders) {
+        if (leg.method === 'Instapay' && leg.instapayRef && !/^\d{12}$/.test(leg.instapayRef)) {
+          alert('Invalid Reference: Please enter a valid 12-digit Instapay reference number.');
+          return;
+        }
+      }
+    } else if (method === 'Instapay' && instapayRef && !/^\d{12}$/.test(instapayRef)) {
       alert('Invalid Reference: Please enter a valid 12-digit Instapay reference number.');
       return;
     }
+
+    const mappedFallbackMethod: PaymentMethodType =
+      (method as string) === 'Visa' ? 'Credit Card' : ((method || 'Cash') as PaymentMethodType);
+
+    const effectiveLegs: PaymentTenderLeg[] =
+      tenders.length >= 2
+        ? tenders.filter((l) => Number(l.amount) > 0)
+        : [
+            {
+              method: (tenders[0]?.method || mappedFallbackMethod || 'Cash') as PaymentMethodType,
+              amount: paidNow,
+              instapayRef: tenders[0]?.instapayRef || instapayRef || undefined,
+            },
+          ];
+
+    if (tenders.length >= 2) {
+      const splitSum = effectiveLegs.reduce((s, l) => s + Number(l.amount || 0), 0);
+      if (Math.abs(splitSum - paidNow) > 0.5) {
+        alert(
+          `Split payment methods total (${splitSum.toLocaleString()} LE) must equal Paid Amount (${paidNow.toLocaleString()} LE).`
+        );
+        return;
+      }
+    }
+
+    const tenderPayload = buildPaymentTenderPayload(
+      effectiveLegs,
+      effectiveLegs[0]?.method || mappedFallbackMethod || 'Cash',
+      paidNow,
+      instapayRef
+    );
+
+    const unpaidBalance = Math.max(0, Math.round((netCost - paidNow) * 100) / 100);
+    const generatedInstallments =
+      unpaidBalance > 0.5
+        ? splitInstallmentsEvenly(unpaidBalance, installmentCount, firstDueDate, 30).map((inst) => ({
+            id: `inst_${inst.index}_${Date.now()}`,
+            amount: inst.amount,
+            dueDate: inst.dueDate,
+            status: 'pending' as const,
+          }))
+        : undefined;
 
     const finalPackageType = packageType;
     const isPT = /\bpt\b/i.test(finalPackageType);
@@ -130,15 +226,32 @@ export default function RenewalPipeline() {
       return;
     }
 
+    const installmentNoteSuffix =
+      unpaidBalance > 0.5 && generatedInstallments
+        ? ` [Unpaid: ${unpaidBalance.toLocaleString()} LE in ${generatedInstallments.length}x from ${firstDueDate}]`
+        : '';
+
     await addPayment({
       clientId: selectedClient.id,
-      amount: parseFloat(amount),
+      amount: paidNow,
+      originalAmount: netCost,
+      discountedAmount: netCost,
+      remainingBalance: unpaidBalance,
+      isPartialPayment: unpaidBalance > 0.5,
       date: new Date(startDate).toISOString(),
-      method,
-      instapayRef: method === 'Instapay' ? instapayRef : undefined,
+      method: tenderPayload.method,
+      secondaryMethod: tenderPayload.secondaryMethod,
+      primaryTenderAmount: tenderPayload.primaryTenderAmount,
+      secondaryTenderAmount: tenderPayload.secondaryTenderAmount,
+      paymentTenders: tenderPayload.paymentTenders,
+      cashAmount: tenderPayload.cashAmount,
+      cardAmount: tenderPayload.cardAmount,
+      instapayAmount: tenderPayload.instapayAmount,
+      otherTenderAmount: tenderPayload.otherTenderAmount,
+      instapayRef: tenderPayload.instapayRef,
       packageType: finalPackageType,
       coachName: isPT ? coachName : undefined,
-      notes,
+      notes: `${notes || ''}${tenderPayload.splitNoteSuffix || ''}${installmentNoteSuffix}`.trim() || undefined,
       recordedBy: currentUser?.id,
       salesName: selectedClient.assignedTo || undefined,
       sales_rep_id: selectedClient.assignedTo || currentUser?.id || ''
@@ -146,7 +259,7 @@ export default function RenewalPipeline() {
 
     // Update client membership — wrapped so a failure here doesn't silently lose the payment
     try {
-      const pkg = packages.find(p => p.name === packageType);
+      const pkg = findMatchingPipelinePkg(packageType) || packages.find(p => p.name === packageType);
       if (pkg) {
         const pkgStartDate = new Date(startDate);
         const isUnlimited = pkg.sessions === 0;
@@ -177,8 +290,11 @@ export default function RenewalPipeline() {
     // Reset form
     setSelectedClient(null);
     setAmount('');
+    setPaidAmount('');
     setMethod('Cash');
     setInstapayRef('');
+    setTenders([{ method: 'Cash', amount: 0 }]);
+    setInstallmentCount(2);
     setPackageType('');
     setCoachName('');
     setNotes('');
@@ -310,121 +426,260 @@ export default function RenewalPipeline() {
       {renderPipelineTable("Expiring Soon (1-7 Days)", urgent, Clock, "from-orange-400 to-amber-600")}
       {renderPipelineTable("Upcoming (8-30 Days)", upcoming, Calendar, "from-blue-500 to-indigo-600")}
 
-      {/* Record Payment Dialog */}
+      {/* Record Renewal Payment Dialog (Full Parity: Quick Filters + Cost/Paid/Unpaid + + More Split Payments) */}
       <Dialog open={paymentDialogOpen} onOpenChange={setPaymentDialogOpen}>
-        <DialogContent className="sm:max-w-[425px]">
+        <DialogContent className="w-[95vw] sm:max-w-3xl max-h-[90vh] overflow-y-auto rounded-3xl p-6">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <DollarSign className="w-5 h-5 text-emerald-600" />
+            <DialogTitle className="flex items-center gap-2 text-xl font-bold">
+              <RotateCcw className="w-5 h-5 text-emerald-600" />
               Record Renewal Payment
             </DialogTitle>
           </DialogHeader>
-          
-          <div className="grid gap-4 py-4">
-            <div className="grid gap-2">
-              <Label className="text-muted-foreground text-xs uppercase tracking-wider font-semibold">Member</Label>
-              <div className="p-2 bg-muted/40 rounded-md border border-border flex items-center justify-between">
-                <span className="font-medium text-foreground">{selectedClient?.name}</span>
-                <span className="text-xs text-muted-foreground">#{selectedClient?.memberId}</span>
-              </div>
-            </div>
 
-            <div className="grid gap-2">
-              <Label htmlFor="package">Package</Label>
-              <Select value={packageType} onValueChange={(val) => val && handlePackageChange(val)}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Select package" />
-                </SelectTrigger>
-                <SelectContent>
-                  {activePackages.map((pkg) => (
-                    <SelectItem key={pkg.id} value={pkg.name}>
-                      {pkg.name} ({pkg.price} {branding.currencySymbol || 'LE'})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+          {selectedClient && (() => {
+            const matchedCurrentPkg = findMatchingPipelinePkg(selectedClient.packageType);
+            const lastExpiry = selectedClient.membershipExpiry
+              ? format(parseISO(selectedClient.membershipExpiry), 'dd MMM yyyy')
+              : 'N/A';
+            const netCost = Math.max(0, parseFloat(amount || '0') || 0);
+            const paidNow = Math.max(
+              0,
+              Math.min(netCost, parseFloat(paidAmount !== '' ? paidAmount : String(netCost)) || 0)
+            );
+            const unpaidNow = Math.max(0, Math.round((netCost - paidNow) * 100) / 100);
+            const currency = branding.currencySymbol || 'LE';
+            const todayIso = format(new Date(), 'yyyy-MM-dd');
+            const expIso = selectedClient.membershipExpiry
+              ? String(selectedClient.membershipExpiry).slice(0, 10)
+              : '';
+            const isExpFuture = Boolean(expIso && expIso > todayIso);
 
-            <div className="grid grid-cols-2 gap-4">
-              <div className="grid gap-2">
-                <Label htmlFor="amount">Amount ({branding.currencySymbol || 'LE'})</Label>
-                <Input 
-                  id="amount" 
-                  value={amount} 
-                  onChange={(e) => setAmount(e.target.value)} 
-                  placeholder="0.00"
+            const activeTenders: PaymentTenderLeg[] =
+              tenders.length >= 2
+                ? tenders
+                : [
+                    {
+                      method: (tenders[0]?.method || ((method as string) === 'Visa' ? 'Credit Card' : method) || 'Cash') as PaymentMethodType,
+                      amount: paidNow,
+                      ...(tenders[0]?.instapayRef
+                        ? { instapayRef: tenders[0].instapayRef }
+                        : instapayRef
+                          ? { instapayRef }
+                          : {}),
+                    },
+                  ];
+
+            const updatePaidValue = (nextVal: number) => {
+              const clamped = Math.max(0, Math.min(netCost, Math.round(nextVal * 100) / 100));
+              setPaidAmount(String(clamped));
+              if (tenders.length < 2) {
+                setTenders((prev) => [{
+                  method: (prev[0]?.method || 'Cash') as PaymentMethodType,
+                  amount: clamped,
+                  ...(prev[0]?.instapayRef ? { instapayRef: prev[0].instapayRef } : {}),
+                }]);
+              }
+            };
+
+            return (
+              <div className="space-y-4 py-2">
+                {/* Member Header */}
+                <div className="p-3.5 bg-muted/40 rounded-2xl border border-border/60 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                      <span>Account: <strong className="text-foreground font-bold">{selectedClient.name}</strong> (#{selectedClient.memberId || 'N/A'})</span>
+                      <span>Last Expire: <strong className="text-rose-500 font-bold">{lastExpiry}</strong></span>
+                    </div>
+                    {selectedClient.packageType && (
+                      <div className="text-[11px] text-muted-foreground">
+                        Current Package: <strong className="text-foreground">{selectedClient.packageType}</strong>
+                      </div>
+                    )}
+                  </div>
+                  {matchedCurrentPkg && packageType !== matchedCurrentPkg.name && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handlePackageChange(matchedCurrentPkg.name)}
+                      className="h-8 text-xs font-bold border-emerald-500/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 rounded-xl"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
+                      Quick Renew Same ({matchedCurrentPkg.price.toLocaleString()} {currency})
+                    </Button>
+                  )}
+                </div>
+
+                {/* RedGITS-Filtered Package Selector */}
+                <CascadingPackageSelector
+                  compact
+                  packages={activePackages}
+                  selectedPackageName={packageType}
+                  initialCategory={selectedClient.memberCategory || selectedClient.category || 'Adults'}
+                  initialBranch={selectedClient.branch || 'All Branches'}
+                  branches={Array.from(new Set(activePackages.map(p => p.branch).filter(Boolean))) as string[]}
+                  onPackageSelect={(pkg) => {
+                    if (pkg) handlePackageChange(pkg.name);
+                  }}
                 />
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="method">Method</Label>
-                <Select value={method} onValueChange={(val) => val && setMethod(val as any)}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="Cash">Cash</SelectItem>
-                    <SelectItem value="Visa">Visa</SelectItem>
-                    <SelectItem value="Instapay">Instapay</SelectItem>
-                    <SelectItem value="Vodafone Cash">Vodafone Cash</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
 
-            {method === 'Instapay' && (
-              <div className="grid gap-2">
-                <Label htmlFor="instapay">Instapay Reference (12 digits)</Label>
-                <Input 
-                  id="instapay" 
-                  value={instapayRef} 
-                  onChange={(e) => setInstapayRef(e.target.value)} 
-                  placeholder="000000000000"
+                {/* Redgits-Style Live Cost / Paid / Unpaid Summary */}
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="rounded-xl bg-muted/30 border border-border/70 p-2.5">
+                    <Label htmlFor="pipeline-cost" className="text-[10px] font-bold uppercase text-muted-foreground block">
+                      Package Cost ({currency})
+                    </Label>
+                    <Input
+                      id="pipeline-cost"
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={amount}
+                      onChange={(e) => {
+                        setAmount(e.target.value);
+                        if (paidAmount === amount) setPaidAmount(e.target.value);
+                      }}
+                      className="h-8 mt-1 font-mono text-sm font-black text-right px-2"
+                    />
+                  </div>
+                  <div className="rounded-xl bg-muted/30 border border-emerald-500/40 p-2.5">
+                    <Label htmlFor="pipeline-paid" className="text-[10px] font-bold uppercase text-emerald-600 dark:text-emerald-400 block">
+                      Paid Amount ({currency})
+                    </Label>
+                    <Input
+                      id="pipeline-paid"
+                      type="number"
+                      min={0}
+                      max={netCost}
+                      step="any"
+                      value={paidAmount !== '' ? paidAmount : String(netCost)}
+                      onChange={(e) => updatePaidValue(Number(e.target.value) || 0)}
+                      className="h-8 mt-1 font-mono text-sm font-black text-right px-2"
+                    />
+                    <div className="flex gap-1 mt-1">
+                      <button
+                        type="button"
+                        onClick={() => updatePaidValue(netCost)}
+                        className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 cursor-pointer"
+                      >
+                        Full
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updatePaidValue(Math.round(netCost / 2))}
+                        className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-muted text-muted-foreground cursor-pointer"
+                      >
+                        50%
+                      </button>
+                    </div>
+                  </div>
+                  <div
+                    className={`rounded-xl border p-2.5 ${
+                      unpaidNow > 0.5
+                        ? 'bg-rose-500/10 border-rose-500 text-rose-600 dark:text-rose-400'
+                        : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+                    }`}
+                  >
+                    <span className="text-[10px] font-bold uppercase block">Unpaid</span>
+                    <div className="text-base font-black font-mono mt-1">
+                      {unpaidNow.toLocaleString()} {currency}
+                    </div>
+                    <span className="text-[10px] font-semibold">
+                      {unpaidNow > 0.5 ? 'Balance Due' : 'Paid in Full'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* + More Multi-Method Split Payment Builder */}
+                <SplitTenderBuilder
+                  totalDue={netCost}
+                  paidNow={paidNow}
+                  autoSyncPaidFromTenders
+                  onPaidNowChange={(nextPaid) => setPaidAmount(String(nextPaid))}
+                  tenders={activeTenders}
+                  onTendersChange={(nextLegs) => {
+                    setTenders(nextLegs);
+                    const first = nextLegs[0]?.method || 'Cash';
+                    setMethod((first === 'Credit Card' ? 'Credit Card' : first) as any);
+                    setInstapayRef(nextLegs.find((l) => l.method === 'Instapay')?.instapayRef || '');
+                  }}
+                  installmentCount={installmentCount}
+                  onInstallmentCountChange={setInstallmentCount}
+                  firstInstallmentDueDate={firstDueDate}
+                  onFirstInstallmentDueDateChange={setFirstDueDate}
+                  showInstallments
+                  walletBalance={Number(selectedClient.walletBalance || 0)}
                 />
-              </div>
-            )}
 
-            {/\bpt\b/i.test(packageType) && (
-              <div className="grid gap-2">
-                <Label htmlFor="coach">Coach</Label>
-                <Select value={coachName} onValueChange={(val) => val && setCoachName(val)}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select coach" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {coaches.map((coach) => (
-                      <SelectItem key={coach.id} value={coach.name}>
-                        {coach.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
+                {/\bpt\b/i.test(packageType) && (
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="coach" className="text-xs font-semibold">Coach</Label>
+                    <Select value={coachName} onValueChange={(val) => val && setCoachName(val)}>
+                      <SelectTrigger className="h-10 rounded-xl">
+                        <SelectValue placeholder="Select coach" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {coaches.map((coach) => (
+                          <SelectItem key={coach.id} value={coach.name}>
+                            {coach.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
 
-            <div className="grid gap-2">
-              <Label htmlFor="startDate">Start Date</Label>
-              <Input 
-                id="startDate" 
-                type="date" 
-                value={startDate} 
-                onChange={(e) => setStartDate(e.target.value)} 
-              />
-            </div>
-            
-            <div className="grid gap-2">
-              <Label htmlFor="notes">Notes</Label>
-              <Input 
-                id="notes" 
-                value={notes} 
-                onChange={(e) => setNotes(e.target.value)} 
-                placeholder="Optional notes"
-              />
-            </div>
-          </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <Label htmlFor="startDate" className="text-xs font-semibold">Start Date</Label>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setStartDate(todayIso)}
+                          className="text-[10px] px-1.5 py-0.5 rounded border font-bold bg-background hover:bg-muted cursor-pointer"
+                        >
+                          Today
+                        </button>
+                        {isExpFuture && (
+                          <button
+                            type="button"
+                            onClick={() => setStartDate(expIso)}
+                            className="text-[10px] px-1.5 py-0.5 rounded border border-emerald-500/40 font-bold text-emerald-600 dark:text-emerald-400 cursor-pointer"
+                          >
+                            After Expiry
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <Input
+                      id="startDate"
+                      type="date"
+                      value={startDate}
+                      onChange={(e) => setStartDate(e.target.value)}
+                      className="h-10 rounded-xl"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="notes" className="text-xs font-semibold">Receipt Serial / Notes</Label>
+                    <Input
+                      id="notes"
+                      value={notes}
+                      onChange={(e) => setNotes(e.target.value)}
+                      placeholder="Optional receipt # or notes"
+                      className="h-10 rounded-xl"
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           <DialogFooter>
             <Button variant="outline" onClick={() => setPaymentDialogOpen(false)}>Cancel</Button>
-            <Button onClick={handleRecordPayment} className="bg-emerald-600 hover:bg-emerald-700">Record & Activate</Button>
+            <Button onClick={handleRecordPayment} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold">
+              Record &amp; Activate
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

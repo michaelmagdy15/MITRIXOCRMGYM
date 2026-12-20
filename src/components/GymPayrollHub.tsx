@@ -16,6 +16,8 @@ import { collection, getDocs, query, where } from 'firebase/firestore';
 import { useAppContext } from '../context';
 import { Coach } from '../types';
 import { PayoutConfig } from '../types/payout';
+import { getTenantId } from '../firebase';
+import { canViewExecutivePayroll, getManagementTierForJobTitle } from '../utils/inzanOrg';
 import { formatCurrencyAmount } from '../utils/pricing';
 import { evaluateCoachPtPayouts } from '../utils/ptPayoutRules';
 import { downloadFile } from '../utils/download';
@@ -51,7 +53,16 @@ interface CoachPayrollRow {
 }
 
 export function GymPayrollHub({ coaches, onManageCoach }: GymPayrollHubProps) {
-  const { defaultPayoutRates } = useAppContext();
+  const { defaultPayoutRates, currentUser, users } = useAppContext();
+  const isInzan = getTenantId() === 'inzanathletics';
+  const showExecutivePayroll = !isInzan || canViewExecutivePayroll(currentUser);
+  const visibleCoaches = useMemo(() => {
+    if (showExecutivePayroll) return coaches;
+    return coaches.filter((c) => {
+      const matched = users.find((u) => u.id === c.userId || u.name?.toLowerCase() === c.name?.toLowerCase());
+      return getManagementTierForJobTitle(matched?.jobTitle) !== 'executive';
+    });
+  }, [coaches, showExecutivePayroll, users]);
 
   const [selectedMonth, setSelectedMonth] = useState<string>(() => {
     const today = new Date();
@@ -94,7 +105,7 @@ export function GymPayrollHub({ coaches, onManageCoach }: GymPayrollHubProps) {
       }
 
       // 2. Compute per-coach aggregates with 24h cancellation & unscheduled expiry rules
-      const rows: CoachPayrollRow[] = coaches.map((coach) => {
+      const rows: CoachPayrollRow[] = visibleCoaches.map((coach) => {
         const cfg: PayoutConfig = {
           ...defaultPayoutRates,
           ...(coachConfigMap.get(coach.id) || {}),
@@ -153,7 +164,7 @@ export function GymPayrollHub({ coaches, onManageCoach }: GymPayrollHubProps) {
 
   useEffect(() => {
     loadPayrollData();
-  }, [selectedMonth, coaches]);
+  }, [selectedMonth, visibleCoaches]);
 
   const summary = useMemo(() => {
     let totalPtSessions = 0;
@@ -317,8 +328,60 @@ export function GymPayrollHub({ coaches, onManageCoach }: GymPayrollHubProps) {
         </Card>
       </div>
 
-      {/* Payroll Table */}
-      <Card className="rounded-2xl border shadow-sm overflow-hidden">
+      {/* Mobile & Tablet Payroll Cards (< lg) */}
+      <div className="lg:hidden space-y-3">
+        {loading ? (
+          <Card className="p-6 text-center text-xs text-muted-foreground">Calculating coach commissions and session logs...</Card>
+        ) : payrollRows.length === 0 ? (
+          <Card className="p-8 text-center text-xs text-muted-foreground">No coaches found.</Card>
+        ) : (
+          payrollRows.map((row) => {
+            const coachObj = coaches.find((c) => c.id === row.coachId);
+            return (
+              <Card key={row.coachId} className="rounded-2xl border p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-bold text-sm text-foreground truncate">{row.coachName}</p>
+                    <Badge variant="outline" className="text-[10px] mt-0.5">{row.specialty}</Badge>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-[10px] uppercase text-muted-foreground font-semibold">Total Due</p>
+                    <p className="font-mono font-bold text-sm text-emerald-600 dark:text-emerald-400">
+                      {formatCurrencyAmount(row.totalPayout)}
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-border/60 text-xs">
+                  <div>
+                    <p className="text-[10px] text-muted-foreground">Payable PT</p>
+                    <p className="font-mono font-semibold">{row.ptSessionsCount}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-muted-foreground">PT Payout</p>
+                    <p className="font-mono font-semibold">{formatCurrencyAmount(row.ptPayout)}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-muted-foreground">Classes</p>
+                    <p className="font-mono font-semibold">{row.classesCount}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-muted-foreground">Class Payout</p>
+                    <p className="font-mono font-semibold">{formatCurrencyAmount(row.classPayout)}</p>
+                  </div>
+                </div>
+                {onManageCoach && coachObj && (
+                  <Button variant="outline" size="sm" onClick={() => onManageCoach(coachObj)} className="w-full h-9 text-xs font-semibold">
+                    Inspect Details
+                  </Button>
+                )}
+              </Card>
+            );
+          })
+        )}
+      </div>
+
+      {/* Desktop Payroll Table (>= lg) */}
+      <Card className="hidden lg:block rounded-2xl border shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
           <Table>
             <TableHeader className="bg-muted/50">

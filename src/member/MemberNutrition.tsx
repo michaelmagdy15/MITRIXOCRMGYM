@@ -1,6 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNutrition } from '../hooks/useNutrition';
 import { useAuth } from '../contexts/AuthContext';
+import { useSettings } from '../contexts/SettingsContext';
+import { getTenantId } from '../firebase';
+import InzanNutritionGuidelines from '../components/InzanNutritionGuidelines';
 import {
   Calendar,
   Clock,
@@ -17,7 +20,8 @@ import {
   Check,
   AlertCircle,
   Sparkles,
-  Info
+  Info,
+  BookOpen
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -42,7 +46,7 @@ interface MemberNutritionProps {
   client?: Client | null;
 }
 
-type MemberNutritionTab = 'overview' | 'upcoming' | 'book' | 'history';
+type MemberNutritionTab = 'overview' | 'guidelines' | 'upcoming' | 'book' | 'history';
 
 export default function MemberNutrition({ client }: MemberNutritionProps) {
   const {
@@ -55,6 +59,11 @@ export default function MemberNutrition({ client }: MemberNutritionProps) {
   } = useNutrition();
 
   const { currentUser } = useAuth();
+  const { branding } = useSettings();
+  const isInzan = useMemo(() => {
+    const t = getTenantId().toLowerCase();
+    return t.includes('inzan') || t === 'db-inzanathletics' || (branding?.companyName || '').toLowerCase().includes('inzan');
+  }, [branding?.companyName]);
 
   const [activeTab, setActiveTab] = useState<MemberNutritionTab>('overview');
 
@@ -286,16 +295,16 @@ export default function MemberNutrition({ client }: MemberNutritionProps) {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* Top Banner / Welcome Card */}
-      <div className="bg-card border border-border rounded-2xl p-6 shadow-xs flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 bg-primary/10 text-primary rounded-xl">
+      <div className="bg-card border border-border rounded-2xl p-4 sm:p-6 shadow-xs flex flex-col md:flex-row justify-between items-start md:items-center gap-3 sm:gap-4">
+        <div className="min-w-0">
+          <div className="flex items-start sm:items-center gap-2.5">
+            <div className="p-2 bg-primary/10 text-primary rounded-xl shrink-0">
               <Scale className="h-5 w-5" />
             </div>
-            <div>
-              <h2 className="text-xl md:text-2xl font-bold font-logo text-primary tracking-wide">
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-xl md:text-2xl font-bold font-logo text-primary tracking-wide leading-tight">
                 NUTRITION & BODY COMPOSITION
               </h2>
               <p className="text-xs md:text-sm text-muted-foreground mt-0.5">
@@ -308,61 +317,75 @@ export default function MemberNutrition({ client }: MemberNutritionProps) {
         <div className="flex items-center gap-2 w-full md:w-auto">
           <button
             onClick={() => setActiveTab('book')}
-            className="flex-1 md:flex-initial flex items-center justify-center gap-2 px-4 py-2.5 bg-primary text-primary-foreground hover:bg-primary/90 rounded-xl text-xs md:text-sm font-semibold shadow-xs transition-all"
+            className="flex-1 md:flex-initial flex items-center justify-center gap-2 px-3.5 py-2 sm:px-4 sm:py-2.5 bg-primary text-primary-foreground hover:bg-primary/90 rounded-xl text-xs md:text-sm font-semibold shadow-xs transition-all shrink-0 whitespace-nowrap"
           >
-            <Plus className="h-4 w-4" />
+            <Plus className="h-4 w-4 shrink-0" />
             Book Consultation
           </button>
         </div>
       </div>
 
       {/* Tabs Navigation */}
-      <div className="flex flex-wrap bg-card p-1 rounded-xl border border-border gap-1 w-full sm:w-max">
+      <div className="flex flex-nowrap sm:flex-wrap overflow-x-auto no-scrollbar bg-card p-1 rounded-xl border border-border gap-1 w-full max-w-full">
         <button
           onClick={() => setActiveTab('overview')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs md:text-sm font-medium transition-all ${
+          className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs md:text-sm font-medium transition-all shrink-0 whitespace-nowrap ${
             activeTab === 'overview'
               ? 'bg-primary text-primary-foreground shadow-xs'
               : 'hover:bg-muted text-muted-foreground'
           }`}
         >
-          <Scale className="h-4 w-4" />
+          <Scale className="h-4 w-4 shrink-0" />
           Body Progress & Advice
         </button>
 
+        {isInzan && (
+          <button
+            onClick={() => setActiveTab('guidelines')}
+            className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs md:text-sm font-medium transition-all shrink-0 whitespace-nowrap ${
+              activeTab === 'guidelines'
+                ? 'bg-primary text-primary-foreground shadow-xs'
+                : 'hover:bg-muted text-muted-foreground'
+            }`}
+          >
+            <BookOpen className="h-4 w-4 shrink-0" />
+            Nutrition Guidelines
+          </button>
+        )}
+
         <button
           onClick={() => setActiveTab('upcoming')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs md:text-sm font-medium transition-all ${
+          className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs md:text-sm font-medium transition-all shrink-0 whitespace-nowrap ${
             activeTab === 'upcoming'
               ? 'bg-primary text-primary-foreground shadow-xs'
               : 'hover:bg-muted text-muted-foreground'
           }`}
         >
-          <Calendar className="h-4 w-4" />
+          <Calendar className="h-4 w-4 shrink-0" />
           Upcoming ({upcomingAppointments.length})
         </button>
 
         <button
           onClick={() => setActiveTab('book')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs md:text-sm font-medium transition-all ${
+          className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs md:text-sm font-medium transition-all shrink-0 whitespace-nowrap ${
             activeTab === 'book'
               ? 'bg-primary text-primary-foreground shadow-xs'
               : 'hover:bg-muted text-muted-foreground'
           }`}
         >
-          <Plus className="h-4 w-4" />
+          <Plus className="h-4 w-4 shrink-0" />
           Book Session
         </button>
 
         <button
           onClick={() => setActiveTab('history')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs md:text-sm font-medium transition-all ${
+          className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs md:text-sm font-medium transition-all shrink-0 whitespace-nowrap ${
             activeTab === 'history'
               ? 'bg-primary text-primary-foreground shadow-xs'
               : 'hover:bg-muted text-muted-foreground'
           }`}
         >
-          <FileText className="h-4 w-4" />
+          <FileText className="h-4 w-4 shrink-0" />
           History & Feedback
         </button>
       </div>
@@ -608,6 +631,17 @@ export default function MemberNutrition({ client }: MemberNutritionProps) {
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* TAB: INZAN NUTRITION GUIDELINES */}
+      {activeTab === 'guidelines' && isInzan && (
+        <div className="-mx-3 sm:mx-0">
+          <InzanNutritionGuidelines
+            client={client}
+            latestMetrics={latestConsultation?.metrics}
+            scopeKey={resolvedClientId || 'member'}
+          />
         </div>
       )}
 

@@ -391,6 +391,7 @@
       "interested": "Interested",
       "not_answered": "Not Answered",
       "scheduled_trial": "Scheduled Trial",
+      "not_interested": "Not Interested",
       "rejected": "Rejected",
       "other": "Other"
     }

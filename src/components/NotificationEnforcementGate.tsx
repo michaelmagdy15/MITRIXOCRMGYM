@@ -26,21 +26,39 @@ export function NotificationEnforcementGate() {
   const [isStandalone, setIsStandalone] = useState<boolean>(false);
   const [isRequesting, setIsRequesting] = useState<boolean>(false);
   const [minimizedToBanner, setMinimizedToBanner] = useState<boolean>(false);
-  const [dismissedForSession, setDismissedForSession] = useState<boolean>(() => {
+  const [dismissedPermanently, setDismissedPermanently] = useState<boolean>(() => {
     try {
-      return typeof sessionStorage !== 'undefined' && sessionStorage.getItem('mitrixo_notif_gate_dismissed_v1') === '1';
+      return typeof localStorage !== 'undefined' && localStorage.getItem('mitrixo_notif_gate_dismissed_v2') === '1';
     } catch {
       return false;
     }
   });
 
-  const handleDismissForSession = () => {
+  useEffect(() => {
     try {
-      sessionStorage.setItem('mitrixo_notif_gate_dismissed_v1', '1');
+      if (typeof localStorage === 'undefined') return;
+      const deviceDismissed = localStorage.getItem('mitrixo_notif_gate_dismissed_v2') === '1';
+      const userDismissed = currentUser?.id
+        ? localStorage.getItem(`mitrixo_notif_gate_dismissed_v2_${currentUser.id}`) === '1'
+        : false;
+      if (deviceDismissed || userDismissed) {
+        setDismissedPermanently(true);
+      }
     } catch {
       // ignore storage failure
     }
-    setDismissedForSession(true);
+  }, [currentUser?.id]);
+
+  const handleDismissPermanently = () => {
+    try {
+      localStorage.setItem('mitrixo_notif_gate_dismissed_v2', '1');
+      if (currentUser?.id) {
+        localStorage.setItem(`mitrixo_notif_gate_dismissed_v2_${currentUser.id}`, '1');
+      }
+    } catch {
+      // ignore storage failure
+    }
+    setDismissedPermanently(true);
   };
 
   const tenantId = getTenantId();
@@ -92,8 +110,8 @@ export function NotificationEnforcementGate() {
     if (/mitrixogymcrmCRM-Mobile/i.test(navigator.userAgent || '')) return null;
   }
 
-  // Once permission is granted (or dismissed for this session), hide cleanly
-  if (permission === 'granted' || dismissedForSession) {
+  // Once permission is granted (or dismissed on this device/account), hide cleanly
+  if (permission === 'granted' || dismissedPermanently) {
     return null;
   }
 
@@ -108,13 +126,16 @@ export function NotificationEnforcementGate() {
         clientRecordId: currentUser.clientDocId || currentUser.clientRecordId || undefined,
       });
       setPermission(result);
+      handleDismissPermanently();
 
       if (result === 'granted') {
         toast.success(`${brandName} live notifications & sound alerts enabled!`);
       } else if (result === 'denied') {
-        toast.error(
-          'Notifications are blocked in your browser settings. Tap the lock icon in your address bar to Allow Notifications.'
+        toast.info(
+          'Browser push is blocked on this tablet; in-app live sound & alerts are active instead.'
         );
+      } else {
+        toast.success(`${brandName} in-app live sound alerts activated on this device!`);
       }
     } finally {
       setIsRequesting(false);
@@ -167,8 +188,8 @@ export function NotificationEnforcementGate() {
                   type="button"
                   onClick={() => {
                     playBrowserNotificationPing('default');
-                    setMinimizedToBanner(true);
-                    toast.success('Live in-app sound & popup alerts are active for this session!');
+                    handleDismissPermanently();
+                    toast.success('Live in-app sound & popup alerts are active on this device!');
                   }}
                   className="w-full h-11 font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl mt-2 gap-2"
                 >
@@ -178,7 +199,7 @@ export function NotificationEnforcementGate() {
                 <Button
                   type="button"
                   variant="ghost"
-                  onClick={handleDismissForSession}
+                  onClick={handleDismissPermanently}
                   className="w-full h-9 text-xs text-muted-foreground hover:text-foreground rounded-xl"
                 >
                   Maybe Later
@@ -206,7 +227,8 @@ export function NotificationEnforcementGate() {
                     variant="outline"
                     onClick={() => {
                       playBrowserNotificationPing('default');
-                      setMinimizedToBanner(true);
+                      handleDismissPermanently();
+                      toast.success('In-app sound alerts enabled on this device!');
                     }}
                     className="h-10 text-xs rounded-xl"
                   >
@@ -216,7 +238,7 @@ export function NotificationEnforcementGate() {
                 <Button
                   type="button"
                   variant="ghost"
-                  onClick={handleDismissForSession}
+                  onClick={handleDismissPermanently}
                   className="w-full h-9 text-xs text-muted-foreground hover:text-foreground rounded-xl"
                 >
                   Maybe Later
@@ -236,7 +258,7 @@ export function NotificationEnforcementGate() {
                 <Button
                   type="button"
                   variant="ghost"
-                  onClick={handleDismissForSession}
+                  onClick={handleDismissPermanently}
                   className="w-full h-9 text-xs text-muted-foreground hover:text-foreground rounded-xl"
                 >
                   Maybe Later
@@ -291,9 +313,9 @@ export function NotificationEnforcementGate() {
         <button
           type="button"
           data-compact="true"
-          onClick={handleDismissForSession}
+          onClick={handleDismissPermanently}
           aria-label="Dismiss notification bar"
-          title="Dismiss for this session"
+          title="Dismiss"
           className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
         >
           <X className="h-3.5 w-3.5" />

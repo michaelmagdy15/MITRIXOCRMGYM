@@ -62,6 +62,7 @@ export default defineConfig(({ mode }) => {
           'inzan-favicon.png',
           'inzanlogo.png',
           'inzanlogo_white.png',
+          'sw-push.js',
         ],
         manifest: {
           name: 'Strike Boxing Club',
@@ -98,9 +99,11 @@ export default defineConfig(({ mode }) => {
           mode: 'production',
           skipWaiting: true,
           clientsClaim: true,
+          importScripts: ['/sw-push.js'],
           // Raise precache limit so core shell chunks are accepted
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           navigateFallback: null,
+          navigateFallbackDenylist: [/^\/assets\//, /\.[a-z0-9]+$/i],
           globPatterns: [
             'assets/index-*.{js,css}',
             'assets/vendor-react-*.js',
@@ -112,41 +115,16 @@ export default defineConfig(({ mode }) => {
             'inzanlogo_white.png',
             'strikelogo_white.png',
           ],
-          ignoreURLParametersMatching: [/^cb$/, /^sw_reloaded$/, /^_v$/],
+          ignoreURLParametersMatching: [/^cb$/, /^sw_reloaded$/],
           cleanupOutdatedCaches: true,
           runtimeCaching: [
             {
               urlPattern: ({ request }) => request.mode === 'navigate',
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'gym-html-shell',
-                networkTimeoutSeconds: 4,
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 7,
-                },
-                cacheableResponse: {
-                  statuses: [200],
-                },
-              },
+              handler: 'NetworkOnly',
             },
             {
               urlPattern: /\/version\.json(?:\?.*)?$/i,
               handler: 'NetworkOnly',
-            },
-            {
-              urlPattern: /^https?:\/\/[^/]+\/assets\/.*\.(?:js|css|woff2)$/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'gym-hashed-assets',
-                expiration: {
-                  maxEntries: 160,
-                  maxAgeSeconds: 60 * 60 * 24 * 365, // 1 year (content-hashed files)
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
             },
             {
               urlPattern: /^https?:\/\/[^/]+\/.*\.(?:png|jpg|jpeg|webp|svg|ico)$/i,
@@ -200,8 +178,33 @@ export default defineConfig(({ mode }) => {
       chunkSizeWarningLimit: 3000,
       rollupOptions: {
         output: {
+          entryFileNames: 'assets/[name]-r3-[hash].js',
+          chunkFileNames: 'assets/[name]-r3-[hash].js',
+          assetFileNames: 'assets/[name]-r3-[hash][extname]',
           manualChunks: (id) => {
             const normalizedId = id.replace(/\\/g, '/');
+            // Virtual Rollup/Vite helpers & React/UI runtime BEFORE vendor-export / vendor-charts
+            // so neither preload-helper nor reselect/use-sync-external-store traps heavy libs on boot
+            if (
+              id.includes('commonjsHelpers') ||
+              id.includes('vite/preload-helper') ||
+              normalizedId.includes('node_modules/react/') ||
+              normalizedId.includes('node_modules/react-dom/') ||
+              normalizedId.includes('node_modules/scheduler/') ||
+              normalizedId.includes('node_modules/react-is/') ||
+              normalizedId.includes('node_modules/use-sync-external-store/') ||
+              normalizedId.includes('node_modules/reselect/') ||
+              normalizedId.includes('node_modules/@base-ui/') ||
+              normalizedId.includes('node_modules/@floating-ui/') ||
+              normalizedId.includes('node_modules/@radix-ui/') ||
+              normalizedId.includes('node_modules/lucide-react/') ||
+              normalizedId.includes('node_modules/clsx/') ||
+              normalizedId.includes('node_modules/tailwind-merge/') ||
+              normalizedId.includes('node_modules/class-variance-authority/') ||
+              normalizedId.includes('node_modules/tslib/')
+            ) {
+              return 'vendor-react';
+            }
             // Firebase SDK → separate cacheable chunk
             if (normalizedId.includes('node_modules/firebase')) {
               if (normalizedId.includes('firestore')) return 'firebase-firestore';
@@ -209,15 +212,23 @@ export default defineConfig(({ mode }) => {
               if (normalizedId.includes('storage'))   return 'firebase-storage';
               return 'firebase-core';
             }
-            // React + UI libs → vendor chunk
-            if (normalizedId.includes('node_modules/react') ||
-                normalizedId.includes('node_modules/react-dom') ||
-                normalizedId.includes('node_modules/@radix-ui') ||
-                normalizedId.includes('node_modules/lucide-react')) {
-              return 'vendor-react';
-            }
             // Date utilities
             if (normalizedId.includes('node_modules/date-fns')) return 'vendor-dates';
+            // Motion / animation runtime
+            if (normalizedId.includes('node_modules/motion/') ||
+                normalizedId.includes('node_modules/framer-motion/')) {
+              return 'vendor-motion';
+            }
+            // IndexedDB / Dexie local cache
+            if (normalizedId.includes('node_modules/dexie/')) {
+              return 'vendor-dexie';
+            }
+            // Router & toast notifications
+            if (normalizedId.includes('node_modules/react-router') ||
+                normalizedId.includes('node_modules/@remix-run/') ||
+                normalizedId.includes('node_modules/sonner/')) {
+              return 'vendor-router';
+            }
             // Chart / heavy libs
             if (normalizedId.includes('node_modules/recharts') ||
                 normalizedId.includes('node_modules/d3')) {

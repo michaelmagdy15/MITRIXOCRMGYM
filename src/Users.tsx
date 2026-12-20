@@ -11,7 +11,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Switch } from '@/components/ui/switch';
-import { UserRole, User, InzanDepartment, InzanJobTitle } from './types';
+import { UserRole, User, InzanDepartment, InzanJobTitle, UiModePolicy } from './types';
+import { canUserAccessAdvancedMode, getEffectiveUiModePolicy } from './utils/uiMode';
 import { Shield, User as UserIcon, Plus, Trash2, Edit, BarChart, Clock, KeyRound, Loader2, CheckCircle2, RotateCcw, Search, Building2, Sliders, SlidersHorizontal, Sparkles, Lock, Layers } from 'lucide-react';
 import { formatDistanceToNow, parseISO } from 'date-fns';
 import { safeFormatDistanceToNow } from './utils/dateUtils';
@@ -21,7 +22,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { auth, db, getTenantId } from './firebase';
 import { collection, getDocs } from 'firebase/firestore';
 
-import { INZAN_DEPARTMENTS, INZAN_JOB_TITLES } from './utils/inzanOrg';
+import {
+  INZAN_DEPARTMENTS,
+  INZAN_JOB_TITLES,
+  canViewExecutivePayroll,
+  getManagementTierForJobTitle,
+} from './utils/inzanOrg';
+import { isGhostOrUnassignedTeamMember } from './utils/inzanLeaderboardRules';
 import { useAppContext } from './context';
 import { PermissionTemplatesTab } from './components/PermissionTemplatesTab';
 import { PermissionMatrixEditor } from './components/PermissionMatrixEditor';
@@ -30,6 +37,8 @@ import {
   DEFAULT_ROLE_PERMISSIONS, 
   ALL_PERMISSIONS_FALSE,
   PERMISSION_DEFINITIONS,
+  getRecommendedTemplateIdForJobTitle,
+  hasPermission,
   isGeneralManagerOrCEO,
   isSalesManagerUser,
   isFitnessManagerUser
@@ -63,6 +72,9 @@ export default function Users() {
   const [invitePermissionTemplateId, setInvitePermissionTemplateId] = useState<string>('');
   const [inviteUseCustomOverrides, setInviteUseCustomOverrides] = useState<boolean>(false);
   const [inviteCustomPermissions, setInviteCustomPermissions] = useState<Record<string, boolean>>({});
+  const [inviteUiModePolicy, setInviteUiModePolicy] = useState<UiModePolicy>('simple_only');
+  const [inviteCanTransferLeads, setInviteCanTransferLeads] = useState(false);
+  const [inviteCanBlacklistMembers, setInviteCanBlacklistMembers] = useState(false);
   const [isInviting, setIsInviting] = useState(false);
   const [activatingUserId, setActivatingUserId] = useState<string | null>(null);
   const [activatedUserId, setActivatedUserId] = useState<string | null>(null);
@@ -87,6 +99,10 @@ export default function Users() {
   const [editDepartment, setEditDepartment] = useState<string>('');
   const [editJobTitle, setEditJobTitle] = useState<string>('');
   const [editTrainerType, setEditTrainerType] = useState<string>('Full-Time');
+  const [editUiModePolicy, setEditUiModePolicy] = useState<UiModePolicy>('simple_only');
+  const [editLeaderboardPolicy, setEditLeaderboardPolicy] = useState<'auto' | 'include' | 'exclude'>('auto');
+  const [editCanTransferLeads, setEditCanTransferLeads] = useState(false);
+  const [editCanBlacklistMembers, setEditCanBlacklistMembers] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<User[]>([]);
@@ -96,6 +112,12 @@ export default function Users() {
   const [staffRoleFilter, setStaffRoleFilter] = useState<string>('all');
   const [staffBranchFilter, setStaffBranchFilter] = useState<string>('all');
   const [staffStatusFilter, setStaffStatusFilter] = useState<'all' | 'working' | 'nonworking'>('all');
+  const [staffHygieneFilter, setStaffHygieneFilter] = useState<'all' | 'ghost'>('all');
+
+  const ghostAccountsCount = React.useMemo(
+    () => users.filter(u => isGhostOrUnassignedTeamMember(u)).length,
+    [users]
+  );
 
   const filteredStaffUsers = React.useMemo(() => {
     const q = staffSearchQuery.trim().toLowerCase();
@@ -103,11 +125,12 @@ export default function Users() {
       if (staffRoleFilter !== 'all' && u.role !== staffRoleFilter) return false;
       if (staffBranchFilter !== 'all' && (u.branch || '') !== staffBranchFilter) return false;
       if (staffStatusFilter !== 'all' && (u.status || 'working') !== staffStatusFilter) return false;
+      if (staffHygieneFilter === 'ghost' && !isGhostOrUnassignedTeamMember(u)) return false;
       if (!q) return true;
       const hay = `${u.name || ''} ${u.email || ''} ${u.phone || ''} ${u.role || ''} ${u.department || ''} ${u.jobTitle || ''} ${u.branch || ''}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [users, staffSearchQuery, staffRoleFilter, staffBranchFilter, staffStatusFilter]);
+  }, [users, staffSearchQuery, staffRoleFilter, staffBranchFilter, staffStatusFilter, staffHygieneFilter]);
 
   const [performanceUser, setPerformanceUser] = useState<User | null>(null);
 
@@ -166,6 +189,10 @@ export default function Users() {
     setEditDepartment(user.department || '');
     setEditJobTitle(user.jobTitle || '');
     setEditTrainerType(user.trainerType || 'Full-Time');
+    setEditUiModePolicy(getEffectiveUiModePolicy(user));
+    setEditLeaderboardPolicy(
+      user.includeInSalesLeaderboard ? 'include' : user.excludeFromSalesLeaderboard ? 'exclude' : 'auto'
+    );
 
     // Granular Permissions & Templates
     const templateId = user.permissionTemplateId || '';
@@ -185,6 +212,9 @@ export default function Users() {
     setEditCanDeletePayments(user.can_delete_payments || false);
     setEditCanViewGlobalDashboard(user.can_view_global_dashboard || false);
     setEditCanAccessSettings(user.can_access_settings_and_history || false);
+    const tplMap = Object.fromEntries(permissionTemplates.map(t => [t.id, t]));
+    setEditCanTransferLeads(hasPermission(user, 'leads.transfer', tplMap));
+    setEditCanBlacklistMembers(hasPermission(user, 'members.blacklist', tplMap));
   };
 
   const handleUpdateUserDetails = () => {
@@ -199,18 +229,35 @@ export default function Users() {
         updates.clientRecordId = editClientRecordId || undefined;
       } else {
         updates.branch = editBranch || undefined;
-        updates.salesTarget = editTarget ? parseFloat(editTarget) : undefined;
+        const editingIsExecutive =
+          isInzan && getManagementTierForJobTitle(editingUser.jobTitle) === 'executive';
+        if (!editingIsExecutive || canViewExecutivePayroll(currentUser)) {
+          updates.salesTarget = editTarget ? parseFloat(editTarget) : undefined;
+        }
         updates.status = editStatus;
+        updates.uiModePolicy = editUiModePolicy;
+        updates.includeInSalesLeaderboard = editLeaderboardPolicy === 'include';
+        updates.excludeFromSalesLeaderboard = editLeaderboardPolicy === 'exclude';
+        if (editUiModePolicy === 'simple_only') {
+          updates.preferredUiMode = 'simple';
+        }
 
         // Granular Permissions & Templates
         updates.permissionTemplateId = editPermissionTemplateId || undefined;
+        updates.can_transfer_leads = editCanTransferLeads;
+        updates.can_blacklist_members = editCanBlacklistMembers;
         if (!showAdvancedMatrix) {
           updates.can_view_global_dashboard = editCanViewGlobalDashboard;
           updates.can_delete_payments = editCanDeletePayments;
           updates.can_access_settings_and_history = editCanAccessSettings;
         } else if (editUseCustomOverrides) {
-          updates.customPermissions = editCustomPermissions;
-          const legacy = syncLegacyFlags(editCustomPermissions);
+          const mergedCustom = {
+            ...editCustomPermissions,
+            'leads.transfer': editCanTransferLeads,
+            'members.blacklist': editCanBlacklistMembers,
+          };
+          updates.customPermissions = mergedCustom;
+          const legacy = syncLegacyFlags(mergedCustom);
           Object.assign(updates, legacy);
         } else {
           updates.customPermissions = undefined;
@@ -218,6 +265,8 @@ export default function Users() {
           const effective = template?.permissions || DEFAULT_ROLE_PERMISSIONS[editingUser.role] || {};
           const legacy = syncLegacyFlags(effective);
           Object.assign(updates, legacy);
+          updates.can_transfer_leads = editCanTransferLeads;
+          updates.can_blacklist_members = editCanBlacklistMembers;
         }
 
         if (editDepartment) {
@@ -367,6 +416,8 @@ export default function Users() {
 
     const basePerms = repTemplate?.permissions || DEFAULT_ROLE_PERMISSIONS['rep'] || ALL_PERMISSIONS_FALSE;
     setInviteCustomPermissions({ ...basePerms });
+    setInviteCanTransferLeads(!!basePerms['leads.transfer']);
+    setInviteCanBlacklistMembers(!!basePerms['members.blacklist']);
     setIsInviteOpen(true);
   };
 
@@ -377,9 +428,14 @@ export default function Users() {
       if (matchingTpl) {
         setInvitePermissionTemplateId(matchingTpl.id);
         setInviteCustomPermissions({ ...matchingTpl.permissions });
+        setInviteCanTransferLeads(!!matchingTpl.permissions['leads.transfer']);
+        setInviteCanBlacklistMembers(!!matchingTpl.permissions['members.blacklist']);
       } else {
         setInvitePermissionTemplateId('');
-        setInviteCustomPermissions({ ...(DEFAULT_ROLE_PERMISSIONS[newRole] || ALL_PERMISSIONS_FALSE) });
+        const rolePerms = DEFAULT_ROLE_PERMISSIONS[newRole] || ALL_PERMISSIONS_FALSE;
+        setInviteCustomPermissions({ ...rolePerms });
+        setInviteCanTransferLeads(!!rolePerms['leads.transfer']);
+        setInviteCanBlacklistMembers(!!rolePerms['members.blacklist']);
       }
     }
   };
@@ -390,6 +446,8 @@ export default function Users() {
       const template = permissionTemplates.find(t => t.id === tplId);
       const basePerms = template?.permissions || (inviteRole ? DEFAULT_ROLE_PERMISSIONS[inviteRole] : undefined) || ALL_PERMISSIONS_FALSE;
       setInviteCustomPermissions({ ...basePerms });
+      setInviteCanTransferLeads(!!basePerms['leads.transfer']);
+      setInviteCanBlacklistMembers(!!basePerms['members.blacklist']);
     }
   };
 
@@ -412,12 +470,21 @@ export default function Users() {
       let legacy: any = {};
 
       if (inviteUseCustomOverrides) {
-        customPermissions = inviteCustomPermissions;
-        legacy = syncLegacyFlags(inviteCustomPermissions);
+        const merged = {
+          ...inviteCustomPermissions,
+          'leads.transfer': inviteCanTransferLeads,
+          'members.blacklist': inviteCanBlacklistMembers,
+        };
+        customPermissions = merged;
+        legacy = syncLegacyFlags(merged);
       } else {
         const template = permissionTemplates.find(t => t.id === invitePermissionTemplateId);
         const effective = template?.permissions || DEFAULT_ROLE_PERMISSIONS[inviteRole] || {};
-        legacy = syncLegacyFlags(effective);
+        legacy = {
+          ...syncLegacyFlags(effective),
+          can_transfer_leads: inviteCanTransferLeads,
+          can_blacklist_members: inviteCanBlacklistMembers,
+        };
       }
 
       await inviteUser(
@@ -434,6 +501,7 @@ export default function Users() {
           jobTitle: (inviteJobTitle as InzanJobTitle) || (inviteRole === 'fitness_manager' ? 'Fitness Manager' : undefined),
           trainerType: (inviteDepartment === 'Fitness' || inviteRole === 'fitness_manager') ? (inviteTrainerType as 'Full-Time' | 'Part-Time') : undefined,
           isFitnessManager: inviteRole === 'fitness_manager',
+          uiModePolicy: inviteUiModePolicy,
           customPermissions,
           ...legacy
         }
@@ -456,15 +524,15 @@ export default function Users() {
       </div>
 
       <Tabs defaultValue="staff" className="space-y-6">
-        <TabsList className="flex w-fit bg-muted rounded-lg p-1">
-          <TabsTrigger value="staff" className="data-[state=active]:bg-background data-[state=active]:shadow-sm px-4 py-1.5 text-sm">
+        <TabsList className="flex flex-wrap sm:inline-flex w-full sm:w-fit h-auto bg-muted rounded-lg p-1 gap-1">
+          <TabsTrigger value="staff" className="data-[state=active]:bg-background data-[state=active]:shadow-sm px-3 sm:px-4 py-1.5 text-xs sm:text-sm">
             Staff Accounts
           </TabsTrigger>
-          <TabsTrigger value="members" className="data-[state=active]:bg-background data-[state=active]:shadow-sm px-4 py-1.5 text-sm">
+          <TabsTrigger value="members" className="data-[state=active]:bg-background data-[state=active]:shadow-sm px-3 sm:px-4 py-1.5 text-xs sm:text-sm">
             Member Portal Accounts
           </TabsTrigger>
           {showAdvancedMatrix && (
-            <TabsTrigger value="templates" className="data-[state=active]:bg-background data-[state=active]:shadow-sm px-4 py-1.5 text-sm">
+            <TabsTrigger value="templates" className="data-[state=active]:bg-background data-[state=active]:shadow-sm px-3 sm:px-4 py-1.5 text-xs sm:text-sm">
               <Shield className="w-3.5 h-3.5 mr-1.5 inline-block" />
               Permission Templates & Roles
             </TabsTrigger>
@@ -587,20 +655,22 @@ export default function Users() {
                             </h4>
 
                             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
-                              <div className="space-y-1.5">
-                                <Label className="text-xs font-semibold">Assigned Branch</Label>
-                                <Select value={inviteBranch} onValueChange={(v) => setInviteBranch(v || '')}>
-                                  <SelectTrigger className="h-10 rounded-xl bg-background">
-                                    <SelectValue placeholder="All Branches" />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    <SelectItem value="">All Branches</SelectItem>
-                                    {branches.map(b => (
-                                      <SelectItem key={b} value={b}>{b}</SelectItem>
-                                    ))}
-                                  </SelectContent>
-                                </Select>
-                              </div>
+                              {!(isInzan || branches.length <= 1) && (
+                                <div className="space-y-1.5">
+                                  <Label className="text-xs font-semibold">Assigned Branch</Label>
+                                  <Select value={inviteBranch} onValueChange={(v) => setInviteBranch(v || '')}>
+                                    <SelectTrigger className="h-10 rounded-xl bg-background">
+                                      <SelectValue placeholder="All Branches" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                      <SelectItem value="">All Branches</SelectItem>
+                                      {branches.map(b => (
+                                        <SelectItem key={b} value={b}>{b}</SelectItem>
+                                      ))}
+                                    </SelectContent>
+                                  </Select>
+                                </div>
+                              )}
 
                               <div className="space-y-1.5">
                                 <Label className="text-xs font-semibold">Employment Status</Label>
@@ -659,7 +729,17 @@ export default function Users() {
                               {inviteDepartment && (
                                 <div className="space-y-1.5">
                                   <Label className="text-xs font-semibold">Job Title / Position</Label>
-                                  <Select value={inviteJobTitle} onValueChange={(val: any) => setInviteJobTitle(val || '')}>
+                                  <Select
+                                    value={inviteJobTitle}
+                                    onValueChange={(val: any) => {
+                                      const nextTitle = val || '';
+                                      setInviteJobTitle(nextTitle);
+                                      const autoTpl = getRecommendedTemplateIdForJobTitle(nextTitle);
+                                      if (autoTpl && !inviteUseCustomOverrides) {
+                                        handleInviteTemplateChange(autoTpl);
+                                      }
+                                    }}
+                                  >
                                     <SelectTrigger className="h-10 rounded-xl bg-background">
                                       <SelectValue placeholder="Select Job Title" />
                                     </SelectTrigger>
@@ -689,6 +769,64 @@ export default function Users() {
                               )}
                             </div>
                           )}
+
+                          {/* UI / UX Display Mode Policy (Invite) */}
+                          <div className="space-y-2.5 pt-4 border-t">
+                            <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                              <Sparkles className="h-3.5 w-3.5 text-primary" /> UI / UX Display Mode
+                            </h4>
+                            <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-card border">
+                              <div>
+                                <p className="text-xs font-semibold text-foreground">
+                                  {inviteUiModePolicy === 'allow_advanced' ? 'Advanced Mode Allowed' : 'Simple Mode Only (Default)'}
+                                </p>
+                                <p className="text-[11px] text-muted-foreground">
+                                  {inviteUiModePolicy === 'allow_advanced'
+                                    ? 'Can switch between Simple Mode and full CRM layout.'
+                                    : 'Locked into foolproof Simple Mode.'}
+                                </p>
+                              </div>
+                              <Switch
+                                checked={inviteUiModePolicy === 'allow_advanced'}
+                                onCheckedChange={(checked) => setInviteUiModePolicy(checked ? 'allow_advanced' : 'simple_only')}
+                                aria-label="Allow Advanced Mode"
+                              />
+                            </div>
+
+                            <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-card border">
+                              <div>
+                                <p className="text-xs font-semibold text-foreground">Transfer &amp; Rotate Leads</p>
+                                <p className="text-[11px] text-muted-foreground">
+                                  Allow Transfer Leads filter table, Change SalesMan &amp; Rotation Data.
+                                </p>
+                              </div>
+                              <Switch
+                                checked={inviteCanTransferLeads}
+                                onCheckedChange={(checked) => {
+                                  setInviteCanTransferLeads(checked);
+                                  setInviteCustomPermissions((prev) => ({ ...prev, 'leads.transfer': checked }));
+                                }}
+                                aria-label="Transfer Leads Access"
+                              />
+                            </div>
+
+                            <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-card border">
+                              <div>
+                                <p className="text-xs font-semibold text-foreground">Blacklist / Reject Members</p>
+                                <p className="text-[11px] text-muted-foreground">
+                                  Allow moving members/leads to Black-List &amp; syncing RedGITS Black-List.
+                                </p>
+                              </div>
+                              <Switch
+                                checked={inviteCanBlacklistMembers}
+                                onCheckedChange={(checked) => {
+                                  setInviteCanBlacklistMembers(checked);
+                                  setInviteCustomPermissions((prev) => ({ ...prev, 'members.blacklist': checked }));
+                                }}
+                                aria-label="Blacklist Members Access"
+                              />
+                            </div>
+                          </div>
 
                           <p className="text-[11px] text-muted-foreground pt-1">
                             Note: Account created with default password <span className="font-mono font-semibold text-foreground">12345678</span>. User is prompted to change on first login.
@@ -898,17 +1036,19 @@ export default function Users() {
               <option value="super_admin">Super Admin</option>
             </select>
 
-            <select
-              value={staffBranchFilter}
-              onChange={(e) => setStaffBranchFilter(e.target.value)}
-              className="h-10 rounded-lg border border-border/60 bg-muted/30 px-3 text-xs sm:text-sm font-medium focus:outline-none focus:ring-1 focus:ring-primary"
-              aria-label="Filter by branch"
-            >
-              <option value="all">All Branches</option>
-              {branches.map(b => (
-                <option key={b} value={b}>{b}</option>
-              ))}
-            </select>
+            {!(isInzan || branches.length <= 1) && (
+              <select
+                value={staffBranchFilter}
+                onChange={(e) => setStaffBranchFilter(e.target.value)}
+                className="h-10 rounded-lg border border-border/60 bg-muted/30 px-3 text-xs sm:text-sm font-medium focus:outline-none focus:ring-1 focus:ring-primary"
+                aria-label="Filter by branch"
+              >
+                <option value="all">All Branches</option>
+                {branches.map(b => (
+                  <option key={b} value={b}>{b}</option>
+                ))}
+              </select>
+            )}
 
             <select
               value={staffStatusFilter}
@@ -921,12 +1061,91 @@ export default function Users() {
               <option value="nonworking">Non-Working</option>
             </select>
 
+            {isInzan && (
+              <Button
+                type="button"
+                variant={staffHygieneFilter === 'ghost' ? 'default' : 'outline'}
+                size="sm"
+                onClick={() => setStaffHygieneFilter(prev => (prev === 'ghost' ? 'all' : 'ghost'))}
+                className="h-10 text-xs font-semibold gap-1.5"
+              >
+                Roster Hygiene [{ghostAccountsCount} Unassigned]
+              </Button>
+            )}
+
             <Badge variant="secondary" className="text-xs font-semibold px-2.5 py-1 h-8">
               Showing {filteredStaffUsers.length} of {users.length}
             </Badge>
           </div>
 
-          <Card className="overflow-hidden">
+          {/* Mobile Staff Cards (< md) for Samsung Flips, iPhones & narrow tablets */}
+          <div className="md:hidden space-y-3">
+            {filteredStaffUsers.length === 0 ? (
+              <Card>
+                <CardContent className="text-center py-8 text-muted-foreground text-sm">
+                  No staff members match your search or filters.
+                </CardContent>
+              </Card>
+            ) : filteredStaffUsers.map((user) => (
+              <Card key={`mobile-${user.id}`} className="overflow-hidden border border-border bg-card">
+                <CardContent className="p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-bold text-sm text-foreground">{user.name}</span>
+                        {user.id === currentUser.id && <Badge variant="outline" className="text-[10px] px-1.5 py-0">You</Badge>}
+                      </div>
+                      <p className="text-[11px] text-muted-foreground break-all">{user.email}</p>
+                      <p className="text-xs font-mono text-foreground/80">{user.phone || 'No Phone'}</p>
+                    </div>
+                    <div className="flex flex-col items-end gap-1 shrink-0">
+                      {getRoleBadge(user.role)}
+                      {user.department && (
+                        <span className="text-[10px] text-muted-foreground font-semibold">{user.department}</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60">
+                    <Badge
+                      variant="outline"
+                      className={`text-[10px] font-semibold px-2 py-0.5 ${
+                        canUserAccessAdvancedMode(user)
+                          ? 'border-amber-500/40 text-amber-600 dark:text-amber-300 bg-amber-500/10'
+                          : 'border-emerald-500/40 text-emerald-700 dark:text-emerald-300 bg-emerald-500/10'
+                      }`}
+                    >
+                      {canUserAccessAdvancedMode(user) ? 'Advanced Allowed' : 'Simple Only'}
+                    </Badge>
+                    <div className="flex items-center gap-1">
+                      {canChangeRoles &&
+                        user.id !== currentUser.id &&
+                        (!isInzan ||
+                          getManagementTierForJobTitle(user.jobTitle) !== 'executive' ||
+                          canViewExecutivePayroll(currentUser)) && (
+                        <>
+                          <Button variant="outline" size="sm" className="h-8 text-xs gap-1" onClick={() => openEditDialog(user)}>
+                            <Edit className="h-3.5 w-3.5" /> Edit
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 text-amber-600"
+                            onClick={() => handleForcePasswordReset(user)}
+                            disabled={forcingResetUserId === user.id}
+                            title="Force password reset"
+                          >
+                            {forcingResetUserId === user.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+
+          <Card className="hidden md:block overflow-hidden">
             <CardContent className="p-0">
               <Table>
                 <TableHeader>
@@ -934,6 +1153,7 @@ export default function Users() {
                     <TableHead className="pl-4">Staff Member & Contact</TableHead>
                     <TableHead className="hidden sm:table-cell">Branch & Activity</TableHead>
                     <TableHead>Role & Department</TableHead>
+                    <TableHead className="hidden lg:table-cell">UI Mode</TableHead>
                     <TableHead className="hidden md:table-cell">Access & Role Switcher</TableHead>
                     <TableHead className="text-right pr-4">Actions</TableHead>
                   </TableRow>
@@ -980,8 +1200,10 @@ export default function Users() {
                         <div className="flex flex-col gap-1 items-start">
                           {user.branch ? (
                             <Badge variant="outline" className="font-medium text-xs">{user.branch}</Badge>
-                          ) : (
+                          ) : !(isInzan || branches.length <= 1) ? (
                             <Badge variant="secondary" className="text-xs font-normal">All Branches</Badge>
+                          ) : (
+                            <Badge variant="outline" className="font-medium text-xs">{branches[0] || 'Garden 8'}</Badge>
                           )}
                           <span className="text-[11px] text-muted-foreground">
                             Seen: {safeFormatDistanceToNow(user.lastSeen, { addSuffix: true }, 'Never')}
@@ -1003,10 +1225,56 @@ export default function Users() {
                         </div>
                       </TableCell>
 
+                      {/* Column 3b: Per-User UI Display Mode Toggle (Simple vs Advanced) */}
+                      <TableCell className="hidden lg:table-cell py-3 align-top">
+                        <div className="flex items-center gap-2">
+                          {canChangeRoles && String(user.email || '').toLowerCase() !== 'michaelmitry13@gmail.com' ? (
+                            <Switch
+                              checked={canUserAccessAdvancedMode(user)}
+                              onCheckedChange={async (checked) => {
+                                const nextPolicy: UiModePolicy = checked ? 'allow_advanced' : 'simple_only';
+                                try {
+                                  await updateUser(user.id, {
+                                    uiModePolicy: nextPolicy,
+                                    ...(nextPolicy === 'simple_only' ? { preferredUiMode: 'simple' } : {}),
+                                  });
+                                } catch (err: any) {
+                                  window.alert('Failed to update display mode: ' + (err?.message || String(err)));
+                                }
+                              }}
+                              aria-label={`Toggle Advanced Mode for ${user.name}`}
+                            />
+                          ) : null}
+                          <Badge
+                            variant="outline"
+                            className={`text-[10px] font-semibold px-2 py-0.5 ${
+                              canUserAccessAdvancedMode(user)
+                                ? 'border-amber-500/40 text-amber-600 dark:text-amber-300 bg-amber-500/10'
+                                : 'border-emerald-500/40 text-emerald-700 dark:text-emerald-300 bg-emerald-500/10'
+                            }`}
+                          >
+                            {canUserAccessAdvancedMode(user) ? 'Advanced Allowed' : 'Simple Only'}
+                          </Badge>
+                          {hasPermission(user, 'leads.transfer') && (
+                            <Badge variant="outline" className="text-[10px] font-semibold px-1.5 py-0.5 border-cyan-500/40 text-cyan-600 dark:text-cyan-300 bg-cyan-500/10">
+                              Transfer Leads
+                            </Badge>
+                          )}
+                          {hasPermission(user, 'members.blacklist') && (
+                            <Badge variant="outline" className="text-[10px] font-semibold px-1.5 py-0.5 border-red-500/40 text-red-600 dark:text-red-300 bg-red-500/10">
+                              Blacklist
+                            </Badge>
+                          )}
+                        </div>
+                      </TableCell>
+
                       {/* Column 4: Permissions & Role Switcher */}
                       <TableCell className="hidden md:table-cell py-3 align-top">
                         <div className="flex flex-col gap-1.5 items-start">
-                          {canChangeRoles ? (
+                          {canChangeRoles &&
+                           (!isInzan ||
+                             getManagementTierForJobTitle(user.jobTitle) !== 'executive' ||
+                             canViewExecutivePayroll(currentUser)) ? (
                             <Select
                               value={user.role}
                               onValueChange={(v) => handleRoleChange(user.id, v as UserRole)}
@@ -1027,7 +1295,11 @@ export default function Users() {
                               </SelectContent>
                             </Select>
                           ) : (
-                            <span className="text-xs text-muted-foreground">Restricted</span>
+                            <span className="text-xs text-muted-foreground">
+                              {isInzan && getManagementTierForJobTitle(user.jobTitle) === 'executive'
+                                ? 'Executive Protected'
+                                : 'Restricted'}
+                            </span>
                           )}
                           <div className="flex flex-wrap items-center gap-1">
                             {user.permissionTemplateId ? (
@@ -1068,7 +1340,10 @@ export default function Users() {
                               )}
                             </Button>
                           )}
-                          {(user.role === 'rep' || user.role === 'manager') && (
+                          {(user.role === 'rep' || user.role === 'manager') &&
+                            (!isInzan ||
+                              getManagementTierForJobTitle(user.jobTitle) !== 'executive' ||
+                              canViewExecutivePayroll(currentUser)) && (
                             <Button
                               variant="ghost"
                               size="icon"
@@ -1079,7 +1354,31 @@ export default function Users() {
                               <BarChart className="h-4 w-4 text-blue-500" />
                             </Button>
                           )}
-                          {canChangeRoles && user.id !== currentUser.id && (
+                          {isInzan &&
+                            canChangeRoles &&
+                            user.id !== currentUser.id &&
+                            isGhostOrUnassignedTeamMember(user) &&
+                            user.status !== 'nonworking' && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-7 px-2 text-[10px] font-semibold text-amber-600 border-amber-500/40 hover:bg-amber-500/10 mr-1"
+                                onClick={async () => {
+                                  await updateUser(user.id, {
+                                    status: 'nonworking',
+                                    excludeFromSalesLeaderboard: true,
+                                  });
+                                }}
+                                title="Archive ghost / unassigned account and hide from leaderboards"
+                              >
+                                Archive Ghost
+                              </Button>
+                            )}
+                          {canChangeRoles &&
+                            user.id !== currentUser.id &&
+                            (!isInzan ||
+                              getManagementTierForJobTitle(user.jobTitle) !== 'executive' ||
+                              canViewExecutivePayroll(currentUser)) && (
                             <>
                               <Button
                                 variant="ghost"
@@ -1491,20 +1790,22 @@ export default function Users() {
                     </h4>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
-                      <div className="space-y-1.5">
-                        <Label className="text-xs font-semibold">Assigned Branch</Label>
-                        <Select value={editBranch} onValueChange={(v) => setEditBranch(v || '')}>
-                          <SelectTrigger className="h-10 rounded-xl bg-background">
-                            <SelectValue placeholder="All Branches" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="">All Branches</SelectItem>
-                            {branches.map(b => (
-                              <SelectItem key={b} value={b}>{b}</SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
+                      {!(isInzan || branches.length <= 1) && (
+                        <div className="space-y-1.5">
+                          <Label className="text-xs font-semibold">Assigned Branch</Label>
+                          <Select value={editBranch} onValueChange={(v) => setEditBranch(v || '')}>
+                            <SelectTrigger className="h-10 rounded-xl bg-background">
+                              <SelectValue placeholder="All Branches" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="">All Branches</SelectItem>
+                              {branches.map(b => (
+                                <SelectItem key={b} value={b}>{b}</SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      )}
 
                       <div className="space-y-1.5">
                         <Label className="text-xs font-semibold">Employment Status</Label>
@@ -1522,14 +1823,42 @@ export default function Users() {
 
                     <div className="space-y-1.5">
                       <Label className="text-xs font-semibold">Personal Sales Target (Optional)</Label>
-                      <Input 
-                        type="number"
-                        value={editTarget} 
-                        onChange={(e) => setEditTarget(e.target.value)} 
-                        placeholder="Leave blank to use global target"
-                        className="h-10 rounded-xl bg-background"
-                      />
+                      {isInzan &&
+                      editingUser &&
+                      getManagementTierForJobTitle(editingUser.jobTitle) === 'executive' &&
+                      !canViewExecutivePayroll(currentUser) ? (
+                        <div className="h-10 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 flex items-center text-xs font-mono text-amber-500">
+                          [EXECUTIVE CONFIDENTIAL]
+                        </div>
+                      ) : (
+                        <Input 
+                          type="number"
+                          value={editTarget} 
+                          onChange={(e) => setEditTarget(e.target.value)} 
+                          placeholder="Leave blank to use global target"
+                          className="h-10 rounded-xl bg-background"
+                        />
+                      )}
                     </div>
+
+                    {isInzan && (
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold">Sales Leaderboard Eligibility</Label>
+                        <Select
+                          value={editLeaderboardPolicy}
+                          onValueChange={(val: any) => val && setEditLeaderboardPolicy(val)}
+                        >
+                          <SelectTrigger className="h-10 rounded-xl bg-background text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="auto">Auto (Sales Dept Only)</SelectItem>
+                            <SelectItem value="include">Force Include on Sales Board</SelectItem>
+                            <SelectItem value="exclude">Exclude from Sales Board</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
                   </div>
 
                   {/* Department & Job Title Structure */}
@@ -1563,7 +1892,17 @@ export default function Users() {
                       {editDepartment && (
                         <div className="space-y-1.5">
                           <Label className="text-xs font-semibold">Job Title / Position</Label>
-                          <Select value={editJobTitle} onValueChange={(val: any) => setEditJobTitle(val || '')}>
+                          <Select
+                            value={editJobTitle}
+                            onValueChange={(val: any) => {
+                              const nextTitle = val || '';
+                              setEditJobTitle(nextTitle);
+                              const autoTpl = getRecommendedTemplateIdForJobTitle(nextTitle);
+                              if (autoTpl && !editUseCustomOverrides) {
+                                setEditPermissionTemplateId(autoTpl);
+                              }
+                            }}
+                          >
                             <SelectTrigger className="h-10 rounded-xl bg-background">
                               <SelectValue placeholder="Select Job Title" />
                             </SelectTrigger>
@@ -1591,6 +1930,67 @@ export default function Users() {
                           </Select>
                         </div>
                       )}
+                    </div>
+                  )}
+
+                  {/* UI / UX Display Mode Policy (Edit) */}
+                  {String(editingUser?.role || '') !== 'client' && (
+                    <div className="space-y-2.5 pt-4 border-t">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <Sparkles className="h-3.5 w-3.5 text-primary" /> UI / UX Display Mode
+                      </h4>
+                      <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-card border">
+                        <div>
+                          <p className="text-xs font-semibold text-foreground">
+                            {editUiModePolicy === 'allow_advanced' ? 'Advanced Mode Allowed' : 'Simple Mode Only (Default)'}
+                          </p>
+                          <p className="text-[11px] text-muted-foreground">
+                            {editUiModePolicy === 'allow_advanced'
+                              ? 'Can switch between Simple Mode and Classic CRM.'
+                              : 'Locked to Simple Mode for everyday speed.'}
+                          </p>
+                        </div>
+                        <Switch
+                          checked={editUiModePolicy === 'allow_advanced'}
+                          disabled={String(editingUser?.email || '').toLowerCase() === 'michaelmitry13@gmail.com'}
+                          onCheckedChange={(checked) => setEditUiModePolicy(checked ? 'allow_advanced' : 'simple_only')}
+                          aria-label="Allow Advanced Mode"
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-card border">
+                        <div>
+                          <p className="text-xs font-semibold text-foreground">Transfer &amp; Rotate Leads</p>
+                          <p className="text-[11px] text-muted-foreground">
+                            Allow Transfer Leads filter table, Change SalesMan &amp; Rotation Data.
+                          </p>
+                        </div>
+                        <Switch
+                          checked={editCanTransferLeads}
+                          onCheckedChange={(checked) => {
+                            setEditCanTransferLeads(checked);
+                            setEditCustomPermissions((prev) => ({ ...prev, 'leads.transfer': checked }));
+                          }}
+                          aria-label="Transfer Leads Access"
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-card border">
+                        <div>
+                          <p className="text-xs font-semibold text-foreground">Blacklist / Reject Members</p>
+                          <p className="text-[11px] text-muted-foreground">
+                            Allow moving members/leads to Black-List &amp; syncing RedGITS Black-List.
+                          </p>
+                        </div>
+                        <Switch
+                          checked={editCanBlacklistMembers}
+                          onCheckedChange={(checked) => {
+                            setEditCanBlacklistMembers(checked);
+                            setEditCustomPermissions((prev) => ({ ...prev, 'members.blacklist': checked }));
+                          }}
+                          aria-label="Blacklist Members Access"
+                        />
+                      </div>
                     </div>
                   )}
 

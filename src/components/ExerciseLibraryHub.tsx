@@ -10,7 +10,7 @@ import {
   PROGRAM_CATEGORIES,
   ProgramCategory,
 } from '../data/workoutTemplatesData';
-import { db } from '../firebase';
+import { db, getTenantId } from '../firebase';
 import {
   collection,
   query,
@@ -56,9 +56,26 @@ import {
   TrendingUp,
   MessageSquare,
   Edit,
+  Shield,
+  Lock,
+  EyeOff,
+  Unlock,
+  MapPin,
+  Timer,
+  ClipboardList,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import GymFloorPlan2D from './GymFloorPlan2D';
+import {
+  getGuardedWorkoutSections,
+  enableNativeScreenPrivacy,
+  disableNativeScreenPrivacy,
+} from '../utils/workoutGuard';
 import AthletePerformanceDashboard from '../member/components/AthletePerformanceDashboard';
+import { WorkoutTimerSuite } from '../member/components/WorkoutTimerSuite';
+import { FreeForAllWorkoutLogger } from '../member/components/FreeForAllWorkoutLogger';
+import type { WorkoutTimerLogDraft } from '../member/contexts/WorkoutTimerContext';
+import { triggerHaptic } from '../utils/haptics';
 
 const CATEGORIES: ('All' | ExerciseCategory)[] = [
   'All',
@@ -132,22 +149,35 @@ for (const ex of FULL_EXERCISE_CATALOG) {
   CATALOG_BY_NAME.set(ex.name.toLowerCase(), ex);
 }
 
+export type ExerciseHubSubView = 'library' | 'templates' | 'assigned' | 'stats' | 'floorplan' | 'timers' | 'freestyle';
+
 interface ExerciseLibraryHubProps {
   mode?: 'staff' | 'member';
   memberClient?: Client | null;
+  initialSubView?: ExerciseHubSubView;
   onStartFloorWithClient?: (client?: Client | null) => void;
 }
 
 export default function ExerciseLibraryHub({
   mode = 'staff',
   memberClient = null,
+  initialSubView,
   onStartFloorWithClient,
 }: ExerciseLibraryHubProps) {
   const { currentUser } = useAuth();
   const { clients } = useAppContext();
+  const isInzan = getTenantId() === 'inzanathletics';
 
-  const [activeSubView, setActiveSubView] = useState<'library' | 'templates' | 'assigned' | 'stats'>('library');
+  const [activeSubView, setActiveSubView] = useState<ExerciseHubSubView>(initialSubView || 'library');
+  const [pendingTimerDraft, setPendingTimerDraft] = useState<WorkoutTimerLogDraft | null>(null);
   const [workoutToLog, setWorkoutToLog] = useState<any | null>(null);
+
+  useEffect(() => {
+    if (initialSubView) {
+      setActiveSubView(initialSubView);
+    }
+  }, [initialSubView]);
+  const [mapFocusExercise, setMapFocusExercise] = useState<ExerciseCatalogItem | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<'All' | ExerciseCategory>('All');
   const [selectedEquipment, setSelectedEquipment] = useState<'All' | ExerciseEquipment>('All');
@@ -176,7 +206,25 @@ export default function ExerciseLibraryHub({
   const [builderExercises, setBuilderExercises] = useState<TemplateExerciseItem[]>([]);
   const [builderPickerSearch, setBuilderPickerSearch] = useState('');
   const [builderPickerCategory, setBuilderPickerCategory] = useState<'All' | ExerciseCategory>('All');
+  const [builderWorkoutGuard, setBuilderWorkoutGuard] = useState<boolean>(isInzan);
   const [isSavingBuilder, setIsSavingBuilder] = useState(false);
+
+  const guardUnlocksStorageKey = useMemo(
+    () => `inzan_workout_guard_unlocks_${memberClient?.id || currentUser?.id || 'guest'}`,
+    [memberClient?.id, currentUser?.id]
+  );
+  const [unlockedSectionsByWorkout, setUnlockedSectionsByWorkout] = useState<Record<string, number>>(() => {
+    try {
+      const key = `inzan_workout_guard_unlocks_${memberClient?.id || currentUser?.id || 'guest'}`;
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {}
+    return {};
+  });
+  const [privacyShieldActive, setPrivacyShieldActive] = useState(false);
 
   // Quick staging tray when browsing the library in staff mode
   const [stagedItems, setStagedItems] = useState<TemplateExerciseItem[]>([]);
@@ -286,6 +334,72 @@ export default function ExerciseLibraryHub({
     );
     return () => unsub();
   }, [mode, memberClient?.id, localWorkoutsStorageKey]);
+
+  const hasActiveGuardedWorkout = useMemo(() => {
+    if (mode !== 'member' || activeSubView !== 'assigned') return false;
+    return assignedWorkouts.some(
+      (w) => w.workoutGuardEnabled === true || (isInzan && w.workoutGuardEnabled !== false)
+    );
+  }, [mode, activeSubView, assignedWorkouts, isInzan]);
+
+  useEffect(() => {
+    if (!hasActiveGuardedWorkout) {
+      setPrivacyShieldActive(false);
+      disableNativeScreenPrivacy();
+      return;
+    }
+
+    enableNativeScreenPrivacy();
+
+    const triggerShield = () => setPrivacyShieldActive(true);
+    const onKeyDown = (e: KeyboardEvent) => {
+      const k = String(e.key || '').toLowerCase();
+      if (
+        e.key === 'PrintScreen' ||
+        (e.metaKey && e.shiftKey && ['3', '4', '5', 's'].includes(k)) ||
+        ((e.ctrlKey || e.metaKey) && ['p', 's'].includes(k))
+      ) {
+        e.preventDefault();
+        triggerShield();
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) triggerShield();
+    };
+    const onBlur = () => triggerShield();
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisibility);
+    document.addEventListener('contextmenu', onContextMenu);
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener('contextmenu', onContextMenu);
+      disableNativeScreenPrivacy();
+    };
+  }, [hasActiveGuardedWorkout]);
+
+  const unlockNextWorkoutSection = (workoutId: string, nextCount: number) => {
+    setUnlockedSectionsByWorkout((prev) => {
+      const next = { ...prev, [workoutId]: nextCount };
+      try {
+        localStorage.setItem(guardUnlocksStorageKey, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const locateExerciseOnMap = (ex: ExerciseCatalogItem) => {
+    setMapFocusExercise(ex);
+    setDetailExercise(null);
+    setActiveSubView('floorplan');
+  };
 
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = { All: FULL_EXERCISE_CATALOG.length };
@@ -654,6 +768,7 @@ export default function ExerciseLibraryHub({
           scheduledDate: builderDate,
           coachNotes: builderDescription.trim(),
           exercises: sanitizedItems,
+          workoutGuardEnabled: builderWorkoutGuard,
           status: 'Assigned',
           createdAt: new Date().toISOString(),
         });
@@ -795,6 +910,56 @@ export default function ExerciseLibraryHub({
                   <span>1RM & Stats</span>
                 </button>
               )}
+              {isInzan && (
+                <button
+                  type="button"
+                  data-compact="true"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    setActiveSubView('floorplan');
+                  }}
+                  className={`h-10 px-2.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-bold transition-colors flex items-center justify-center sm:justify-start gap-1.5 whitespace-nowrap ${
+                    activeSubView === 'floorplan'
+                      ? 'bg-background text-emerald-500 shadow-xs border border-border/60'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <MapPin className="h-3.5 w-3.5 shrink-0" />
+                  <span>2D Gym Map</span>
+                </button>
+              )}
+              <button
+                type="button"
+                data-compact="true"
+                onClick={() => {
+                  triggerHaptic('selection');
+                  setActiveSubView('timers');
+                }}
+                className={`h-10 px-2.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-bold transition-colors flex items-center justify-center sm:justify-start gap-1.5 whitespace-nowrap ${
+                  activeSubView === 'timers'
+                    ? 'bg-background text-primary shadow-xs border border-border/60'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <Timer className="h-3.5 w-3.5 shrink-0" />
+                <span>EMOM / AMRAP</span>
+              </button>
+              <button
+                type="button"
+                data-compact="true"
+                onClick={() => {
+                  triggerHaptic('selection');
+                  setActiveSubView('freestyle');
+                }}
+                className={`h-10 px-2.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-bold transition-colors flex items-center justify-center sm:justify-start gap-1.5 whitespace-nowrap ${
+                  activeSubView === 'freestyle'
+                    ? 'bg-background text-emerald-500 shadow-xs border border-border/60'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <ClipboardList className="h-3.5 w-3.5 shrink-0" />
+                <span>Custom Log</span>
+              </button>
             </div>
 
             {mode === 'staff' && (
@@ -1087,6 +1252,19 @@ export default function ExerciseLibraryHub({
                     >
                       View Demo & Steps
                     </Button>
+                    {isInzan && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => locateExerciseOnMap(ex)}
+                        title="Locate machine on 2D Gym Floor Map"
+                        className="h-10 px-2.5 text-xs font-bold rounded-xl gap-1 shrink-0 border-emerald-500/35 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/10"
+                      >
+                        <MapPin className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Map</span>
+                      </Button>
+                    )}
                     {mode === 'staff' && (
                       <Button
                         type="button"
@@ -1432,107 +1610,254 @@ export default function ExerciseLibraryHub({
             </Card>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {assignedWorkouts.map((w) => (
-                <Card key={w.id} className="rounded-2xl">
-                  <CardHeader className="pb-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <CardTitle className="text-base font-bold">{w.title}</CardTitle>
-                        <CardDescription className="text-xs">
-                          {mode === 'member'
-                            ? `Assigned by Coach ${w.coachName || 'Trainer'} • ${w.scheduledDate || ''}`
-                            : `Client: ${w.clientName} • Coach: ${w.coachName || 'Trainer'} • ${w.scheduledDate || ''}`}
-                        </CardDescription>
-                      </div>
-                      <Badge
-                        variant={w.status === 'Completed' ? 'default' : 'outline'}
-                        className={w.status === 'Completed' ? 'bg-emerald-600 text-white' : ''}
-                      >
-                        {w.status || 'Assigned'}
-                      </Badge>
-                    </div>
-                  </CardHeader>
-                  <CardContent className="space-y-3">
-                    {w.coachNotes && (
-                      <p className="text-xs text-muted-foreground bg-muted/40 p-2.5 rounded-xl italic">
-                        "{w.coachNotes}"
-                      </p>
-                    )}
-                    <div className="space-y-2">
-                      {(w.exercises || []).map((ex: any, i: number) => {
-                        const meta = CATALOG_BY_NAME.get(String(ex.name || '').toLowerCase());
-                        const gif = ex.gifUrl || meta?.gifUrl;
-                        return (
-                          <div
-                            key={`${ex.name}_${i}`}
-                            onClick={() => meta && setDetailExercise(meta)}
-                            className="flex items-center justify-between gap-3 p-2.5 rounded-xl border bg-background/60 hover:bg-muted/40 cursor-pointer transition-colors"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              {gif && (
-                                <img
-                                  data-gif-stage="true"
-                                  src={gif}
-                                  alt={ex.name}
-                                  className="h-11 w-11 rounded-lg object-contain bg-white border p-0.5 shrink-0"
-                                />
-                              )}
-                              <div className="min-w-0">
-                                <p className="text-xs font-bold text-foreground truncate">{ex.name}</p>
-                                <p className="text-[11px] text-muted-foreground">
-                                  {ex.targetSets} sets × {ex.targetReps} reps
-                                  {ex.targetWeightKg ? ` @ ${ex.targetWeightKg}kg` : ''}
-                                </p>
-                              </div>
-                            </div>
-                            <Badge variant="outline" className="text-[10px] shrink-0">
-                              Demo GIF
-                            </Badge>
-                          </div>
-                        );
-                      })}
-                    </div>
+              {assignedWorkouts.map((w) => {
+                const guardActive =
+                  mode === 'member' &&
+                  (w.workoutGuardEnabled === true || (isInzan && w.workoutGuardEnabled !== false));
+                const guardedView = getGuardedWorkoutSections(
+                  w.exercises || [],
+                  unlockedSectionsByWorkout[w.id] || 1,
+                  guardActive
+                );
+                const nextLockedSection = guardedView.lockedSections[0] || null;
+                const staffGuardOn =
+                  w.workoutGuardEnabled === true || (isInzan && w.workoutGuardEnabled !== false);
 
-                    <div className="flex items-center justify-end gap-2 pt-2 flex-wrap">
-                      {mode === 'member' && memberClient && (
+                return (
+                  <Card
+                    key={w.id}
+                    className={`rounded-2xl relative overflow-hidden ${
+                      guardActive ? 'select-none print:hidden' : ''
+                    }`}
+                  >
+                    {guardActive && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center opacity-[0.045] -rotate-12 select-none"
+                      >
+                        <span className="text-lg sm:text-xl font-black tracking-widest uppercase text-foreground whitespace-nowrap">
+                          {memberClient?.name || currentUser?.name || 'INZAN MEMBER'} • ID{' '}
+                          {memberClient?.memberId || memberClient?.id || 'PROTECTED'} • PROTECTED
+                        </span>
+                      </div>
+                    )}
+
+                    {guardActive && privacyShieldActive && (
+                      <div className="absolute inset-0 z-20 backdrop-blur-md bg-background/95 flex flex-col items-center justify-center p-6 text-center space-y-3">
+                        <div className="h-12 w-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-500">
+                          <EyeOff className="h-6 w-6" />
+                        </div>
+                        <p className="text-sm font-black text-foreground">
+                          Workout Guard Active — Screen capture &amp; background preview hidden
+                        </p>
+                        <p className="text-xs text-muted-foreground max-w-xs">
+                          Tap below when you are back in the app to resume your section-by-section workout plan.
+                        </p>
                         <Button
                           size="sm"
-                          variant="outline"
-                          onClick={() => {
-                            setWorkoutToLog(w);
-                            setActiveSubView('stats');
-                          }}
-                          className="h-9 rounded-xl text-xs font-bold gap-1.5 border-primary/40 text-primary hover:bg-primary/10"
-                        >
-                          <Plus className="h-3.5 w-3.5" /> Log Weights & Reps
-                        </Button>
-                      )}
-                      {w.status !== 'Completed' && (
-                        <Button
-                          size="sm"
-                          onClick={() => handleMarkAssignedDone(w)}
+                          onClick={() => setPrivacyShieldActive(false)}
                           className="h-9 rounded-xl text-xs font-bold gap-1.5"
                         >
-                          <CheckCircle2 className="h-3.5 w-3.5" /> Mark Completed
+                          <Unlock className="h-3.5 w-3.5" /> Resume Workout
                         </Button>
-                      )}
-                      {mode === 'staff' && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={async () => {
-                            await deleteDoc(doc(db, 'assignedWorkouts', w.id));
-                            toast.success('Removed assigned workout');
-                          }}
-                          className="h-9 rounded-xl text-xs text-destructive hover:bg-destructive/10"
+                      </div>
+                    )}
+
+                    <CardHeader className="pb-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <CardTitle className="text-base font-bold">{w.title}</CardTitle>
+                            {(guardActive || (mode === 'staff' && staffGuardOn)) && (
+                              <Badge
+                                variant="outline"
+                                className="text-[10px] border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 gap-1"
+                              >
+                                <Shield className="h-3 w-3" /> Workout Guard
+                              </Badge>
+                            )}
+                          </div>
+                          <CardDescription className="text-xs">
+                            {mode === 'member'
+                              ? `Assigned by Coach ${w.coachName || 'Trainer'} • ${w.scheduledDate || ''}`
+                              : `Client: ${w.clientName} • Coach: ${w.coachName || 'Trainer'} • ${w.scheduledDate || ''}`}
+                          </CardDescription>
+                        </div>
+                        <Badge
+                          variant={w.status === 'Completed' ? 'default' : 'outline'}
+                          className={w.status === 'Completed' ? 'bg-emerald-600 text-white' : ''}
                         >
-                          <Trash2 className="h-3.5 w-3.5 mr-1" /> Remove
-                        </Button>
+                          {w.status || 'Assigned'}
+                        </Badge>
+                      </div>
+                    </CardHeader>
+                    <CardContent className="space-y-3">
+                      {w.coachNotes && (
+                        <p className="text-xs text-muted-foreground bg-muted/40 p-2.5 rounded-xl italic">
+                          "{w.coachNotes}"
+                        </p>
                       )}
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
+
+                      {guardActive && guardedView.totalSections > 1 && (
+                        <div className="flex items-center justify-between text-[11px] px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-semibold">
+                          <span className="flex items-center gap-1.5">
+                            <Shield className="h-3.5 w-3.5" />
+                            Progressive Section Lock ({guardedView.unlockedCount}/{guardedView.totalSections} unlocked)
+                          </span>
+                          <span>Finish section to unlock next</span>
+                        </div>
+                      )}
+
+                      <div className="space-y-3">
+                        {guardedView.visibleSections.map((sec) => (
+                          <div key={`sec_open_${sec.index}`} className="space-y-2">
+                            {guardedView.totalSections > 1 && (
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-extrabold uppercase tracking-wider text-primary">
+                                  {sec.title}
+                                </span>
+                                <span className="text-[10px] text-muted-foreground">
+                                  {sec.exercises.length} exercise{sec.exercises.length === 1 ? '' : 's'}
+                                </span>
+                              </div>
+                            )}
+                            {sec.exercises.map((ex: any, i: number) => {
+                              const meta = CATALOG_BY_NAME.get(String(ex.name || '').toLowerCase());
+                              const gif = ex.gifUrl || meta?.gifUrl;
+                              return (
+                                <div
+                                  key={`${ex.name}_${sec.index}_${i}`}
+                                  onClick={() => meta && setDetailExercise(meta)}
+                                  className="flex items-center justify-between gap-3 p-2.5 rounded-xl border bg-background/60 hover:bg-muted/40 cursor-pointer transition-colors"
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    {gif && (
+                                      <img
+                                        data-gif-stage="true"
+                                        src={gif}
+                                        alt={ex.name}
+                                        draggable={false}
+                                        className="h-11 w-11 rounded-lg object-contain bg-white border p-0.5 shrink-0"
+                                      />
+                                    )}
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-bold text-foreground truncate">{ex.name}</p>
+                                      <p className="text-[11px] text-muted-foreground">
+                                        {ex.targetSets} sets × {ex.targetReps} reps
+                                        {ex.targetWeightKg ? ` @ ${ex.targetWeightKg}kg` : ''}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <Badge variant="outline" className="text-[10px] shrink-0">
+                                    Demo GIF
+                                  </Badge>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ))}
+
+                        {guardActive && nextLockedSection && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            onClick={() =>
+                              unlockNextWorkoutSection(w.id, guardedView.unlockedCount + 1)
+                            }
+                            className="w-full h-9 rounded-xl text-xs font-bold gap-1.5 border border-primary/30"
+                          >
+                            <Unlock className="h-3.5 w-3.5 text-primary" />
+                            Complete Current Section &amp; Unlock {nextLockedSection.title}
+                          </Button>
+                        )}
+
+                        {guardActive &&
+                          guardedView.lockedSections.map((sec) => (
+                            <div
+                              key={`sec_locked_${sec.index}`}
+                              className="p-3 rounded-xl border border-dashed border-muted-foreground/30 bg-muted/30 flex items-center justify-between gap-3 opacity-80"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className="h-8 w-8 rounded-lg bg-muted flex items-center justify-center shrink-0">
+                                  <Lock className="h-4 w-4 text-muted-foreground" />
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-xs font-bold text-foreground truncate">
+                                    {sec.title} Hidden ({sec.exercises.length} exercise
+                                    {sec.exercises.length === 1 ? '' : 's'})
+                                  </p>
+                                  <p className="text-[11px] text-muted-foreground truncate">
+                                    Finish current section to unlock
+                                  </p>
+                                </div>
+                              </div>
+                              <Badge variant="outline" className="text-[10px] shrink-0">
+                                Locked
+                              </Badge>
+                            </div>
+                          ))}
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2 pt-2 flex-wrap">
+                        {mode === 'member' && memberClient && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setWorkoutToLog(w);
+                              setActiveSubView('stats');
+                            }}
+                            className="h-9 rounded-xl text-xs font-bold gap-1.5 border-primary/40 text-primary hover:bg-primary/10"
+                          >
+                            <Plus className="h-3.5 w-3.5" /> Log Weights & Reps
+                          </Button>
+                        )}
+                        {w.status !== 'Completed' && (
+                          <Button
+                            size="sm"
+                            onClick={() => handleMarkAssignedDone(w)}
+                            className="h-9 rounded-xl text-xs font-bold gap-1.5"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Mark Completed
+                          </Button>
+                        )}
+                        {mode === 'staff' && (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={async () => {
+                                const nextGuard = !staffGuardOn;
+                                await updateDoc(doc(db, 'assignedWorkouts', w.id), {
+                                  workoutGuardEnabled: nextGuard,
+                                });
+                                toast.success(
+                                  `Workout Guard turned ${nextGuard ? 'ON' : 'OFF'} for ${w.title}`
+                                );
+                              }}
+                              className="h-9 rounded-xl text-xs font-bold gap-1.5"
+                            >
+                              <Shield className="h-3.5 w-3.5" />
+                              {staffGuardOn ? 'Guard: ON' : 'Guard: OFF'}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={async () => {
+                                await deleteDoc(doc(db, 'assignedWorkouts', w.id));
+                                toast.success('Removed assigned workout');
+                              }}
+                              className="h-9 rounded-xl text-xs text-destructive hover:bg-destructive/10"
+                            >
+                              <Trash2 className="h-3.5 w-3.5 mr-1" /> Remove
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </CardContent>
+                  </Card>
+                );
+              })}
             </div>
           )}
         </div>
@@ -1545,6 +1870,36 @@ export default function ExerciseLibraryHub({
           assignedWorkouts={assignedWorkouts}
           initialLogWorkout={workoutToLog}
           onCloseInitialLog={() => setWorkoutToLog(null)}
+        />
+      )}
+
+      {/* SUBVIEW 5: 2D BIDIRECTIONAL INTERACTIVE GYM FLOOR PLAN (INZAN ONLY) */}
+      {isInzan && activeSubView === 'floorplan' && (
+        <GymFloorPlan2D
+          mode={mode}
+          highlightedExercise={mapFocusExercise}
+          onClearHighlight={() => setMapFocusExercise(null)}
+          onSelectExercise={(ex) => setDetailExercise(ex)}
+          onAddExerciseToStage={mode === 'staff' ? handleToggleStageExercise : undefined}
+        />
+      )}
+
+      {/* SUBVIEW 6: EMOM / AMRAP / TABATA / FOR TIME WORKOUT TIMERS */}
+      {activeSubView === 'timers' && (
+        <WorkoutTimerSuite
+          onLogWorkout={(draft) => {
+            setPendingTimerDraft(draft);
+            setActiveSubView('freestyle');
+          }}
+        />
+      )}
+
+      {/* SUBVIEW 7: FREE-FOR-ALL CUSTOM WORKOUT BUILDER & PROGRESS LOGGER */}
+      {activeSubView === 'freestyle' && (
+        <FreeForAllWorkoutLogger
+          client={memberClient}
+          initialDraft={pendingTimerDraft}
+          onConsumeDraft={() => setPendingTimerDraft(null)}
         />
       )}
 
@@ -1610,6 +1965,16 @@ export default function ExerciseLibraryHub({
               </div>
 
               <DialogFooter className="gap-2">
+                {isInzan && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => locateExerciseOnMap(detailExercise)}
+                    className="rounded-xl font-bold gap-1.5 border-emerald-500/40 text-emerald-600 dark:text-emerald-300"
+                  >
+                    <MapPin className="h-4 w-4" /> Find on 2D Map
+                  </Button>
+                )}
                 {mode === 'staff' && (
                   <Button
                     type="button"
@@ -1710,6 +2075,21 @@ export default function ExerciseLibraryHub({
                   />
                 </div>
               </div>
+
+              {builderMode === 'assign' && (
+                <label className="flex items-center gap-2.5 p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={builderWorkoutGuard}
+                    onChange={(e) => setBuilderWorkoutGuard(e.target.checked)}
+                    className="h-4 w-4 rounded"
+                  />
+                  <Shield className="h-4 w-4 text-emerald-500 shrink-0" />
+                  <span>
+                    Workout Guard (Block screenshots &amp; reveal section-by-section)
+                  </span>
+                </label>
+              )}
 
               {/* Exercise Picker */}
               <div className="rounded-2xl border p-4 space-y-3 bg-muted/20">

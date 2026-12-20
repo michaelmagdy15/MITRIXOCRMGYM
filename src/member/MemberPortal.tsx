@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
+import { awardAppDownloadWelcomePoints } from '../services/pointsService';
 import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { useTheme } from '../contexts/ThemeContext';
@@ -6,17 +8,27 @@ import { useLanguage } from '../contexts/LanguageContext';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { QrCode, Lock, Globe, UserPlus, User, LogOut, Sun, Moon, Calendar, Users, History, TrendingUp, Package, ShoppingBag, Bell, Coins, AlertCircle, Activity, Dumbbell } from 'lucide-react';
+import { QrCode, Lock, Globe, UserPlus, User, LogOut, Sun, Moon, Calendar, Users, History, TrendingUp, Package, ShoppingBag, Bell, Coins, AlertCircle, Activity, Dumbbell, Award, MoreHorizontal, Menu, X, ChevronLeft } from 'lucide-react';
+import { InzanLogo } from '../components/InzanLogo';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { auth, db, getTenantId } from '../firebase';
 import { collection, query, where, doc, documentId, getDoc, getDocs, limit, onSnapshot, setDoc } from 'firebase/firestore';
 import { differenceInCalendarDays, parseISO } from 'date-fns';
 import { Client } from '../types';
 import { normalizeEgyptPhone, getEgyptPhoneVariants } from '../utils/phoneUtils';
 import { getPreferredMemberCode, getMemberCodeSearchVariants } from '../constants';
+import { prefetchMemberLockerStatus } from '../utils/inzanLockerClient';
+import { getMemberCategory, toCanonicalTier, CANONICAL_TIER_LABELS } from '../utils/memberCategories';
+import { triggerHaptic } from '../utils/haptics';
+import { fetchMemberBootstrapD1, isD1AdapterActive, readCachedMemberBootstrap } from '../lib/d1FirestoreAdapter';
 
 import MemberHome from './MemberHome';
 import MemberNotificationBell from './MemberNotificationBell';
 import { MemberScreenSkeleton } from './components/Skeleton';
+import { AppleBottomSheet } from './components/AppleBottomSheet';
+import { WorkoutTimerProvider } from './contexts/WorkoutTimerContext';
+import { DynamicIslandActivity } from './components/DynamicIslandActivity';
+import type { ExerciseHubSubView } from '../components/ExerciseLibraryHub';
 
 const MemberSessions = React.lazy(() => import('./MemberSessions'));
 const MemberPackages = React.lazy(() => import('./MemberPackages'));
@@ -36,17 +48,19 @@ const MemberBadges = React.lazy(() => import('./MemberBadges'));
 const MemberRewards = React.lazy(() => import('./MemberRewards'));
 const MemberBodyTracker = React.lazy(() => import('./MemberBodyTracker'));
 const ExerciseLibraryHub = React.lazy(() => import('../components/ExerciseLibraryHub'));
+const InzanGuestPortal = React.lazy(() => import('./InzanGuestPortal'));
 
 
-type MemberTab = 'home' | 'booking' | 'workouts' | 'juicebar' | 'wallet' | 'locker' | 'invites' | 'nutrition' | 'profile';
+type MemberTab = 'home' | 'booking' | 'workouts' | 'juicebar' | 'wallet' | 'locker' | 'loyalty' | 'invites' | 'nutrition' | 'profile';
 
 const NAV_ITEMS: { tab: MemberTab; label: string; icon: React.ReactNode }[] = [
   { tab: 'home',     label: 'Pass',       icon: <QrCode className="h-5 w-5" /> },
-  { tab: 'booking',  label: 'Bookings',   icon: <Calendar className="h-5 w-5" /> },
-  { tab: 'workouts', label: 'Workouts',   icon: <Dumbbell className="h-5 w-5" /> },
-  { tab: 'juicebar', label: 'Juice Bar',  icon: <Globe className="h-5 w-5" /> },
-  { tab: 'wallet',   label: 'Wallet',     icon: <Coins className="h-5 w-5" /> },
   { tab: 'locker',   label: 'Locker',     icon: <Lock className="h-5 w-5" /> },
+  { tab: 'booking',  label: 'Bookings',   icon: <Calendar className="h-5 w-5" /> },
+  { tab: 'loyalty',  label: 'Loyalty',    icon: <Award className="h-5 w-5" /> },
+  { tab: 'workouts', label: 'Workouts',   icon: <Dumbbell className="h-5 w-5" /> },
+  { tab: 'juicebar', label: "Kitchen",    icon: <ShoppingBag className="h-5 w-5" /> },
+  { tab: 'wallet',   label: 'Wallet',     icon: <Coins className="h-5 w-5" /> },
   { tab: 'invites',  label: 'Invites',    icon: <UserPlus className="h-5 w-5" /> },
   { tab: 'nutrition', label: 'Nutrition', icon: <Activity className="h-5 w-5" /> },
   { tab: 'profile',  label: 'Profile',    icon: <User className="h-5 w-5" /> },
@@ -60,27 +74,9 @@ interface MemberPortalProps {
 }
 
 const getClientTierBadge = (client?: Client | null): string => {
-  if (!client) return 'Adult';
-  const packages: any[] = Array.isArray(client.packages) ? client.packages : [];
-  const activePackage = packages.find((pkg) => {
-    const status = String(pkg?.status || '').toLowerCase();
-    return status !== 'expired' && status !== 'inactive' && status !== 'cancelled';
-  }) || packages[0];
-  const raw = [
-    activePackage?.tier,
-    activePackage?.category,
-    activePackage?.type,
-    activePackage?.name,
-    activePackage?.packageName,
-    client.packageType,
-    (client as any).memberCategory,
-    (client as any).category
-  ].filter(Boolean).join(' ').toLowerCase();
-
-  if (raw.includes('kids pro') || raw.includes('kid pro')) return 'Kids Pro';
-  if (raw.includes('junior')) return 'Juniors';
-  if (raw.includes('kid')) return 'Kids';
-  return 'Adult';
+  if (!client) return 'Adults';
+  const cat = getMemberCategory(client);
+  return CANONICAL_TIER_LABELS[toCanonicalTier(cat)] || cat || 'Adults';
 };
 
 const formatSwitcherLabel = (client: Client, primaryClient?: Client | null): string => {
@@ -113,17 +109,19 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
   const filteredNavItems = useMemo(() => {
     const arLabels: Record<MemberTab, string> = {
       home: 'بطاقتي',
+      locker: 'الخزنة',
       booking: 'الحجوزات',
+      loyalty: 'المكافآت',
       workouts: 'التمارين',
       juicebar: 'الكافيتريا',
       wallet: 'المحفظة',
-      locker: 'الخزنة',
       invites: 'الدعوات',
       nutrition: 'التغذية',
       profile: 'حسابي',
     };
     return NAV_ITEMS.filter((item) => {
       if (item.tab === 'home' && features.qrCheckin === false) return false;
+      if (item.tab === 'loyalty' && !isInzan) return false;
       if (item.tab === 'workouts' && features.workoutLibrary === false) return false;
       if (item.tab === 'juicebar') {
         if (isStrike && isMobile && features.juiceBar !== true) return false;
@@ -147,11 +145,29 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
       if (item.tab === 'home' && isStrike && isMobile) {
         return { ...item, label: 'Home Screen' };
       }
+      if (item.tab === 'juicebar' && !isInzan) {
+        return { ...item, label: 'Juice Bar' };
+      }
       return item;
     });
   }, [features, isStrike, isInzan, isMobile, language]);
 
-  const [activeTab, setActiveTab] = useState<MemberTab>((initialTab as MemberTab) || 'home');
+  const [activeTab, setActiveTabState] = useState<MemberTab>((initialTab as MemberTab) || 'home');
+  const [navDirection, setNavDirection] = useState<1 | -1>(1);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+
+  const navigateMemberTab = (nextTab: MemberTab) => {
+    setNavDirection(() => {
+      if (nextTab === 'home') return -1;
+      if (activeTab === 'home') return 1;
+      const curIdx = visibleNavItems.findIndex((i) => i.tab === activeTab);
+      const nextIdx = visibleNavItems.findIndex((i) => i.tab === nextTab);
+      if (curIdx !== -1 && nextIdx !== -1 && nextIdx < curIdx) return -1;
+      return 1;
+    });
+    React.startTransition(() => setActiveTabState(nextTab));
+  };
+  const setActiveTab = navigateMemberTab;
 
   useEffect(() => {
     if (initialTab) {
@@ -168,6 +184,26 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
   const [linkedClients, setLinkedClients] = useState<Client[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string>('');
   const [loading, setLoading] = useState(true);
+  const [workoutsInitialSubView, setWorkoutsInitialSubView] = useState<ExerciseHubSubView | undefined>(undefined);
+  const welcomeAwardCheckedRef = useRef<Set<string>>(new Set());
+  const bootstrappedSiblingClientIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!primaryClient?.id || !isInzan || features.wallet === false) return;
+    if (welcomeAwardCheckedRef.current.has(primaryClient.id)) return;
+    welcomeAwardCheckedRef.current.add(primaryClient.id);
+    awardAppDownloadWelcomePoints(primaryClient.id, primaryClient.name).catch(() => {});
+  }, [primaryClient?.id, primaryClient?.name, isInzan, features.wallet]);
+
+  // Background prefetch MemberLocker chunk + API data so tapping Locker opens instantaneously
+  useEffect(() => {
+    if (!activeClient?.id || !isInzan) return;
+    const t = window.setTimeout(() => {
+      void import('./MemberLocker');
+      void prefetchMemberLockerStatus(activeClient.id);
+    }, 600);
+    return () => window.clearTimeout(t);
+  }, [activeClient?.id, isInzan]);
 
   // Booking and Profile Sub-tabs state (default to group classes schedule, or PT if member has PT package)
   const [bookingSubTab, setBookingSubTab] = useState<'pt' | 'group'>('group');
@@ -285,6 +321,13 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
       if (features.operations !== false) setActiveTab('invites');
     } else if (target === 'nutrition') {
       if (features.nutrition !== false || isInzan) setActiveTab('nutrition');
+    } else if (target === 'loyalty' || target === 'rewards') {
+      if (isInzan) {
+        setActiveTab('loyalty');
+      } else {
+        setActiveTab('profile');
+        setProfileSubTab('rewards');
+      }
     } else if (target === 'workouts') {
       setActiveTab('workouts');
     }
@@ -361,6 +404,33 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
 
     const findClient = async () => {
       try {
+        // RedGITS Speed Fast-Path: synchronous warm-start + 1-hop D1 /v1/member/bootstrap
+        if (isD1AdapterActive() && currentUser?.id) {
+          const cachedBoot = readCachedMemberBootstrap(currentUser.id);
+          if (cachedBoot?.primaryClient && active) {
+            const cClient = cachedBoot.primaryClient as unknown as Client;
+            setPrimaryClient(cClient);
+            setActiveClient(cClient);
+            setSelectedClientId(prev => prev || cClient.id);
+            if (Array.isArray(cachedBoot.linkedClients) && cachedBoot.linkedClients.length > 0) {
+              setLinkedClients(cachedBoot.linkedClients as unknown as Client[]);
+            }
+            setLoading(false);
+          }
+
+          const boot = await fetchMemberBootstrapD1(currentUser.id);
+          if (boot?.primaryClient && active) {
+            const bClient = boot.primaryClient as unknown as Client;
+            bootstrappedSiblingClientIdRef.current = bClient.id;
+            setPrimaryClient(bClient);
+            setActiveClient(bClient);
+            setSelectedClientId(prev => prev || bClient.id);
+            setLinkedClients((boot.linkedClients || []) as unknown as Client[]);
+            setLoading(false);
+            return;
+          }
+        }
+
         // Option 0: Direct clientDocId read (1 Firestore read, works for letter-prefixed codes like P20)
         if (currentUser?.clientDocId) {
           const directSnap = await getDoc(doc(db, 'clients', currentUser.clientDocId));
@@ -518,6 +588,9 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
       setLinkedClients([]);
       return;
     }
+    if (bootstrappedSiblingClientIdRef.current === primaryClient.id) {
+      return;
+    }
 
     const parentPhone = primaryClient.phone || (primaryClient as any).parentPhone;
     const parentId = (primaryClient as any).parentId;
@@ -647,6 +720,10 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
   }, [activeClient?.id, activeClient?.name, activeClient?.memberId, activeClient?.phone, activeClient?.status, currentUser?.id]);
 
   const isPendingOnboarding = Boolean(activeClient?.onboardingPending || primaryClient?.onboardingPending) || String(activeClient?.status || primaryClient?.status || '').toUpperCase() === 'PENDING_ONBOARDING';
+  const isActiveMember =
+    !activeClient ||
+    activeClient.status === 'Active' ||
+    activeClient.status === 'Nearly Expired';
   const visibleNavItems = isPendingOnboarding
     ? filteredNavItems.filter(item => item.tab !== 'booking')
     : filteredNavItems;
@@ -667,7 +744,7 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-background">
+      <div className="min-h-[100dvh] bg-background">
         <div className="h-[calc(3.75rem+var(--safe-top))] pt-[var(--safe-top)]" />
         <main className="px-4 py-6 max-w-md mx-auto w-full">
           <MemberScreenSkeleton />
@@ -688,27 +765,91 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
     );
   }
 
+  const effectiveDir = isRtl ? ((navDirection * -1) as 1 | -1) : navDirection;
+  const tabPushVariants = {
+    enter: (dir: number) => ({
+      opacity: 0,
+      transform: `translate3d(${dir > 0 ? 22 : -22}px, 0px, 0px) scale(0.988)`,
+    }),
+    center: {
+      opacity: 1,
+      transform: 'translate3d(0px, 0px, 0px) scale(1)',
+    },
+    exit: (dir: number) => ({
+      opacity: 0,
+      transform: `translate3d(${dir > 0 ? -14 : 14}px, 0px, 0px) scale(0.992)`,
+    }),
+  };
+
   return (
-    <div dir={isRtl ? 'rtl' : 'ltr'} className="h-screen overflow-hidden bg-background flex flex-col font-sans relative">
-      <header className="border-b border-border/60 bg-background/90 backdrop-blur-xl min-h-[calc(3.75rem+var(--safe-top))] pt-[var(--safe-top)] flex items-center justify-between px-3 sm:px-6 sticky top-0 z-50">
-        <div className="flex items-center gap-3">
+    <MotionConfig reducedMotion="user">
+    <WorkoutTimerProvider>
+    <DynamicIslandActivity
+      onOpenTimer={() => {
+        setWorkoutsInitialSubView('timers');
+        navigateMemberTab('workouts');
+      }}
+    />
+    <div dir={isRtl ? 'rtl' : 'ltr'} className="h-[100dvh] overflow-hidden bg-background flex flex-col font-sans relative">
+      <header className="apple-glass-bar border-b border-border/60 min-h-[calc(3.75rem+var(--safe-top))] pt-[var(--safe-top)] flex items-center justify-between px-2.5 min-[390px]:px-3 sm:px-6 sticky top-0 z-50">
+        <div className="flex items-center gap-1.5 min-[390px]:gap-2 sm:gap-3 min-w-0">
+          {isInzan && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => {
+                triggerHaptic('light');
+                setMoreMenuOpen(true);
+              }}
+              aria-label="Open navigation menu"
+              className="h-9 w-9 rounded-lg border border-border/70 shrink-0"
+            >
+              <Menu className="h-5 w-5" />
+            </Button>
+          )}
+          <AnimatePresence mode="popLayout" initial={false}>
+            {isInzan && activeTab !== 'home' && (
+              <motion.button
+                key="header-back-pass"
+                type="button"
+                initial={{ opacity: 0, transform: 'translate3d(-8px, 0, 0) scale(0.94)' }}
+                animate={{ opacity: 1, transform: 'translate3d(0px, 0, 0) scale(1)' }}
+                exit={{ opacity: 0, transform: 'translate3d(-8px, 0, 0) scale(0.94)' }}
+                transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
+                onClick={() => {
+                  triggerHaptic('light');
+                  navigateMemberTab('home');
+                }}
+                className="h-8 px-2 min-[380px]:px-2.5 rounded-full bg-primary/10 text-primary border border-primary/25 text-xs font-bold inline-flex items-center gap-0.5 touch-manipulation select-none active:scale-95 transition-[transform,background-color] duration-150 shrink-0"
+              >
+                <ChevronLeft className={`h-3.5 w-3.5 ${isRtl ? 'rotate-180' : ''}`} />
+                <span className="hidden min-[380px]:inline">{language === 'ar' ? 'البطاقة' : 'Pass'}</span>
+              </motion.button>
+            )}
+          </AnimatePresence>
           <div 
-            className="flex items-center gap-2 cursor-pointer hover:opacity-85 transition-opacity"
-            onClick={() => React.startTransition(() => setActiveTab('home'))}
+            className="flex items-center gap-2 cursor-pointer hover:opacity-85 transition-opacity min-w-0"
+            onClick={() => {
+              triggerHaptic('light');
+              navigateMemberTab('home');
+            }}
           >
-            {branding.logoUrl ? (
+            {isInzan ? (
+              <InzanLogo variant="primary" className="h-4 sm:h-5 w-auto max-w-[92px] min-[390px]:max-w-[118px] sm:max-w-[140px]" />
+            ) : branding.logoUrl ? (
               <img src={branding.logoUrl} alt={branding.companyName} className="h-7 w-auto object-contain dark:brightness-0 dark:invert" referrerPolicy="no-referrer" />
             ) : (
               <h1 className="text-base font-bold tracking-tight uppercase text-foreground">{branding.companyName}</h1>
             )}
           </div>
           <Badge variant="outline" className="text-[10px] font-semibold tracking-wider uppercase text-muted-foreground border-border hidden sm:inline-flex">
-            {language === 'ar' ? 'عضو' : 'Member'}
+            {isInzan ? `[ ${activeTab.toUpperCase()} ]` : (language === 'ar' ? 'عضو' : 'Member')}
           </Badge>
         </div>
 
         {/* Profile Switcher dropdown next to theme toggle (only if other family members exist) */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1 min-[390px]:gap-1.5 shrink-0">
           {primaryClient && linkedClients.filter(c => c.id !== primaryClient.id).length > 0 && (
             <div className="flex items-center gap-1.5">
               <Users className="h-4 w-4 text-muted-foreground shrink-0" />
@@ -769,27 +910,75 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
         </div>
       </header>
 
-      <main className={`flex-1 overflow-y-auto px-4 py-5 pb-[calc(6.5rem+var(--safe-bottom))] mx-auto w-full overscroll-contain ${activeTab === 'workouts' ? 'max-w-5xl' : 'max-w-md'}`}>
+      <main className={`flex-1 overflow-y-auto overflow-x-hidden apple-overscroll-contain px-3 sm:px-4 py-4 sm:py-5 ${isInzan ? 'pb-[max(2rem,var(--safe-bottom))]' : 'pb-[calc(6.5rem+var(--safe-bottom))]'} mx-auto w-full ${activeTab === 'workouts' || activeTab === 'nutrition' ? 'max-w-5xl' : 'max-w-md'}`}>
         {activeClient?.status === 'Expired' && (
-          <div className="mb-4 p-3 bg-rose-500/10 border border-rose-500/20 text-rose-500 dark:text-rose-400 rounded-xl text-xs font-semibold flex items-center justify-between shadow-sm">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />
-              <span>Membership Expired</span>
+          <div className="mb-4 p-3 bg-rose-500/10 border border-rose-500/20 text-rose-500 dark:text-rose-400 rounded-xl text-xs font-semibold space-y-2.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />
+                <span>{isInzan ? 'Gym Membership Inactive — Free Club Tools Unlocked' : 'Membership Expired'}</span>
+              </div>
+              {!isInzan && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs bg-rose-500 text-white hover:bg-rose-600 border-none font-bold"
+                  onClick={() => {
+                    if (onSwitchToStore) {
+                      onSwitchToStore();
+                    } else {
+                      handleNavigate('profile-membership');
+                    }
+                  }}
+                >
+                  Renew Plan
+                </Button>
+              )}
+              {isInzan && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs bg-rose-500 text-white hover:bg-rose-600 border-none font-bold"
+                  onClick={() => handleNavigate('profile-membership')}
+                >
+                  View Renewal Options
+                </Button>
+              )}
             </div>
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-7 text-xs bg-rose-500 text-white hover:bg-rose-600 border-none font-bold"
-              onClick={() => {
-                if (onSwitchToStore) {
-                  onSwitchToStore();
-                } else {
-                  handleNavigate('profile-membership');
-                }
-              }}
-            >
-              Renew Plan
-            </Button>
+            {isInzan && (
+              <div className="flex flex-wrap gap-1.5">
+                <Button size="sm" variant="secondary" className="h-7 text-[11px] font-bold" onClick={() => setActiveTab('workouts')}>
+                  Home &amp; Travel Workouts
+                </Button>
+                <Button size="sm" variant="secondary" className="h-7 text-[11px] font-bold" onClick={() => setActiveTab('nutrition')}>
+                  Macro Calculator
+                </Button>
+                <Button size="sm" variant="secondary" className="h-7 text-[11px] font-bold" onClick={() => setActiveTab('booking')}>
+                  Studio Classes
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {isInzan && activeClient && !isActiveMember && activeClient.status !== 'Expired' && (
+          <div className="mb-4 p-3 bg-card border border-border rounded-xl text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-sm">
+            <div className="space-y-0.5">
+              <p className="font-bold text-foreground uppercase tracking-wider text-[11px]">
+                [ CLIENT · STUDIO &amp; GROUP CLASSES ]
+              </p>
+              <p className="text-muted-foreground">
+                Book Group Classes &amp; Studio sessions or access free workouts &amp; macro calculator anytime.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Button size="sm" className="h-8 text-xs font-bold" onClick={() => setActiveTab('booking')}>
+                Book Group Class
+              </Button>
+              <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setActiveTab('workouts')}>
+                Workouts
+              </Button>
+            </div>
           </div>
         )}
 
@@ -824,125 +1013,197 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
           return null;
         })()}
 
-        {activeTab === 'home' && (
-          <MemberHome 
-            client={activeClient} 
-            linkedClients={linkedClients}
-            onSelectClient={(c) => {
-              setActiveClient(c);
-              setSelectedClientId(c.id);
-            }}
-            onSwitchToStore={onSwitchToStore} 
-            onNavigate={handleNavigate} 
-            onClientLinked={(linked) => {
-              setPrimaryClient(linked);
-              setActiveClient(linked);
-              setSelectedClientId(linked.id);
-            }}
-          />
-        )}
-        
-        {activeTab !== 'home' && (
-          <React.Suspense fallback={<MemberScreenSkeleton />}>
-            {activeTab === 'booking' && (
-              <div className="space-y-4">
-                {features.ptPackages !== false && (
-                  <div className="grid grid-cols-2 p-1 bg-muted/60 rounded-xl border border-border/60 gap-1">
-                    <button 
-                      type="button"
-                      data-pill="true"
-                      onClick={() => setBookingSubTab('group')} 
-                      className={`min-w-0 py-2 px-2 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 whitespace-nowrap ${
-                        bookingSubTab === 'group' 
-                          ? 'bg-background text-foreground shadow-xs' 
-                          : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      <Dumbbell className="h-3.5 w-3.5 shrink-0" />
-                      Group Classes
-                    </button>
-                    <button 
-                      type="button"
-                      data-pill="true"
-                      onClick={() => setBookingSubTab('pt')} 
-                      className={`min-w-0 py-2 px-2 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 whitespace-nowrap ${
-                        bookingSubTab === 'pt' 
-                          ? 'bg-background text-foreground shadow-xs' 
-                          : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      <User className="h-3.5 w-3.5 shrink-0" />
-                      1-on-1 PT Sessions
-                    </button>
+        <AnimatePresence mode="popLayout" initial={false} custom={effectiveDir}>
+          <motion.div
+            key={activeTab}
+            custom={effectiveDir}
+            variants={tabPushVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            transition={{ type: 'spring', bounce: 0, duration: 0.34 }}
+          >
+            {activeTab === 'home' ? (
+              <MemberHome 
+                client={activeClient} 
+                linkedClients={linkedClients}
+                onSelectClient={(c) => {
+                  setActiveClient(c);
+                  setSelectedClientId(c.id);
+                }}
+                onSwitchToStore={onSwitchToStore} 
+                onNavigate={handleNavigate} 
+                onClientLinked={(linked) => {
+                  setPrimaryClient(linked);
+                  setActiveClient(linked);
+                  setSelectedClientId(linked.id);
+                }}
+              />
+            ) : (
+              <React.Suspense fallback={<MemberScreenSkeleton />}>
+                {activeTab === 'booking' && (
+                  <div className="space-y-4">
+                    {features.ptPackages !== false && (
+                      <div className="grid grid-cols-2 p-1 bg-muted/60 rounded-xl border border-border/60 gap-1">
+                        <button 
+                          type="button"
+                          data-pill="true"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            setBookingSubTab('group');
+                          }} 
+                          className={`relative min-w-0 py-2 px-2 text-xs font-bold rounded-lg touch-manipulation select-none active:scale-[0.97] transition-colors duration-150 flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                            bookingSubTab === 'group' 
+                              ? 'text-foreground' 
+                              : 'text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          {bookingSubTab === 'group' && (
+                            <motion.span
+                              layoutId="booking-subtab-pill"
+                              transition={{ type: 'spring', bounce: 0, duration: 0.32 }}
+                              className="absolute inset-0 rounded-lg bg-background shadow-xs"
+                            />
+                          )}
+                          <Dumbbell className="h-3.5 w-3.5 shrink-0 relative z-10" />
+                          <span className="relative z-10">Group Classes</span>
+                        </button>
+                        <button 
+                          type="button"
+                          data-pill="true"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            setBookingSubTab('pt');
+                          }} 
+                          className={`relative min-w-0 py-2 px-2 text-xs font-bold rounded-lg touch-manipulation select-none active:scale-[0.97] transition-colors duration-150 flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                            bookingSubTab === 'pt' 
+                              ? 'text-foreground' 
+                              : 'text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          {bookingSubTab === 'pt' && (
+                            <motion.span
+                              layoutId="booking-subtab-pill"
+                              transition={{ type: 'spring', bounce: 0, duration: 0.32 }}
+                              className="absolute inset-0 rounded-lg bg-background shadow-xs"
+                            />
+                          )}
+                          <User className="h-3.5 w-3.5 shrink-0 relative z-10" />
+                          <span className="relative z-10">1-on-1 PT Sessions</span>
+                        </button>
+                      </div>
+                    )}
+                    {bookingSubTab === 'pt' && features.ptPackages !== false ? (
+                      <MemberSessions client={activeClient} onSwitchToStore={onSwitchToStore} />
+                    ) : (
+                      <MemberClasses client={activeClient} onSwitchToStore={onSwitchToStore} />
+                    )}
                   </div>
                 )}
-                {bookingSubTab === 'pt' && features.ptPackages !== false ? (
-                  <MemberSessions client={activeClient} onSwitchToStore={onSwitchToStore} />
-                ) : (
-                  <MemberClasses client={activeClient} onSwitchToStore={onSwitchToStore} />
-                )}
-              </div>
-            )}
 
-            {activeTab === 'workouts' && <ExerciseLibraryHub mode="member" memberClient={activeClient} />}
-            {activeTab === 'juicebar' && <MemberJuiceBar client={activeClient} />}
-            {activeTab === 'wallet' && <MemberWallet client={activeClient} />}
-            {activeTab === 'locker' && <MemberLocker client={activeClient} />}
-            {activeTab === 'invites' && <MemberInvites client={activeClient} />}
-            {activeTab === 'nutrition' && <MemberNutrition client={activeClient} />}
-            
-            {activeTab === 'profile' && (
-              <div className="space-y-4">
-                <div className="flex sm:grid sm:grid-cols-3 p-1 bg-muted/60 rounded-xl border border-border/60 gap-1 overflow-x-auto no-scrollbar max-w-full">
-                  {profileSubTabsList.map((tab) => (
-                    <button 
-                      key={tab.id}
-                      type="button"
-                      data-pill="true"
-                      onClick={() => React.startTransition(() => setProfileSubTab(tab.id as any))}
-                      className={`flex-[1_0_auto] sm:flex-auto min-w-0 px-2.5 sm:px-1 py-1.5 text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap sm:truncate ${profileSubTab === tab.id ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-
-                {profileSubTab === 'settings' && <MemberProfile client={activeClient} onNavigate={handleNavigate} />}
-                {profileSubTab === 'progress' && (
-                  <div className="space-y-6">
-                    <MemberProgress client={activeClient} />
-                    <MemberBodyTracker client={activeClient} />
-                  </div>
-                )}
-                {profileSubTab === 'membership' && (
-                  <div className="space-y-6 animate-in fade-in">
-                    <MemberPackages 
-                      client={activeClient} 
-                      onSwitchToStore={onSwitchToStore} 
-                      onBookSession={(pkg) => {
-                        const isPt = pkg?.type === 'pt' || 
-                          (pkg?.name || '').toLowerCase().includes('pt') || 
-                          (pkg?.packageName || '').toLowerCase().includes('pt') ||
-                          (pkg?.name || '').toLowerCase().includes('private') || 
-                          (pkg?.packageName || '').toLowerCase().includes('private');
-                        setBookingSubTab(isPt ? 'pt' : 'group');
-                        React.startTransition(() => setActiveTab('booking'));
+                {activeTab === 'workouts' && (
+                  isInzan && !isActiveMember ? (
+                    <InzanGuestPortal
+                      embeddedForClient={{
+                        name: activeClient?.name || currentUser?.name || 'Client',
+                        phone: activeClient?.phone,
+                        email: activeClient?.email,
+                        initialSection: 'workouts',
                       }}
                     />
-                    <MemberSubscription client={activeClient} />
+                  ) : (
+                    <ExerciseLibraryHub
+                      mode="member"
+                      memberClient={activeClient}
+                      initialSubView={workoutsInitialSubView}
+                    />
+                  )
+                )}
+                {activeTab === 'juicebar' && <MemberJuiceBar client={activeClient} />}
+                {activeTab === 'wallet' && <MemberWallet client={activeClient} />}
+                {activeTab === 'locker' && <MemberLocker client={activeClient} />}
+                {activeTab === 'loyalty' && <MemberRewards client={activeClient} />}
+                {activeTab === 'invites' && <MemberInvites client={activeClient} />}
+                {activeTab === 'nutrition' && (
+                  isInzan && !isActiveMember ? (
+                    <InzanGuestPortal
+                      embeddedForClient={{
+                        name: activeClient?.name || currentUser?.name || 'Client',
+                        phone: activeClient?.phone,
+                        email: activeClient?.email,
+                        initialSection: 'nutrition',
+                      }}
+                    />
+                  ) : (
+                    <MemberNutrition client={activeClient} />
+                  )
+                )}
+                
+                {activeTab === 'profile' && (
+                  <div className="space-y-4">
+                    <div className="flex sm:grid sm:grid-cols-3 p-1 bg-muted/60 rounded-xl border border-border/60 gap-1 overflow-x-auto no-scrollbar max-w-full">
+                      {profileSubTabsList.map((tab) => (
+                        <button 
+                          key={tab.id}
+                          type="button"
+                          data-pill="true"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            React.startTransition(() => setProfileSubTab(tab.id as any));
+                          }}
+                          className={`relative flex-[1_0_auto] sm:flex-auto min-w-0 px-2.5 sm:px-1 py-1.5 text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap sm:truncate ${profileSubTab === tab.id ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                        >
+                          {profileSubTab === tab.id && (
+                            <motion.span
+                              layoutId="profile-subtab-pill"
+                              transition={{ type: 'spring', bounce: 0, duration: 0.32 }}
+                              className="absolute inset-0 rounded-lg bg-background shadow-xs"
+                            />
+                          )}
+                          <span className="relative z-10">{tab.label}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    {profileSubTab === 'settings' && <MemberProfile client={activeClient} onNavigate={handleNavigate} />}
+                    {profileSubTab === 'progress' && (
+                      <div className="space-y-6">
+                        <MemberProgress client={activeClient} />
+                        <MemberBodyTracker client={activeClient} />
+                      </div>
+                    )}
+                    {profileSubTab === 'membership' && (
+                      <div className="space-y-6">
+                        <MemberPackages 
+                          client={activeClient} 
+                          onSwitchToStore={onSwitchToStore} 
+                          onBookSession={(pkg) => {
+                            const isPt = pkg?.type === 'pt' || 
+                              (pkg?.name || '').toLowerCase().includes('pt') || 
+                              (pkg?.packageName || '').toLowerCase().includes('pt') ||
+                              (pkg?.name || '').toLowerCase().includes('private') || 
+                              (pkg?.packageName || '').toLowerCase().includes('private');
+                            setBookingSubTab(isPt ? 'pt' : 'group');
+                            navigateMemberTab('booking');
+                          }}
+                        />
+                        <MemberSubscription client={activeClient} />
+                      </div>
+                    )}
+                    {profileSubTab === 'attendance' && <MemberAttendance client={activeClient} />}
+                    {profileSubTab === 'badges' && <MemberBadges client={activeClient} />}
+                    {profileSubTab === 'rewards' && <MemberRewards client={activeClient} />}
+
                   </div>
                 )}
-                {profileSubTab === 'attendance' && <MemberAttendance client={activeClient} />}
-                {profileSubTab === 'badges' && <MemberBadges client={activeClient} />}
-                {profileSubTab === 'rewards' && <MemberRewards client={activeClient} />}
-
-              </div>
+              </React.Suspense>
             )}
-          </React.Suspense>
-        )}
+          </motion.div>
+        </AnimatePresence>
       </main>
 
-      <nav className="fixed bottom-0 left-0 right-0 bg-background/90 border-t border-border/60 z-50 backdrop-blur-xl pb-safe">
+      {!isInzan && (
+      <nav className="fixed bottom-0 left-0 right-0 apple-glass-bar border-t border-border/60 z-50 pb-safe">
         {primaryClient && linkedClients.filter(c => c.id !== primaryClient.id).length > 0 && (
           <div className="max-w-md mx-auto px-3 pt-2">
             <Select
@@ -973,34 +1234,225 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
             Your account is pending activation. Visit the front desk to complete registration.
           </div>
         )}
-        <div className="flex justify-around items-stretch max-w-md mx-auto h-16">
-          {visibleNavItems.map(({ tab, label, icon }) => {
-            const isActive = activeTab === tab;
+        {(() => {
+          if (isInzan) {
+            const primaryTabsOrder: MemberTab[] = ['home', 'locker', 'booking', 'loyalty'];
+            const pinnedItems = primaryTabsOrder
+              .map((tid) => visibleNavItems.find((i) => i.tab === tid))
+              .filter((x): x is (typeof visibleNavItems)[number] => Boolean(x))
+              .slice(0, 4);
+            const pinnedSet = new Set(pinnedItems.map((i) => i.tab));
+            const moreItems = visibleNavItems.filter((i) => !pinnedSet.has(i.tab));
+            const isMoreActive = moreItems.some((i) => i.tab === activeTab);
+
             return (
-              <button
-                key={tab}
-                onClick={() => React.startTransition(() => setActiveTab(tab))}
-                aria-current={isActive ? 'page' : undefined}
-                className={`relative flex flex-col items-center justify-center gap-1 flex-1 px-2 pt-1 transition-colors duration-150 ${
-                  isActive ? 'text-foreground font-semibold' : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                <span className="relative">
-                  {icon}
-                  {isActive && (
-                    <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 h-1 w-1 rounded-full bg-primary" />
+              <>
+                <div className="flex justify-around items-stretch max-w-md mx-auto h-16 px-1">
+                  {pinnedItems.map(({ tab, label, icon }) => {
+                    const isActive = activeTab === tab;
+                    return (
+                      <button
+                        key={tab}
+                        type="button"
+                        onClick={() => setActiveTab(tab)}
+                        aria-current={isActive ? 'page' : undefined}
+                        className={`relative flex flex-col items-center justify-center gap-1 flex-1 min-h-[52px] px-2 pt-1 rounded-xl transition-colors duration-150 ${
+                          isActive ? 'text-primary font-semibold' : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <span className="relative">
+                          {icon}
+                          {isActive && (
+                            <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 h-1 w-1 rounded-full bg-primary" />
+                          )}
+                        </span>
+                        <span className={`text-[10px] tracking-tight truncate max-w-full ${
+                          isActive ? 'font-semibold text-primary' : 'font-medium text-muted-foreground'
+                        }`}>
+                          {label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  {moreItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setMoreMenuOpen(true)}
+                      className={`relative flex flex-col items-center justify-center gap-1 flex-1 min-h-[52px] px-2 pt-1 rounded-xl transition-colors duration-150 ${
+                        isMoreActive ? 'text-primary font-semibold' : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      <MoreHorizontal className="h-5 w-5" />
+                      <span className={`text-[10px] tracking-tight ${
+                        isMoreActive ? 'font-semibold text-primary' : 'font-medium text-muted-foreground'
+                      }`}>
+                        {language === 'ar' ? 'المزيد' : 'More'}
+                      </span>
+                    </button>
                   )}
-                </span>
-                <span className={`text-[10px] tracking-tight ${
-                  isActive ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground'
-                }`}>
-                  {label}
-                </span>
-              </button>
+                </div>
+
+                <Dialog open={moreMenuOpen} onOpenChange={setMoreMenuOpen}>
+                  <DialogContent className="w-[calc(100vw-2rem)] sm:max-w-md rounded-3xl p-5">
+                    <DialogHeader>
+                      <DialogTitle className="text-base font-bold">
+                        {language === 'ar' ? 'كل خدمات النادي' : 'All Club Features'}
+                      </DialogTitle>
+                    </DialogHeader>
+                    <div className="grid grid-cols-2 gap-2.5 pt-2">
+                      {moreItems.map(({ tab, label, icon }) => {
+                        const active = activeTab === tab;
+                        return (
+                          <button
+                            key={tab}
+                            type="button"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              setActiveTab(tab);
+                            }}
+                            className={`p-3.5 min-h-[68px] rounded-2xl border flex flex-col items-start justify-between text-left transition-colors ${
+                              active
+                                ? 'bg-primary text-primary-foreground border-transparent shadow-sm'
+                                : 'bg-muted/35 border-border/70 text-foreground hover:bg-muted/70'
+                            }`}
+                          >
+                            <div>{icon}</div>
+                            <span className="text-xs font-bold mt-2">{label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </DialogContent>
+                </Dialog>
+              </>
             );
-          })}
-        </div>
+          }
+
+          return (
+            <div className="flex justify-around items-stretch max-w-md mx-auto h-16">
+              {visibleNavItems.map(({ tab, label, icon }) => {
+                const isActive = activeTab === tab;
+                return (
+                  <button
+                    key={tab}
+                    onClick={() => React.startTransition(() => setActiveTab(tab))}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`relative flex flex-col items-center justify-center gap-1 flex-1 min-h-[48px] px-2 pt-1 touch-manipulation select-none active:scale-95 transition-[transform,color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+                      isActive ? 'text-foreground font-semibold' : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <span className="relative">
+                      {icon}
+                      {isActive && (
+                        <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 h-1 w-1 rounded-full bg-primary" />
+                      )}
+                    </span>
+                    <span className={`text-[10px] tracking-tight ${
+                      isActive ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground'
+                    }`}>
+                      {label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })()}
       </nav>
+      )}
+
+      {/* INZAN Drag-to-Dismiss Apple Bottom Sheet for Full Club Directory & Account */}
+      {isInzan && (
+        <AppleBottomSheet
+          open={moreMenuOpen}
+          onOpenChange={setMoreMenuOpen}
+          title={language === 'ar' ? 'كل خدمات النادي' : 'Club Services'}
+          subtitle={activeClient?.name || currentUser?.email || 'INZAN Member'}
+          footer={
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  triggerHaptic('light');
+                  toggleLanguage();
+                }}
+                className="flex-1 h-10 rounded-xl text-xs font-bold"
+              >
+                <Globe className="h-3.5 w-3.5 mr-1.5" />
+                {language === 'ar' ? 'English' : 'عربي'}
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={() => {
+                  triggerHaptic('medium');
+                  void logout();
+                }}
+                className="flex-1 h-10 rounded-xl text-xs font-bold gap-1.5"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                {language === 'ar' ? 'تسجيل الخروج' : 'Sign Out'}
+              </Button>
+            </div>
+          }
+        >
+          <div className="space-y-4 py-1">
+            <div className="grid grid-cols-2 gap-2.5">
+              {visibleNavItems.map(({ tab, label, icon }) => {
+                const isActive = activeTab === tab;
+                return (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      React.startTransition(() => setActiveTab(tab));
+                      setMoreMenuOpen(false);
+                    }}
+                    className={`p-3.5 min-h-[64px] rounded-2xl border flex flex-col items-start justify-between text-left touch-manipulation select-none active:scale-[0.97] transition-[transform,background-color,border-color,color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+                      isActive
+                        ? 'bg-primary text-primary-foreground border-transparent shadow-sm'
+                        : 'bg-muted/35 border-border/70 text-foreground hover:bg-muted/65'
+                    }`}
+                  >
+                    <span className="shrink-0">{icon}</span>
+                    <span className="text-xs font-bold mt-2 truncate w-full">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {primaryClient && linkedClients.filter((c) => c.id !== primaryClient.id).length > 0 && (
+              <div className="pt-2 border-t border-border/60 space-y-1.5">
+                <div className="inzan-eyebrow text-muted-foreground">[ FAMILY PROFILE ]</div>
+                <Select
+                  value={selectedClientId}
+                  onValueChange={(val) => {
+                    triggerHaptic('light');
+                    const next = [primaryClient, ...linkedClients].find((c) => c?.id === val);
+                    if (next) setActiveClient(next);
+                    setSelectedClientId(val || '');
+                  }}
+                >
+                  <SelectTrigger className="h-10 w-full bg-background border-border text-xs font-semibold rounded-xl">
+                    <SelectValue placeholder="Switch family profile" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {[primaryClient, ...linkedClients].filter(Boolean).map((c) => (
+                      <SelectItem key={c!.id} value={c!.id}>
+                        {formatSwitcherLabel(c!, primaryClient)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+          </div>
+        </AppleBottomSheet>
+      )}
     </div>
+    </WorkoutTimerProvider>
+    </MotionConfig>
   );
 }

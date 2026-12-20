@@ -7,6 +7,7 @@ import { cleanData } from '../utils';
 import { addAuditLog } from '../services/auditService';
 import { useAuth } from '../contexts/AuthContext';
 import { isActualCoachRecord, normalizeCoachRecord } from '../utils/coachFilters';
+import { findMatchingExistingCoachUser } from '../utils/coachDirectory';
 
 export const useCoaches = () => {
   const { currentUser, effectiveRole } = useAuth();
@@ -54,6 +55,54 @@ export const useCoaches = () => {
     }
   };
 
+  const resolveOrCreateCoachPortalUser = async (params: {
+    coachName: string;
+    coachId: string;
+    phone?: string;
+    email?: string;
+    isFitnessManager: boolean;
+  }): Promise<{ uid: string; email: string; coachId: string }> => {
+    try {
+      const usersSnap = await getDocs(collection(db, 'users'));
+      const existingUsers = usersSnap.docs.map(d => ({ ...d.data(), id: d.id } as User));
+      const matchedExisting = findMatchingExistingCoachUser(existingUsers, params.coachName, params.email);
+      if (matchedExisting) {
+        return {
+          uid: matchedExisting.id,
+          email: matchedExisting.email || params.email || '',
+          coachId: matchedExisting.coachId || params.coachId,
+        };
+      }
+    } catch (lookupErr) {
+      console.warn('[useCoaches] Existing user lookup before portal creation failed:', lookupErr);
+    }
+
+    const coachNum = params.coachId.split('-')[1] || '001';
+    const firstName = (params.coachName || '').split(' ')[0]?.replace(/[^a-zA-Z0-9]/g, '') || 'coach';
+    const tenantPrefix = getTenantId() || 'mitrixogymcrm';
+    const cleanExplicitEmail = String(params.email || '').trim();
+    const email =
+      cleanExplicitEmail ||
+      `${tenantPrefix}-coach-${firstName.toLowerCase()}-${coachNum}@mitrixogymcrm-coach.local`;
+    const uid = await createFirebaseUser(email, '12345678');
+
+    const newUser: User = {
+      id: uid,
+      name: params.coachName,
+      email,
+      role: params.isFitnessManager ? 'fitness_manager' : 'coach',
+      coachId: params.coachId,
+      mustChangePassword: true,
+      phone: params.phone || '',
+      isFitnessManager: params.isFitnessManager,
+      jobTitle: params.isFitnessManager ? 'Fitness Manager' : 'Coach',
+      department: 'Fitness',
+    };
+
+    await setDoc(doc(db, 'users', uid), newUser);
+    return { uid, email, coachId: params.coachId };
+  };
+
   const addCoach = async (coach: Omit<Coach, 'id'>) => {
     try {
       const docId = doc(collection(db, 'coaches')).id;
@@ -63,29 +112,15 @@ export const useCoaches = () => {
 
       if (coach.active) {
         try {
-          const coachId = await generateCoachId();
-          const coachNum = coachId.split('-')[1] || '001';
-          const firstName = (coach.name || '').split(' ')[0]?.replace(/[^a-zA-Z0-9]/g, '') || 'coach';
-          const tenantPrefix = getTenantId() || 'mitrixogymcrm';
-          const email = `${tenantPrefix}-coach-${firstName.toLowerCase()}-${coachNum}@mitrixogymcrm-coach.local`;
-          const uid = await createFirebaseUser(email, '12345678');
-
-          const isFitnessManager = Boolean(coach.isFitnessManager);
-          const newUser: User = {
-            id: uid,
-            name: coach.name,
-            email,
-            role: isFitnessManager ? 'fitness_manager' : 'coach',
+          const coachId = coach.coachId || await generateCoachId();
+          const portal = await resolveOrCreateCoachPortalUser({
+            coachName: coach.name,
             coachId,
-            mustChangePassword: true,
-            phone: coach.phone || '',
-            isFitnessManager,
-            jobTitle: isFitnessManager ? 'Fitness Manager' : 'Coach',
-            department: 'Fitness'
-          };
-
-          await setDoc(doc(db, 'users', uid), newUser);
-          await updateDoc(doc(db, 'coaches', docId), { userId: uid, coachId, email });
+            phone: coach.phone,
+            email: coach.email,
+            isFitnessManager: Boolean(coach.isFitnessManager),
+          });
+          await updateDoc(doc(db, 'coaches', docId), { userId: portal.uid, coachId: portal.coachId, email: portal.email });
         } catch (authErr) {
           console.error("Auto coach portal account creation failed:", authErr);
         }
@@ -133,29 +168,15 @@ export const useCoaches = () => {
       if (isNowActive && hasNoUser) {
         try {
           const coachId = existing?.coachId || await generateCoachId();
-          const coachNum = coachId.split('-')[1] || '001';
           const coachName = updates.name || existing?.name || '';
-          const firstName = coachName.split(' ')[0]?.replace(/[^a-zA-Z0-9]/g, '') || 'coach';
-          const tenantPrefix = getTenantId() || 'mitrixogymcrm';
-          const email = `${tenantPrefix}-coach-${firstName.toLowerCase()}-${coachNum}@mitrixogymcrm-coach.local`;
-          const uid = await createFirebaseUser(email, '12345678');
-
-          const isFitnessManager = updates.isFitnessManager !== undefined ? updates.isFitnessManager : Boolean(existing?.isFitnessManager);
-          const newUser: User = {
-            id: uid,
-            name: coachName,
-            email,
-            role: isFitnessManager ? 'fitness_manager' : 'coach',
+          const portal = await resolveOrCreateCoachPortalUser({
+            coachName,
             coachId,
-            mustChangePassword: true,
-            phone: updates.phone || existing?.phone || '',
-            isFitnessManager,
-            jobTitle: isFitnessManager ? 'Fitness Manager' : 'Coach',
-            department: 'Fitness'
-          };
-
-          await setDoc(doc(db, 'users', uid), newUser);
-          await updateDoc(doc(db, 'coaches', id), { userId: uid, coachId, email });
+            phone: updates.phone || existing?.phone,
+            email: updates.email || existing?.email,
+            isFitnessManager: updates.isFitnessManager !== undefined ? updates.isFitnessManager : Boolean(existing?.isFitnessManager),
+          });
+          await updateDoc(doc(db, 'coaches', id), { userId: portal.uid, coachId: portal.coachId, email: portal.email });
         } catch (authErr) {
           console.error("Auto coach portal account creation on update failed:", authErr);
         }
@@ -175,31 +196,32 @@ export const useCoaches = () => {
       }
 
       const coachId = coach.coachId || await generateCoachId();
-      const coachNum = coachId.split('-')[1] || '001';
-      const firstName = (coach.name || '').split(' ')[0]?.replace(/[^a-zA-Z0-9]/g, '') || 'coach';
-      const tenantPrefix = getTenantId() || 'mitrixogymcrm';
-      const email = `${tenantPrefix}-coach-${firstName.toLowerCase()}-${coachNum}@mitrixogymcrm-coach.local`;
-      const uid = await createFirebaseUser(email, '12345678');
-
       const isFitnessManager = Boolean(coach.isFitnessManager);
-      const newUser: User = {
-        id: uid,
-        name: coach.name,
-        email,
-        role: isFitnessManager ? 'fitness_manager' : 'coach',
+      const portal = await resolveOrCreateCoachPortalUser({
+        coachName: coach.name,
         coachId,
+        phone: coach.phone,
+        email: coach.email,
+        isFitnessManager,
+      });
+
+      const linkedUser: User = {
+        id: portal.uid,
+        name: coach.name,
+        email: portal.email,
+        role: isFitnessManager ? 'fitness_manager' : 'coach',
+        coachId: portal.coachId,
         mustChangePassword: true,
         phone: coach.phone || '',
         isFitnessManager,
         jobTitle: isFitnessManager ? 'Fitness Manager' : 'Coach',
-        department: 'Fitness'
+        department: 'Fitness',
       };
 
-      await setDoc(doc(db, 'users', uid), newUser);
-      await updateDoc(doc(db, 'coaches', coach.id), { userId: uid, coachId, email });
-      await addAuditLog('CREATE', 'COACH', uid, `Created coach portal account for ${coach.name} (${coachId})`);
+      await updateDoc(doc(db, 'coaches', coach.id), { userId: portal.uid, coachId: portal.coachId, email: portal.email });
+      await addAuditLog('CREATE', 'COACH', portal.uid, `Linked coach portal account for ${coach.name} (${portal.coachId})`);
 
-      return { success: true, user: newUser };
+      return { success: true, user: linkedUser };
     } catch (err: any) {
       console.error("Error creating portal account for coach:", err);
       return { success: false, error: err?.message || String(err) };

@@ -168,12 +168,20 @@ export function MemberGuestInvitationsTab({ client }: { client: Client }) {
     const unsubscribers: Array<() => void> = [];
 
     const syncState = () => {
-      const merged = Array.from(recordsMap.values()).sort((a, b) => {
+      const seenKeys = new Set<string>();
+      const deduped: NormalizedInvite[] = [];
+      const sorted = Array.from(recordsMap.values()).sort((a, b) => {
         const timeA = new Date(a.attendanceDate || a.attendedAt || a.createdAt || 0).getTime();
         const timeB = new Date(b.attendanceDate || b.attendedAt || b.createdAt || 0).getTime();
         return timeB - timeA;
       });
-      setInvites(merged);
+      for (const item of sorted) {
+        const key = `${item.guestName.toLowerCase().trim()}|${String(item.attendanceDate || item.createdAt || '').slice(0, 10)}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        deduped.push(item);
+      }
+      setInvites(deduped);
       setLoading(false);
     };
 
@@ -275,10 +283,52 @@ export function MemberGuestInvitationsTab({ client }: { client: Client }) {
       );
     }
 
+    // 5. Query guestInvites by hostRedgitsId (RedGITS archived & per-member invitations)
+    const rgId = (client as any).redgitsId ? String((client as any).redgitsId).trim() : '';
+    if (rgId) {
+      unsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'guestInvites'), where('hostRedgitsId', '==', rgId)),
+          (snap) => {
+            snap.docs.forEach((d) => {
+              recordsMap.set(
+                `guestInvites:${d.id}`,
+                normalizeInviteDoc(d.id, d.data(), client, 'guestInvites')
+              );
+            });
+            syncState();
+          },
+          () => {}
+        )
+      );
+    }
+
+    // 6. Query guestInvites for any merged alias client IDs
+    const mergedIds: string[] = Array.isArray((client as any).mergedClientIds)
+      ? (client as any).mergedClientIds.map((x: any) => String(x || '').trim()).filter((x: string) => x && x !== client.id)
+      : [];
+    for (const aliasId of mergedIds.slice(0, 6)) {
+      unsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'guestInvites'), where('hostClientId', '==', aliasId)),
+          (snap) => {
+            snap.docs.forEach((d) => {
+              recordsMap.set(
+                `guestInvites:${d.id}`,
+                normalizeInviteDoc(d.id, d.data(), client, 'guestInvites')
+              );
+            });
+            syncState();
+          },
+          () => {}
+        )
+      );
+    }
+
     return () => {
       unsubscribers.forEach((unsub) => unsub());
     };
-  }, [client?.id, client?.memberId, client?.legacyMemberId]);
+  }, [client?.id, client?.memberId, client?.legacyMemberId, (client as any)?.redgitsId]);
 
   const generateInviteCode = (): string => {
     const digits = '0123456789';

@@ -1,8 +1,12 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { BrandingSettings, SalesTarget, Branch, FeatureFlags, StorefrontConfig } from '../types';
 import { BookingWindowConfig, DEFAULT_BOOKING_WINDOW_CONFIG } from '../utils/bookingCutoff';
-import { HeaderSearchScope } from '../utils/memberSearch';
 import { PayoutConfig } from '../types/payout';
+import {
+  DEFAULT_SALES_POLICY_SETTINGS,
+  normalizeSalesPolicy,
+  SalesPolicySettings,
+} from '../utils/salesPolicyEngine';
 import { auth, db, getTenantId } from '../firebase';
 import { addAuditLog } from '../services/auditService';
 import { sanitizeLegacyStrikeStorageUrl } from '../utils/firestoreQuota';
@@ -54,10 +58,6 @@ function applyBrandAccent(hex?: string) {
 interface SettingsContextType {
   branding: BrandingSettings;
   updateBranding: (branding: Partial<BrandingSettings>) => Promise<void>;
-  searchQuery: string;
-  setSearchQuery: (query: string) => void;
-  searchScope: HeaderSearchScope;
-  setSearchScope: (scope: HeaderSearchScope) => void;
   salesTarget: SalesTarget;
   updateSalesTarget: (target: number, ptTarget?: number, classesTarget?: number, membershipsTarget?: number) => Promise<void>;
   setSalesTarget: React.Dispatch<React.SetStateAction<SalesTarget>>;
@@ -73,6 +73,8 @@ interface SettingsContextType {
   updateStorefrontConfig: (config: Partial<StorefrontConfig>) => Promise<void>;
   bookingWindow: BookingWindowConfig;
   updateBookingWindow: (config: Partial<BookingWindowConfig>) => Promise<void>;
+  salesPolicy: SalesPolicySettings;
+  updateSalesPolicy: (updates: Partial<SalesPolicySettings>) => Promise<void>;
 }
 
 const SettingsContext = createContext<SettingsContextType | undefined>(undefined);
@@ -80,8 +82,6 @@ const SettingsContext = createContext<SettingsContextType | undefined>(undefined
 export const SettingsProvider: React.FC<{ children: React.ReactNode; isAuthenticated?: boolean; role?: string }> = ({ children, isAuthenticated = false, role }) => {
   const [branding, setBranding] = useState<BrandingSettings>(getInitialBranding);
   const [isBrandingLoaded, setIsBrandingLoaded] = useState(true);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchScope, setSearchScope] = useState<HeaderSearchScope>('default');
   const [salesTarget, setSalesTarget] = useState<SalesTarget>({
     targetAmount: 50000,
     currentAmount: 0,
@@ -204,6 +204,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode; isAuthentic
   };
   const [bookingWindow, setBookingWindow] = useState<BookingWindowConfig>(DEFAULT_BOOKING_WINDOW_CONFIG);
   const [storefrontConfig, setStorefrontConfig] = useState<StorefrontConfig>(DEFAULT_STOREFRONT);
+  const [salesPolicy, setSalesPolicy] = useState<SalesPolicySettings>(DEFAULT_SALES_POLICY_SETTINGS);
   const settingsSigRef = useRef<Record<string, string>>({});
 
   // Helper to preload image before setting loaded state
@@ -264,15 +265,22 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode; isAuthentic
       localStorage.setItem('cached_branding_' + tid, JSON.stringify(mergedData));
     } catch (_) {}
 
-    // Live update splash screen elements if still in DOM
+    // Live update splash screen elements if still in DOM (never overwrite INZAN monochrome vector splash with legacy raster URLs)
     try {
+      const tidNow = (typeof window !== 'undefined' ? getTenantId() : 'default').toLowerCase();
+      const isInzanNow = tidNow.includes('inzan') || (mergedData.companyName || '').toLowerCase().includes('inzan');
       const splashBg = document.querySelector('.mobile-splash-bg') as HTMLElement;
-      if (splashBg && mergedData.splashScreenUrl) {
+      if (!isInzanNow && splashBg && mergedData.splashScreenUrl) {
         splashBg.style.backgroundImage = `url('${mergedData.splashScreenUrl}')`;
       }
       const splashLogo = document.getElementById('mobile-splash-logo') as HTMLImageElement;
-      if (splashLogo && (mergedData.splashScreenLogoUrl || mergedData.logoUrl)) {
-        splashLogo.src = mergedData.splashScreenLogoUrl || mergedData.logoUrl;
+      const inzanSplashSvg = document.getElementById('mobile-splash-inzan-svg') as HTMLElement | null;
+      const nextSplashLogo = mergedData.splashScreenLogoUrl || mergedData.logoUrl;
+      const isLegacyRaster = typeof nextSplashLogo === 'string' && (nextSplashLogo.includes('inzanlogo') || nextSplashLogo.includes('strikelogo'));
+      if (splashLogo && nextSplashLogo && (!isInzanNow || !isLegacyRaster)) {
+        splashLogo.src = nextSplashLogo;
+        splashLogo.style.display = 'block';
+        if (inzanSplashSvg) inzanSplashSvg.style.display = 'none';
       }
       const splashTitle = document.getElementById('mobile-splash-title');
       if (splashTitle && (mergedData.splashScreenTagline || mergedData.companyName)) {
@@ -301,6 +309,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode; isAuthentic
       'commission',
       'defaultPayoutRates',
       'sales-target',
+      'sales_policy_settings',
     ];
     const settingsQuery = query(collection(db, 'settings'), where(documentId(), 'in', UI_SETTINGS_DOC_IDS));
     const hasChanged = (key: string, val: unknown): boolean => {
@@ -383,6 +392,9 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode; isAuthentic
         if (settings.defaultPayoutRates && hasChanged('defaultPayoutRates', settings.defaultPayoutRates)) setDefaultPayoutRates(prev => ({ ...prev, ...settings.defaultPayoutRates }));
         if (settings['sales-target'] && hasChanged('sales-target', settings['sales-target'])) {
           setSalesTarget(prev => ({ ...prev, ...settings['sales-target'] }));
+        }
+        if (settings.sales_policy_settings && hasChanged('sales_policy_settings', settings.sales_policy_settings)) {
+          setSalesPolicy(normalizeSalesPolicy(settings.sales_policy_settings));
         }
       }
     }, (err) => {
@@ -473,13 +485,16 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode; isAuthentic
     await addAuditLog('UPDATE', 'SYSTEM', 'bookingWindow', `Updated booking cutoff window to ${updates.defaultCutoffMinutes ?? 60}m`);
   }, []);
 
+  const updateSalesPolicy = useCallback(async (updates: Partial<SalesPolicySettings>) => {
+    const merged = normalizeSalesPolicy({ ...salesPolicy, ...updates });
+    await updateSetting('sales_policy_settings', merged);
+    setSalesPolicy(merged);
+    await addAuditLog('UPDATE', 'SYSTEM', 'sales_policy_settings', 'Updated INZAN sales policy settings');
+  }, [salesPolicy]);
+
   const value = useMemo(() => ({
     branding,
     updateBranding,
-    searchQuery,
-    setSearchQuery,
-    searchScope,
-    setSearchScope,
     salesTarget,
     setSalesTarget,
     updateSalesTarget,
@@ -495,7 +510,9 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode; isAuthentic
     updateStorefrontConfig,
     bookingWindow,
     updateBookingWindow,
-  }), [branding, searchQuery, searchScope, salesTarget, branches, commissionRates, defaultPayoutRates, features, storefrontConfig, bookingWindow, updateBranding, updateSalesTarget, updateBranches, updateCommissionRates, updateDefaultPayoutRates, updateFeatures, updateStorefrontConfig, updateBookingWindow]);
+    salesPolicy,
+    updateSalesPolicy,
+  }), [branding, salesTarget, branches, commissionRates, defaultPayoutRates, features, storefrontConfig, bookingWindow, salesPolicy, updateBranding, updateSalesTarget, updateBranches, updateCommissionRates, updateDefaultPayoutRates, updateFeatures, updateStorefrontConfig, updateBookingWindow, updateSalesPolicy]);
 
   const [isExiting, setIsExiting] = useState(false);
   const [isDone, setIsDone] = useState(false);
