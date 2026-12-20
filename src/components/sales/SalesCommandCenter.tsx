@@ -91,6 +91,13 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import {
   classifyLeadBuckets,
@@ -3876,7 +3883,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-8">
+                      <TableHead className="w-9 sticky left-0 z-20 bg-card">
                         <input
                           type="checkbox"
                           checked={
@@ -3890,20 +3897,19 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                           aria-label="Select visible rows"
                         />
                       </TableHead>
-                      <TableHead className="text-xs w-[115px]">Due Flag</TableHead>
-                      <TableHead className="text-xs">Lead / Phone</TableHead>
+                      <TableHead className="text-xs sticky left-9 z-20 bg-card shadow-[2px_0_4px_-2px_rgba(0,0,0,0.3)] min-w-[180px]">Lead / Phone</TableHead>
                       <TableHead className="text-xs text-center">Score</TableHead>
                       <TableHead className="text-xs">Stage</TableHead>
                       <TableHead className="text-xs">Source</TableHead>
                       <TableHead className="text-xs">Sales Rep</TableHead>
                       <TableHead className="text-xs max-w-[260px]">Latest Note</TableHead>
-                      <TableHead className="text-xs text-right">Quick Actions</TableHead>
+                      <TableHead className="text-xs text-right w-14">Actions</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {bucketedLeads.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={9} className="text-center text-xs text-muted-foreground py-10">
+                        <TableCell colSpan={8} className="text-center text-xs text-muted-foreground py-10">
                           No leads match this slot right now.
                         </TableCell>
                       </TableRow>
@@ -3911,27 +3917,25 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                       bucketedLeads.slice(0, visibleLimit).map((lead) => {
                         const closeScore = scoreLeadCloseProbability(lead);
                         const latestNote = getLatestLeadNote(lead);
-                        const repLabel = lead.assignedTo
+                        const rawRepLabel = lead.assignedTo
                           ? resolveUserDisplay(lead.assignedTo, users, lead.salesName || lead.salesRep || '')
                           : lead.salesName || lead.salesRep || 'Unassigned';
-                        const followUpRaw = (lead as any).nextFollowUpDate || lead.nextReminderDate || '';
-                        const followDt = toValidDate(followUpRaw);
-                        const todayMidnight = new Date();
-                        todayMidnight.setHours(0, 0, 0, 0);
-                        const isOverdueFlag =
-                          followDt &&
-                          new Date(
-                            followDt.getFullYear(),
-                            followDt.getMonth(),
-                            followDt.getDate()
-                          ).getTime() < todayMidnight.getTime();
+                        const repLabel = /^redgits-rep-/i.test(rawRepLabel)
+                          ? rawRepLabel
+                              .replace(/^redgits-rep-/i, '')
+                              .replace(/[-_]+/g, ' ')
+                              .replace(/\b\w/g, (ch) => ch.toUpperCase())
+                          : rawRepLabel;
+                        const cleanedNoteText = latestNote?.text
+                          ? String(latestNote.text).replace(/^(\[[^\]]*\]\s*)+/, '').trim() || String(latestNote.text)
+                          : '';
                         const isConverted = isConvertedLead(lead) && !isExpiredMemberForSales(lead);
                         const isExpiredMember = isExpiredMemberForSales(lead);
                         const isBusy = busyLeadId === lead.id;
 
                         return (
                           <TableRow key={lead.id}>
-                            <TableCell className="w-8">
+                            <TableCell className="w-9 sticky left-0 z-10 bg-card">
                               <input
                                 type="checkbox"
                                 checked={selectedLeadIds.includes(lead.id)}
@@ -3939,23 +3943,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                                 aria-label={`Select ${lead.name}`}
                               />
                             </TableCell>
-                            <TableCell className="text-[10px]">
-                              {followDt ? (
-                                <Badge
-                                  className={`font-mono text-[10px] ${
-                                    isOverdueFlag
-                                      ? 'bg-rose-500/20 text-rose-400 border-rose-500/40'
-                                      : 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
-                                  }`}
-                                >
-                                  {isOverdueFlag ? 'OVERDUE ' : ''}
-                                  {safeFormatDate(followDt, 'MMM d')}
-                                </Badge>
-                              ) : (
-                                <span className="text-muted-foreground">—</span>
-                              )}
-                            </TableCell>
-                            <TableCell className="text-xs">
+                            <TableCell className="text-xs sticky left-9 z-10 bg-card shadow-[2px_0_4px_-2px_rgba(0,0,0,0.3)] min-w-[180px]">
                               <a
                                 href={buildMemberProfileHref(lead.id)}
                                 onClick={(e) => handleSpaAnchorClick(e, () => onOpenMemberProfile(lead.id))}
@@ -4006,7 +3994,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                             <TableCell className="text-xs font-medium">{repLabel}</TableCell>
                             <TableCell className="text-[11px] text-muted-foreground max-w-[260px]">
                               <div className="truncate" title={latestNote?.text || undefined}>
-                                {latestNote?.text || 'No notes yet'}
+                                {cleanedNoteText || 'No notes yet'}
                               </div>
                               {(() => {
                                 const meta = formatNoteMeta({ date: latestNote?.date, author: latestNote?.author });
@@ -4017,134 +4005,154 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                                 );
                               })()}
                             </TableCell>
-                            <TableCell className="text-right">
-                              <div className="inline-flex items-center gap-1">
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-7 px-2 text-[10px] gap-1"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setWorkspaceLead(lead);
-                                  }}
-                                  title="Add note / open workspace"
-                                  aria-label={`Add note for ${lead.name || 'member'}`}
-                                >
-                                  <PanelRightOpen className="h-3 w-3 text-sky-400" />
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  className="h-7 px-2 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold"
-                                  title={`Call ${lead.name || 'member'}`}
-                                  aria-label={`Call ${lead.name || 'member'}`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    recordLastWorked(lead);
-                                    openClickToCallModal({
-                                      clientId: lead.id,
-                                      memberId: lead.memberId,
-                                      name: lead.name || 'Lead',
-                                      phone: lead.phone || '',
-                                      branch: lead.branch,
-                                      source: lead.source,
-                                      status: lead.status,
-                                    });
-                                  }}
-                                >
-                                  <Phone className="h-3 w-3" />
-                                </Button>
-                                {(() => {
-                                  const waHref = lead.phone
-                                    ? buildSmartSalesWhatsAppUrl(
-                                        lead,
-                                        isExpiredMember ? 'renewal_vip' : 'follow_up_offer',
-                                        waLang,
-                                        currentUser?.name || 'INZAN Team'
-                                      )
-                                    : null;
-                                  const waDisabledReason = !lead.phone
-                                    ? 'No phone number on record'
-                                    : 'Phone number cannot be formatted for WhatsApp';
-                                  return waHref ? (
-                                    <a
-                                      href={waHref}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        recordLastWorked(lead);
-                                      }}
-                                      title={`WhatsApp ${lead.name || 'member'}`}
-                                      aria-label={`Open WhatsApp chat with ${lead.name || 'member'}`}
-                                      className="inline-flex items-center justify-center h-7 px-2 rounded-md border border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10 text-[10px]"
-                                    >
-                                      <MessageCircle className="h-3 w-3" />
-                                    </a>
-                                  ) : (
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="outline"
-                                      disabled
-                                      title={waDisabledReason}
-                                      aria-label={waDisabledReason}
-                                      className="h-7 px-2 text-[10px] text-muted-foreground border-border/50"
-                                    >
-                                      <MessageCircle className="h-3 w-3" />
-                                    </Button>
-                                  );
-                                })()}
-                                {isExpiredMember && (
-                                <a
-                                  href={buildMemberProfileHref(lead.id)}
-                                  onClick={(e) => handleSpaAnchorClick(e, () => onOpenMemberProfile(lead.id))}
-                                  title="Open expired member profile (Ctrl+Click for new tab)"
-                                  className="no-underline"
-                                >
-                                  <Badge className="bg-orange-500/15 text-orange-400 border-orange-500/35 text-[10px] font-bold gap-1 hover:bg-orange-500/25 cursor-pointer">
-                                    <RotateCcw className="h-3 w-3" />
-                                    Expired{lead.membershipExpiry ? ` ${safeFormatDate(lead.membershipExpiry, 'MMM d, yy')}` : ''}
-                                  </Badge>
-                                </a>
-                              )}
-                              {!isConverted && !isExpiredMember && (
-                                  <>
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      disabled={isBusy}
-                                      className="h-7 px-2 text-[10px] font-bold bg-primary"
-                                      onClick={() => {
-                                        recordLastWorked(lead);
-                                        onConvertLead(lead);
-                                      }}
-                                    >
-                                      Convert
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="ghost"
-                                      disabled={isBusy}
-                                      className="h-7 px-1.5 text-[10px] text-slate-400 hover:text-rose-400"
-                                      title="Mark Archived / DNC"
-                                      onClick={() =>
-                                        void handleQuickOutcome(lead, {
-                                          stage: 'Lost',
-                                          interest: 'Not Interested',
-                                          outcome: 'Rejected',
-                                          outOfSelection: true,
-                                          defaultNote: 'Archived / DNC',
-                                        })
+                            <TableCell className="text-right w-14">
+                              {(() => {
+                                const waHref = lead.phone
+                                  ? buildSmartSalesWhatsAppUrl(
+                                      lead,
+                                      isExpiredMember ? 'renewal_vip' : 'follow_up_offer',
+                                      waLang,
+                                      currentUser?.name || 'INZAN Team'
+                                    )
+                                  : null;
+                                const waDisabledReason = !lead.phone
+                                  ? 'No phone number on record'
+                                  : 'Phone number cannot be formatted for WhatsApp';
+                                return (
+                                  <DropdownMenu>
+                                    <DropdownMenuTrigger
+                                      render={
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="ghost"
+                                          className="h-9 w-9 min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:h-8 md:w-8 p-0"
+                                          aria-label={`Actions for ${lead.name || 'lead'}`}
+                                          title="Quick actions"
+                                          onClick={(e) => e.stopPropagation()}
+                                        />
                                       }
                                     >
-                                      <Ban className="h-3 w-3" />
-                                    </Button>
-                                  </>
-                                )}
-                              </div>
+                                      <MoreHorizontal className="h-4 w-4" />
+                                    </DropdownMenuTrigger>
+                                    <DropdownMenuContent align="end" className="min-w-[190px]">
+                                      <DropdownMenuItem
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setWorkspaceLead(lead);
+                                        }}
+                                      >
+                                        <PanelRightOpen className="h-3.5 w-3.5 text-sky-400" />
+                                        Add note / Workspace
+                                      </DropdownMenuItem>
+                                      <DropdownMenuItem
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          recordLastWorked(lead);
+                                          openClickToCallModal({
+                                            clientId: lead.id,
+                                            memberId: lead.memberId,
+                                            name: lead.name || 'Lead',
+                                            phone: lead.phone || '',
+                                            branch: lead.branch,
+                                            source: lead.source,
+                                            status: lead.status,
+                                          });
+                                        }}
+                                      >
+                                        <Phone className="h-3.5 w-3.5 text-emerald-400" />
+                                        Call {lead.phone || ''}
+                                      </DropdownMenuItem>
+                                      {waHref ? (
+                                        <DropdownMenuItem
+                                          render={
+                                            <a
+                                              href={waHref}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="no-underline"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                recordLastWorked(lead);
+                                              }}
+                                            />
+                                          }
+                                        >
+                                          <MessageCircle className="h-3.5 w-3.5 text-emerald-400" />
+                                          WhatsApp
+                                        </DropdownMenuItem>
+                                      ) : (
+                                        <DropdownMenuItem disabled title={waDisabledReason}>
+                                          <MessageCircle className="h-3.5 w-3.5 text-muted-foreground" />
+                                          WhatsApp ({waDisabledReason})
+                                        </DropdownMenuItem>
+                                      )}
+                                      <DropdownMenuItem
+                                        render={
+                                          <a
+                                            href={buildMemberProfileHref(lead.id)}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="no-underline"
+                                            onClick={(e) => e.stopPropagation()}
+                                          />
+                                        }
+                                      >
+                                        <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" />
+                                        Open Profile (new tab)
+                                      </DropdownMenuItem>
+                                      {isExpiredMember && (
+                                        <>
+                                          <DropdownMenuSeparator />
+                                          <DropdownMenuItem
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              recordLastWorked(lead);
+                                              onConvertLead(lead);
+                                            }}
+                                          >
+                                            <RotateCcw className="h-3.5 w-3.5 text-orange-400" />
+                                            Renew{lead.membershipExpiry ? ` (${safeFormatDate(lead.membershipExpiry, 'MMM d, yy')})` : ''}
+                                          </DropdownMenuItem>
+                                        </>
+                                      )}
+                                      {!isConverted && !isExpiredMember && (
+                                        <>
+                                          <DropdownMenuSeparator />
+                                          <DropdownMenuItem
+                                            disabled={isBusy}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              recordLastWorked(lead);
+                                              onConvertLead(lead);
+                                            }}
+                                          >
+                                            <Sparkles className="h-3.5 w-3.5 text-primary" />
+                                            Convert
+                                          </DropdownMenuItem>
+                                          <DropdownMenuItem
+                                            disabled={isBusy}
+                                            className="text-rose-400 focus:text-rose-400"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              void handleQuickOutcome(lead, {
+                                                stage: 'Lost',
+                                                interest: 'Not Interested',
+                                                outcome: 'Not Interested',
+                                                outOfSelection: true,
+                                                defaultNote: 'Archived / DNC',
+                                              });
+                                            }}
+                                          >
+                                            <Ban className="h-3.5 w-3.5" />
+                                            Archive / DNC
+                                          </DropdownMenuItem>
+                                        </>
+                                      )}
+                                    </DropdownMenuContent>
+                                  </DropdownMenu>
+                                );
+                              })()}
                             </TableCell>
                           </TableRow>
                         );
