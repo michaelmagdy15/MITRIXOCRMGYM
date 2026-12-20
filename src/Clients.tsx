@@ -895,7 +895,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
   const [filterMonth, setFilterMonth] = useState(() => (monthFilterEnabled ? cairoCurrentMonthKey() : ''));
   const [filterFromDate, setFilterFromDate] = useState(() => (monthFilterEnabled ? monthBounds(cairoCurrentMonthKey())?.from || '' : ''));
   const [filterToDate, setFilterToDate] = useState(() => (monthFilterEnabled ? monthBounds(cairoCurrentMonthKey())?.to || '' : ''));
-  useEffect(() => {
+  React.useEffect(() => {
     if (!monthFilterEnabled) {
       setFilterMonth('');
       setFilterFromDate('');
