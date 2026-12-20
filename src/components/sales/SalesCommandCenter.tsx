@@ -404,6 +404,9 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
     typeof window !== 'undefined' && window.innerWidth >= 768 ? 'table' : 'cards'
   );
   const [complianceExpanded, setComplianceExpanded] = useState(false);
+  const [showAlertsAndTools, setShowAlertsAndTools] = useState(false);
+  const [showMoreBuckets, setShowMoreBuckets] = useState(false);
+  const [showDisplayOptions, setShowDisplayOptions] = useState(false);
   const [moreToolsOpen, setMoreToolsOpen] = useState(false);
   const [groupByField, setGroupByField] = useState<GroupByLeadField>('source');
   const [workspaceLead, setWorkspaceLead] = useState<Client | null>(null);
@@ -1916,59 +1919,6 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
         onConvertLead={onConvertLead}
       />
 
-      {/* Sales Hub Instant 32K+ Floor Lookup & Streamlined Frappe Utility Bar */}
-      {(!sidebarControlled || canSeeAllSalesNumbers) && (
-      <div className="flex flex-col lg:flex-row lg:items-center gap-2">
-        <div className="flex-1 min-w-0">
-          <SalesHubInstantLookup
-            localPool={clientPool}
-            users={users}
-            currentUser={currentUser}
-            canSeeAllSalesNumbers={canSeeAllSalesNumbers}
-            onOpenCopilot={(l) => setCopilotLead(l)}
-            onOpenTour={(l) => setTourLead(l)}
-            onOpenProfile={onOpenMemberProfile}
-            onOpenNewLead={onOpenNewLead}
-          />
-        </div>
-        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => setCommandPaletteOpen(true)}
-            className="h-9 text-xs font-semibold gap-1.5 border-border"
-            title="Press Ctrl+K / Cmd+K anywhere in Sales Hub"
-          >
-            <Command className="h-3.5 w-3.5 text-primary" />
-            <span>Quick Jump</span>
-            <kbd className="hidden sm:inline px-1.5 py-0.5 text-[10px] rounded bg-muted text-muted-foreground font-mono">
-              Ctrl+K
-            </kbd>
-          </Button>
-          <SalesNotificationsPopover
-            tasks={salesTasks}
-            leads={unifiedPipelinePool}
-            currentUserId={currentUser?.id}
-            canSeeAllSalesNumbers={canSeeAllSalesNumbers}
-            onOpenLeadWorkspace={(lead) => setWorkspaceLead(lead)}
-            onJumpToTasksTab={() => selectWorkspaceTab('tasks')}
-          />
-          {!sidebarControlled && canTransfer && onOpenTransfer && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={onOpenTransfer}
-              className="h-9 text-xs font-bold border-rose-500/40 text-rose-400 gap-1.5"
-            >
-              <ArrowRightLeft className="h-3.5 w-3.5" /> Transfer &amp; Sweep
-            </Button>
-          )}
-        </div>
-      </div>
-      )}
-
       {previewRole === 'rep' && (
         <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
           <span>
@@ -1992,36 +1942,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
         </div>
       )}
 
-      {/* Live SLA Pulse Bar & Shark Tank Ownership Pool */}
-      <LiveSlaPulseBar
-        leads={unifiedPipelinePool}
-        policy={salesPolicy}
-        currentUser={currentUser}
-        canSeeAllSalesNumbers={canSeeAllSalesNumbers}
-        onClaimLead={async (lead) => {
-          const now = new Date();
-          const expIso = new Date(now.getTime() + salesPolicy.ownershipClaimTimeoutMinutes * 60_000).toISOString();
-          await updateClient(lead.id, {
-            assignedTo: currentUser?.id || lead.assignedTo || '',
-            salesName: currentUser?.name || lead.salesName || '',
-            salesRep: currentUser?.name || lead.salesRep || '',
-            claimedBy: currentUser?.id || '',
-            claimedByName: currentUser?.name || 'Sales Rep',
-            claimedAt: now.toISOString(),
-            claimExpiresAt: expIso,
-          });
-          setCopilotLead(lead);
-        }}
-        onInspectLead={(lead) => setCopilotLead(lead)}
-        sharkTankFilterActive={sharkTankOnly}
-        onToggleSharkTankFilter={() => {
-          setSharkTankOnly((v) => !v);
-          setWinBackVaultOnly(false);
-          setWorkspaceTab('queue');
-        }}
-      />
-
-      {/* Top Executive Sales Strip */}
+      {/* Top Executive Sales Strip (Plain-English KPIs) */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5 sm:gap-3">
         <Card className="border-emerald-500/30 bg-emerald-500/5">
           <CardContent className="p-3 sm:p-3.5 space-y-1.5">
@@ -2070,7 +1991,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
         <Card>
           <CardContent className="p-3 sm:p-3.5 space-y-1">
             <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-              <span>Fresh Leads</span>
+              <span>New Leads</span>
               <Sparkles className="h-3.5 w-3.5 text-sky-400" />
             </div>
             <div className="text-2xl font-black tabular-nums text-sky-400">
@@ -2081,7 +2002,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
               )}
             </div>
             <div className="text-[11px] text-muted-foreground">
-              {effectiveBucketCounts.out_of_selection.toLocaleString()} Archived / DNC
+              {effectiveBucketCounts.out_of_selection.toLocaleString()} archived
             </div>
           </CardContent>
         </Card>
@@ -2089,7 +2010,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
         <Card>
           <CardContent className="p-3 sm:p-3.5 space-y-1">
             <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-              <span>Conversions (Mo)</span>
+              <span>Joined This Month</span>
               <TrendingUp className="h-3.5 w-3.5 text-emerald-400" />
             </div>
             <div className="text-2xl font-black tabular-nums">
@@ -2104,7 +2025,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                 </>
               )}
             </div>
-            <div className="text-[11px] text-muted-foreground">Closed / added this month</div>
+            <div className="text-[11px] text-muted-foreground">Signed up this month</div>
           </CardContent>
         </Card>
 
@@ -2126,98 +2047,6 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
           </CardContent>
         </Card>
       </div>
-
-      {/* Collapsible Daily Standards Strip (Plain-English, hidden for regular reps for clean Frappe layout) */}
-      {(!sidebarControlled || canSeeAllSalesNumbers) && (
-      <div className="rounded-xl border border-border/80 bg-muted/25 px-3 sm:px-3.5 py-2 text-xs space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => setComplianceExpanded((v) => !v)}
-            className="flex flex-wrap items-center gap-2 text-left cursor-pointer hover:opacity-90"
-          >
-            <Badge variant="outline" className="text-[10px] font-bold uppercase tracking-wider border-amber-500/40 text-amber-400 bg-amber-500/10">
-              Daily Standards
-            </Badge>
-            <span className="text-[11px] text-muted-foreground">
-              Overdue New Leads (15m+):{' '}
-              <strong className={manualCompliance.slaBreachedLeads.length > 0 ? 'text-rose-400' : 'text-emerald-400'}>
-                {manualCompliance.slaBreachedLeads.length}
-              </strong>
-              {' · '}CRM Info: <strong>{manualCompliance.crmAccuracyPct}%</strong>
-              {' · '}Tours (7d): <strong>{manualCompliance.weeklyToursBooked}/{manualCompliance.weeklyToursTarget}+</strong>
-              {' · '}Cold 60d+: <strong>{manualCompliance.expiredInactiveLeads.length}</strong>
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setComplianceExpanded((v) => !v)}
-            className="text-[11px] font-semibold text-muted-foreground hover:text-foreground inline-flex items-center gap-1 shrink-0 cursor-pointer"
-          >
-            <span>{complianceExpanded ? 'Hide Details' : 'Details'}</span>
-            {complianceExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-          </button>
-        </div>
-        {complianceExpanded && (
-          <div className="pt-1.5 border-t border-border/60 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
-            <div className="flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto max-w-full no-scrollbar [&>*]:shrink-0">
-              <span
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                  manualCompliance.slaBreachedLeads.length > 0
-                    ? 'bg-red-500/15 text-red-400 border border-red-500/30'
-                    : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                }`}
-              >
-                Overdue New Leads (15m+): {manualCompliance.slaBreachedLeads.length}
-              </span>
-              <span
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                  manualCompliance.crmAccuracyPct < 100
-                    ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
-                    : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                }`}
-              >
-                CRM Accuracy: {manualCompliance.crmAccuracyPct}% / 100%
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/30">
-                5-Touch Overdue: {manualCompliance.overdueTouchLeads.length}
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold bg-purple-500/15 text-purple-400 border border-purple-500/30">
-                Tours (7d): {manualCompliance.weeklyToursBooked}/{manualCompliance.weeklyToursTarget}+
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                30d New Member Checks: {manualCompliance.firstMonthRetentionChecks.length}
-              </span>
-              <span
-                title="Standard leads with >60 days since creation or last comment — eligible for reassignment"
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                  manualCompliance.expiredInactiveLeads.length > 0
-                    ? 'bg-red-500/15 text-red-400 border border-red-500/30'
-                    : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
-                }`}
-              >
-                Expired Follow-Up (60d+): {manualCompliance.expiredInactiveLeads.length}
-              </span>
-              <span
-                title="Referrals & Invitations >60 days without comment — stays locked to rep, reminder only"
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                  manualCompliance.referralInviteReminders.length > 0
-                    ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
-                    : 'bg-muted/60 text-muted-foreground border border-border'
-                }`}
-              >
-                Ref/Invite Reminders (60d+): {manualCompliance.referralInviteReminders.length}
-              </span>
-            </div>
-            <div className="text-[11px] text-muted-foreground">
-              Conversion Goal: <strong>{INZAN_SALES_BENCHMARKS.conversionRateTargetPct}%</strong> · Contacts:{' '}
-              <strong>{INZAN_SALES_BENCHMARKS.dailyContactsTarget}+/day</strong> · Lead Expiry:{' '}
-              <strong>{INZAN_SALES_BENCHMARKS.leadExpiryDays}d</strong> (Referrals &amp; Invitations stay yours)
-            </div>
-          </div>
-        )}
-      </div>
-      )}
 
       {/* Workspace Mode Switcher (Hidden when controlled by left sidebar; Frappe-clean 5 tabs + More for Owners/GMs) */}
       <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
@@ -2362,47 +2191,44 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
           {loadingHistoricalPayments || loadingExpired ? (
             <Badge variant="outline" className="h-9 px-2.5 text-[11px] border-amber-500/40 text-amber-400 gap-1.5">
               <Loader2 className="h-3 w-3 animate-spin" />
-              Syncing full history...
+              Syncing...
             </Badge>
           ) : (
             historicalPaymentsLoaded &&
             expiredLoaded && (
-              <Badge variant="outline" className="h-9 px-2.5 text-[11px] border-emerald-500/40 text-emerald-400 gap-1">
+              <Badge variant="outline" className="h-9 px-2.5 text-[11px] border-emerald-500/40 text-emerald-400 gap-1 hidden xl:inline-flex">
                 <CheckCircle2 className="h-3 w-3" />
-                Full History Loaded
+                Ready
               </Badge>
             )
           )}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => setWaLang((l) => (l === 'ar' ? 'en' : 'ar'))}
-            className="h-9 text-xs font-bold"
-          >
-            {waLang === 'ar' ? '🇪🇬 Templates: عربي' : '🇬🇧 Templates: EN'}
-          </Button>
-          {isD1AdapterActive() && (
-            <div className="flex flex-col items-end gap-0.5">
+          {(() => {
+            const alertGroups =
+              (manualCompliance.slaBreachedLeads.length > 0 ? 1 : 0) +
+              (manualCompliance.warning45dLeads.length > 0 ? 1 : 0) +
+              (radar.hotGoingCold.length > 0 ? 1 : 0) +
+              (radar.overdueFollowUps.length > 0 ? 1 : 0) +
+              (radar.renewalsDue14d.length > 0 ? 1 : 0);
+            return (
               <Button
                 type="button"
                 size="sm"
-                variant="outline"
-                disabled={syncingRedgits || loadingD1SalesFeed}
-                onClick={() => void handleSyncLiveRedgits()}
-                className="h-9 px-3 text-xs font-bold border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10 gap-1.5"
+                variant={showAlertsAndTools ? 'secondary' : 'outline'}
+                onClick={() => setShowAlertsAndTools((v) => !v)}
+                className="h-10 px-3.5 text-xs font-bold gap-1.5"
+                aria-expanded={showAlertsAndTools}
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${syncingRedgits ? 'animate-spin' : ''}`} />
-                {syncingRedgits ? 'Syncing RedGITS...' : 'Live RedGITS'}
+                <AlertTriangle className={`h-3.5 w-3.5 ${alertGroups > 0 ? 'text-amber-400' : 'text-muted-foreground'}`} />
+                <span>Alerts &amp; Tools</span>
+                {alertGroups > 0 && (
+                  <Badge className="bg-amber-500/20 text-amber-300 border-amber-500/40 text-[10px] px-1.5 py-0">
+                    {alertGroups}
+                  </Badge>
+                )}
+                <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showAlertsAndTools ? 'rotate-180' : ''}`} />
               </Button>
-              {(lastRedgitsSyncAt || lastRedgitsSyncSummary) && (
-                <span className="text-[10px] text-muted-foreground whitespace-nowrap">
-                  {lastRedgitsSyncAt ? `Last: ${safeFormatDate(lastRedgitsSyncAt, 'MMM d, HH:mm')}` : ''}
-                  {lastRedgitsSyncSummary ? ` · ${lastRedgitsSyncSummary}` : ''}
-                </span>
-              )}
-            </div>
-          )}
+            );
+          })()}
           <Button
             type="button"
             size="sm"
@@ -2419,145 +2245,355 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
               setDialerOpen(true);
             }}
             disabled={totalAnyDialerQueue === 0}
-            className="h-9 px-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs gap-1.5 shadow-md"
+            className="h-10 px-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs sm:text-sm gap-1.5 shadow-md"
           >
-            <Zap className="h-3.5 w-3.5" />
-            Launch Power Dialer ({dialerQueues.current.length > 0 ? dialerQueues.current.length : dialerQueues.expired.length})
+            <Zap className="h-4 w-4" />
+            Start Calling ({dialerQueues.current.length > 0 ? dialerQueues.current.length : dialerQueues.expired.length})
           </Button>
         </div>
       </div>
 
-      {/* 1.5-Month (45-Day) No-Comment Auto-Unassign Warning Alarm Banner */}
-      {manualCompliance.warning45dLeads.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 p-3 rounded-xl border border-amber-500/50 bg-amber-500/12 text-xs shadow-sm">
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 animate-pulse" />
-            <div className="min-w-0">
-              <span className="font-extrabold text-amber-300">
-                ⚠️ {manualCompliance.warning45dLeads.length} Lead(s) without a comment for {salesPolicy.leadWarningDays}+ days (1.5 Months)!
-              </span>{' '}
-              <span className="text-muted-foreground">
-                Log a follow-up comment before Day {salesPolicy.leadExpiryDays} or they will be automatically unassigned for redistribution (Active Members excluded).
-              </span>
-            </div>
+      {/* Active Special Filter Indicator (always visible if set so queue never looks mysteriously empty) */}
+      {(sharkTankOnly || warning45dOnly || winBackVaultOnly || radarMode !== 'none') && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5 text-amber-200 font-semibold">
+            <span>Showing filtered list:</span>
+            {sharkTankOnly && <Badge className="bg-rose-500/20 text-rose-300 border-rose-500/40 text-[10px]">Waiting for Claim</Badge>}
+            {warning45dOnly && <Badge className="bg-amber-500/25 text-amber-200 border-amber-500/40 text-[10px]">45+ Days No Note</Badge>}
+            {winBackVaultOnly && <Badge className="bg-rose-500/20 text-rose-300 border-rose-500/40 text-[10px]">Cold Leads (60d+)</Badge>}
+            {radarMode === 'cold' && <Badge className="bg-rose-500/20 text-rose-300 border-rose-500/40 text-[10px]">Hot Leads Waiting &gt;24h</Badge>}
+            {radarMode === 'overdue' && <Badge className="bg-amber-500/25 text-amber-200 border-amber-500/40 text-[10px]">Overdue Follow-Ups</Badge>}
+            {radarMode === 'renewals' && <Badge className="bg-sky-500/20 text-sky-300 border-sky-500/40 text-[10px]">Expiring Soon (14d)</Badge>}
           </div>
           <Button
             type="button"
             size="sm"
+            variant="ghost"
+            className="h-7 px-2.5 text-[11px] font-bold text-foreground"
             onClick={() => {
-              setWorkspaceTab('queue');
-              setWinBackVaultOnly(false);
               setSharkTankOnly(false);
-              setWarning45dOnly((v) => !v);
+              setWarning45dOnly(false);
+              setWinBackVaultOnly(false);
+              setRadarMode('none');
             }}
-            className={`h-8 px-3 text-xs font-extrabold ${
-              warning45dOnly
-                ? 'bg-amber-400 text-black hover:bg-amber-300'
-                : 'bg-amber-500/25 border border-amber-500/50 text-amber-200 hover:bg-amber-500/35'
-            }`}
           >
-            {warning45dOnly
-              ? 'Showing 1.5m Alarm Leads (Reset)'
-              : `Review ${manualCompliance.warning45dLeads.length} Alarm Lead(s)`}
+            Show All Leads
           </Button>
         </div>
       )}
 
-      {/* Live Callback Radar & Rescue Alert Strip */}
-      {(radar.hotGoingCold.length > 0 ||
-        radar.overdueFollowUps.length > 0 ||
-        radar.renewalsDue14d.length > 0 ||
-        dialerQueues.expired.length > 0) && (
-        <div className="flex flex-nowrap sm:flex-wrap items-center gap-2 p-2.5 rounded-xl border border-amber-500/30 bg-amber-500/5 text-xs overflow-x-auto max-w-full no-scrollbar [&>*]:shrink-0">
-          <span className="font-black uppercase tracking-wider text-[10px] text-amber-400 flex items-center gap-1 mr-1">
-            <AlertTriangle className="h-3.5 w-3.5" /> Callback Radar:
-          </span>
-
-          {radar.hotGoingCold.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setWorkspaceTab('queue');
-                setRadarMode((m) => (m === 'cold' ? 'none' : 'cold'));
-              }}
-              className={`px-2.5 py-1 rounded-full border text-[11px] font-bold cursor-pointer transition ${
-                radarMode === 'cold'
-                  ? 'bg-rose-500 text-white border-rose-500'
-                  : 'bg-rose-500/15 border-rose-500/40 text-rose-400 hover:bg-rose-500/25'
-              }`}
-            >
-              🚨 {radar.hotGoingCold.length} Hot Leads Going Cold (&gt;24h)
-            </button>
+      {/* Collapsible Alerts & Tools Drawer (keeps 100% of features accessible with zero clutter by default) */}
+      {showAlertsAndTools && (
+        <div className="rounded-2xl border border-border bg-card/60 p-3 space-y-3">
+          {(!sidebarControlled || canSeeAllSalesNumbers) && (
+            <div className="flex flex-col lg:flex-row lg:items-center gap-2">
+              <div className="flex-1 min-w-0">
+                <SalesHubInstantLookup
+                  localPool={clientPool}
+                  users={users}
+                  currentUser={currentUser}
+                  canSeeAllSalesNumbers={canSeeAllSalesNumbers}
+                  onOpenCopilot={(l) => setCopilotLead(l)}
+                  onOpenTour={(l) => setTourLead(l)}
+                  onOpenProfile={onOpenMemberProfile}
+                  onOpenNewLead={onOpenNewLead}
+                />
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setCommandPaletteOpen(true)}
+                  className="h-9 text-xs font-semibold gap-1.5 border-border"
+                  title="Press Ctrl+K / Cmd+K anywhere in Sales Hub"
+                >
+                  <Command className="h-3.5 w-3.5 text-primary" />
+                  <span>Quick Jump</span>
+                  <kbd className="hidden sm:inline px-1.5 py-0.5 text-[10px] rounded bg-muted text-muted-foreground font-mono">
+                    Ctrl+K
+                  </kbd>
+                </Button>
+                <SalesNotificationsPopover
+                  tasks={salesTasks}
+                  leads={unifiedPipelinePool}
+                  currentUserId={currentUser?.id}
+                  canSeeAllSalesNumbers={canSeeAllSalesNumbers}
+                  onOpenLeadWorkspace={(lead) => setWorkspaceLead(lead)}
+                  onJumpToTasksTab={() => selectWorkspaceTab('tasks')}
+                />
+                {!sidebarControlled && canTransfer && onOpenTransfer && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={onOpenTransfer}
+                    className="h-9 text-xs font-bold border-rose-500/40 text-rose-400 gap-1.5"
+                  >
+                    <ArrowRightLeft className="h-3.5 w-3.5" /> Transfer &amp; Sweep
+                  </Button>
+                )}
+              </div>
+            </div>
           )}
 
-          {radar.overdueFollowUps.length > 0 && (
-            <button
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
               type="button"
-              onClick={() => {
-                setWorkspaceTab('queue');
-                setRadarMode((m) => (m === 'overdue' ? 'none' : 'overdue'));
-              }}
-              className={`px-2.5 py-1 rounded-full border text-[11px] font-bold cursor-pointer transition ${
-                radarMode === 'overdue'
-                  ? 'bg-amber-500 text-black border-amber-500'
-                  : 'bg-amber-500/15 border-amber-500/40 text-amber-400 hover:bg-amber-500/25'
-              }`}
+              size="sm"
+              variant="outline"
+              onClick={() => setWaLang((l) => (l === 'ar' ? 'en' : 'ar'))}
+              className="h-9 text-xs font-bold"
             >
-              ⏰ {radar.overdueFollowUps.length} Overdue Follow-Ups
-            </button>
+              {waLang === 'ar' ? '🇪🇬 Templates: عربي' : '🇬🇧 Templates: EN'}
+            </Button>
+            {isD1AdapterActive() && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={syncingRedgits || loadingD1SalesFeed}
+                  onClick={() => void handleSyncLiveRedgits()}
+                  className="h-9 px-3 text-xs font-bold border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10 gap-1.5"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncingRedgits ? 'animate-spin' : ''}`} />
+                  {syncingRedgits ? 'Syncing RedGITS...' : 'Live RedGITS'}
+                </Button>
+                {(lastRedgitsSyncAt || lastRedgitsSyncSummary) && (
+                  <span className="text-[11px] text-muted-foreground">
+                    {lastRedgitsSyncAt ? `Last: ${safeFormatDate(lastRedgitsSyncAt, 'MMM d, HH:mm')}` : ''}
+                    {lastRedgitsSyncSummary ? ` · ${lastRedgitsSyncSummary}` : ''}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          <LiveSlaPulseBar
+            leads={unifiedPipelinePool}
+            policy={salesPolicy}
+            currentUser={currentUser}
+            canSeeAllSalesNumbers={canSeeAllSalesNumbers}
+            onClaimLead={async (lead) => {
+              const now = new Date();
+              const expIso = new Date(now.getTime() + salesPolicy.ownershipClaimTimeoutMinutes * 60_000).toISOString();
+              await updateClient(lead.id, {
+                assignedTo: currentUser?.id || lead.assignedTo || '',
+                salesName: currentUser?.name || lead.salesName || '',
+                salesRep: currentUser?.name || lead.salesRep || '',
+                claimedBy: currentUser?.id || '',
+                claimedByName: currentUser?.name || 'Sales Rep',
+                claimedAt: now.toISOString(),
+                claimExpiresAt: expIso,
+              });
+              setCopilotLead(lead);
+            }}
+            onInspectLead={(lead) => setCopilotLead(lead)}
+            sharkTankFilterActive={sharkTankOnly}
+            onToggleSharkTankFilter={() => {
+              setSharkTankOnly((v) => !v);
+              setWinBackVaultOnly(false);
+              setWorkspaceTab('queue');
+            }}
+          />
+
+          {(!sidebarControlled || canSeeAllSalesNumbers) && (
+            <div className="rounded-xl border border-border/80 bg-muted/25 px-3 sm:px-3.5 py-2 text-xs space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setComplianceExpanded((v) => !v)}
+                  className="flex flex-wrap items-center gap-2 text-left cursor-pointer hover:opacity-90"
+                >
+                  <Badge variant="outline" className="text-[10px] font-bold uppercase tracking-wider border-amber-500/40 text-amber-400 bg-amber-500/10">
+                    Daily Standards
+                  </Badge>
+                  <span className="text-[11px] text-muted-foreground">
+                    Overdue New Leads (15m+):{' '}
+                    <strong className={manualCompliance.slaBreachedLeads.length > 0 ? 'text-rose-400' : 'text-emerald-400'}>
+                      {manualCompliance.slaBreachedLeads.length}
+                    </strong>
+                    {' · '}CRM Info: <strong>{manualCompliance.crmAccuracyPct}%</strong>
+                    {' · '}Tours (7d): <strong>{manualCompliance.weeklyToursBooked}/{manualCompliance.weeklyToursTarget}+</strong>
+                    {' · '}Cold 60d+: <strong>{manualCompliance.expiredInactiveLeads.length}</strong>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setComplianceExpanded((v) => !v)}
+                  className="text-[11px] font-semibold text-muted-foreground hover:text-foreground inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <span>{complianceExpanded ? 'Hide Details' : 'Details'}</span>
+                  {complianceExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+              {complianceExpanded && (
+                <div className="pt-1.5 border-t border-border/60 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
+                  <div className="flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto max-w-full no-scrollbar [&>*]:shrink-0">
+                    <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${manualCompliance.slaBreachedLeads.length > 0 ? 'bg-red-500/15 text-red-400 border border-red-500/30' : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'}`}>
+                      Overdue New Leads (15m+): {manualCompliance.slaBreachedLeads.length}
+                    </span>
+                    <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${manualCompliance.crmAccuracyPct < 100 ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30' : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'}`}>
+                      CRM Accuracy: {manualCompliance.crmAccuracyPct}% / 100%
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/30">
+                      5-Touch Overdue: {manualCompliance.overdueTouchLeads.length}
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold bg-purple-500/15 text-purple-400 border border-purple-500/30">
+                      Tours (7d): {manualCompliance.weeklyToursBooked}/{manualCompliance.weeklyToursTarget}+
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+                      30d New Member Checks: {manualCompliance.firstMonthRetentionChecks.length}
+                    </span>
+                    <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${manualCompliance.expiredInactiveLeads.length > 0 ? 'bg-red-500/15 text-red-400 border border-red-500/30' : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'}`}>
+                      Expired Follow-Up (60d+): {manualCompliance.expiredInactiveLeads.length}
+                    </span>
+                    <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${manualCompliance.referralInviteReminders.length > 0 ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30' : 'bg-muted/60 text-muted-foreground border border-border'}`}>
+                      Ref/Invite Reminders (60d+): {manualCompliance.referralInviteReminders.length}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Conversion Goal: <strong>{INZAN_SALES_BENCHMARKS.conversionRateTargetPct}%</strong> · Contacts:{' '}
+                    <strong>{INZAN_SALES_BENCHMARKS.dailyContactsTarget}+/day</strong> · Lead Expiry:{' '}
+                    <strong>{INZAN_SALES_BENCHMARKS.leadExpiryDays}d</strong> (Referrals &amp; Invitations stay yours)
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
-          {radar.renewalsDue14d.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setRadarMode('none');
-                setWorkspaceTab('members');
-              }}
-              className="px-2.5 py-1 rounded-full border text-[11px] font-bold cursor-pointer transition bg-sky-500/15 border-sky-500/40 text-sky-400 hover:bg-sky-500/25"
-            >
-              💎 {radar.renewalsDue14d.length} Expiring Renewals (14d) → Open Member Tracker
-            </button>
-          )}
-
-          {dialerQueues.expired.length > 0 && (
-            <>
-              <button
+          {manualCompliance.warning45dLeads.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2.5 p-3 rounded-xl border border-amber-500/50 bg-amber-500/12 text-xs shadow-sm">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 animate-pulse" />
+                <div className="min-w-0">
+                  <span className="font-extrabold text-amber-300">
+                    {manualCompliance.warning45dLeads.length} Lead(s) without a note for {salesPolicy.leadWarningDays}+ days
+                  </span>{' '}
+                  <span className="text-muted-foreground">
+                    Add a quick follow-up before Day {salesPolicy.leadExpiryDays} to keep them assigned to you.
+                  </span>
+                </div>
+              </div>
+              <Button
                 type="button"
+                size="sm"
                 onClick={() => {
                   setWorkspaceTab('queue');
-                  setRadarMode('none');
-                  setActiveBucket('expired_members');
+                  setWinBackVaultOnly(false);
+                  setSharkTankOnly(false);
+                  setWarning45dOnly((v) => !v);
                 }}
-                className={`px-2.5 py-1 rounded-full border text-[11px] font-bold cursor-pointer transition ${
-                  workspaceTab === 'queue' && activeBucket === 'expired_members'
-                    ? 'bg-orange-500 text-white border-orange-500'
-                    : 'bg-orange-500/15 border-orange-500/40 text-orange-400 hover:bg-orange-500/25'
+                className={`h-8 px-3 text-xs font-extrabold ${
+                  warning45dOnly
+                    ? 'bg-amber-400 text-black hover:bg-amber-300'
+                    : 'bg-amber-500/25 border border-amber-500/50 text-amber-200 hover:bg-amber-500/35'
                 }`}
               >
-                🔁 {dialerQueues.expired.length} Expired Members (Win-Back Queue)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDialerInitialSource('expired');
-                  setDialerOpen(true);
-                }}
-                className="px-2.5 py-1 rounded-full border text-[11px] font-bold cursor-pointer transition bg-orange-600 text-white border-orange-500 hover:bg-orange-700"
-              >
-                ⚡ Dial Expired
-              </button>
-            </>
+                {warning45dOnly
+                  ? 'Showing 45d+ Leads (Reset)'
+                  : `Review ${manualCompliance.warning45dLeads.length} Lead(s)`}
+              </Button>
+            </div>
           )}
 
-          {radarMode !== 'none' && (
-            <button
-              type="button"
-              onClick={() => setRadarMode('none')}
-              className="ml-auto text-[11px] text-muted-foreground hover:text-foreground underline cursor-pointer"
-            >
-              Clear Radar Filter
-            </button>
+          {(radar.hotGoingCold.length > 0 ||
+            radar.overdueFollowUps.length > 0 ||
+            radar.renewalsDue14d.length > 0 ||
+            dialerQueues.expired.length > 0) && (
+            <div className="flex flex-nowrap sm:flex-wrap items-center gap-2 p-2.5 rounded-xl border border-amber-500/30 bg-amber-500/5 text-xs overflow-x-auto max-w-full no-scrollbar [&>*]:shrink-0">
+              <span className="font-black uppercase tracking-wider text-[10px] text-amber-400 flex items-center gap-1 mr-1">
+                <AlertTriangle className="h-3.5 w-3.5" /> Needs Attention Today:
+              </span>
+
+              {radar.hotGoingCold.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceTab('queue');
+                    setRadarMode((m) => (m === 'cold' ? 'none' : 'cold'));
+                  }}
+                  className={`px-2.5 py-1 rounded-full border text-[11px] font-bold cursor-pointer transition ${
+                    radarMode === 'cold'
+                      ? 'bg-rose-500 text-white border-rose-500'
+                      : 'bg-rose-500/15 border-rose-500/40 text-rose-400 hover:bg-rose-500/25'
+                  }`}
+                >
+                  {radar.hotGoingCold.length} Hot Leads Waiting (&gt;24h)
+                </button>
+              )}
+
+              {radar.overdueFollowUps.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceTab('queue');
+                    setRadarMode((m) => (m === 'overdue' ? 'none' : 'overdue'));
+                  }}
+                  className={`px-2.5 py-1 rounded-full border text-[11px] font-bold cursor-pointer transition ${
+                    radarMode === 'overdue'
+                      ? 'bg-amber-500 text-black border-amber-500'
+                      : 'bg-amber-500/15 border-amber-500/40 text-amber-400 hover:bg-amber-500/25'
+                  }`}
+                >
+                  {radar.overdueFollowUps.length} Overdue Follow-Ups
+                </button>
+              )}
+
+              {radar.renewalsDue14d.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRadarMode('none');
+                    setWorkspaceTab('members');
+                  }}
+                  className="px-2.5 py-1 rounded-full border text-[11px] font-bold cursor-pointer transition bg-sky-500/15 border-sky-500/40 text-sky-400 hover:bg-sky-500/25"
+                >
+                  {radar.renewalsDue14d.length} Expiring Soon (14d)
+                </button>
+              )}
+
+              {dialerQueues.expired.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceTab('queue');
+                      setRadarMode('none');
+                      setActiveBucket('expired_members');
+                    }}
+                    className={`px-2.5 py-1 rounded-full border text-[11px] font-bold cursor-pointer transition ${
+                      workspaceTab === 'queue' && activeBucket === 'expired_members'
+                        ? 'bg-orange-500 text-white border-orange-500'
+                        : 'bg-orange-500/15 border-orange-500/40 text-orange-400 hover:bg-orange-500/25'
+                    }`}
+                  >
+                    {dialerQueues.expired.length} Expired Members
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDialerInitialSource('expired');
+                      setDialerOpen(true);
+                    }}
+                    className="px-2.5 py-1 rounded-full border text-[11px] font-bold cursor-pointer transition bg-orange-600 text-white border-orange-500 hover:bg-orange-700"
+                  >
+                    Call Expired
+                  </button>
+                </>
+              )}
+
+              {radarMode !== 'none' && (
+                <button
+                  type="button"
+                  onClick={() => setRadarMode('none')}
+                  className="ml-auto text-[11px] text-muted-foreground hover:text-foreground underline cursor-pointer"
+                >
+                  Clear Filter
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -3108,259 +3144,279 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
 
       {workspaceTab === 'queue' && (
         <>
-          {/* Controls Bar: Rep Filter, Sort, Hide Called Today, Next Uncalled */}
+          {/* Calm Controls Bar: Search, Rep, Filters, Next Uncalled, Display & Sort */}
           <Card className="border-border/80">
-            <CardContent className="p-3 flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
-                <div className="relative flex-1 min-w-[200px] max-w-sm">
-                  <Search className="h-4 w-4 absolute left-3 top-2.5 text-muted-foreground" />
-                  <Input
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Quick search lead name, phone, source..."
-                    className="h-9 pl-9 text-xs"
-                  />
-                </div>
-
-                {isManagerView && (
-                  <Select value={repFilter} onValueChange={(v) => setRepFilter(v || 'all')}>
-                    <SelectTrigger className="h-9 w-[180px] text-xs font-semibold">
-                      <SelectValue placeholder="Filter by Rep" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Sales Reps</SelectItem>
-                      {currentUser?.id && <SelectItem value={currentUser.id}>My Portfolio</SelectItem>}
-                      {salesReps
-                        .filter((u) => u.id !== currentUser?.id)
-                        .map((rep) => (
-                          <SelectItem key={rep.id} value={rep.id}>
-                            {rep.name || rep.email}
-                          </SelectItem>
-                        ))}
-                    </SelectContent>
-                  </Select>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setSortMode((s) => (s === 'hot' ? 'newest' : 'hot'))}
-                  className="h-9 px-3 rounded-lg border border-border bg-background text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:border-amber-500/40"
-                >
-                  <Flame className={`h-3.5 w-3.5 ${sortMode === 'hot' ? 'text-rose-400' : 'text-muted-foreground'}`} />
-                  Sort: {sortMode === 'hot' ? 'Hot Score' : 'Newest'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setHideCalledToday((v) => !v)}
-                  className={`h-9 px-3 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    hideCalledToday
-                      ? 'border-emerald-500 bg-emerald-500/15 text-emerald-400'
-                      : 'border-border bg-background text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  <EyeOff className="h-3.5 w-3.5" />
-                  {hideCalledToday ? 'Hiding Called Today' : 'Hide Called Today'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowSegmentFilters((v) => !v)}
-                  className={`h-9 px-3 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    showSegmentFilters || activeSegmentFilterCount > 0
-                      ? 'border-sky-500 bg-sky-500/15 text-sky-400'
-                      : 'border-border bg-background text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  <SlidersHorizontal className="h-3.5 w-3.5" />
-                  Smart Filters
-                  {activeSegmentFilterCount > 0 && (
-                    <Badge className="bg-sky-500 text-white text-[10px] px-1.5 py-0 ml-0.5">
-                      {activeSegmentFilterCount}
-                    </Badge>
-                  )}
-                </button>
-
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={jumpToNextUncalled}
-                  className="h-9 text-xs font-bold border-amber-500/40 text-amber-400 hover:bg-amber-500/10"
-                >
-                  <SkipForward className="h-3.5 w-3.5 mr-1.5" />
-                  Next Uncalled
-                </Button>
-
-                {(manualCompliance.warning45dLeads.length > 0 || warning45dOnly) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWarning45dOnly((v) => !v);
-                    setWinBackVaultOnly(false);
-                    setSharkTankOnly(false);
-                  }}
-                  className={`h-9 px-3 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    warning45dOnly
-                      ? 'border-amber-500 bg-amber-500/20 text-amber-300'
-                      : 'border-border bg-background text-muted-foreground hover:text-foreground'
-                  }`}
-                  title={`Leads with no comment for ${salesPolicy.leadWarningDays}+ days (2 weeks before ${salesPolicy.leadExpiryDays}d auto-unassign)`}
-                >
-                  ⚠️ 1.5m Alarm ({manualCompliance.warning45dLeads.length})
-                </button>
-                )}
-
-                {(manualCompliance.expiredInactiveLeads.length > 0 || winBackVaultOnly) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWinBackVaultOnly((v) => !v);
-                    setWarning45dOnly(false);
-                    setSharkTankOnly(false);
-                  }}
-                  className={`h-9 px-3 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    winBackVaultOnly
-                      ? 'border-rose-500 bg-rose-500/15 text-rose-400'
-                      : 'border-border bg-background text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  Cold Leads ({manualCompliance.expiredInactiveLeads.length})
-                </button>
-                )}
-                {winBackVaultOnly && bucketedLeads.length > 0 && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={async () => {
-                      const nowIso = new Date().toISOString();
-                      const batch = bucketedLeads.slice(0, 25);
-                      await Promise.all(
-                        batch.map((l) =>
-                          updateClient(l.id, {
-                            stage: 'Follow Up',
-                            lastContactDate: nowIso,
-                            outOfSelection: false,
-                          } as any)
-                        )
-                      );
-                      toast.success(`Reactivated ${batch.length} Cold Lead(s) & reset 60d clock.`);
-                      setWinBackVaultOnly(false);
-                    }}
-                    className="h-9 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white"
-                  >
-                    Reactivate Vault ({Math.min(25, bucketedLeads.length)})
-                  </Button>
-                )}
-              </div>
-
-              <div className="flex items-center gap-2 flex-wrap">
-                {lastWorked && (
-                  <div className="text-[11px] bg-muted/60 border border-border rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
-                    <Clock className="h-3 w-3 text-amber-400 shrink-0" />
-                    <span className="text-muted-foreground">Last worked:</span>
-                    <strong className="text-foreground">{lastWorked.name}</strong>
-                    <span className="text-muted-foreground">
-                      ({safeFormatDate(lastWorked.at, 'h:mm a')})
-                    </span>
+            <CardContent className="p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
+                  <div className="relative flex-1 min-w-[200px] max-w-md">
+                    <Search className="h-4 w-4 absolute left-3 top-3 text-muted-foreground" />
+                    <Input
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Find a lead by name or phone..."
+                      className="h-10 pl-9 text-sm"
+                    />
                   </div>
-                )}
-                <div className="inline-flex flex-wrap items-center gap-1.5">
-                  <div className="inline-flex rounded-lg border bg-muted/50 p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setQueueViewMode('cards')}
-                      className={`h-8 px-2.5 rounded-md text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
-                        queueViewMode === 'cards'
-                          ? 'bg-background text-foreground shadow-xs'
-                          : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                      title="Rich Card View"
-                    >
-                      <LayoutGrid className="h-3.5 w-3.5" /> Cards
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setQueueViewMode('table')}
-                      className={`h-8 px-2.5 rounded-md text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
-                        queueViewMode === 'table'
-                          ? 'bg-background text-foreground shadow-xs'
-                          : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                      title="Zoho Deals Table View"
-                    >
-                      <LayoutList className="h-3.5 w-3.5 text-sky-400" /> Table
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setQueueViewMode('group_by')}
-                      className={`h-8 px-2.5 rounded-md text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
-                        queueViewMode === 'group_by'
-                          ? 'bg-background text-foreground shadow-xs'
-                          : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                      title="Frappe-Style Grouped Pipeline View"
-                    >
-                      <Layers className="h-3.5 w-3.5 text-amber-400" /> Group By
-                    </button>
-                  </div>
-                  {queueViewMode === 'group_by' && (
-                    <Select
-                      value={groupByField}
-                      onValueChange={(v) => setGroupByField(v as GroupByLeadField)}
-                    >
-                      <SelectTrigger className="h-9 w-[130px] text-xs">
-                        <SelectValue placeholder="Group by" />
+
+                  {isManagerView && (
+                    <Select value={repFilter} onValueChange={(v) => setRepFilter(v || 'all')}>
+                      <SelectTrigger className="h-10 w-[180px] text-xs font-semibold">
+                        <SelectValue placeholder="Filter by Rep" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="source">By Source</SelectItem>
-                        <SelectItem value="salesRep">By Sales Rep</SelectItem>
-                        <SelectItem value="bucket">By Bucket</SelectItem>
-                        <SelectItem value="status">By Status</SelectItem>
+                        <SelectItem value="all">All Sales Reps</SelectItem>
+                        {currentUser?.id && <SelectItem value={currentUser.id}>My Portfolio</SelectItem>}
+                        {salesReps
+                          .filter((u) => u.id !== currentUser?.id)
+                          .map((rep) => (
+                            <SelectItem key={rep.id} value={rep.id}>
+                              {rep.name || rep.email}
+                            </SelectItem>
+                          ))}
                       </SelectContent>
                     </Select>
                   )}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Input
-                    type="month"
-                    value={monthFilter}
-                    onChange={(e) => {
-                      setMonthFilter(e.target.value);
-                      setFromDateFilter('');
-                      setToDateFilter('');
-                    }}
-                    aria-label="Filter leads by registration month"
-                    className="h-9 w-[145px] text-xs"
-                  />
-                  {monthFilter && (
-                    <>
-                      <Badge variant="secondary" className="text-[10px] whitespace-nowrap">
-                        {monthBounds(monthFilter)?.label || monthFilter} · {bucketedLeads.length}
+
+                  <button
+                    type="button"
+                    onClick={() => setShowSegmentFilters((v) => !v)}
+                    className={`h-10 px-3.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      showSegmentFilters || activeSegmentFilterCount > 0
+                        ? 'border-sky-500 bg-sky-500/15 text-sky-400'
+                        : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    Filters
+                    {activeSegmentFilterCount > 0 && (
+                      <Badge className="bg-sky-500 text-white text-[10px] px-1.5 py-0 ml-0.5">
+                        {activeSegmentFilterCount}
                       </Badge>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setMonthFilter('')}
-                        className="h-9 px-2 text-xs"
-                      >
-                        Clear
-                      </Button>
-                    </>
-                  )}
+                    )}
+                  </button>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={jumpToNextUncalled}
+                    className="h-10 text-xs font-bold border-amber-500/40 text-amber-400 hover:bg-amber-500/10"
+                  >
+                    <SkipForward className="h-3.5 w-3.5 mr-1.5" />
+                    Next Uncalled
+                  </Button>
                 </div>
+
                 <Button
                   type="button"
                   size="sm"
-                  variant="ghost"
-                  onClick={() => setShowCharts((v) => !v)}
-                  className="h-9 text-xs"
+                  variant={showDisplayOptions ? 'secondary' : 'outline'}
+                  onClick={() => setShowDisplayOptions((v) => !v)}
+                  className="h-10 px-3 text-xs font-bold gap-1.5 shrink-0"
+                  aria-expanded={showDisplayOptions}
                 >
-                  <BarChart3 className="h-3.5 w-3.5 mr-1" />
-                  {showCharts ? 'Hide Charts' : 'Show Charts'}
+                  <span>Display &amp; Sort</span>
+                  {(hideCalledToday || Boolean(monthFilter) || showCharts || warning45dOnly || winBackVaultOnly) && (
+                    <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
+                  )}
+                  <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showDisplayOptions ? 'rotate-180' : ''}`} />
                 </Button>
               </div>
+
+              {showDisplayOptions && (
+                <div className="pt-2.5 border-t border-border/60 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSortMode((s) => (s === 'hot' ? 'newest' : 'hot'))}
+                      className="h-9 px-3 rounded-lg border border-border bg-background text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:border-amber-500/40"
+                    >
+                      <Flame className={`h-3.5 w-3.5 ${sortMode === 'hot' ? 'text-rose-400' : 'text-muted-foreground'}`} />
+                      Sort: {sortMode === 'hot' ? 'Best Leads First' : 'Newest First'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setHideCalledToday((v) => !v)}
+                      className={`h-9 px-3 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        hideCalledToday
+                          ? 'border-emerald-500 bg-emerald-500/15 text-emerald-400'
+                          : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      <EyeOff className="h-3.5 w-3.5" />
+                      {hideCalledToday ? 'Hiding Called Today' : 'Hide Called Today'}
+                    </button>
+
+                    {(manualCompliance.warning45dLeads.length > 0 || warning45dOnly) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWarning45dOnly((v) => !v);
+                          setWinBackVaultOnly(false);
+                          setSharkTankOnly(false);
+                        }}
+                        className={`h-9 px-3 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                          warning45dOnly
+                            ? 'border-amber-500 bg-amber-500/20 text-amber-300'
+                            : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                        }`}
+                        title={`Leads with no note for ${salesPolicy.leadWarningDays}+ days`}
+                      >
+                        45d+ No Note ({manualCompliance.warning45dLeads.length})
+                      </button>
+                    )}
+
+                    {(manualCompliance.expiredInactiveLeads.length > 0 || winBackVaultOnly) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWinBackVaultOnly((v) => !v);
+                          setWarning45dOnly(false);
+                          setSharkTankOnly(false);
+                        }}
+                        className={`h-9 px-3 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                          winBackVaultOnly
+                            ? 'border-rose-500 bg-rose-500/15 text-rose-400'
+                            : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        Cold Leads ({manualCompliance.expiredInactiveLeads.length})
+                      </button>
+                    )}
+
+                    {winBackVaultOnly && bucketedLeads.length > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={async () => {
+                          const nowIso = new Date().toISOString();
+                          const batch = bucketedLeads.slice(0, 25);
+                          await Promise.all(
+                            batch.map((l) =>
+                              updateClient(l.id, {
+                                stage: 'Follow Up',
+                                lastContactDate: nowIso,
+                                outOfSelection: false,
+                              } as any)
+                            )
+                          );
+                          toast.success(`Reactivated ${batch.length} Cold Lead(s) & reset 60d clock.`);
+                          setWinBackVaultOnly(false);
+                        }}
+                        className="h-9 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white"
+                      >
+                        Reactivate ({Math.min(25, bucketedLeads.length)})
+                      </Button>
+                    )}
+
+                    {lastWorked && (
+                      <div className="text-[11px] bg-muted/60 border border-border rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+                        <Clock className="h-3 w-3 text-amber-400 shrink-0" />
+                        <span className="text-muted-foreground">Last worked:</span>
+                        <strong className="text-foreground">{lastWorked.name}</strong>
+                        <span className="text-muted-foreground">
+                          ({safeFormatDate(lastWorked.at, 'h:mm a')})
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex rounded-lg border bg-muted/50 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setQueueViewMode('cards')}
+                        className={`h-8 px-2.5 rounded-md text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
+                          queueViewMode === 'cards'
+                            ? 'bg-background text-foreground shadow-xs'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <LayoutGrid className="h-3.5 w-3.5" /> Cards
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setQueueViewMode('table')}
+                        className={`h-8 px-2.5 rounded-md text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
+                          queueViewMode === 'table'
+                            ? 'bg-background text-foreground shadow-xs'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <LayoutList className="h-3.5 w-3.5 text-sky-400" /> Table
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setQueueViewMode('group_by')}
+                        className={`h-8 px-2.5 rounded-md text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
+                          queueViewMode === 'group_by'
+                            ? 'bg-background text-foreground shadow-xs'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <Layers className="h-3.5 w-3.5 text-amber-400" /> Group By
+                      </button>
+                    </div>
+                    {queueViewMode === 'group_by' && (
+                      <Select
+                        value={groupByField}
+                        onValueChange={(v) => setGroupByField(v as GroupByLeadField)}
+                      >
+                        <SelectTrigger className="h-9 w-[130px] text-xs">
+                          <SelectValue placeholder="Group by" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="source">By Source</SelectItem>
+                          <SelectItem value="salesRep">By Sales Rep</SelectItem>
+                          <SelectItem value="bucket">By Bucket</SelectItem>
+                          <SelectItem value="status">By Status</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    )}
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        type="month"
+                        value={monthFilter}
+                        onChange={(e) => {
+                          setMonthFilter(e.target.value);
+                          setFromDateFilter('');
+                          setToDateFilter('');
+                        }}
+                        aria-label="Filter leads by registration month"
+                        className="h-9 w-[145px] text-xs"
+                      />
+                      {monthFilter && (
+                        <>
+                          <Badge variant="secondary" className="text-[10px] whitespace-nowrap">
+                            {monthBounds(monthFilter)?.label || monthFilter} · {bucketedLeads.length}
+                          </Badge>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setMonthFilter('')}
+                            className="h-9 px-2 text-xs"
+                          >
+                            Clear
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setShowCharts((v) => !v)}
+                      className="h-9 text-xs"
+                    >
+                      <BarChart3 className="h-3.5 w-3.5 mr-1" />
+                      {showCharts ? 'Hide Charts' : 'Show Charts'}
+                    </Button>
+                  </div>
+                </div>
+              )}
             </CardContent>
           </Card>
 
@@ -3839,44 +3895,101 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
             </div>
           )}
 
-          {/* Zoho-Style 8 Bucket Tabs (Including Out of Selection) */}
-          <div className="flex flex-nowrap sm:flex-wrap overflow-x-auto pb-1 sm:pb-0 gap-2 no-scrollbar">
-            {SALES_BUCKET_META.map((bucket) => {
-              const isActive = radarMode === 'none' && activeBucket === bucket.id;
-              const count = effectiveBucketCounts[bucket.id] || 0;
-              const isOutBucket = bucket.id === 'out_of_selection';
-              return (
-                <button
-                  key={bucket.id}
-                  type="button"
-                  onClick={() => {
-                    setRadarMode('none');
-                    setActiveBucket(bucket.id);
-                  }}
-                  className={`shrink-0 whitespace-nowrap px-3 sm:px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
-                    isActive
-                      ? isOutBucket
-                        ? 'bg-slate-600 text-white border-transparent shadow-sm'
-                        : 'bg-primary text-primary-foreground border-transparent shadow-sm'
-                      : isOutBucket
-                      ? 'bg-card border-slate-500/40 text-slate-300 hover:border-slate-400'
-                      : 'bg-card border-border text-muted-foreground hover:text-foreground hover:border-primary/40'
-                  }`}
-                >
-                  {isOutBucket && <Ban className="h-3.5 w-3.5" />}
-                  <span>{bucket.label}</span>
-                  <Badge
-                    variant="secondary"
-                    className={`text-[10px] font-mono px-1.5 py-0 ${
-                      isActive ? 'bg-black/20 text-white' : ''
-                    }`}
+          {/* Calm 5 Primary Stage Tabs + More Lists Menu */}
+          {(() => {
+            const PRIMARY_BUCKETS: Array<{ id: SalesBucketId; label: string }> = [
+              { id: 'fresh', label: 'New' },
+              { id: 'following', label: 'Follow Up' },
+              { id: 'no_answer', label: 'No Answer' },
+              { id: 'expired_members', label: 'Expired Members' },
+              { id: 'converted', label: 'Joined' },
+            ];
+            const EXTRA_BUCKETS: Array<{ id: SalesBucketId; label: string }> = [
+              { id: 'walkin', label: 'Walk-Ins' },
+              { id: 'rotated', label: 'Rotated' },
+              { id: 'assigned_by_manager', label: 'Assigned by Manager' },
+              { id: 'out_of_selection', label: 'Not Interested / Archived' },
+            ];
+            const activeExtra = EXTRA_BUCKETS.find((b) => radarMode === 'none' && activeBucket === b.id);
+            return (
+              <div className="relative flex flex-nowrap sm:flex-wrap overflow-x-auto pb-1 sm:pb-0 gap-2 no-scrollbar items-center">
+                {PRIMARY_BUCKETS.map((bucket) => {
+                  const isActive = radarMode === 'none' && activeBucket === bucket.id;
+                  const count = effectiveBucketCounts[bucket.id] || 0;
+                  return (
+                    <button
+                      key={bucket.id}
+                      type="button"
+                      onClick={() => {
+                        setRadarMode('none');
+                        setActiveBucket(bucket.id);
+                        setShowMoreBuckets(false);
+                      }}
+                      className={`shrink-0 whitespace-nowrap px-3.5 py-2.5 min-h-[42px] rounded-xl border text-xs sm:text-sm font-bold flex items-center gap-2 transition-all cursor-pointer ${
+                        isActive
+                          ? 'bg-primary text-primary-foreground border-transparent shadow-sm'
+                          : 'bg-card border-border text-muted-foreground hover:text-foreground hover:border-primary/40'
+                      }`}
+                    >
+                      <span>{bucket.label}</span>
+                      <Badge
+                        variant="secondary"
+                        className={`text-[10px] font-mono px-1.5 py-0 ${
+                          isActive ? 'bg-black/20 text-white' : ''
+                        }`}
+                      >
+                        {count.toLocaleString()}
+                      </Badge>
+                    </button>
+                  );
+                })}
+                <DropdownMenu open={showMoreBuckets} onOpenChange={setShowMoreBuckets}>
+                  <DropdownMenuTrigger
+                    render={
+                      <button
+                        type="button"
+                        className={`shrink-0 whitespace-nowrap px-3.5 py-2.5 min-h-[42px] rounded-xl border text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                          activeExtra
+                            ? 'bg-primary text-primary-foreground border-transparent shadow-sm'
+                            : 'bg-card border-border text-muted-foreground hover:text-foreground hover:border-primary/40'
+                        }`}
+                      />
+                    }
                   >
-                    {count.toLocaleString()}
-                  </Badge>
-                </button>
-              );
-            })}
-          </div>
+                    <span>{activeExtra ? activeExtra.label : 'More Lists'}</span>
+                    {activeExtra && (
+                      <Badge variant="secondary" className="text-[10px] font-mono px-1.5 py-0 bg-black/20 text-white">
+                        {(effectiveBucketCounts[activeExtra.id] || 0).toLocaleString()}
+                      </Badge>
+                    )}
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="min-w-[230px]">
+                    {EXTRA_BUCKETS.map((b) => {
+                      const cnt = effectiveBucketCounts[b.id] || 0;
+                      const isSel = radarMode === 'none' && activeBucket === b.id;
+                      return (
+                        <DropdownMenuItem
+                          key={b.id}
+                          onClick={() => {
+                            setRadarMode('none');
+                            setActiveBucket(b.id);
+                            setShowMoreBuckets(false);
+                          }}
+                          className={`flex items-center justify-between gap-3 ${isSel ? 'font-bold text-primary' : ''}`}
+                        >
+                          <span>{b.label}</span>
+                          <Badge variant="secondary" className="text-[10px] font-mono px-1.5 py-0">
+                            {cnt.toLocaleString()}
+                          </Badge>
+                        </DropdownMenuItem>
+                      );
+                    })}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            );
+          })()}
 
           {/* 14-Day Expiring Renewals Rescue View */}
           {radarMode === 'renewals' ? (
@@ -4071,7 +4184,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                         />
                       </TableHead>
                       <TableHead className="text-xs sticky left-9 z-20 bg-card shadow-[2px_0_4px_-2px_rgba(0,0,0,0.3)] min-w-[180px]">Lead / Phone</TableHead>
-                      <TableHead className="text-xs text-center">Score</TableHead>
+                      <TableHead className="text-xs text-center">Status</TableHead>
                       <TableHead className="text-xs">Stage</TableHead>
                       <TableHead className="text-xs">Source</TableHead>
                       <TableHead className="text-xs">Sales Rep</TableHead>
@@ -4126,11 +4239,11 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                                   setWorkspaceLead(lead);
                                 }}
                                 title="Open lead workspace (Ctrl+Click for full profile in new tab)"
-                                className="font-bold text-foreground hover:underline no-underline block"
+                                className="text-sm font-bold text-foreground hover:underline no-underline block"
                               >
                                 {lead.name || 'Unnamed Lead'}
                               </a>
-                              <div className="text-[11px] font-mono text-muted-foreground">
+                              <div className="text-xs font-mono text-muted-foreground">
                                 {lead.phone || 'No phone'}
                                 {(() => {
                                   const reg = formatCairoNoteDate(lead.createdAt || (lead as any).created_at);
@@ -4145,11 +4258,12 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                                 </Badge>
                               ) : isConverted ? (
                                 <Badge className="bg-green-500/15 text-green-400 border-green-500/35 text-[10px]">
-                                  Won
+                                  Joined
                                 </Badge>
                               ) : (
                                 <Badge
-                                  className={`text-[10px] font-mono ${
+                                  title={`Close score: ${closeScore.score}%`}
+                                  className={`text-[10px] font-semibold ${
                                     closeScore.tier === 'hot'
                                       ? 'bg-rose-500/15 text-rose-400 border-rose-500/35'
                                       : closeScore.tier === 'warm'
@@ -4157,7 +4271,11 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                                       : 'bg-slate-500/15 text-slate-400 border-slate-500/35'
                                   }`}
                                 >
-                                  {closeScore.score}%
+                                  {closeScore.tier === 'hot'
+                                    ? 'Hot Lead'
+                                    : closeScore.tier === 'warm'
+                                    ? 'Warm'
+                                    : 'New'}
                                 </Badge>
                               )}
                             </TableCell>
@@ -4450,11 +4568,10 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                                   }`}
                                 >
                                   {closeScore.tier === 'hot'
-                                    ? '🔥'
+                                    ? 'Hot Lead'
                                     : closeScore.tier === 'warm'
-                                    ? '⚡'
-                                    : '❄️'}{' '}
-                                  {closeScore.score}% Close
+                                    ? 'Warm'
+                                    : 'New'}
                                 </Badge>
                               )}
                               {safeText(lead.source) && (
