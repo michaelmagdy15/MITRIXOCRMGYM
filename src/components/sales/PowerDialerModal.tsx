@@ -427,7 +427,8 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-5xl w-[95vw] max-h-[92vh] overflow-y-auto rounded-2xl p-5">
+      <DialogContent className="max-w-5xl w-[95vw] max-h-[92dvh] flex flex-col overflow-hidden rounded-2xl p-0">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
         <DialogHeader className="border-b border-border pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -819,13 +820,16 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
                       </>
                     )}
                   </Button>
-                  <Input
-                    type="date"
-                    value={followUpDate}
-                    onChange={(e) => setFollowUpDate(e.target.value)}
-                    className="h-10 w-36 text-xs"
-                    title="Follow-up date"
-                  />
+                  <div className="flex flex-col shrink-0">
+                    <Input
+                      type="date"
+                      value={followUpDate}
+                      onChange={(e) => setFollowUpDate(e.target.value)}
+                      className="h-10 w-36 text-xs"
+                      aria-label="Next follow-up date"
+                      title="Next follow-up date"
+                    />
+                  </div>
                 </div>
 
                 {/* Smart WhatsApp Quick Actions */}
@@ -893,102 +897,7 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
                 </div>
               </div>
 
-              {/* 1-Click Outcomes + Auto-Advance */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={submitting}
-                  className="h-10 text-xs font-bold border-sky-500/40 text-sky-400"
-                  onClick={() =>
-                    void handleCompleteOutcome({
-                      stage: 'Follow Up',
-                      outcome: 'Interested',
-                      defaultNote: 'Answered — Follow Up scheduled',
-                      followUpDays: 1,
-                    })
-                  }
-                >
-                  [1] Answered → Follow Up
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={submitting}
-                  className="h-10 text-xs font-bold border-rose-500/40 text-rose-400"
-                  onClick={() =>
-                    void handleCompleteOutcome({
-                      stage: 'Contacted',
-                      category: 'No answer',
-                      outcome: 'Not Answered',
-                      defaultNote: 'No Answer',
-                    })
-                  }
-                >
-                  [2] No Answer
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={submitting}
-                  className="h-10 text-xs font-bold border-amber-500/40 text-amber-400"
-                  onClick={() =>
-                    void handleCompleteOutcome({
-                      stage: 'Follow Up',
-                      outcome: 'Interested',
-                      defaultNote: 'Callback Tomorrow',
-                      followUpDays: 1,
-                    })
-                  }
-                >
-                  [3] Callback Tomorrow
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={submitting}
-                  className="h-10 text-xs font-bold border-purple-500/40 text-purple-400"
-                  onClick={() =>
-                    void handleCompleteOutcome({
-                      stage: 'Trial',
-                      outcome: 'Scheduled Trial',
-                      defaultNote: 'Walk-In / Trial Booked',
-                      followUpDays: 1,
-                    })
-                  }
-                >
-                  [4] Book Trial
-                </Button>
-                <Button
-                  type="button"
-                  disabled={submitting}
-                  className="h-10 text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onConvertLead(currentLead);
-                  }}
-                >
-                  <Sparkles className="h-3.5 w-3.5 mr-1" />{' '}
-                  {isCurrentExpired || isCurrentExpiring ? '[5] Renew Membership' : '[5] Convert / Sell'}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={submitting}
-                  className="h-10 text-xs font-bold border-zinc-500/40 text-zinc-400"
-                  onClick={() =>
-                    void handleCompleteOutcome({
-                      stage: 'Lost',
-                      interest: 'Not Interested',
-                      outcome: 'Rejected',
-                      outOfSelection: true,
-                      defaultNote: 'Out of Selection',
-                    })
-                  }
-                >
-                  <Ban className="h-3.5 w-3.5 mr-1" /> [6] Out of Selection
-                </Button>
-              </div>
+              {/* Outcomes moved to sticky footer below so Convert/Sell is always visible */}
               {upNextQueue.length > 0 && (
                 <div className="rounded-xl border border-border bg-muted/15 p-3 space-y-2">
                   <div className="text-[10px] font-black uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
@@ -1132,6 +1041,106 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
                   })}
                 </div>
               )}
+            </div>
+          </div>
+        )}
+        </div>
+        {currentLead && (
+          <div className="shrink-0 border-t border-border bg-card/95 backdrop-blur-sm p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={submitting}
+                className="min-h-[44px] sm:min-h-0 sm:h-10 text-xs font-bold border-sky-500/40 text-sky-400"
+                onClick={() =>
+                  void handleCompleteOutcome({
+                    stage: 'Follow Up',
+                    outcome: 'Interested',
+                    defaultNote: 'Answered — Follow Up scheduled',
+                    followUpDays: 1,
+                  })
+                }
+              >
+                [1] Answered
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={submitting}
+                className="min-h-[44px] sm:min-h-0 sm:h-10 text-xs font-bold border-rose-500/40 text-rose-400"
+                onClick={() =>
+                  void handleCompleteOutcome({
+                    stage: 'Contacted',
+                    category: 'No answer',
+                    outcome: 'Not Answered',
+                    defaultNote: 'No Answer',
+                  })
+                }
+              >
+                [2] No Answer
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={submitting}
+                className="min-h-[44px] sm:min-h-0 sm:h-10 text-xs font-bold border-amber-500/40 text-amber-400"
+                onClick={() =>
+                  void handleCompleteOutcome({
+                    stage: 'Follow Up',
+                    outcome: 'Interested',
+                    defaultNote: 'Callback Tomorrow',
+                    followUpDays: 1,
+                  })
+                }
+              >
+                [3] Callback
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={submitting}
+                className="min-h-[44px] sm:min-h-0 sm:h-10 text-xs font-bold border-purple-500/40 text-purple-400"
+                onClick={() =>
+                  void handleCompleteOutcome({
+                    stage: 'Trial',
+                    outcome: 'Scheduled Trial',
+                    defaultNote: 'Walk-In / Trial Booked',
+                    followUpDays: 1,
+                  })
+                }
+              >
+                [4] Book Trial
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={submitting}
+                className="min-h-[44px] sm:min-h-0 sm:h-10 text-xs font-bold border-zinc-500/40 text-zinc-400"
+                onClick={() =>
+                  void handleCompleteOutcome({
+                    stage: 'Lost',
+                    interest: 'Not Interested',
+                    outcome: 'Not Interested',
+                    outOfSelection: true,
+                    defaultNote: 'Archived / DNC',
+                  })
+                }
+              >
+                <Ban className="h-3.5 w-3.5 mr-1" /> [6] Archive
+              </Button>
+              <Button
+                type="button"
+                disabled={submitting}
+                className="min-h-[44px] sm:min-h-0 sm:h-10 text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white"
+                onClick={() => {
+                  onOpenChange(false);
+                  onConvertLead(currentLead);
+                }}
+              >
+                <Sparkles className="h-3.5 w-3.5 mr-1" />
+                {isCurrentExpired || isCurrentExpiring ? '[5] Renew' : '[5] Convert'}
+              </Button>
             </div>
           </div>
         )}
