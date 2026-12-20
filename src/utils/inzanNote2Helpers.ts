@@ -97,13 +97,15 @@ export function isSecondaryPackageLike(pkg: any, catalogCategory?: string, catal
     pkg.isPT === true ||
     String(pkg.type || '').toLowerCase() === 'pt' ||
     pkg.isComplimentary === true ||
-    /complimentary\s*pt/i.test(pkgName)
+    /complimentary\s*pt/i.test(pkgName) ||
+    (/^(invitation|guest\s*pass|day\s*pass|free\s*trial)\b/i.test(pkgName.trim()) &&
+      Number(pkg.amount ?? pkg.pricePaid ?? pkg.price ?? 0) <= 0)
   ) {
     return true;
   }
   if (
-    pkg.hierarchy === 'Primary' &&
-    /\b(annual|basic|premium|gold|vip)\b.*\bmembership\b/i.test(pkgName) &&
+    (pkg.hierarchy === 'Primary' || pkg.hierarchyType === 'Primary') &&
+    (/\b(annual|basic|premium|gold|vip|\d+\s*month)/i.test(pkgName) || /\bmembership\b/i.test(pkgName)) &&
     !/\bsession/i.test(pkgName)
   ) {
     return false;
@@ -700,8 +702,19 @@ export function removeDeletedPaymentPackageAndSyncClient(
         };
       } else {
         const targetCreatedTs = toValidDate(targetPkg.createdAt)?.getTime() || 0;
+        const targetDay = String(targetPkg.createdAt || '').slice(0, 10);
+        const targetReceipt = String(targetPkg.receiptSn || targetPkg.serialNumber || '').trim();
         updatedPkgs = updatedPkgs.filter((p, i) => {
           if (i === bestIdx) return false;
+          // Also remove duplicate copies of the SAME purchase (e.g. pkg-primary-X + redgits-X mirrors),
+          // otherwise the member still shows the package after the payment is deleted.
+          if (normalizeBasePackageName(p.packageName || p.name) === paymentPkgNorm) {
+            const pReceipt = String(p.receiptSn || p.serialNumber || '').trim();
+            const pDay = String(p.createdAt || '').slice(0, 10);
+            if ((targetReceipt && pReceipt === targetReceipt) || (targetDay && pDay === targetDay)) {
+              return false;
+            }
+          }
           // Also remove complimentary PT bundled alongside a deleted Primary package at the exact same timestamp
           if (p.isComplimentary && targetCreatedTs > 0) {
             const cTs = toValidDate(p.createdAt)?.getTime() || 0;
@@ -746,6 +759,21 @@ export function removeDeletedPaymentPackageAndSyncClient(
     paidPtSessionsRemaining: sessionSummary.paidPtRemaining,
     paidPtSessionsUsed: sessionSummary.paidPtUsed,
   };
+
+  // Tombstones so the RedGITS sync never re-adds a package whose payment was deleted in the CRM.
+  {
+    const removedNow = pkgs.filter((p: any) => p && !updatedPkgs.includes(p));
+    const keys = new Set<string>(Array.isArray(clientData.deletedPackageKeys) ? clientData.deletedPackageKeys : []);
+    for (const p of removedNow) {
+      const name = String(p.packageName || p.name || '').trim().toLowerCase();
+      const day = String(p.createdAt || '').slice(0, 10);
+      const receipt = String(p.receiptSn || p.serialNumber || '').trim();
+      if (name && day) keys.add(`${name}|${day}`);
+      if (receipt) keys.add(`receipt:${receipt}`);
+    }
+    if (paymentReceipt) keys.add(`receipt:${paymentReceipt}`);
+    if (keys.size > 0) clientUpdates.deletedPackageKeys = Array.from(keys).slice(-200);
+  }
 
   if (bestActive) {
     clientUpdates.status = bestActive.status === 'Hold' || bestActive.status === 'Frozen' ? 'Hold' : 'Active';

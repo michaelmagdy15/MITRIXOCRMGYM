@@ -19,16 +19,12 @@ export default function QuoteGenerator() {
   const isInzan = tenantId === 'inzanathletics' || tenantId === 'inzan';
 
   const userEmail = (authUser?.email || currentUser?.email || '').toLowerCase();
-  const isAuthorizedEmail =
-    QUOTE_GENERATOR_ALLOWED_EMAILS.some(email => userEmail === email.toLowerCase()) ||
-    userEmail.endsWith('@inzan.com') ||
-    userEmail.includes('inzan');
+  // Access = named owners, admin/manager roles, or dedicated sales staff only.
+  // (No more "email contains inzan" shortcut: members' emails could match it.)
+  const isAuthorizedEmail = QUOTE_GENERATOR_ALLOWED_EMAILS.some(email => userEmail === email.toLowerCase());
+  const MANAGER_ROLES = ['admin', 'crm_admin', 'super_admin', 'owner', 'manager', 'branch_manager', 'sales_manager'];
   const isAdminRole =
-    effectiveRole === 'admin' ||
-    effectiveRole === 'crm_admin' ||
-    effectiveRole === 'super_admin' ||
-    currentUser?.role === 'admin' ||
-    currentUser?.role === 'crm_admin';
+    MANAGER_ROLES.includes(String(effectiveRole || '')) || MANAGER_ROLES.includes(String(currentUser?.role || ''));
 
   const isSalesStaff = isDedicatedSalesWorkspaceUser(currentUser, previewRole);
   const hasAccess = Boolean(isAuthorizedEmail || isAdminRole || isSalesStaff);

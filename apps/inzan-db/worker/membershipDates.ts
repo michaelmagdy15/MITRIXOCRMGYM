@@ -21,6 +21,7 @@ export function parseDay(v: unknown): number | null {
 export const toIsoDay = (t: number) => new Date(t).toISOString().slice(0, 10);
 
 export function isMembershipPackage(p: any): boolean {
+  if (String(p?.status || '') === 'Merged') return false;
   const cat = String(p?.category || p?.type || '').toLowerCase();
   return p?.hierarchyType === 'Primary' || p?.hierarchy === 'Primary' || cat === 'membership' || cat === 'group';
 }

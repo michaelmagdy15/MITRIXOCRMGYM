@@ -1400,9 +1400,13 @@ export function computeRedgitsDiff(
         const pk = pkgPurchaseKey(p);
         if (pk) existingPkgKeys.add(pk);
       }
+      // Packages whose payment was deleted in the CRM are tombstoned; never re-add them from RedGITS.
+      const deletedKeys = new Set<string>(Array.isArray(cur.deletedPackageKeys) ? (cur.deletedPackageKeys as string[]) : []);
       const missingPkgs = scrapedPackages.filter((sp) => {
         if (!sp.packageName) return false;
         const pk = pkgPurchaseKey(sp);
+        const receipt = String(sp.receiptSn || sp.serialNumber || '').trim();
+        if ((pk && deletedKeys.has(pk)) || (receipt && deletedKeys.has(`receipt:${receipt}`))) return false;
         return !existingPkgKeys.has(pkgDateKey(sp)) && !(pk && existingPkgKeys.has(pk));
       });
       if (missingPkgs.length > 0) {

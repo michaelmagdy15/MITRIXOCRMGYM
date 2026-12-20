@@ -22,15 +22,15 @@ export interface SalesBucketMeta {
 }
 
 export const SALES_BUCKET_META: SalesBucketMeta[] = [
-  { id: 'fresh', label: 'Fresh Leads', shortLabel: 'Fresh', description: 'New leads waiting for first contact (last 30 days or untouched)' },
-  { id: 'walkin', label: 'Walk-Ins', shortLabel: 'Walk-In', description: 'Gym floor walk-ins and QR visits' },
+  { id: 'fresh', label: 'New Guests', shortLabel: 'New', description: 'New guests (RedGITS Guest Members) not called yet' },
+  { id: 'walkin', label: 'Walk-In Guests', shortLabel: 'Walk-In', description: 'Gym floor walk-ins and QR visits' },
   { id: 'rotated', label: 'Rotated', shortLabel: 'Rotated', description: 'Leads rotated from another sales rep' },
   { id: 'assigned_by_manager', label: 'Assigned by Manager', shortLabel: 'Assigned', description: 'Leads explicitly assigned by management' },
-  { id: 'following', label: 'Following Up', shortLabel: 'Following', description: 'Answered leads with scheduled callbacks/trials' },
+  { id: 'following', label: 'Follow Up', shortLabel: 'Follow Up', description: 'Answered leads with scheduled callbacks/trials' },
   { id: 'no_answer', label: 'No Answer', shortLabel: 'No Answer', description: 'Unanswered calls needing another attempt' },
   { id: 'expired_members', label: 'Expired Members', shortLabel: 'Expired', description: 'Expired members ready for win-back & renewal calls' },
   { id: 'out_of_selection', label: 'Archived / DNC', shortLabel: 'Archived', description: 'Disqualified, out-of-area, wrong-fit, or not-interested leads' },
-  { id: 'converted', label: 'Converted', shortLabel: 'Converted', description: 'Converted into active/paying members' },
+  { id: 'converted', label: 'Became Members', shortLabel: 'Joined', description: 'Guests who subscribed and became paying members' },
 ];
 
 function getLocalDayKey(date: Date): string {
