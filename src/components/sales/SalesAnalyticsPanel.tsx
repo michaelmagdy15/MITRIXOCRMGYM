@@ -183,7 +183,7 @@ export const SalesAnalyticsPanel: React.FC<SalesAnalyticsPanelProps> = ({
           memberships: sumMem,
           pt: sumPt,
           classes: sumClasses,
-          source: `Team Sum (${monthTargets.length} reps)`,
+          source: `Team Sum (${monthTargets.length} ${monthTargets.length === 1 ? 'rep' : 'reps'})`,
         };
       }
     }
@@ -1053,6 +1053,11 @@ export const SalesAnalyticsPanel: React.FC<SalesAnalyticsPanelProps> = ({
             </div>
           </CardHeader>
           <CardContent className="h-72 px-2">
+            {analytics.hourlyPickupStats.every((h) => !h.totalCalls) ? (
+              <div className="h-full flex items-center justify-center text-xs text-muted-foreground text-center px-4">
+                No calling-hour data recorded in this period.
+              </div>
+            ) : (
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={analytics.hourlyPickupStats}>
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
@@ -1069,6 +1074,7 @@ export const SalesAnalyticsPanel: React.FC<SalesAnalyticsPanelProps> = ({
                 <Bar dataKey="answerRatePct" name="Answer Rate %" fill="#10b981" radius={[5, 5, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
+            )}
           </CardContent>
         </Card>
       </div>

@@ -1488,10 +1488,11 @@ export function computeMoMKpiDeltas(
     }
   }
 
+  // Cap cohort win rate at 100% (conversions can include leads created in prior months).
   const winRateThisMonthPct =
-    leadsThisMonth > 0 ? Math.round((convThisMonth / leadsThisMonth) * 1000) / 10 : 0;
+    leadsThisMonth > 0 ? Math.min(100, Math.round((convThisMonth / leadsThisMonth) * 1000) / 10) : 0;
   const winRateLastMonthPct =
-    leadsLastMonth > 0 ? Math.round((convLastMonth / leadsLastMonth) * 1000) / 10 : 0;
+    leadsLastMonth > 0 ? Math.min(100, Math.round((convLastMonth / leadsLastMonth) * 1000) / 10) : 0;
 
   return {
     thisMonthLabel,
