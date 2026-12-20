@@ -1253,50 +1253,24 @@ export function TransferPortfolioDialog({
       </Button>
 
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="!max-w-[96vw] w-[1440px] max-h-[94vh] flex flex-col p-0 overflow-hidden bg-background">
+        <DialogContent className="!max-w-[96vw] w-[1440px] max-h-[94dvh] flex flex-col p-0 overflow-hidden bg-background">
           <DialogHeader className="px-5 py-3.5 border-b border-border bg-muted/30 shrink-0">
             <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
               <div>
-                <DialogTitle className="flex items-center gap-2 text-base font-bold">
+                <DialogTitle className="flex flex-wrap items-center gap-2 text-base font-bold">
                   <ArrowRightLeft className="h-4 w-4 text-primary" />
                   Transfer Leads &amp; Members Portfolio
+                  {selectedIds.length > 0 && (
+                    <Badge className="bg-cyan-600 text-white text-[11px]">
+                      {selectedIds.length.toLocaleString()} selected
+                    </Badge>
+                  )}
                 </DialogTitle>
                 <DialogDescription className="text-xs mt-0.5">
-                  Multi-select any filters (click to toggle, Shift+Click for range) across full D1
-                  history, then reassign via Change SalesMan, Rotation Data, or Black-List.
+                  1) Filter &amp; search → 2) Select rows → 3) Choose Change SalesMan, Rotation Data, or Black-List.
                 </DialogDescription>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {canBlacklist && (
-                  <>
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={d1Loading}
-                      onClick={handleSweepOutOfSelection}
-                      className="h-8 gap-1.5 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white"
-                      title="Scan all 25K+ leads & comments across every sales rep for Out of Selection without crashing the browser"
-                    >
-                      <Ban className="h-3.5 w-3.5" />
-                      Sweep Out-of-Selection &rarr; Black-List
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={syncingRedgitsBlacklist}
-                      onClick={handleSyncRedgitsBlacklist}
-                      className="h-8 gap-1.5 text-xs border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-300 hover:bg-red-500/20"
-                    >
-                      {syncingRedgitsBlacklist ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Ban className="h-3.5 w-3.5" />
-                      )}
-                      Sync RedGITS Black-List
-                    </Button>
-                  </>
-                )}
                 <Badge variant="outline" className="text-[11px]">
                   {d1Enabled ? 'Live Full D1 (32K+)' : `Local (${localUniverse.length})`}
                 </Badge>
@@ -2009,16 +1983,20 @@ export function TransferPortfolioDialog({
                   <Button
                     type="button"
                     size="sm"
+                    disabled={selectedIds.length === 0}
+                    title={selectedIds.length === 0 ? 'Select at least one row first' : undefined}
                     onClick={() => openActionMode('change_salesman')}
-                    className="h-8 bg-cyan-500 hover:bg-cyan-600 text-white text-xs font-semibold"
+                    className="h-8 bg-cyan-500 hover:bg-cyan-600 text-white text-xs font-semibold disabled:opacity-40"
                   >
                     Change SalesMan
                   </Button>
                   <Button
                     type="button"
                     size="sm"
+                    disabled={selectedIds.length === 0}
+                    title={selectedIds.length === 0 ? 'Select at least one row first' : undefined}
                     onClick={() => openActionMode('rotation')}
-                    className="h-8 bg-teal-500 hover:bg-teal-600 text-white text-xs font-semibold"
+                    className="h-8 bg-teal-500 hover:bg-teal-600 text-white text-xs font-semibold disabled:opacity-40"
                   >
                     Rotation Data
                   </Button>
@@ -2027,8 +2005,10 @@ export function TransferPortfolioDialog({
                       <Button
                         type="button"
                         size="sm"
+                        disabled={selectedIds.length === 0}
+                        title={selectedIds.length === 0 ? 'Select at least one row first' : undefined}
                         onClick={() => openActionMode('blacklist')}
-                        className="h-8 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold gap-1"
+                        className="h-8 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold gap-1 disabled:opacity-40"
                       >
                         <Ban className="h-3.5 w-3.5" />
                         Blacklist / Reject
@@ -2050,8 +2030,9 @@ export function TransferPortfolioDialog({
                     type="button"
                     size="sm"
                     variant="outline"
+                    disabled={selectedIds.length === 0 && totalMatched === 0}
                     onClick={handleExportCsv}
-                    className="h-8 text-xs gap-1"
+                    className="h-8 text-xs gap-1 disabled:opacity-40"
                   >
                     <Download className="h-3.5 w-3.5" />
                     Export
