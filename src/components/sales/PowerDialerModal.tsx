@@ -130,9 +130,11 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
   const [sessionCalls, setSessionCalls] = useState(0);
   const [totalSessionSeconds, setTotalSessionSeconds] = useState(0);
 
-  // Bilingual Objection Crusher + Speech-to-Text
+  // Bilingual Reply Scripts + Speech-to-Text
   const [lang, setLang] = useState<'ar' | 'en'>('ar');
-  const [showObjections, setShowObjections] = useState(true);
+  const [showObjections, setShowObjections] = useState(false);
+  const [showLeadDetails, setShowLeadDetails] = useState(false);
+  const [showUpNext, setShowUpNext] = useState(false);
   const [expandedObjId, setExpandedObjId] = useState<string>('price');
   const [dialedObjections, setDialedObjections] = useState<string[]>([]);
   const [listening, setListening] = useState(false);
@@ -440,33 +442,20 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
                 <DialogTitle className="text-base font-black">
                   Guided Calling
                 </DialogTitle>
-                <div className="text-[11px] text-muted-foreground">
-                  {safeQueue.length > 0 ? `${clampedIndex + 1} of ${safeQueue.length}` : '0 queued'} · Shortcuts:{' '}
-                  <kbd className="px-1 border rounded">C</kbd> Call ·{' '}
-                  <kbd className="px-1 border rounded">1-6</kbd> Log ·{' '}
-                  <kbd className="px-1 border rounded">W</kbd> WhatsApp ·{' '}
-                  <kbd className="px-1 border rounded">P</kbd>/<kbd className="px-1 border rounded">N</kbd> Prev/Next
+                <div className="text-xs text-muted-foreground">
+                  Person <strong>{safeQueue.length > 0 ? clampedIndex + 1 : 0}</strong> of{' '}
+                  <strong>{safeQueue.length}</strong>
+                  <span className="hidden md:inline text-[11px] ml-2 opacity-75">
+                    · Keys: C Call · W WhatsApp · 1–6 Log · P/N Prev/Next
+                  </span>
                 </div>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              {onSyncLiveRedgits && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={syncingRedgits}
-                  onClick={() => void onSyncLiveRedgits()}
-                  className="h-7 px-2.5 text-[11px] font-bold border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10"
-                >
-                  <RefreshCw className={`h-3 w-3 mr-1 ${syncingRedgits ? 'animate-spin' : ''}`} />
-                  {syncingRedgits ? 'Syncing RedGITS...' : '⚡ Live RedGITS'}
-                </Button>
-              )}
               <Badge className="bg-amber-500/15 text-amber-400 border-amber-500/30 font-mono">
-                <Flame className="h-3 w-3 mr-1" /> {sessionCalls} logged
-                {avgSecs > 0 ? ` · avg ${avgSecs}s` : ''}
+                <Flame className="h-3 w-3 mr-1" /> {sessionCalls} done
+                {avgSecs > 0 ? ` · ${avgSecs}s avg` : ''}
               </Badge>
               <Badge
                 className={`font-mono ${
@@ -479,61 +468,55 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
               </Badge>
               <Button
                 type="button"
+                variant={showObjections ? 'secondary' : 'outline'}
+                size="sm"
+                onClick={() => setShowObjections((v) => !v)}
+                className="h-8 text-xs font-bold gap-1"
+              >
+                <ShieldQuestion className="h-3.5 w-3.5 text-amber-400" />
+                {showObjections ? 'Hide Scripts' : 'Reply Scripts'}
+              </Button>
+              <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 onClick={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
-                className="h-7 text-[11px] font-bold"
+                className="h-8 text-xs font-bold"
               >
-                {lang === 'ar' ? '🇪🇬 عربي Mode' : '🇬🇧 EN Mode'}
+                {lang === 'ar' ? '🇪🇬 عربي' : '🇬🇧 EN'}
               </Button>
             </div>
           </div>
 
-          {/* Queue Source Switcher + Filter Controls */}
+          {/* Calm Calling List Selector + Simple Toggles */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {QUEUE_SOURCE_META.map((src) => {
-                const cnt = resolvedQueues[src.id]?.length ?? 0;
-                const active = activeSource === src.id;
-                const activeClass =
-                  src.accent === 'orange'
-                    ? 'bg-orange-500 text-white border-orange-500'
-                    : src.accent === 'sky'
-                    ? 'bg-sky-600 text-white border-sky-600'
-                    : src.accent === 'emerald'
-                    ? 'bg-emerald-600 text-white border-emerald-600'
-                    : 'bg-primary text-primary-foreground border-primary';
-                return (
-                  <button
-                    key={src.id}
-                    type="button"
-                    data-pill
-                    onClick={() => {
-                      setActiveSource(src.id);
-                      setIndex(0);
-                      setCallActive(false);
-                      setCallSeconds(0);
-                    }}
-                    className={`px-2.5 py-1 rounded-full border text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                      active
-                        ? activeClass
-                        : 'bg-background border-border text-muted-foreground hover:text-foreground hover:border-primary/40'
-                    }`}
-                  >
-                    <span>{src.label}</span>
-                    <span
-                      className={`font-mono text-[10px] px-1.5 rounded-full ${
-                        active ? 'bg-black/25 text-white' : 'bg-muted text-foreground/80'
-                      }`}
-                    >
-                      {cnt}
-                    </span>
-                  </button>
-                );
-              })}
+            <div className="flex items-center gap-2 flex-wrap">
+              <label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                List:
+              </label>
+              <select
+                aria-label="Choose calling list"
+                value={activeSource}
+                onChange={(e) => {
+                  setActiveSource(e.target.value as DialerQueueSource);
+                  setIndex(0);
+                  setCallActive(false);
+                  setCallSeconds(0);
+                }}
+                className="block h-9 rounded-lg border border-border bg-background px-3 text-xs font-bold text-foreground"
+              >
+                {QUEUE_SOURCE_META.map((src) => {
+                  const cnt = resolvedQueues[src.id]?.length ?? 0;
+                  return (
+                    <option key={src.id} value={src.id}>
+                      {src.label} ({cnt})
+                    </option>
+                  );
+                })}
+              </select>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
                 data-pill
@@ -541,13 +524,13 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
                   setHideCalledToday((v) => !v);
                   setIndex(0);
                 }}
-                className={`px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                className={`h-8 px-2.5 rounded-lg border text-xs font-semibold cursor-pointer ${
                   hideCalledToday
                     ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
                     : 'bg-background border-border text-muted-foreground'
                 }`}
               >
-                {hideCalledToday ? '✓ Uncalled Today Only' : 'Show Called Today'}
+                {hideCalledToday ? '✓ Uncalled Today' : 'All Contacts'}
               </button>
               <button
                 type="button"
@@ -556,7 +539,7 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
                   setHasPhoneOnly((v) => !v);
                   setIndex(0);
                 }}
-                className={`px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer flex items-center gap-1 ${
+                className={`h-8 px-2.5 rounded-lg border text-xs font-semibold cursor-pointer flex items-center gap-1 ${
                   hasPhoneOnly
                     ? 'bg-sky-500/15 border-sky-500/40 text-sky-400'
                     : 'bg-background border-border text-muted-foreground'
@@ -608,9 +591,9 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 pt-2">
-            {/* Left: Active Lead / Expired Member Dial Card */}
-            <div className="lg:col-span-7 space-y-4">
+          <div className={`grid grid-cols-1 ${showObjections ? 'lg:grid-cols-12' : ''} gap-5 pt-2`}>
+            {/* Left / Full-Width Active Lead Card */}
+            <div className={`${showObjections ? 'lg:col-span-7' : 'max-w-3xl mx-auto w-full'} space-y-4`}>
               {(isCurrentExpired || isCurrentExpiring) && (
                 <div
                   className={`rounded-xl border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
@@ -646,11 +629,11 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
                 </div>
               )}
 
-              <div className="rounded-2xl border border-border bg-muted/20 p-4 space-y-3">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
+              <div className="rounded-2xl border border-border bg-muted/20 p-4 sm:p-5 space-y-3.5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="text-xl font-black">{currentLead.name || 'Unnamed Lead'}</h3>
+                      <h3 className="text-xl sm:text-2xl font-black tracking-tight">{currentLead.name || 'Unnamed Lead'}</h3>
                       {isCurrentExpired ? (
                         <Badge className="bg-orange-500/20 text-orange-400 border-orange-500/40 font-bold">
                           Expired Member
@@ -661,133 +644,124 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
                         </Badge>
                       ) : scoreInfo ? (
                         <Badge
+                          title={`Close score: ${scoreInfo.score}%`}
                           className={
                             scoreInfo.tier === 'hot'
-                              ? 'bg-rose-500/20 text-rose-400 border-rose-500/40'
+                              ? 'bg-rose-500/20 text-rose-400 border-rose-500/40 font-bold'
                               : scoreInfo.tier === 'warm'
-                              ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
-                              : 'bg-zinc-500/20 text-zinc-400'
+                              ? 'bg-amber-500/20 text-amber-400 border-amber-500/40 font-bold'
+                              : 'bg-zinc-500/20 text-zinc-400 font-bold'
                           }
                         >
-                          🔥 {scoreInfo.score}% Close Score
+                          {scoreInfo.tier === 'hot' ? 'Hot Lead' : scoreInfo.tier === 'warm' ? 'Warm' : 'New'}
                         </Badge>
                       ) : null}
                     </div>
-                    <div className="text-sm font-mono font-bold text-emerald-400 mt-1">
+                    <div className="text-base font-mono font-bold text-emerald-400">
                       {currentLead.phone || 'No phone number'}
                     </div>
-                    <div className="text-xs text-muted-foreground mt-0.5">
-                      Source: <strong>{currentLead.source || 'Unknown'}</strong> · Stage:{' '}
-                      <strong>{currentLead.stage || (isCurrentExpired ? 'Expired' : 'New')}</strong>
+                    <div className="text-xs text-muted-foreground">
+                      {currentLead.source || 'Unknown'} · {currentLead.stage || (isCurrentExpired ? 'Expired' : 'New')}
                       {currentLead.createdAt &&
-                        ` · Created ${safeFormatDate(currentLead.createdAt, 'MMM d, yyyy')}`}
-                    </div>
-                    {!isCurrentExpired && !isCurrentExpiring && (touchInfo || crmAudit) && (
-                      <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                        {touchInfo && (
-                          <Badge
-                            variant="outline"
-                            className={`text-[10px] font-semibold ${
-                              touchInfo.isOverdue
-                                ? 'border-red-500/40 bg-red-500/10 text-red-400'
-                                : 'border-sky-500/40 bg-sky-500/10 text-sky-400'
-                            }`}
-                          >
-                            Touch {touchInfo.touchNumber}/5 ({touchInfo.timingLabel})
-                            {touchInfo.isOverdue ? ' · Overdue' : ''}
-                          </Badge>
-                        )}
-                        {slaInfo && slaInfo.status === 'breached' && (
-                          <Badge variant="outline" className="text-[10px] font-semibold border-red-500/40 bg-red-500/10 text-red-400">
-                            {slaInfo.slaMinutes}m Response Missed
-                          </Badge>
-                        )}
-                        {crmAudit && (
-                          <Badge
-                            variant="outline"
-                            title={crmAudit.missingFields.join(', ')}
-                            className={`text-[10px] font-semibold ${
-                              crmAudit.complete
-                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
-                                : 'border-amber-500/40 bg-amber-500/10 text-amber-400'
-                            }`}
-                          >
-                            CRM {crmAudit.filledCount}/{crmAudit.totalCount}
-                            {!crmAudit.complete ? ` · Missing: ${crmAudit.missingFields[0]}` : ''}
-                          </Badge>
-                        )}
-                        {followUpExpiry && followUpExpiry.status !== 'not_applicable' && (
-                          <Badge
-                            variant="outline"
-                            title={
-                              followUpExpiry.isOwnershipExpired
-                                ? 'Standard lead >60d with no new comment — eligible for reassignment'
-                                : followUpExpiry.isReminderDue
-                                ? 'Referral/Invitation >60d without comment — stays with rep, reminder only'
-                                : 'Logging any comment resets this 60-day clock'
-                            }
-                            className={`text-[10px] font-semibold ${
-                              followUpExpiry.isOwnershipExpired
-                                ? 'border-red-500/40 bg-red-500/10 text-red-400'
-                                : followUpExpiry.isReminderDue
-                                ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-                                : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-400'
-                            }`}
-                          >
-                            {followUpExpiry.isOwnershipExpired
-                              ? `Follow-Up Expired (${followUpExpiry.daysSinceLastComment}d) · Eligible for Transfer`
-                              : followUpExpiry.isReminderDue
-                              ? `Ref/Invite Reminder (${followUpExpiry.daysSinceLastComment}d · Stays Yours)`
-                              : `60d Clock: ${followUpExpiry.daysRemaining}d left (Resets on comment)`}
-                          </Badge>
-                        )}
-                      </div>
-                    )}
-                    <div className="text-[11px] text-amber-400/90 font-medium mt-1.5">
-                      100% CTA: &ldquo;{INZAN_SALES_BENCHMARKS.mandatoryCta}&rdquo;
+                        ` · Added ${safeFormatDate(currentLead.createdAt, 'MMM d, yyyy')}`}
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <Button
                       type="button"
                       variant="outline"
                       size="icon"
                       onClick={advancePrev}
                       disabled={safeQueue.length <= 1}
-                      title="[P] Previous"
-                      className="h-9 w-9"
+                      title="Previous person (P)"
+                      className="h-10 w-10"
                     >
                       <ChevronLeft className="h-4 w-4" />
                     </Button>
                     <Button
                       type="button"
                       onClick={handleDialCurrent}
-                      className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-1.5"
+                      className="h-10 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm gap-1.5 shadow-sm"
                     >
-                      <Phone className="h-4 w-4" /> [C] Dial Now
+                      <Phone className="h-4 w-4" /> Call Now
                     </Button>
-                    <Button type="button" variant="outline" onClick={advanceNext} disabled={safeQueue.length <= 1}>
-                      <SkipForward className="h-4 w-4 mr-1" /> [N] Skip
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={advanceNext}
+                      disabled={safeQueue.length <= 1}
+                      className="h-10 px-3 text-xs font-bold"
+                    >
+                      <SkipForward className="h-4 w-4 mr-1" /> Skip
                     </Button>
                   </div>
                 </div>
 
-                {scoreInfo && scoreInfo.reasons.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {scoreInfo.reasons.map((r, i) => (
-                      <Badge key={i} variant="outline" className="text-[10px]">
-                        {r}
-                      </Badge>
-                    ))}
+                {/* Clean human-readable Latest Note (strips raw bracket tokens) */}
+                <div className="rounded-xl border border-border/80 bg-background/80 p-3.5 text-sm leading-relaxed">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-amber-400 mb-1">
+                    Latest Note
                   </div>
-                )}
+                  <p className="text-foreground/95">
+                    {latestNote?.text
+                      ? String(latestNote.text).replace(/^(\[[^\]]*\]\s*)+/, '').trim() || String(latestNote.text)
+                      : 'No previous notes yet.'}
+                  </p>
+                </div>
 
-                <div className="rounded-xl border border-border/80 bg-background/70 p-3 text-xs">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 mr-2">
-                    Latest Note:
-                  </span>
-                  {latestNote ? latestNote.text : 'No previous notes logged.'}
+                {/* Optional Lead Details (tucked away cleanly so card stays calm) */}
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowLeadDetails((v) => !v)}
+                    className="text-xs font-semibold text-muted-foreground hover:text-foreground inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>{showLeadDetails ? 'Hide lead details' : 'Show lead details & talking tip'}</span>
+                  </button>
+                  {showLeadDetails && (
+                    <div className="mt-2 pt-2 border-t border-border/60 space-y-2 text-xs">
+                      <div className="text-amber-400/90 font-medium">
+                        Suggested question: &ldquo;{INZAN_SALES_BENCHMARKS.mandatoryCta}&rdquo;
+                      </div>
+                      {!isCurrentExpired && !isCurrentExpiring && (touchInfo || crmAudit) && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {touchInfo && (
+                            <Badge variant="outline" className="text-[10px] font-semibold">
+                              Touch {touchInfo.touchNumber}/5 ({touchInfo.timingLabel})
+                            </Badge>
+                          )}
+                          {slaInfo && slaInfo.status === 'breached' && (
+                            <Badge variant="outline" className="text-[10px] font-semibold border-red-500/40 text-red-400">
+                              {slaInfo.slaMinutes}m Response Missed
+                            </Badge>
+                          )}
+                          {crmAudit && (
+                            <Badge variant="outline" className="text-[10px] font-semibold">
+                              Profile {crmAudit.filledCount}/{crmAudit.totalCount}
+                              {!crmAudit.complete ? ` · Missing: ${crmAudit.missingFields[0]}` : ''}
+                            </Badge>
+                          )}
+                          {followUpExpiry && followUpExpiry.status !== 'not_applicable' && (
+                            <Badge variant="outline" className="text-[10px] font-semibold">
+                              {followUpExpiry.isOwnershipExpired
+                                ? `Inactive ${followUpExpiry.daysSinceLastComment}d`
+                                : `60d Clock: ${followUpExpiry.daysRemaining}d left`}
+                            </Badge>
+                          )}
+                        </div>
+                      )}
+                      {scoreInfo && scoreInfo.reasons.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {scoreInfo.reasons.map((r, i) => (
+                            <Badge key={i} variant="secondary" className="text-[10px]">
+                              {r}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -937,13 +911,21 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
                 </div>
               </div>
 
-              {/* Outcomes moved to sticky footer below so Convert/Sell is always visible */}
+              {/* Collapsible Up Next in Queue */}
               {upNextQueue.length > 0 && (
                 <div className="rounded-xl border border-border bg-muted/15 p-3 space-y-2">
-                  <div className="text-[10px] font-black uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                    <Users className="h-3.5 w-3.5 text-emerald-400" />
-                    Up Next in Queue ({safeQueue.length - clampedIndex - 1} remaining)
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowUpNext((v) => !v)}
+                    className="w-full text-[11px] font-bold uppercase tracking-wider text-muted-foreground hover:text-foreground flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Users className="h-3.5 w-3.5 text-emerald-400" />
+                      Up Next ({safeQueue.length - clampedIndex - 1} remaining)
+                    </span>
+                    <span className="text-[10px] normal-case">{showUpNext ? 'Hide' : 'Show'}</span>
+                  </button>
+                  {showUpNext && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                     {upNextQueue.map((item, offset) => {
                       const targetIdx = clampedIndex + 1 + offset;
@@ -983,23 +965,26 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
                       );
                     })}
                   </div>
+                  )}
                 </div>
               )}
             </div>
 
-            {/* Right: Live Bilingual Objection Crusher */}
+            {/* Right: Live Bilingual Reply Scripts (only takes space when opened) */}
+            {showObjections && (
             <div className="lg:col-span-5 rounded-2xl border border-border bg-muted/15 p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="text-xs font-black uppercase tracking-wider flex items-center gap-1.5 text-amber-400">
                   <ShieldQuestion className="h-4 w-4" />
-                  Objection Crusher ({lang.toUpperCase()})
+                  Reply Scripts ({lang.toUpperCase()})
                 </div>
                 <button
                   type="button"
-                  onClick={() => setShowObjections((v) => !v)}
-                  className="text-[11px] text-muted-foreground hover:text-foreground"
+                  onClick={() => setShowObjections(false)}
+                  aria-label="Hide reply scripts"
+                  className="text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
                 >
-                  {showObjections ? <X className="h-3.5 w-3.5" /> : 'Show'}
+                  <X className="h-4 w-4" />
                 </button>
               </div>
 
@@ -1082,6 +1067,7 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
                 </div>
               )}
             </div>
+            )}
           </div>
         )}
         </div>
@@ -1092,7 +1078,7 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
                 type="button"
                 variant="outline"
                 disabled={submitting}
-                className="min-h-[44px] sm:min-h-0 sm:h-10 text-xs font-bold border-sky-500/40 text-sky-400"
+                className="min-h-[44px] sm:min-h-0 sm:h-11 text-xs font-bold border-sky-500/40 text-sky-400"
                 onClick={() =>
                   void handleCompleteOutcome({
                     stage: 'Follow Up',
@@ -1102,13 +1088,13 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
                   })
                 }
               >
-                [1] Answered
+                Answered
               </Button>
               <Button
                 type="button"
                 variant="outline"
                 disabled={submitting}
-                className="min-h-[44px] sm:min-h-0 sm:h-10 text-xs font-bold border-rose-500/40 text-rose-400"
+                className="min-h-[44px] sm:min-h-0 sm:h-11 text-xs font-bold border-rose-500/40 text-rose-400"
                 onClick={() =>
                   void handleCompleteOutcome({
                     stage: 'Contacted',
@@ -1118,13 +1104,13 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
                   })
                 }
               >
-                [2] No Answer
+                No Answer
               </Button>
               <Button
                 type="button"
                 variant="outline"
                 disabled={submitting}
-                className="min-h-[44px] sm:min-h-0 sm:h-10 text-xs font-bold border-amber-500/40 text-amber-400"
+                className="min-h-[44px] sm:min-h-0 sm:h-11 text-xs font-bold border-amber-500/40 text-amber-400"
                 onClick={() =>
                   void handleCompleteOutcome({
                     stage: 'Follow Up',
@@ -1134,13 +1120,13 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
                   })
                 }
               >
-                [3] Callback
+                Callback
               </Button>
               <Button
                 type="button"
                 variant="outline"
                 disabled={submitting}
-                className="min-h-[44px] sm:min-h-0 sm:h-10 text-xs font-bold border-purple-500/40 text-purple-400"
+                className="min-h-[44px] sm:min-h-0 sm:h-11 text-xs font-bold border-purple-500/40 text-purple-400"
                 onClick={() =>
                   void handleCompleteOutcome({
                     stage: 'Trial',
@@ -1150,36 +1136,36 @@ export const PowerDialerModal: React.FC<PowerDialerModalProps> = ({
                   })
                 }
               >
-                [4] Book Trial
+                Book Trial
               </Button>
               <Button
                 type="button"
                 variant="outline"
                 disabled={submitting}
-                className="min-h-[44px] sm:min-h-0 sm:h-10 text-xs font-bold border-zinc-500/40 text-zinc-400"
+                className="min-h-[44px] sm:min-h-0 sm:h-11 text-xs font-bold border-zinc-500/40 text-zinc-400"
                 onClick={() =>
                   void handleCompleteOutcome({
                     stage: 'Lost',
                     interest: 'Not Interested',
                     outcome: 'Not Interested',
                     outOfSelection: true,
-                    defaultNote: 'Archived / DNC',
+                    defaultNote: 'Not Interested / Archived',
                   })
                 }
               >
-                <Ban className="h-3.5 w-3.5 mr-1" /> [6] Archive
+                <Ban className="h-3.5 w-3.5 mr-1" /> Not Interested
               </Button>
               <Button
                 type="button"
                 disabled={submitting}
-                className="min-h-[44px] sm:min-h-0 sm:h-10 text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white"
+                className="min-h-[44px] sm:min-h-0 sm:h-11 text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white"
                 onClick={() => {
                   onOpenChange(false);
                   onConvertLead(currentLead);
                 }}
               >
                 <Sparkles className="h-3.5 w-3.5 mr-1" />
-                {isCurrentExpired || isCurrentExpiring ? '[5] Renew' : '[5] Convert'}
+                {isCurrentExpired || isCurrentExpiring ? 'Renew' : 'Sign Up'}
               </Button>
             </div>
           </div>
