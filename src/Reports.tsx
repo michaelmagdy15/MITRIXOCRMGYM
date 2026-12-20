@@ -91,15 +91,15 @@ function KPICard({
       onClick={onClick}
       className={`border ${colors[color]} ${onClick ? 'cursor-pointer hover:scale-[1.01] transition-transform' : ''}`}
     >
-      <CardContent className="pt-5 pb-4">
-        <div className="flex items-start justify-between">
-          <div>
-            <p className="text-[11px] font-bold uppercase tracking-wider opacity-75 mb-1">{title}</p>
-            <p className="text-2xl font-extrabold">{value}</p>
+      <CardContent className="pt-4 pb-4 px-4">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-[11px] font-bold uppercase tracking-wider opacity-75 mb-1 truncate">{title}</p>
+            <p className="text-lg sm:text-xl font-extrabold tabular-nums whitespace-nowrap">{value}</p>
             <p className="text-xs opacity-70 mt-1">{subtitle}</p>
           </div>
-          <div className="p-2 rounded-lg bg-background/60">
-            <Icon className="h-5 w-5" />
+          <div className="p-2 rounded-lg bg-background/60 shrink-0">
+            <Icon className="h-4 w-4 sm:h-5 sm:w-5" />
           </div>
         </div>
       </CardContent>
@@ -780,12 +780,12 @@ export default function Reports() {
           </div>
 
           {/* Primary Hub Mode Toggle */}
-          <div className="flex items-center gap-1.5 rounded-2xl bg-muted/60 p-1.5 border border-border/60 w-full sm:w-auto max-w-full overflow-x-auto no-scrollbar">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 rounded-2xl bg-muted/60 p-1.5 border border-border/60 w-full sm:w-auto max-w-full">
             <button
               type="button"
               data-pill="true"
               onClick={() => setHubMode('visual')}
-              className={`flex-[1_0_auto] sm:flex-none whitespace-nowrap flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+              className={`whitespace-normal sm:whitespace-nowrap flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
                 hubMode === 'visual'
                   ? 'bg-primary text-primary-foreground shadow-md'
                   : 'text-muted-foreground hover:text-foreground'
@@ -798,7 +798,7 @@ export default function Reports() {
               type="button"
               data-pill="true"
               onClick={() => setHubMode('explorer')}
-              className={`flex-[1_0_auto] sm:flex-none whitespace-nowrap flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+              className={`whitespace-normal sm:whitespace-nowrap flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
                 hubMode === 'explorer'
                   ? 'bg-primary text-primary-foreground shadow-md'
                   : 'text-muted-foreground hover:text-foreground'
@@ -896,10 +896,10 @@ export default function Reports() {
           </div>
 
           {/* 6 Interactive Executive KPI Cards */}
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 2xl:grid-cols-6 gap-3.5">
             <KPICard
               title={periodFilter === 'all' ? 'Total Revenue' : 'Filtered Revenue'}
-              value={displayFilteredRevenue.toLocaleString() + ' LE'}
+              value={Math.round(displayFilteredRevenue).toLocaleString() + ' LE'}
               subtitle={`${displayFilteredTxCount.toLocaleString()} transactions`}
               icon={DollarSign}
               color="green"
@@ -907,7 +907,7 @@ export default function Reports() {
             />
             <KPICard
               title={t('reports.revenue_this_month')}
-              value={revenueThisMonth.toLocaleString() + ' LE'}
+              value={Math.round(revenueThisMonth).toLocaleString() + ' LE'}
               subtitle={format(now, 'MMMM yyyy')}
               icon={CreditCard}
               color="indigo"

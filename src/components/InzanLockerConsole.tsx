@@ -1478,14 +1478,14 @@ function InzanLockerConsole({
               <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Live Sync</span>
               <Clock className="h-4 w-4 text-sky-400" />
             </div>
-            <div className="flex items-center justify-between mt-1">
-              <span className="text-sm font-black text-foreground">{overview?.lockerExpiryHours || 3}h Expiry</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 mt-1">
+              <span className="text-sm font-black text-foreground whitespace-nowrap">{overview?.lockerExpiryHours || 3}h Expiry</span>
               <Button
                 size="sm"
                 variant="outline"
                 onClick={() => loadOverview(false)}
                 disabled={refreshing}
-                className="h-7 px-2 text-[10px] font-bold"
+                className="h-7 px-2 text-[10px] font-bold shrink-0"
               >
                 <RefreshCw className={`h-3 w-3 mr-1 ${refreshing ? 'animate-spin' : ''}`} />
                 Sync

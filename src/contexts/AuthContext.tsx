@@ -99,7 +99,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [pendingAccounts, setPendingAccounts] = useState<PendingAccount[]>([]);
   const [passwordResetRequests, setPasswordResetRequests] = useState<PasswordResetRequest[]>([]);
   const [isAuthReady, setIsAuthReady] = useState(false);
-  const [previewRole, setPreviewRole] = useState<UserRole | null>(null);
+  const [previewRole, setPreviewRoleState] = useState<UserRole | null>(() => {
+    try {
+      const saved = sessionStorage.getItem('mitrixo_preview_role_v1');
+      return saved ? (saved as UserRole) : null;
+    } catch {
+      return null;
+    }
+  });
+  const setPreviewRole = (role: UserRole | null) => {
+    setPreviewRoleState(role);
+    try {
+      if (role) {
+        sessionStorage.setItem('mitrixo_preview_role_v1', role);
+      } else {
+        sessionStorage.removeItem('mitrixo_preview_role_v1');
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  };
   const [authError, setAuthError] = useState<string | null>(null);
   const mobileRestoreAttemptedRef = useRef(false);
   const signupInProgressRef = useRef(false);
@@ -135,7 +154,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const effectiveRole = useMemo<UserRole | undefined>(() => {
-    if (currentUser && isAdmin(currentUser.role) && previewRole) {
+    if (
+      currentUser &&
+      (currentUser.role === 'crm_admin' || currentUser.role === 'super_admin') &&
+      previewRole
+    ) {
       return previewRole;
     }
     return currentUser?.role;
@@ -739,6 +762,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [currentUser?.id, currentUser?.role]);
 
   const logout = async () => {
+    setPreviewRole(null);
     clearMobileAuthSession();
     await logOut();
   };

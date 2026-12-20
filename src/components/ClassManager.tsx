@@ -1317,15 +1317,15 @@ export const ClassManager: React.FC = () => {
       </div>
 
       <Tabs defaultValue="classes" className="space-y-4">
-        <TabsList className="w-full sm:w-fit overflow-x-auto no-scrollbar">
-          <TabsTrigger value="classes" className="gap-2 text-xs font-bold">
-            <Calendar className="h-4 w-4" /> Class Schedule ({classes.length})
+        <TabsList className="flex flex-wrap gap-1 w-full sm:w-fit h-auto">
+          <TabsTrigger value="classes" className="gap-1.5 text-xs font-bold whitespace-nowrap">
+            <Calendar className="h-4 w-4 shrink-0" /> Class Schedule ({classes.length})
           </TabsTrigger>
-          <TabsTrigger value="master-library" className="gap-2 text-xs font-bold">
-            <BookOpen className="h-4 w-4" /> Master Class Library ({masterClasses.length})
+          <TabsTrigger value="master-library" className="gap-1.5 text-xs font-bold whitespace-nowrap">
+            <BookOpen className="h-4 w-4 shrink-0" /> Master Class Library ({masterClasses.length})
           </TabsTrigger>
-          <TabsTrigger value="analytics" className="gap-2 text-xs font-bold">
-            <Flame className="h-4 w-4" /> Analytics & Payroll
+          <TabsTrigger value="analytics" className="gap-1.5 text-xs font-bold whitespace-nowrap">
+            <Flame className="h-4 w-4 shrink-0" /> Analytics &amp; Payroll
           </TabsTrigger>
         </TabsList>
 
@@ -1467,7 +1467,141 @@ export const ClassManager: React.FC = () => {
           {/* Table of Classes */}
           <Card className="border bg-card/40">
             <CardContent className="p-0">
-              <div className="relative w-full overflow-x-auto">
+              {/* Mobile Card List (< md) */}
+              <div className="md:hidden divide-y divide-border/60">
+                {loading ? (
+                  <div className="p-10 text-center text-muted-foreground text-xs">
+                    <div className="flex items-center justify-center gap-2">
+                      <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-primary" />
+                      Loading studio classes...
+                    </div>
+                  </div>
+                ) : filteredClasses.length === 0 ? (
+                  <div className="p-10 text-center text-muted-foreground text-xs italic">
+                    No classes match the selected filter criteria.
+                  </div>
+                ) : (
+                  filteredClasses.map(cls => {
+                    const attendeesCount = cls.attendees?.length || 0;
+                    const waitlistCount = cls.waitlist?.length || 0;
+                    const checkedInCount = cls.checkedIn?.length || 0;
+                    const isFull = attendeesCount >= cls.capacity;
+                    return (
+                      <div
+                        key={cls.id}
+                        className={`p-3.5 space-y-2.5 ${cls.status === 'cancelled' ? 'bg-rose-500/[0.03] opacity-85' : ''}`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <p className={`font-extrabold text-sm uppercase ${cls.status === 'cancelled' ? 'line-through text-muted-foreground' : 'text-foreground'}`}>
+                                {cls.name}
+                              </p>
+                              {cls.status === 'cancelled' && (
+                                <Badge variant="destructive" className="bg-rose-500/10 text-rose-500 border border-rose-500/30 text-[9px] px-1.5 py-0 h-4 font-bold">
+                                  CANCELLED
+                                </Badge>
+                              )}
+                            </div>
+                            <p className="text-xs font-semibold text-muted-foreground mt-0.5">
+                              {cls.instructorName || 'Coach'}
+                              {cls.branch ? ` · ${cls.branch}` : ''}
+                            </p>
+                            {cls.instructorNoShow && (
+                              <Badge className="mt-1 bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-[9px] px-1.5 py-0 h-4 font-bold">
+                                INST. NO-SHOW
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="text-right shrink-0">
+                            {cls.price === 0 ? (
+                              <Badge variant="secondary" className="bg-emerald-500/10 text-emerald-600 border border-emerald-500/20 text-[10px]">
+                                Free
+                              </Badge>
+                            ) : (
+                              <span className="text-xs font-bold tabular-nums">{cls.price} EGP</span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                          <span className="font-semibold text-foreground">
+                            {safeFormatDate(cls.startTime, 'EEE, MMM d')} · {safeFormatTime(cls.startTime, 'HH:mm', '10:00')}–{safeFormatTime(cls.endTime, 'HH:mm', '11:00')}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => openRosterDialog(cls)}
+                            className="inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Badge
+                              variant={isFull ? 'destructive' : 'secondary'}
+                              className={`text-[11px] font-bold px-2 py-0.5 ${attendeesCount > 0 && !isFull ? 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20' : ''}`}
+                            >
+                              <Users className="h-3 w-3 mr-1 inline" />
+                              {attendeesCount}/{cls.capacity}
+                            </Badge>
+                            {checkedInCount > 0 && <span className="text-[10px] text-emerald-600 font-semibold">{checkedInCount} in</span>}
+                            {waitlistCount > 0 && <span className="text-[10px] text-amber-600 font-semibold">+{waitlistCount} WL</span>}
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="min-h-[36px] h-9 px-2.5 text-xs font-bold gap-1 border-primary/30 text-primary hover:bg-primary/10"
+                            onClick={() => openRosterDialog(cls)}
+                          >
+                            <Users className="h-3.5 w-3.5" />
+                            <span>Roster</span>
+                          </Button>
+                          <Button
+                            variant={cls.instructorNoShow ? 'default' : 'outline'}
+                            size="sm"
+                            className={`min-h-[36px] h-9 px-2 text-[11px] font-bold gap-1 ${cls.instructorNoShow ? 'bg-rose-600 hover:bg-rose-700 text-white' : 'border-rose-500/30 text-rose-600 hover:bg-rose-500/10'}`}
+                            onClick={() => handleToggleInstructorNoShow(cls)}
+                          >
+                            <UserX className="h-3.5 w-3.5" />
+                            <span>{cls.instructorNoShow ? 'Inst. NS' : 'No-Show'}</span>
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-9 w-9 p-0"
+                            onClick={() => openEditDialog(cls)}
+                            disabled={cls.status === 'cancelled'}
+                            aria-label="Edit Class"
+                          >
+                            <Edit className="h-4 w-4" />
+                          </Button>
+                          {cls.status !== 'cancelled' && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-9 px-2 text-xs font-semibold gap-1 text-amber-500 hover:bg-amber-500/10"
+                              onClick={() => handleOpenCancelDialog(cls)}
+                            >
+                              <XCircle className="h-4 w-4" />
+                              <span>Cancel</span>
+                            </Button>
+                          )}
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-9 w-9 p-0 text-red-500 hover:bg-red-500/10 ml-auto"
+                            onClick={() => handleOpenDeleteDialog(cls)}
+                            aria-label="Delete Class"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="hidden md:block relative w-full overflow-x-auto">
                 <table className="w-full caption-bottom text-sm">
                   <thead className="[&_tr]:border-b bg-muted/30">
                     <tr className="border-b">

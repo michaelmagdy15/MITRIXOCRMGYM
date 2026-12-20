@@ -4197,7 +4197,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
           ) : queueViewMode === 'table' ? (
             /* Zoho Deals-Style Compact Table View with Due Flag Ribbons */
             <Card>
-              <CardContent className="p-0 overflow-x-auto">
+              <CardContent className="p-0">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -4218,17 +4218,19 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                       <TableHead className="text-xs sticky left-9 z-20 bg-card shadow-[2px_0_4px_-2px_rgba(0,0,0,0.3)] min-w-[180px]">Lead / Phone</TableHead>
                       <TableHead className="text-xs text-center">Status</TableHead>
                       <TableHead className="text-xs">Stage</TableHead>
-                      <TableHead className="text-xs">Source</TableHead>
-                      <TableHead className="text-xs">Sales Rep</TableHead>
+                      <TableHead className="hidden xl:table-cell text-xs">Source</TableHead>
+                      <TableHead className="hidden lg:table-cell text-xs">Sales Rep</TableHead>
                       <TableHead className="text-xs max-w-[260px]">Latest Note</TableHead>
-                      <TableHead className="text-xs text-right w-14">Actions</TableHead>
+                      <TableHead className="sticky right-0 z-20 bg-card shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.3)] text-xs text-right w-14">Actions</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {bucketedLeads.length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={8} className="text-center text-xs text-muted-foreground py-10">
-                          No leads match this slot right now.
+                          {unifiedPipelinePool.length === 0
+                            ? 'No leads are assigned to you yet. Ask your Sales Manager to assign leads to your queue.'
+                            : 'No leads match this slot right now.'}
                         </TableCell>
                       </TableRow>
                     ) : (
@@ -4282,6 +4284,9 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                                   return reg ? <span className="ml-1.5 font-sans text-[10px] text-muted-foreground/80">· Reg {reg}</span> : null;
                                 })()}
                               </div>
+                              <div className="lg:hidden text-[10px] text-muted-foreground/90 mt-0.5 truncate">
+                                Rep: {repLabel}
+                              </div>
                             </TableCell>
                             <TableCell className="text-center">
                               {isExpiredMember ? (
@@ -4316,10 +4321,10 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                                 {lead.stage || 'New'}
                               </Badge>
                             </TableCell>
-                            <TableCell className="text-xs text-muted-foreground">
+                            <TableCell className="hidden xl:table-cell text-xs text-muted-foreground">
                               {lead.source || '—'}
                             </TableCell>
-                            <TableCell className="text-xs font-medium">{repLabel}</TableCell>
+                            <TableCell className="hidden lg:table-cell text-xs font-medium">{repLabel}</TableCell>
                             <TableCell className="text-[11px] text-muted-foreground max-w-[260px]">
                               <div className="truncate" title={latestNote?.text || undefined}>
                                 {cleanedNoteText || 'No notes yet'}
@@ -4333,7 +4338,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                                 );
                               })()}
                             </TableCell>
-                            <TableCell className="text-right w-14">
+                            <TableCell className="sticky right-0 z-10 bg-card shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.3)] text-right w-14">
                               {(() => {
                                 const waHref = lead.phone
                                   ? buildSmartSalesWhatsAppUrl(
@@ -4508,8 +4513,10 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
               {bucketedLeads.length === 0 ? (
                 <Card>
                   <CardContent className="p-10 text-center text-sm text-muted-foreground">
-                    No leads match this slot right now.
-                    {hideCalledToday &&
+                    {unifiedPipelinePool.length === 0
+                      ? 'No leads are assigned to you yet. Ask your Sales Manager to assign leads to your queue.'
+                      : 'No leads match this slot right now.'}
+                    {unifiedPipelinePool.length > 0 && hideCalledToday &&
                       ' Try disabling "Hide Called Today" to view already-called leads.'}
                   </CardContent>
                 </Card>

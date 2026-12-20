@@ -491,14 +491,14 @@ export function ContractConfirmationTab({
             <table className="w-full text-xs">
               <thead className="bg-muted/50 text-muted-foreground">
                 <tr>
-                  <th className="text-left p-2.5 font-semibold">Issue / Pay Date</th>
-                  <th className="text-left p-2.5 font-semibold">Member</th>
-                  <th className="text-left p-2.5 font-semibold">Package & Rep</th>
-                  <th className="text-right p-2.5 font-semibold">Official</th>
-                  <th className="text-right p-2.5 font-semibold">Recorded</th>
-                  <th className="text-left p-2.5 font-semibold">Tender Split</th>
-                  <th className="text-left p-2.5 font-semibold">Discount / GM Gate</th>
-                  <th className="text-right p-2.5 font-semibold">Accounting Confirm</th>
+                  <th className="text-left px-2 py-2 font-semibold whitespace-nowrap">Issue / Pay Date</th>
+                  <th className="text-left px-2 py-2 font-semibold">Member</th>
+                  <th className="text-left px-2 py-2 font-semibold">Package &amp; Rep</th>
+                  <th className="hidden xl:table-cell text-right px-2 py-2 font-semibold whitespace-nowrap">Official</th>
+                  <th className="text-right px-2 py-2 font-semibold whitespace-nowrap">Recorded</th>
+                  <th className="text-left px-2 py-2 font-semibold whitespace-nowrap">Tender Split</th>
+                  <th className="text-left px-2 py-2 font-semibold">Discount / Gate</th>
+                  <th className="text-right px-2 py-2 font-semibold whitespace-nowrap">Confirm</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
@@ -531,7 +531,7 @@ export function ContractConfirmationTab({
 
                     return (
                       <tr key={p.id} className="hover:bg-muted/30">
-                        <td className="p-2.5 whitespace-nowrap">
+                        <td className="px-2 py-2 whitespace-nowrap">
                           <div className="font-medium">{issueYmd || '—'}</div>
                           {isBackdated && (
                             <Badge variant="outline" className="text-[10px] mt-0.5 border-amber-500/40 text-amber-500">
@@ -539,23 +539,23 @@ export function ContractConfirmationTab({
                             </Badge>
                           )}
                         </td>
-                        <td className="p-2.5">
+                        <td className="px-2 py-2">
                           <div className="font-semibold">{p.client_name}</div>
                           {memberCode && (
                             <div className="text-[11px] text-muted-foreground font-mono">#{memberCode}</div>
                           )}
                         </td>
-                        <td className="p-2.5">
+                        <td className="px-2 py-2">
                           <div className="font-medium">{p.packageType}</div>
                           <div className="text-[11px] text-muted-foreground">
                             Rep: {repName}
                             {(p.coachName || p.coach_name) ? ` • Coach: ${p.coachName || p.coach_name}` : ''}
                           </div>
                         </td>
-                        <td className="p-2.5 text-right whitespace-nowrap text-muted-foreground">
+                        <td className="hidden xl:table-cell px-2 py-2 text-right whitespace-nowrap text-muted-foreground">
                           {formatEgp(officialPrice)}
                         </td>
-                        <td className="p-2.5 text-right whitespace-nowrap font-bold">
+                        <td className="px-2 py-2 text-right whitespace-nowrap font-bold">
                           {isComp ? (
                             <Badge className="bg-emerald-500/15 text-emerald-500 border-emerald-500/30">
                               <Gift className="w-3 h-3 mr-1" /> 0 EGP
@@ -563,11 +563,14 @@ export function ContractConfirmationTab({
                           ) : (
                             <span>{formatEgp(collected)}</span>
                           )}
+                          <div className="xl:hidden text-[10px] text-muted-foreground font-normal">
+                            List: {formatEgp(officialPrice)}
+                          </div>
                           {variance > 0 && !isComp && (
                             <div className="text-[10px] text-amber-500 font-normal">-{formatEgp(variance)}</div>
                           )}
                         </td>
-                        <td className="p-2.5 whitespace-nowrap">
+                        <td className="px-2 py-2 whitespace-nowrap">
                           {isComp ? (
                             <span className="text-muted-foreground">Complimentary</span>
                           ) : (
@@ -579,7 +582,7 @@ export function ContractConfirmationTab({
                             </div>
                           )}
                         </td>
-                        <td className="p-2.5">
+                        <td className="px-2 py-2">
                           {!discounted ? (
                             <span className="text-muted-foreground text-[11px]">Standard Rate</span>
                           ) : p.discountApprovalStatus === 'pending_gm' ? (
@@ -637,7 +640,7 @@ export function ContractConfirmationTab({
                             </div>
                           )}
                         </td>
-                        <td className="p-2.5 text-right whitespace-nowrap">
+                        <td className="px-2 py-2 text-right whitespace-nowrap">
                           <div className="flex flex-col items-end gap-1">
                             <Button
                               type="button"

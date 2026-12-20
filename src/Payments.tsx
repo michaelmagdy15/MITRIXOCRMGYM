@@ -3940,20 +3940,20 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                 <TableRow>
                   <TableHead className="pl-4">{t('payments.table.date')}</TableHead>
                   <TableHead>{t('payments.table.client')} & {t('payments.table.package')}</TableHead>
-                  <TableHead className="hidden sm:table-cell">Target Coach</TableHead>
+                  <TableHead className="hidden xl:table-cell">Target Coach</TableHead>
                   <TableHead>{t('payments.table.amount')}</TableHead>
                   {showTenderBreakdown && (
                     <>
-                      <TableHead className="hidden sm:table-cell text-right text-emerald-700 dark:text-emerald-300">Cash</TableHead>
-                      <TableHead className="hidden sm:table-cell text-right text-sky-700 dark:text-sky-300">Credit / Visa</TableHead>
-                      <TableHead className="hidden sm:table-cell text-right text-purple-700 dark:text-purple-300">InstaPay</TableHead>
+                      <TableHead className="hidden 2xl:table-cell text-right text-emerald-700 dark:text-emerald-300">Cash</TableHead>
+                      <TableHead className="hidden 2xl:table-cell text-right text-sky-700 dark:text-sky-300">Credit / Visa</TableHead>
+                      <TableHead className="hidden 2xl:table-cell text-right text-purple-700 dark:text-purple-300">InstaPay</TableHead>
                     </>
                   )}
                   <TableHead className="hidden md:table-cell">
                     {showTenderBreakdown ? 'Branch & Method Details' : `${t('payments.table.method')} & ${t('payments.table.branch')}`}
                   </TableHead>
                   <TableHead className="hidden lg:table-cell">{t('payments.table.sales_member')}</TableHead>
-                  <TableHead className="text-right pr-4 w-[108px]">{t('payments.table.actions')}</TableHead>
+                  <TableHead className="sticky right-0 z-10 bg-card/95 backdrop-blur text-right pr-4 w-[108px] shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.2)]">{t('payments.table.actions')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -4047,7 +4047,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
 
                             {/* Package & Coach stacked cleanly right under Client Name */}
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <Badge variant="outline" className="text-[10px] font-semibold bg-muted/30 max-w-[200px] truncate">
+                              <Badge variant="outline" className="text-[10px] font-semibold bg-muted/30 max-w-[240px] whitespace-normal text-left leading-tight">
                                 {payment.packageType || '—'}
                               </Badge>
                               {payment.linkedEntitlementId && (
@@ -4098,7 +4098,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                         </TableCell>
 
                         {/* Target Coach */}
-                        <TableCell className="hidden sm:table-cell py-3 align-top">
+                        <TableCell className="hidden xl:table-cell py-3 align-top">
                           {(() => {
                             const rawCoach =
                               payment.coachName ||
@@ -4231,7 +4231,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                             <>
                               {showTenderBreakdown && (
                               <>
-                              <TableCell className="hidden sm:table-cell py-3 align-top text-right whitespace-nowrap font-mono text-xs font-bold">
+                              <TableCell className="hidden 2xl:table-cell py-3 align-top text-right whitespace-nowrap font-mono text-xs font-bold">
                                 {tCols.cash > 0 ? (
                                   <span className="text-emerald-600 dark:text-emerald-400">
                                     {tCols.cash.toLocaleString()}
@@ -4240,7 +4240,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                                   <span className="text-muted-foreground/40">—</span>
                                 )}
                               </TableCell>
-                              <TableCell className="hidden sm:table-cell py-3 align-top text-right whitespace-nowrap font-mono text-xs font-bold">
+                              <TableCell className="hidden 2xl:table-cell py-3 align-top text-right whitespace-nowrap font-mono text-xs font-bold">
                                 {tCols.card > 0 ? (
                                   <span className="text-sky-600 dark:text-sky-400">
                                     {tCols.card.toLocaleString()}
@@ -4249,7 +4249,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                                   <span className="text-muted-foreground/40">—</span>
                                 )}
                               </TableCell>
-                              <TableCell className="hidden sm:table-cell py-3 align-top text-right whitespace-nowrap font-mono text-xs font-bold">
+                              <TableCell className="hidden 2xl:table-cell py-3 align-top text-right whitespace-nowrap font-mono text-xs font-bold">
                                 {tCols.instapay > 0 || tCols.hasInstapay ? (
                                   <div className="flex flex-col items-end gap-1">
                                     <span className="text-purple-600 dark:text-purple-400">
@@ -4314,6 +4314,54 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                                       </Badge>
                                     )}
                                   </div>
+                                  {showTenderBreakdown && (
+                                    <div className="hidden md:flex 2xl:hidden flex-wrap items-center gap-1 text-[10px] font-bold">
+                                      {tCols.cash > 0 && (
+                                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                          Cash {tCols.cash.toLocaleString()}
+                                        </span>
+                                      )}
+                                      {tCols.card > 0 && (
+                                        <span className="px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-600 dark:text-sky-400 tabular-nums">
+                                          Visa {tCols.card.toLocaleString()}
+                                        </span>
+                                      )}
+                                      {tCols.instapay > 0 && (
+                                        <span className="px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-600 dark:text-purple-400 tabular-nums">
+                                          IPN {tCols.instapay.toLocaleString()}
+                                        </span>
+                                      )}
+                                      {tCols.hasInstapay && (
+                                        <button
+                                          type="button"
+                                          disabled={!canReconcilePayments}
+                                          onClick={async () => {
+                                            if (!canReconcilePayments) return;
+                                            const nextVerified = !payment.instapayVerified;
+                                            await updatePayment(payment.id, {
+                                              instapayVerified: nextVerified,
+                                              instapayVerifiedBy: nextVerified ? (currentUser?.name || 'Admin') : '',
+                                              instapayVerifiedAt: nextVerified ? new Date().toISOString() : '',
+                                            } as any);
+                                          }}
+                                          title={
+                                            !canReconcilePayments
+                                              ? 'Requires payments.reconcile permission'
+                                              : payment.instapayVerified
+                                                ? `Verified by ${payment.instapayVerifiedBy || 'Admin'} — click to unverify`
+                                                : 'Click to verify InstaPay transfer in bank statement'
+                                          }
+                                          className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold border transition-colors ${
+                                            payment.instapayVerified
+                                              ? 'bg-emerald-500/15 text-emerald-600 border-emerald-500/30'
+                                              : 'bg-amber-500/15 text-amber-600 border-amber-500/30 hover:bg-amber-500/25'
+                                          } ${!canReconcilePayments ? 'opacity-60 cursor-not-allowed' : ''}`}
+                                        >
+                                          {payment.instapayVerified ? '✓ IPN' : '⏳ Verify'}
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
                                   {payment.instapayRef && (
                                     <span className="text-[10px] text-muted-foreground font-mono">
                                       #{payment.instapayRef}
@@ -4350,7 +4398,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                         </TableCell>
 
                         {/* Column 6: Compact Actions (WhatsApp + Thermal Receipt + ⋯ More Menu) */}
-                        <TableCell className="text-right pr-4 py-3 align-top whitespace-nowrap">
+                        <TableCell className="sticky right-0 z-10 bg-card group-hover:bg-muted/40 text-right pr-4 py-3 align-top whitespace-nowrap shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.2)]">
                           <div className="flex items-center justify-end gap-0.5">
                             {(() => {
                               const waUrl = buildWhatsAppPaymentReceiptUrl({

@@ -4000,7 +4000,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
             <TableHead>{t('members.table.status')} & {t('members.table.sessions')}</TableHead>
             <TableHead>{t('members.table.expiry_date')}{canViewGlobalDashboard ? ` & ${t('members.table.total_paid')}` : ''}</TableHead>
             <TableHead>Last Comment &amp; Follow-Up Status</TableHead>
-            {canViewGlobalDashboard && <TableHead className="hidden lg:table-cell">{t('leads.assigned_to')}</TableHead>}
+            {canViewGlobalDashboard && <TableHead className="hidden xl:table-cell">{t('leads.assigned_to')}</TableHead>}
             <TableHead className="text-right pr-4">{t('leads.table.actions')}</TableHead>
           </TableRow>
         </TableHeader>
@@ -4219,11 +4219,16 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                 ) : (
                   <span className="text-xs text-muted-foreground italic">No comment logged</span>
                 )}
+                {canViewGlobalDashboard && client.assignedTo && client.assignedTo !== 'unassigned' && (
+                  <div className="xl:hidden mt-1 text-[10px] text-muted-foreground truncate">
+                    Rep: <span className="font-medium text-foreground/80">{assignableSalesReps.find((u) => u.id === client.assignedTo)?.name || assignableSalesReps.find((u) => u.id === client.assignedTo)?.email || client.assignedTo}</span>
+                  </div>
+                )}
               </TableCell>
 
-              {/* Column 6: Sales Rep (lg+) */}
+              {/* Column 6: Sales Rep (xl+) */}
               {canViewGlobalDashboard && (
-                <TableCell className="hidden lg:table-cell py-3 align-top" onClick={(e) => e.stopPropagation()}>
+                <TableCell className="hidden xl:table-cell py-3 align-top" onClick={(e) => e.stopPropagation()}>
                   {(() => {
                     const isAssigned = isInzanTenant && Boolean(client.assignedTo && client.assignedTo !== 'unassigned');
                     const canReassign = isInzanTenant ? canReassignMemberSalesRep(currentUser) : true;
@@ -4321,7 +4326,10 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
           <h2 className="text-2xl font-bold tracking-tight">{t('members.title')}</h2>
-          <div className="flex gap-4 mt-1 text-xs text-muted-foreground font-semibold">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-xs text-muted-foreground font-semibold">
+            <span className="text-muted-foreground/80">
+              Loaded Members ({maleCount + femaleCount + otherGenderCount}):
+            </span>
             <span className="flex items-center gap-1">Male: <strong className="text-foreground">{maleCount}</strong></span>
             <span className="flex items-center gap-1">Female: <strong className="text-foreground">{femaleCount}</strong></span>
             {otherGenderCount > 0 && <span className="flex items-center gap-1">Other: <strong className="text-foreground">{otherGenderCount}</strong></span>}
@@ -4359,7 +4367,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
           </div>
 
           {/* Data Maintenance & Sync Toolbar */}
-          <div className="flex items-center gap-1 bg-muted/40 p-1 rounded-xl border border-border/50">
+          <div className="flex flex-wrap items-center gap-1 w-full sm:w-auto bg-muted/40 p-1 rounded-xl border border-border/50">
             <Button 
               variant="ghost" 
               size="sm" 
@@ -4931,48 +4939,48 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         {/* Tabs sit above the filter card so the selected table scope is always chosen first */}
-        <div className="overflow-x-auto pb-2 mb-3 -mx-4 px-4 sm:mx-0 sm:px-0 no-scrollbar">
-          <TabsList className="flex w-max sm:w-full bg-muted/50 rounded-lg p-1 justify-start sm:justify-center">
-            <TabsTrigger value="all" className="px-4 text-xs sm:text-sm">
+        <div className="pb-2 mb-3">
+          <TabsList className="flex flex-wrap gap-1 w-full h-auto bg-muted/50 rounded-lg p-1 justify-start">
+            <TabsTrigger value="all" className="px-3 py-1.5 text-xs sm:text-sm whitespace-nowrap">
               {isInzanTenant ? 'All Accounts' : 'All Current'} ({(d1TabTotals && !expiredLoaded ? d1TabTotals.totalClients : activeMembers.length + nearlyExpired.length + onHold.length + leadAccounts.length)})
             </TabsTrigger>
-            <TabsTrigger value="active" className="px-4 text-xs sm:text-sm">
+            <TabsTrigger value="active" className="px-3 py-1.5 text-xs sm:text-sm whitespace-nowrap">
               {isInzanTenant ? 'Active Members' : t('members.tabs.active')} ({loadingClients && d1TabTotals ? d1TabTotals.activeMembers + d1TabTotals.nearlyExpiredMembers : activeMembers.length + nearlyExpired.length})
             </TabsTrigger>
             {isInzanTenant && (
-              <TabsTrigger value="leads" className="px-4 text-xs sm:text-sm">
+              <TabsTrigger value="leads" className="px-3 py-1.5 text-xs sm:text-sm whitespace-nowrap">
                 Leads &amp; Prospects ({d1TabTotals && d1TabTotals.totalLeads > leadAccounts.length ? d1TabTotals.totalLeads : leadAccounts.length})
               </TabsTrigger>
             )}
-            <TabsTrigger value="hold" className="px-4 text-xs sm:text-sm">
+            <TabsTrigger value="hold" className="px-3 py-1.5 text-xs sm:text-sm whitespace-nowrap">
               {t('members.tabs.hold')} ({loadingClients && d1TabTotals ? d1TabTotals.holdMembers : onHold.length})
             </TabsTrigger>
-            <TabsTrigger value="expired" className="px-4 text-xs sm:text-sm">
+            <TabsTrigger value="expired" className="px-3 py-1.5 text-xs sm:text-sm whitespace-nowrap">
               {isInzanTenant ? 'Expired / Inactive' : t('members.tabs.expired')} ({(d1TabTotals && !expiredLoaded ? d1TabTotals.expiredMembers : usePagedExpiredD1 && serverExpiredPage.total > 0 ? serverExpiredPage.total : expired.length).toLocaleString()} all time)
             </TabsTrigger>
-            <TabsTrigger value="renewal" className="px-4 text-xs sm:text-sm bg-blue-500/10 text-blue-700 dark:text-blue-400 data-[state=active]:bg-blue-600 data-[state=active]:text-white transition-all">
+            <TabsTrigger value="renewal" className="px-3 py-1.5 text-xs sm:text-sm whitespace-nowrap bg-blue-500/10 text-blue-700 dark:text-blue-400 data-[state=active]:bg-blue-600 data-[state=active]:text-white transition-all">
               {t('members.tabs.renewal_pipeline')}
             </TabsTrigger>
-            <TabsTrigger value="referrals" className="px-4 text-xs sm:text-sm bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 data-[state=active]:bg-emerald-600 data-[state=active]:text-white transition-all">
+            <TabsTrigger value="referrals" className="px-3 py-1.5 text-xs sm:text-sm whitespace-nowrap bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 data-[state=active]:bg-emerald-600 data-[state=active]:text-white transition-all">
               Referrals ({referralRelationshipsCount})
             </TabsTrigger>
           </TabsList>
         </div>
 
         <div data-tour="clients-search-bar" className="flex flex-col gap-3 mb-4 bg-card p-3 sm:p-4 rounded-xl border shadow-sm">
-          {/* Row 1: Primary search & core filters */}
-          <div className="flex flex-col lg:flex-row lg:items-end gap-3">
-          <div className="flex-1 min-w-0 w-full space-y-1.5">
+          {/* Row 1: Full-width Primary search & ID # input */}
+          <div className="flex flex-col gap-3">
+          <div className="min-w-0 w-full space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2 ml-1">
               <Label className="text-xs font-semibold text-muted-foreground">
                 {searchMode === 'id' ? 'Search by ID / Barcode / Account # Only' : t('members.search_placeholder')}
               </Label>
-              <div className="inline-flex rounded-lg border border-border/70 bg-muted/40 p-0.5">
+              <div className="inline-flex shrink-0 rounded-lg border border-border/70 bg-muted/40 p-0.5">
                 <button
                   type="button"
                   data-compact="true"
                   onClick={() => setSearchMode('general')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold whitespace-nowrap transition-colors ${
                     searchMode === 'general'
                       ? 'bg-background text-foreground shadow-xs'
                       : 'text-muted-foreground hover:text-foreground'
@@ -4984,7 +4992,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                   type="button"
                   data-compact="true"
                   onClick={() => setSearchMode('id')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold whitespace-nowrap transition-colors ${
                     searchMode === 'id'
                       ? 'bg-primary text-primary-foreground shadow-xs'
                       : 'text-muted-foreground hover:text-foreground'
@@ -4998,7 +5006,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                     data-compact="true"
                     onClick={() => setPartialIdMatch(v => !v)}
                     title="Off: exact matches only. On: also show IDs, phones and names that contain what you typed."
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold whitespace-nowrap transition-colors ${
                       partialIdMatch
                         ? 'bg-amber-500 text-black shadow-xs'
                         : 'text-muted-foreground hover:text-foreground'
@@ -5081,9 +5089,10 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
             </div>
           </div>
           
-          <div className="flex flex-wrap items-end gap-2.5 w-full lg:w-auto">
+          {/* Row 2: Core filter dropdowns on a clean responsive grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 items-end w-full">
             {!(isInzanTenant || branches.length <= 1) && (
-              <div className="min-w-[155px] flex-1 sm:flex-initial space-y-1.5">
+              <div className="min-w-0 space-y-1.5">
                 <Label className="text-xs font-semibold text-muted-foreground ml-1">{t('leads.branch')}</Label>
                 <select 
                   className="block h-11 w-full rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 border-none"
@@ -5098,7 +5107,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
               </div>
             )}
 
-            <div className="min-w-[155px] flex-1 sm:flex-initial space-y-1.5">
+            <div className="min-w-0 space-y-1.5">
               <Label className="text-xs font-semibold text-muted-foreground ml-1">{t('leads.sort_by')}</Label>
               <div className="relative">
                 <ArrowUpDown className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
@@ -5114,7 +5123,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
               </div>
             </div>
 
-            <div className="min-w-[175px] flex-1 sm:flex-initial space-y-1.5">
+            <div className="min-w-0 space-y-1.5">
               <Label className="text-xs font-semibold text-muted-foreground ml-1">Category / Code</Label>
               <select 
                 className="block h-11 w-full rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring border-none"
@@ -5141,7 +5150,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
 
             {/* Assigned Rep filter — sales manager & CRM admin only */}
             {(currentUser?.role === 'manager' || currentUser?.role === 'crm_admin' || currentUser?.role === 'super_admin') && (
-              <div className="min-w-[175px] flex-1 sm:flex-initial space-y-1.5">
+              <div className="min-w-0 space-y-1.5">
                 <Label className="text-xs font-semibold text-muted-foreground ml-1">{t('leads.assigned_to')}</Label>
                 <select
                   className="block h-11 w-full rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 border-none"

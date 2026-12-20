@@ -42,16 +42,14 @@ export function SmartPWAInstallGate() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalling, setIsInstalling] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
-  const [minimized, setMinimized] = useState(() => {
-    try {
-      return localStorage.getItem('inzan_pwa_gate_seen_v1') === '1';
-    } catch {
-      return true;
-    }
-  });
+  // Always default minimized so the full-screen setup gate never blocks the CRM on phones.
+  const [minimized, setMinimized] = useState(true);
   const [isPermanentlyDismissed, setIsPermanentlyDismissed] = useState(() => {
     try {
-      return sessionStorage.getItem('pwa_gate_dismissed') === 'true';
+      return (
+        localStorage.getItem('inzan_pwa_banner_dismissed_v2') === '1' ||
+        sessionStorage.getItem('pwa_gate_dismissed') === 'true'
+      );
     } catch {
       return false;
     }
@@ -79,7 +77,7 @@ export function SmartPWAInstallGate() {
       /iPhone|iPad|iPod/i.test(ua) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     const android = /Android/i.test(ua);
-    const mobile = ios || android || window.innerWidth <= 768;
+    const mobile = (ios || android) && window.innerWidth < 768;
 
     // Detect if opened inside WhatsApp / Instagram / Facebook / QR Scanner in-app browser
     const inApp = /FBAN|FBAV|Instagram|WhatsApp|Line|Snapchat|MicroMessenger|wv\)/i.test(ua);
@@ -134,11 +132,13 @@ export function SmartPWAInstallGate() {
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     window.addEventListener('pwa-install-available', handleCustomPwaAvailable);
     window.addEventListener('appinstalled', handleAppInstalled);
+    window.addEventListener('resize', checkEnvironment);
 
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('pwa-install-available', handleCustomPwaAvailable);
       window.removeEventListener('appinstalled', handleAppInstalled);
+      window.removeEventListener('resize', checkEnvironment);
     };
   }, [checkEnvironment, appDisplayName]);
 
@@ -239,6 +239,7 @@ export function SmartPWAInstallGate() {
               onClick={() => {
                 try {
                   localStorage.setItem('inzan_pwa_gate_seen_v1', '1');
+                  localStorage.setItem('inzan_pwa_banner_dismissed_v2', '1');
                   sessionStorage.setItem('pwa_gate_dismissed', 'true');
                 } catch {}
                 setIsPermanentlyDismissed(true);

@@ -538,23 +538,19 @@ export default function Debtors() {
           <Table>
             <TableHeader className="bg-muted/40">
               <TableRow>
-                <TableHead className={isRtl ? 'text-right' : 'text-left'}>{currentLoc.memberName}</TableHead>
-                <TableHead className={isRtl ? 'text-right' : 'text-left'}>{currentLoc.memberId}</TableHead>
-                <TableHead className={isRtl ? 'text-right' : 'text-left'}>{currentLoc.mobile}</TableHead>
-                <TableHead className={isRtl ? 'text-right' : 'text-left'}>{currentLoc.salesRep}</TableHead>
-                <TableHead className={isRtl ? 'text-right' : 'text-left'}>{currentLoc.paymentDate}</TableHead>
-                <TableHead className={isRtl ? 'text-right' : 'text-left'}>{currentLoc.lastSeen}</TableHead>
-                <TableHead className={isRtl ? 'text-right' : 'text-left'}>{currentLoc.packageName}</TableHead>
-                <TableHead className={isRtl ? 'text-right' : 'text-left'}>{currentLoc.total}</TableHead>
-                <TableHead className={isRtl ? 'text-right' : 'text-left'}>{currentLoc.paid}</TableHead>
-                <TableHead className={isRtl ? 'text-right' : 'text-left'}>{currentLoc.remaining}</TableHead>
-                <TableHead className="text-center w-24">{currentLoc.actions}</TableHead>
+                <TableHead className={`sticky left-0 z-10 bg-muted/95 backdrop-blur min-w-[170px] ${isRtl ? 'text-right' : 'text-left'}`}>{currentLoc.memberName}</TableHead>
+                <TableHead className={`min-w-[160px] ${isRtl ? 'text-right' : 'text-left'}`}>{currentLoc.packageName} &amp; Rep</TableHead>
+                <TableHead className={`whitespace-nowrap ${isRtl ? 'text-right' : 'text-left'}`}>{currentLoc.paymentDate} / {currentLoc.lastSeen}</TableHead>
+                <TableHead className={`whitespace-nowrap ${isRtl ? 'text-right' : 'text-left'}`}>{currentLoc.total}</TableHead>
+                <TableHead className={`whitespace-nowrap ${isRtl ? 'text-right' : 'text-left'}`}>{currentLoc.paid}</TableHead>
+                <TableHead className={`whitespace-nowrap ${isRtl ? 'text-right' : 'text-left'}`}>{currentLoc.remaining}</TableHead>
+                <TableHead className="sticky right-0 z-10 bg-muted/95 backdrop-blur text-center w-24 shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.2)]">{currentLoc.actions}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {displayedDebtors.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={11} className="h-32 text-center text-muted-foreground">
+                  <TableCell colSpan={7} className="h-32 text-center text-muted-foreground">
                     {loadingServerDebtors ? currentLoc.loading : currentLoc.noDebtors}
                   </TableCell>
                 </TableRow>
@@ -566,85 +562,78 @@ export default function Debtors() {
                   const lastSeenIso = lastSeenByClient.get(d.clientId);
                   
                   return (
-                    <TableRow key={d.id} className="hover:bg-muted/20 transition-colors">
-                      <TableCell className="font-semibold text-sm">
-                        {client ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveTab('clients');
-                              setActiveClientId(client.id);
-                            }}
-                            className="text-primary hover:underline font-semibold text-sm text-left block"
-                          >
-                            {client.name}
-                          </button>
-                        ) : (
-                          d.client_name
-                        )}
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        <Badge variant="outline" className="rounded-md font-mono bg-muted/30">
-                          {client ? (
+                    <TableRow key={d.id} className="group hover:bg-muted/20 transition-colors">
+                      <TableCell className="sticky left-0 z-10 bg-card group-hover:bg-muted/40 py-2.5 align-top min-w-[170px]">
+                        <div className="flex flex-col gap-0.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {client ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveTab('clients');
+                                  setActiveClientId(client.id);
+                                }}
+                                className="text-primary hover:underline font-semibold text-sm text-left"
+                              >
+                                {client.name}
+                              </button>
+                            ) : (
+                              <span className="font-semibold text-sm">{d.client_name}</span>
+                            )}
+                            {client?.memberId && (
+                              <Badge variant="outline" className="rounded-md font-mono text-[10px] px-1.5 py-0 bg-muted/30">
+                                #{client.memberId}
+                              </Badge>
+                            )}
+                          </div>
+                          {client?.phone ? (
                             <button
                               type="button"
                               onClick={() => {
                                 setActiveTab('clients');
                                 setActiveClientId(client.id);
                               }}
-                              className="text-primary hover:underline font-mono"
+                              className="flex items-center gap-1 text-[11px] font-mono text-muted-foreground hover:text-primary hover:underline w-fit"
                             >
-                              {client.memberId || 'N/A'}
+                              <Phone className="h-3 w-3 shrink-0" />
+                              {client.phone}
                             </button>
                           ) : (
-                            'N/A'
+                            <span className="text-[11px] font-mono text-muted-foreground">N/A</span>
                           )}
-                        </Badge>
+                        </div>
                       </TableCell>
-                      <TableCell className="text-xs font-mono">
-                        {client?.phone ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveTab('clients');
-                              setActiveClientId(client.id);
-                            }}
-                            className="flex items-center gap-1 text-primary hover:underline"
-                          >
-                            <Phone className="h-3 w-3 text-muted-foreground" />
-                            {client.phone}
-                          </button>
-                        ) : 'N/A'}
+                      <TableCell className="py-2.5 align-top text-xs max-w-[210px]">
+                        <div className="font-medium text-foreground break-words leading-snug" title={d.packageType}>
+                          {d.packageType || 'N/A'}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground mt-0.5 truncate" title={resolvedRep}>
+                          {resolvedRep || '—'}
+                        </div>
                       </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
-                        {resolvedRep}
-                      </TableCell>
-                      <TableCell className="text-xs">
-                        <span className="flex items-center gap-1 font-mono">
-                          <Calendar className="h-3 w-3 text-muted-foreground" />
+                      <TableCell className="py-2.5 align-top text-xs whitespace-nowrap">
+                        <span className="flex items-center gap-1 font-mono text-foreground">
+                          <Calendar className="h-3 w-3 text-muted-foreground shrink-0" />
                           {formatDate(d.date)}
                         </span>
+                        <div className="text-[10px] font-mono text-muted-foreground mt-0.5">
+                          Seen: {lastSeenIso ? formatDate(lastSeenIso) : '—'}
+                        </div>
                       </TableCell>
-                      <TableCell className="text-xs font-mono text-muted-foreground">
-                        {lastSeenIso ? formatDate(lastSeenIso) : '—'}
-                      </TableCell>
-                      <TableCell className="text-xs max-w-[150px] truncate" title={d.packageType}>
-                        {d.packageType || 'N/A'}
-                      </TableCell>
-                      <TableCell className="text-xs font-semibold">
+                      <TableCell className="py-2.5 align-top text-xs font-semibold whitespace-nowrap tabular-nums">
                         {d.amount.toLocaleString()} LE
                       </TableCell>
-                      <TableCell className="text-xs text-emerald-600 font-semibold">
+                      <TableCell className="py-2.5 align-top text-xs text-emerald-600 font-semibold whitespace-nowrap tabular-nums">
                         {d.amount_paid.toLocaleString()} LE
                       </TableCell>
-                      <TableCell className="text-xs text-destructive font-bold">
+                      <TableCell className="py-2.5 align-top text-xs text-destructive font-bold whitespace-nowrap tabular-nums">
                         {remaining.toLocaleString()} LE
                       </TableCell>
-                      <TableCell className="text-center">
+                      <TableCell className="sticky right-0 z-10 bg-card group-hover:bg-muted/40 py-2.5 align-middle text-center shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.2)]">
                         <Button
                           size="sm"
                           onClick={() => handlePayClick(d)}
-                          className="h-8 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white font-medium text-xs px-3 shadow-sm flex items-center gap-1 mx-auto"
+                          className="h-8 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white font-medium text-xs px-3 shadow-sm flex items-center gap-1 mx-auto whitespace-nowrap"
                         >
                           <DollarSign className="h-3 w-3" />
                           <span>{currentLoc.pay}</span>

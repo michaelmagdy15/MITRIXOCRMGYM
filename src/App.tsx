@@ -644,8 +644,8 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
   return (
     <div ref={containerRef} className="relative w-full min-w-0">
       <div className={`flex ${compact ? 'flex-col sm:flex-row' : 'items-center'} gap-2 w-full min-w-0`}>
-        {/* Bar 1: Explicit ID-Only Search */}
-        <div className={`relative ${compact ? 'w-full sm:w-[165px]' : 'w-[140px] lg:w-[168px]'} shrink-0`}>
+        {/* Bar 1: Explicit ID-Only Search (hidden below xl on desktop header to avoid 1280px overlap; compact mobile drawer keeps both) */}
+        <div className={`relative ${compact ? 'w-full sm:w-[165px]' : 'hidden xl:block w-[140px] 2xl:w-[168px]'} shrink-0`}>
           <Hash className="absolute start-2.5 top-2.5 h-4 w-4 text-primary/80 pointer-events-none" />
           <Input
             type="search"
@@ -2996,7 +2996,7 @@ function AppContent() {
     <div className="min-h-[100dvh] bg-background text-foreground flex font-sans overflow-x-hidden">
       {/* Floating Exit Preview Banner — ALWAYS visible when preview is active */}
       {previewRole && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[9999] animate-in slide-in-from-bottom-4 duration-300">
+        <div className="fixed bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] md:bottom-4 left-1/2 -translate-x-1/2 z-[9999] animate-in slide-in-from-bottom-4 duration-300 max-w-[calc(100vw-1.5rem)]">
           <button
             onClick={() => setPreviewRole(null)}
             className="flex items-center gap-2 px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-black font-bold text-sm rounded-full shadow-lg shadow-amber-500/30 transition-colors"
@@ -3795,8 +3795,8 @@ function AppContent() {
         {/* Main Content Pane */}
         <div className="flex-1 flex flex-col min-w-0 h-[100dvh] overflow-hidden">
           {/* Header */}
-          <header className="relative z-30 apple-glass-bar border-b flex items-center justify-between gap-1.5 sm:gap-3 px-2.5 sm:px-6 flex-shrink-0 pt-[var(--safe-top)] ps-[max(0.625rem,var(--safe-left))] pe-[max(0.625rem,var(--safe-right))] min-h-[calc(3.75rem+var(--safe-top))]">
-            <div className="flex items-center gap-1.5 sm:gap-4 flex-1 min-w-0 overflow-hidden">
+          <header className="relative z-30 apple-glass-bar border-b flex items-center justify-between gap-1.5 sm:gap-2 xl:gap-3 px-2.5 sm:px-4 xl:px-6 flex-shrink-0 pt-[var(--safe-top)] ps-[max(0.625rem,var(--safe-left))] pe-[max(0.625rem,var(--safe-right))] min-h-[calc(3.75rem+var(--safe-top))]">
+            <div className="flex items-center gap-1.5 sm:gap-2 xl:gap-3 flex-1 min-w-0">
               {/* Hamburger button on mobile */}
               <Button 
                 variant="ghost" 
@@ -3941,7 +3941,7 @@ function AppContent() {
                   data-tour="header-lockers"
                   variant={activeTab === 'lockers' ? 'default' : 'outline'}
                   onClick={() => openLockersForMember()}
-                  className="hidden sm:inline-flex h-9 rounded-xl font-bold text-xs gap-1.5 shrink-0"
+                  className="hidden 2xl:inline-flex h-9 rounded-xl font-bold text-xs gap-1.5 shrink-0"
                   title="Open Smart Lockers Console"
                 >
                   <Lock className="h-3.5 w-3.5" />
@@ -3956,7 +3956,7 @@ function AppContent() {
                   size="sm"
                   variant={activeTab === 'guests-hub' ? 'default' : 'outline'}
                   onClick={() => navigateToTab('guests-hub')}
-                  className="hidden lg:inline-flex h-9 rounded-xl font-bold text-xs gap-1.5 shrink-0"
+                  className="hidden 2xl:inline-flex h-9 rounded-xl font-bold text-xs gap-1.5 shrink-0"
                   title="Open Guests, Referrals & Invites Hub"
                 >
                   <UserPlus className="h-3.5 w-3.5" />
@@ -4032,20 +4032,20 @@ function AppContent() {
                   title="Open or replay the step-by-step guided tour for your role"
                 >
                   <HelpCircle className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Guide</span>
+                  <span className="hidden xl:inline">Guide</span>
                 </Button>
               )}
 
               {/* Preview role selector (desktop only) */}
               {(currentUser.role === 'crm_admin' || currentUser.role === 'super_admin') && (
-                <div data-tour="preview-role-select" className="hidden sm:flex items-center space-x-2 h-8">
+                <div data-tour="preview-role-select" className="hidden lg:flex items-center space-x-2 h-8 shrink-0">
                   <Select 
                     value={previewRole || "none"} 
                     onValueChange={(v) => setPreviewRole(v === "none" ? null : v as any)}
                   >
-                    <SelectTrigger className={`h-8 w-[150px] text-xs ${previewRole ? 'border-amber-500 text-amber-600 font-medium' : ''}`}>
-                      <div className="flex items-center">
-                         {previewRole ? <Eye className="h-3.5 w-3.5 me-2" /> : <EyeOff className="h-3.5 w-3.5 me-2" />}
+                    <SelectTrigger className={`h-8 w-[136px] xl:w-[155px] shrink-0 text-xs ${previewRole ? 'border-amber-500 text-amber-600 font-medium' : ''}`}>
+                      <div className="flex items-center min-w-0 truncate">
+                         {previewRole ? <Eye className="h-3.5 w-3.5 me-1.5 shrink-0" /> : <EyeOff className="h-3.5 w-3.5 me-1.5 shrink-0" />}
                          <SelectValue placeholder="Preview Role" />
                       </div>
                     </SelectTrigger>
@@ -4071,7 +4071,7 @@ function AppContent() {
                   type="button"
                   onClick={() => navigateToTab('lockers')}
                   title="INZAN Smart Locker Bridge status — click to open Lockers Console"
-                  className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all shrink-0 cursor-pointer ${
+                  className={`hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all shrink-0 cursor-pointer ${
                     lockerWatchdog.state === 'bridge'
                       ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/20'
                       : lockerWatchdog.state === 'rescue'
