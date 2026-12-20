@@ -163,7 +163,7 @@ import {
   type SharedSalesCustomView,
 } from '../../utils/frappeSalesSuite';
 import { buildMemberProfileHref, handleSpaAnchorClick } from '../../utils/memberLink';
-import { cairoDayKey, formatCairoNoteDate, formatNoteMeta, monthBounds } from '../../utils/noteMeta';
+import { cairoCurrentMonthKey, cairoDayKey, formatCairoNoteDate, formatNoteMeta, monthBounds } from '../../utils/noteMeta';
 import { isLitePerfActive } from '../../utils/lowSpecPerf';
 import {
   canViewAllSalesRepNumbers,
@@ -336,6 +336,8 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
   }, [repFilter, isManagerView, currentUser, users]);
   const [radarMode, setRadarMode] = useState<RadarFilterMode>('none');
   const [monthFilter, setMonthFilter] = useState<string>('');
+  const [fromDateFilter, setFromDateFilter] = useState<string>('');
+  const [toDateFilter, setToDateFilter] = useState<string>('');
   const [sortMode, setSortMode] = useState<'hot' | 'newest'>('hot');
   const [searchQuery, setSearchQuery] = useState('');
   const [hideCalledToday, setHideCalledToday] = useState(false);
@@ -915,7 +917,8 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
     (branchFilter !== 'all' ? 1 : 0) +
     (scoreTierFilter !== 'all' ? 1 : 0) +
     (untouchedFilter !== 'all' ? 1 : 0) +
-    (notesFilter !== 'all' ? 1 : 0);
+    (notesFilter !== 'all' ? 1 : 0) +
+    (fromDateFilter || toDateFilter ? 1 : 0);
 
   const bucketedLeads = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -990,9 +993,12 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
         if (notesFilter === 'has_notes' && !hasNote) return false;
         if (notesFilter === 'no_notes' && hasNote) return false;
       }
-      if (monthFilter && !q) {
+      if ((monthFilter || fromDateFilter || toDateFilter) && !q) {
         const regDay = cairoDayKey(lead.createdAt || (lead as any).created_at || (lead as any).joinDate);
-        if (!regDay.startsWith(monthFilter)) return false;
+        if (!regDay) return false;
+        if (monthFilter && !regDay.startsWith(monthFilter)) return false;
+        if (fromDateFilter && regDay < fromDateFilter) return false;
+        if (toDateFilter && regDay > toDateFilter) return false;
       }
       if (q) {
         const hay = `${lead.name || ''} ${lead.phone || ''} ${lead.source || ''} ${lead.leadId || ''} ${lead.memberId || ''}`.toLowerCase();
@@ -1030,6 +1036,8 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
     untouchedFilter,
     notesFilter,
     monthFilter,
+    fromDateFilter,
+    toDateFilter,
     searchQuery,
     sortMode,
     activeRepUser,
@@ -1053,6 +1061,8 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
     scoreTierFilter,
     untouchedFilter,
     notesFilter,
+    fromDateFilter,
+    toDateFilter,
   ]);
 
   const effectiveBucketCounts = useMemo<Record<SalesBucketId, number>>(() => {
@@ -3298,7 +3308,11 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                   <Input
                     type="month"
                     value={monthFilter}
-                    onChange={(e) => setMonthFilter(e.target.value)}
+                    onChange={(e) => {
+                      setMonthFilter(e.target.value);
+                      setFromDateFilter('');
+                      setToDateFilter('');
+                    }}
                     aria-label="Filter leads by registration month"
                     className="h-9 w-[145px] text-xs"
                   />
@@ -3438,6 +3452,112 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                   </div>
                 )}
 
+                {showSegmentFilters && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[165px_165px_1fr] gap-2 items-end pt-1 border-t border-border/50">
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold uppercase text-muted-foreground">
+                        From Date
+                      </label>
+                      <Input
+                        type="date"
+                        value={fromDateFilter}
+                        onChange={(e) => {
+                          setMonthFilter('');
+                          setFromDateFilter(e.target.value);
+                        }}
+                        aria-label="Filter leads from date"
+                        className="h-9 md:h-8 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold uppercase text-muted-foreground">
+                        To Date
+                      </label>
+                      <Input
+                        type="date"
+                        value={toDateFilter}
+                        onChange={(e) => {
+                          setMonthFilter('');
+                          setToDateFilter(e.target.value);
+                        }}
+                        aria-label="Filter leads to date"
+                        className="h-9 md:h-8 text-xs"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-9 md:h-8 text-[11px] font-semibold"
+                        onClick={() => {
+                          const today = cairoDayKey(Date.now());
+                          setMonthFilter('');
+                          setFromDateFilter(today);
+                          setToDateFilter(today);
+                        }}
+                      >
+                        Today
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-9 md:h-8 text-[11px] font-semibold"
+                        onClick={() => {
+                          setMonthFilter('');
+                          setFromDateFilter(cairoDayKey(Date.now() - 6 * 86_400_000));
+                          setToDateFilter(cairoDayKey(Date.now()));
+                        }}
+                      >
+                        Last 7d
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-9 md:h-8 text-[11px] font-semibold"
+                        onClick={() => {
+                          setMonthFilter('');
+                          setFromDateFilter(cairoDayKey(Date.now() - 29 * 86_400_000));
+                          setToDateFilter(cairoDayKey(Date.now()));
+                        }}
+                      >
+                        Last 30d
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-9 md:h-8 text-[11px] font-semibold"
+                        onClick={() => {
+                          const bounds = monthBounds(cairoCurrentMonthKey());
+                          if (!bounds) return;
+                          setMonthFilter('');
+                          setFromDateFilter(bounds.from);
+                          setToDateFilter(bounds.to);
+                        }}
+                      >
+                        This Month
+                      </Button>
+                      {(fromDateFilter || toDateFilter) && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-9 md:h-8 text-[11px] text-rose-400"
+                          onClick={() => {
+                            setFromDateFilter('');
+                            setToDateFilter('');
+                          }}
+                        >
+                          Clear Dates
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {showSegmentFilters && (
@@ -3474,6 +3594,9 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                           setScoreTierFilter('all');
                           setUntouchedFilter('all');
                           setNotesFilter('all');
+                          setMonthFilter('');
+                          setFromDateFilter('');
+                          setToDateFilter('');
                         }}
                         className="h-7 text-[11px] text-rose-400"
                       >
