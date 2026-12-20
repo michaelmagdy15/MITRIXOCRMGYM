@@ -42,7 +42,13 @@ export function SmartPWAInstallGate() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalling, setIsInstalling] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
-  const [minimized, setMinimized] = useState(false);
+  const [minimized, setMinimized] = useState(() => {
+    try {
+      return localStorage.getItem('inzan_pwa_gate_seen_v1') === '1';
+    } catch {
+      return true;
+    }
+  });
   const [isPermanentlyDismissed, setIsPermanentlyDismissed] = useState(() => {
     try {
       return sessionStorage.getItem('pwa_gate_dismissed') === 'true';
@@ -200,11 +206,11 @@ export function SmartPWAInstallGate() {
     return null;
   }
 
-  // Minimized sticky bottom bar so user can still re-open the installer anytime
+  // Minimized sticky bottom bar (docked cleanly above safe-area bottom nav, dismissible)
   if (minimized && !forceInstallParam) {
     return (
-      <div className="fixed bottom-16 left-3 right-3 z-[9998] sm:left-auto sm:bottom-16 sm:right-4 sm:w-96 animate-in slide-in-from-bottom-4 duration-300">
-        <div className="flex items-center justify-between gap-3 rounded-2xl border border-border dark:border-white/15 bg-card/95 dark:bg-zinc-950/95 p-3 text-foreground dark:text-white shadow-2xl backdrop-blur-xl">
+      <div className="fixed bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] left-3 right-3 z-[40] sm:left-auto sm:bottom-4 sm:right-4 sm:w-96 animate-in slide-in-from-bottom-4 duration-300">
+        <div className="flex items-center justify-between gap-2.5 rounded-2xl border border-border dark:border-white/15 bg-card/95 dark:bg-zinc-950/95 p-2.5 text-foreground dark:text-white shadow-xl backdrop-blur-xl">
           <div className="flex items-center gap-3 min-w-0">
             <div className="h-11 w-11 rounded-xl bg-white p-1.5 shrink-0 flex items-center justify-center shadow-sm border border-border/60 dark:border-transparent">
               <img
@@ -232,11 +238,12 @@ export function SmartPWAInstallGate() {
               type="button"
               onClick={() => {
                 try {
+                  localStorage.setItem('inzan_pwa_gate_seen_v1', '1');
                   sessionStorage.setItem('pwa_gate_dismissed', 'true');
                 } catch {}
                 setIsPermanentlyDismissed(true);
               }}
-              className="h-8 w-8 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/10 flex items-center justify-center text-xs transition-colors shrink-0"
+              className="min-h-[44px] min-w-[44px] h-11 w-11 sm:min-h-0 sm:min-w-0 sm:h-8 sm:w-8 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/10 flex items-center justify-center text-xs transition-colors shrink-0"
               title="Dismiss prompt"
               aria-label="Dismiss prompt"
             >
@@ -249,7 +256,7 @@ export function SmartPWAInstallGate() {
   }
 
   return (
-    <div className="fixed inset-0 z-[99999] bg-black/90 backdrop-blur-xl flex flex-col items-center justify-between p-5 overflow-y-auto text-white animate-in fade-in duration-300">
+    <div className="fixed inset-0 z-[99999] bg-black/90 backdrop-blur-xl flex flex-col items-center justify-between p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] min-h-[100dvh] overflow-y-auto text-white animate-in fade-in duration-300">
       {/* Top Status Pill */}
       <div className="w-full max-w-md flex items-center justify-between pt-[env(safe-area-inset-top,8px)]">
         <Badge className="bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider gap-1.5">
@@ -258,8 +265,13 @@ export function SmartPWAInstallGate() {
         {!forceInstallParam && (
           <button
             type="button"
-            onClick={() => setMinimized(true)}
-            className="text-[11px] font-semibold text-zinc-400 hover:text-white underline underline-offset-4 px-2 py-1"
+            onClick={() => {
+              try {
+                localStorage.setItem('inzan_pwa_gate_seen_v1', '1');
+              } catch {}
+              setMinimized(true);
+            }}
+            className="min-h-[44px] text-[12px] font-semibold text-zinc-300 hover:text-white underline underline-offset-4 px-2 py-1"
           >
             Continue in browser
           </button>

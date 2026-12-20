@@ -1773,7 +1773,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
     dialerQueues.expiring.length;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-24 md:pb-0">
       {/* Power Dialer Zen Cockpit */}
       <PowerDialerModal
         open={dialerOpen}
@@ -4883,6 +4883,53 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
           </Button>
         </div>
       )}
+      {/* Sticky mobile bottom tab bar (320px–767px) with safe-area padding & 44px+ tap targets */}
+      <nav
+        aria-label="Sales Hub mobile navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-border bg-card/95 backdrop-blur-xl pb-[env(safe-area-inset-bottom,0px)]"
+      >
+        <div className="grid grid-cols-4 gap-0.5 px-1 py-1">
+          <button
+            type="button"
+            onClick={() => selectWorkspaceTab('queue')}
+            className={`min-h-[44px] flex flex-col items-center justify-center rounded-lg text-[10px] font-bold transition-colors ${
+              workspaceTab === 'queue' ? 'bg-primary/15 text-primary' : 'text-muted-foreground'
+            }`}
+          >
+            <LayoutList className="h-4 w-4 mb-0.5" />
+            Queue
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDialerInitialSource('current');
+              setDialerOpen(true);
+            }}
+            className="min-h-[44px] flex flex-col items-center justify-center rounded-lg text-[10px] font-bold text-emerald-400"
+          >
+            <Zap className="h-4 w-4 mb-0.5" />
+            Dialer
+          </button>
+          <button
+            type="button"
+            onClick={() => selectWorkspaceTab('members')}
+            className={`min-h-[44px] flex flex-col items-center justify-center rounded-lg text-[10px] font-bold transition-colors ${
+              workspaceTab === 'members' ? 'bg-primary/15 text-primary' : 'text-muted-foreground'
+            }`}
+          >
+            <Users className="h-4 w-4 mb-0.5" />
+            Members
+          </button>
+          <button
+            type="button"
+            onClick={() => setMoreToolsOpen(true)}
+            className="min-h-[44px] flex flex-col items-center justify-center rounded-lg text-[10px] font-bold text-muted-foreground"
+          >
+            <MoreHorizontal className="h-4 w-4 mb-0.5" />
+            More
+          </button>
+        </div>
+      </nav>
     </div>
   );
 });
