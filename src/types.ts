@@ -1102,6 +1102,12 @@ export interface FeatureFlags {
   salesHubSuite?: boolean;
   blacklistApprovalGate?: boolean;
   exactMemberSearch?: boolean;
+  simpleModeSwitcher?: boolean;
+  accountingHub?: boolean;
+  debtorsSidebarTab?: boolean;
+  dailyRevenueAudit?: boolean;
+  paymentsTenderBreakdown?: boolean;
+  monthFilterMembers?: boolean;
 }
 
 export interface CallCenterLog {

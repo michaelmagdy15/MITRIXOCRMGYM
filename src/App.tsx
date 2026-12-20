@@ -1880,6 +1880,10 @@ function AppContent() {
   const liveTelemetryEnabled = features?.liveTelemetry !== false;
   const guidedTourEnabled = features?.guidedTourWizard ?? isInzan;
   const simpleOtherToolsEnabled = features?.simpleModeOtherGymTools ?? isInzan;
+  const simpleModeSwitcherEnabled = features?.simpleModeSwitcher ?? isInzan;
+  const accountingHubEnabled = features?.accountingHub ?? isInzan;
+  const debtorsSidebarTabEnabled = features?.debtorsSidebarTab ?? isInzan;
+  const corporateDealsEnabled = features?.corporateDiscounts !== undefined ? features.corporateDiscounts : isInzan;
   const tenantTourPrefix = isStrike ? 'strike' : 'inzan';
   const tourBrandName = (branding?.companyName || '').trim() || (isStrike ? 'Strike' : 'INZAN Athletics');
 
@@ -2709,7 +2713,7 @@ function AppContent() {
       id: 'accounting',
       label: 'Accounting',
       icon: Calculator,
-      show: !isSgfOwnerScoped && (isManagerOrSama || canAny([
+      show: accountingHubEnabled && !isSgfOwnerScoped && (isManagerOrSama || canAny([
         'finance.view_hub',
         'finance.view_pnl',
         'finance.manage_expenses',
@@ -2727,7 +2731,7 @@ function AppContent() {
       id: 'debtors',
       label: 'Debtors & AR',
       icon: Receipt,
-      show: !isSgfOwnerScoped && (features.debtors === true) && (isManagerOrSama || canAny(['payments.view_debtors', 'finance.manage_ar_bnpl']))
+      show: debtorsSidebarTabEnabled && !isSgfOwnerScoped && (features.debtors === true) && (isManagerOrSama || canAny(['payments.view_debtors', 'finance.manage_ar_bnpl']))
     },
     { id: 'attendance', label: isInzan ? 'Check-in' : t('nav.attendance'), icon: Scan, show: (features.attendance !== false) && can('attendance.view') },
     {
@@ -2770,7 +2774,7 @@ function AppContent() {
       id: 'corporate-accounts',
       label: 'Corporate Deals',
       icon: Building2,
-      show: isManagerOrSama || canAny(['packages.view', 'packages.create', 'packages.edit'])
+      show: corporateDealsEnabled && (isManagerOrSama || canAny(['packages.view', 'packages.create', 'packages.edit']))
     },
     {
       id: 'lockers',
@@ -2838,7 +2842,7 @@ function AppContent() {
   ];
 
   const visibleNavItems = navItems.filter(item => item.show);
-  const canToggleAdvanced = isDedicatedSalesMode || isSgfOwnerScoped
+  const canToggleAdvanced = !simpleModeSwitcherEnabled || isDedicatedSalesMode || isSgfOwnerScoped
     ? false
     : isInzan
     ? canUserAccessAdvancedMode(currentUser)
@@ -2915,7 +2919,9 @@ function AppContent() {
       ],
     },
   ];
-  const uiMode: UiDisplayMode = isInzan
+  const uiMode: UiDisplayMode = !simpleModeSwitcherEnabled
+    ? 'advanced'
+    : isInzan
     ? resolveEffectiveUiMode(currentUser, localUiMode)
     : (canToggleAdvanced
         ? (localUiMode === 'simple' || localUiMode === 'advanced'
@@ -3959,7 +3965,7 @@ function AppContent() {
               )}
 
               {/* 1-Click Fast Sale Shortcut (Strike Front Desk & Quick Enrollment) */}
-              {!isInzan && (can('payments.create') || isManagerOrSama) && (
+              {simpleModeSwitcherEnabled && !isInzan && (can('payments.create') || isManagerOrSama) && (
                 <Button
                   type="button"
                   size="sm"
@@ -4624,7 +4630,7 @@ function AppContent() {
               </TabsContent>
             )}
 
-            {(isManagerOrSama || canAny([
+            {accountingHubEnabled && (isManagerOrSama || canAny([
               'finance.view_hub',
               'finance.view_pnl',
               'finance.manage_expenses',
@@ -4670,7 +4676,7 @@ function AppContent() {
               </TabsContent>
             )}
 
-            {(isManagerOrSama || canAny(['packages.view', 'packages.manage', 'payments.create'])) && (
+            {corporateDealsEnabled && (isManagerOrSama || canAny(['packages.view', 'packages.manage', 'payments.create'])) && (
               <TabsContent value="corporate-accounts" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
                 <CorporateAccountManager />
               </TabsContent>

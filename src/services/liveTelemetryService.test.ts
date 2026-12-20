@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   canAccessLiveTelemetry,
   getLiveTelemetryOwnerLabel,
@@ -261,4 +263,25 @@ assert.equal(strikeTour.some((s) => /inzan/i.test(s.title) || /inzan/i.test(s.bo
 const inzanTour = getTourStepsForTrack('manager_admin', 'INZAN Athletics');
 assert.equal(inzanTour[0].title, 'Welcome to INZAN Athletics CRM');
 
-console.log('enterprise liveTelemetryService + audit merge + tour tests passed!');
+// 6. Bravo (Strike) vs Sierra (INZAN) edition defaults stay isolated in SettingsContext
+const settingsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/contexts/SettingsContext.tsx'), 'utf8');
+for (const flag of [
+  'guidedTourWizard',
+  'simpleModeOtherGymTools',
+  'salesHubSuite',
+  'blacklistApprovalGate',
+  'exactMemberSearch',
+  'simpleModeSwitcher',
+  'accountingHub',
+  'debtorsSidebarTab',
+  'dailyRevenueAudit',
+  'paymentsTenderBreakdown',
+  'monthFilterMembers',
+  'customMemberProfile',
+  'corporateDiscounts',
+]) {
+  assert.match(settingsSrc, new RegExp(`${flag}:\\s*isDefaultInzan`), `Expected ${flag} to default to isDefaultInzan`);
+}
+assert.match(settingsSrc, /liveTelemetry:\s*true/, 'Expected liveTelemetry to remain enabled for owner-locked telemetry');
+
+console.log('enterprise liveTelemetryService + audit merge + tour + Bravo/Sierra defaults tests passed!');

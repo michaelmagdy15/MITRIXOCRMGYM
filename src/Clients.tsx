@@ -481,10 +481,18 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
   const [activeTab, setActiveTab] = useState('all');
   // Inzan-only: lifecycle view (leads + members), package date lock and delete confirmation
   const isInzanTenant = isTenantInzan() || getTenantId().toLowerCase().includes('inzan');
+  const simpleModeEnabled = features?.simpleModeSwitcher ?? isInzanTenant;
+  const exactSearchEnabled = features?.exactMemberSearch ?? isInzanTenant;
+  const monthFilterEnabled = features?.monthFilterMembers ?? isInzanTenant;
+  const blacklistApprovalEnabled = features?.blacklistApprovalGate ?? isInzanTenant;
+  const showBenefitsTab = features?.packageBenefitsEngine !== undefined ? features.packageBenefitsEngine : isInzanTenant;
+  const showInBodyTab = features?.nutrition !== undefined ? features.nutrition : isInzanTenant;
+  const showPointsTab = features?.pointsSystem !== false;
   const [simpleWizardOpen, setSimpleWizardOpen] = useState(false);
   const [simpleWizardClient, setSimpleWizardClient] = useState<Client | null>(null);
   const [forceFullTableInSimple, setForceFullTableInSimple] = useState(false);
   const resolvedSimpleMode = React.useMemo(() => {
+    if (!simpleModeEnabled) return false;
     if (typeof propSimpleMode === 'boolean') return propSimpleMode;
     try {
       const saved = currentUser?.id ? localStorage.getItem(`inzan_ui_mode_${currentUser.id}`) : null;
@@ -497,7 +505,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
     } catch {
       return isInzanTenant ? resolveEffectiveUiMode(currentUser, null) === 'simple' : false;
     }
-  }, [isInzanTenant, propSimpleMode, currentUser]);
+  }, [simpleModeEnabled, isInzanTenant, propSimpleMode, currentUser]);
   const canAdjustPackageDates = canOverridePackageDates(currentUser);
   const [pkgDeleteIdx, setPkgDeleteIdx] = useState<number | null>(null);
   const [dateAdjustIdx, setDateAdjustIdx] = useState<number | null>(null);
@@ -874,6 +882,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
   const [idSearchTerm, setIdSearchTerm] = useState('');
   const [searchMode, setSearchMode] = useState<'general' | 'id'>('general');
   const [partialIdMatch, setPartialIdMatch] = useState(false);
+  const effectivePartialMatch = !exactSearchEnabled || partialIdMatch;
   const [fullPageView, setFullPageView] = useState(false);
   const [filterBranch, setFilterBranch] = useState('All');
   const [filterRep, setFilterRep] = useState('all');
@@ -883,9 +892,16 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
   const [filterCategory, setFilterCategory] = useState('All');
   const [filterCoach, setFilterCoach] = useState('All');
   // Advanced criteria search (RedGITS-style): month + date range + lead from + source
-  const [filterMonth, setFilterMonth] = useState(() => cairoCurrentMonthKey());
-  const [filterFromDate, setFilterFromDate] = useState(() => monthBounds(cairoCurrentMonthKey())?.from || '');
-  const [filterToDate, setFilterToDate] = useState(() => monthBounds(cairoCurrentMonthKey())?.to || '');
+  const [filterMonth, setFilterMonth] = useState(() => (monthFilterEnabled ? cairoCurrentMonthKey() : ''));
+  const [filterFromDate, setFilterFromDate] = useState(() => (monthFilterEnabled ? monthBounds(cairoCurrentMonthKey())?.from || '' : ''));
+  const [filterToDate, setFilterToDate] = useState(() => (monthFilterEnabled ? monthBounds(cairoCurrentMonthKey())?.to || '' : ''));
+  useEffect(() => {
+    if (!monthFilterEnabled) {
+      setFilterMonth('');
+      setFilterFromDate('');
+      setFilterToDate('');
+    }
+  }, [monthFilterEnabled]);
   const [filterLeadFrom, setFilterLeadFrom] = useState('All');
   const [filterSource, setFilterSource] = useState('All');
   const [filterDateField, setFilterDateField] = useState<'joined' | 'expiry'>('joined');
@@ -3119,7 +3135,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
         return 0;
       }
 
-      if (!partialIdMatch) {
+      if (!effectivePartialMatch) {
         // Exact-only (default): "821" matches ID 821 only, never 1821 / 8210 / G821.
         const compacts = allCompact || allIds.map(id => id.replace(/\s|-/g, ''));
         for (let i = 0; i < allIds.length; i++) {
@@ -3184,7 +3200,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
             searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + 1000);
             return true;
           }
-          if (!partialIdMatch) {
+          if (!effectivePartialMatch) {
             // Exact mode (default): exact ID (above), exact phone, or whole-word name match only.
             const qDigits = convertArabicNumerals(term).replace(/\D/g, '');
             if (qDigits.length >= 7 && qDigits.length === term.replace(/[\s+\-()]/g, '').length) {
@@ -3410,7 +3426,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
     deferredGlobalSearchQuery,
     searchScope,
     searchMode,
-    partialIdMatch,
+    effectivePartialMatch,
     deferredFilterBranch,
     deferredFilterRep,
     userByIdMap,
@@ -4976,19 +4992,21 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                 >
                   IDs Only
                 </button>
-                <button
-                  type="button"
-                  data-compact="true"
-                  onClick={() => setPartialIdMatch(v => !v)}
-                  title="Off: exact matches only. On: also show IDs, phones and names that contain what you typed."
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
-                    partialIdMatch
-                      ? 'bg-amber-500 text-black shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {partialIdMatch ? 'Partial: ON' : 'Exact'}
-                </button>
+                {exactSearchEnabled && (
+                  <button
+                    type="button"
+                    data-compact="true"
+                    onClick={() => setPartialIdMatch(v => !v)}
+                    title="Off: exact matches only. On: also show IDs, phones and names that contain what you typed."
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                      partialIdMatch
+                        ? 'bg-amber-500 text-black shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {partialIdMatch ? 'Partial: ON' : 'Exact'}
+                  </button>
+                )}
               </div>
             </div>
             <div className="relative flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
@@ -5023,41 +5041,43 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                   </button>
                 )}
               </div>
-              <div className="relative w-full sm:w-[215px] shrink-0">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-primary select-none">#</span>
-                <Input
-                  placeholder="ID # (3075, Q, C, P, O)"
-                  title="Search by Member ID or Prefix Code: Q (SGF/Kickboxing), C (Cure Clinic), P (Partners/Family), O (Youth)"
-                  className="pl-7 pr-8 h-11 bg-muted/30 border border-primary/20 focus-visible:ring-1 font-mono text-sm"
-                  value={idSearchTerm}
-                  onFocus={() => clearHeaderSearch()}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    idSearchUserEditedRef.current = true;
-                    setIdSearchTerm(val);
-                    if (searchQuery) clearHeaderSearch();
-                  }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
-                />
-                {idSearchTerm && (
-                  <button
-                    type="button"
-                    data-compact="true"
-                    onClick={() => {
-                      idSearchUserEditedRef.current = false;
-                      setIdSearchTerm('');
-                      if (!searchTerm.trim()) {
-                        setClientLookupQuery?.('');
-                      }
-                      clearHeaderSearch();
+              {isInzanTenant && (
+                <div className="relative w-full sm:w-[215px] shrink-0">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-primary select-none">#</span>
+                  <Input
+                    placeholder="ID # (3075, Q, C, P, O)"
+                    title="Search by Member ID or Prefix Code: Q (SGF/Kickboxing), C (Cure Clinic), P (Partners/Family), O (Youth)"
+                    className="pl-7 pr-8 h-11 bg-muted/30 border border-primary/20 focus-visible:ring-1 font-mono text-sm"
+                    value={idSearchTerm}
+                    onFocus={() => clearHeaderSearch()}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      idSearchUserEditedRef.current = true;
+                      setIdSearchTerm(val);
+                      if (searchQuery) clearHeaderSearch();
                     }}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 h-6 w-6 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground"
-                    title="Clear ID filter"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
+                    onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
+                  />
+                  {idSearchTerm && (
+                    <button
+                      type="button"
+                      data-compact="true"
+                      onClick={() => {
+                        idSearchUserEditedRef.current = false;
+                        setIdSearchTerm('');
+                        if (!searchTerm.trim()) {
+                          setClientLookupQuery?.('');
+                        }
+                        clearHeaderSearch();
+                      }}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 h-6 w-6 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground"
+                      title="Clear ID filter"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
           
@@ -5144,7 +5164,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                 (filterCorporate !== 'All' ? 1 : 0) +
                 (filterLeadFrom !== 'All' ? 1 : 0) +
                 (filterSource !== 'All' ? 1 : 0) +
-                (filterMonth || filterFromDate || filterToDate ? 1 : 0);
+                (monthFilterEnabled && (filterMonth || filterFromDate || filterToDate) ? 1 : 0);
               return (
                 <Button
                   type="button"
@@ -5229,61 +5249,65 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
           </div>
 
           <div className="flex flex-col md:flex-row items-end gap-3 flex-wrap">
-            <div className="w-full md:w-[165px] space-y-1.5">
-              <Label className="text-xs font-semibold text-muted-foreground ml-1">Month</Label>
-              <Input
-                type="month"
-                className="h-11 bg-muted/30 border-none"
-                value={filterMonth}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setFilterMonth(val);
-                  const b = monthBounds(val);
-                  if (b) {
-                    setFilterFromDate(b.from);
-                    setFilterToDate(b.to);
-                  } else {
-                    setFilterFromDate('');
-                    setFilterToDate('');
-                  }
-                }}
-              />
-            </div>
-            <div className="w-full md:w-[155px] space-y-1.5">
-              <Label className="text-xs font-semibold text-muted-foreground ml-1">Date Type</Label>
-              <select
-                className="block h-11 w-full rounded-md bg-muted/30 px-3 text-sm border-none focus:outline-none focus:ring-1 focus:ring-ring"
-                value={filterDateField}
-                onChange={(e) => setFilterDateField(e.target.value as 'joined' | 'expiry')}
-              >
-                <option value="joined">Joined / Added</option>
-                <option value="expiry">Membership Expiry</option>
-              </select>
-            </div>
-            <div className="w-full md:w-[160px] space-y-1.5">
-              <Label className="text-xs font-semibold text-muted-foreground ml-1">From Date</Label>
-              <Input
-                type="date"
-                className="h-11 bg-muted/30 border-none"
-                value={filterFromDate}
-                onChange={(e) => {
-                  setFilterMonth('');
-                  setFilterFromDate(e.target.value);
-                }}
-              />
-            </div>
-            <div className="w-full md:w-[160px] space-y-1.5">
-              <Label className="text-xs font-semibold text-muted-foreground ml-1">To Date</Label>
-              <Input
-                type="date"
-                className="h-11 bg-muted/30 border-none"
-                value={filterToDate}
-                onChange={(e) => {
-                  setFilterMonth('');
-                  setFilterToDate(e.target.value);
-                }}
-              />
-            </div>
+            {monthFilterEnabled && (
+              <>
+                <div className="w-full md:w-[165px] space-y-1.5">
+                  <Label className="text-xs font-semibold text-muted-foreground ml-1">Month</Label>
+                  <Input
+                    type="month"
+                    className="h-11 bg-muted/30 border-none"
+                    value={filterMonth}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFilterMonth(val);
+                      const b = monthBounds(val);
+                      if (b) {
+                        setFilterFromDate(b.from);
+                        setFilterToDate(b.to);
+                      } else {
+                        setFilterFromDate('');
+                        setFilterToDate('');
+                      }
+                    }}
+                  />
+                </div>
+                <div className="w-full md:w-[155px] space-y-1.5">
+                  <Label className="text-xs font-semibold text-muted-foreground ml-1">Date Type</Label>
+                  <select
+                    className="block h-11 w-full rounded-md bg-muted/30 px-3 text-sm border-none focus:outline-none focus:ring-1 focus:ring-ring"
+                    value={filterDateField}
+                    onChange={(e) => setFilterDateField(e.target.value as 'joined' | 'expiry')}
+                  >
+                    <option value="joined">Joined / Added</option>
+                    <option value="expiry">Membership Expiry</option>
+                  </select>
+                </div>
+                <div className="w-full md:w-[160px] space-y-1.5">
+                  <Label className="text-xs font-semibold text-muted-foreground ml-1">From Date</Label>
+                  <Input
+                    type="date"
+                    className="h-11 bg-muted/30 border-none"
+                    value={filterFromDate}
+                    onChange={(e) => {
+                      setFilterMonth('');
+                      setFilterFromDate(e.target.value);
+                    }}
+                  />
+                </div>
+                <div className="w-full md:w-[160px] space-y-1.5">
+                  <Label className="text-xs font-semibold text-muted-foreground ml-1">To Date</Label>
+                  <Input
+                    type="date"
+                    className="h-11 bg-muted/30 border-none"
+                    value={filterToDate}
+                    onChange={(e) => {
+                      setFilterMonth('');
+                      setFilterToDate(e.target.value);
+                    }}
+                  />
+                </div>
+              </>
+            )}
             <div className="w-full md:w-[180px] space-y-1.5">
               <Label className="text-xs font-semibold text-muted-foreground ml-1">Lead From</Label>
               <select
@@ -5306,7 +5330,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                 {sourceOptions.map((v) => <option key={v} value={v}>{v}</option>)}
               </select>
             </div>
-            {(filterMonth || filterFromDate || filterToDate || filterLeadFrom !== 'All' || filterSource !== 'All' || filterGender !== 'All' || filterCoach !== 'All' || filterCorporate !== 'All') && (
+            {((monthFilterEnabled && (filterMonth || filterFromDate || filterToDate)) || filterLeadFrom !== 'All' || filterSource !== 'All' || filterGender !== 'All' || filterCoach !== 'All' || filterCorporate !== 'All') && (
               <Button
                 type="button"
                 variant="ghost"
@@ -5329,7 +5353,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
           </div>
           )}
 
-          {(filterMonth || filterFromDate || filterToDate) && (() => {
+          {monthFilterEnabled && (filterMonth || filterFromDate || filterToDate) && (() => {
             const label = filterMonth ? (monthBounds(filterMonth)?.label || filterMonth) : `${filterFromDate || 'Start'} → ${filterToDate || 'Now'}`;
             const scopePrefix = filterDateField === 'expiry' ? 'Expiring in' : 'Added in';
             const paused = Boolean(deferredSearchTerm.trim() || deferredIdSearchTerm.trim() || deferredGlobalSearchQuery.trim());
@@ -5865,7 +5889,9 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                     { value: 'freeze', label: 'Freeze', icon: <Calendar className="h-3.5 w-3.5" /> },
                     { value: 'documents', label: 'Documents', icon: <FileText className="h-3.5 w-3.5" /> },
                     { value: 'transfers', label: 'Transfers', icon: <ArrowUpDown className="h-3.5 w-3.5" /> },
-                  ].map((tab) => (
+                  ]
+                    .filter((tab) => (tab.value !== 'benefits' || showBenefitsTab) && (tab.value !== 'inbody' || showInBodyTab) && (tab.value !== 'points' || showPointsTab))
+                    .map((tab) => (
                     <TabsTrigger
                       key={tab.value}
                       value={tab.value}
@@ -5891,16 +5917,46 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                         <p className="text-[11px] sm:text-xs font-bold uppercase tracking-wider sm:tracking-widest text-foreground leading-snug">Member Details &amp; Profile Information</p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="h-7 text-xs font-semibold px-2.5 border-emerald-500/30 text-emerald-600 hover:bg-emerald-500/10"
-                          onClick={() => setMemberProfileTab('benefits')}
-                        >
-                          <Gift className="h-3.5 w-3.5 mr-1" /> Member Benefits
-                        </Button>
+                        {showBenefitsTab && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-7 text-xs font-semibold px-2.5 border-emerald-500/30 text-emerald-600 hover:bg-emerald-500/10"
+                            onClick={() => setMemberProfileTab('benefits')}
+                          >
+                            <Gift className="h-3.5 w-3.5 mr-1" /> Member Benefits
+                          </Button>
+                        )}
                         {can('members.blacklist') && isClientBlacklisted(activeClient) && (
-                          <BlacklistRestoreButton client={activeClient} currentUser={currentUser} size="sm" />
+                          blacklistApprovalEnabled ? (
+                            <BlacklistRestoreButton client={activeClient} currentUser={currentUser} size="sm" />
+                          ) : (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-7 text-xs font-semibold px-2.5 border-emerald-500/40 bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20"
+                              onClick={async () => {
+                                if (!window.confirm(`Remove ${activeClient.name} from Blacklist?`)) return;
+                                const actorName = currentUser?.name || currentUser?.email || 'Manager';
+                                try {
+                                  await updateClient(activeClient.id, {
+                                    isBlacklisted: false,
+                                    outOfSelection: false,
+                                    blacklistedAt: null,
+                                    blacklistedBy: null,
+                                    blacklistedById: null,
+                                    blacklistReason: null,
+                                  } as any);
+                                  await addAuditLog('UPDATE', 'CLIENT', activeClient.id, `Removed ${activeClient.name} from Blacklist`, actorName).catch(() => {});
+                                  toast.success(`${activeClient.name} restored from Blacklist.`);
+                                } catch (err: any) {
+                                  toast.error(err?.message || 'Failed to restore member.');
+                                }
+                              }}
+                            >
+                              <Ban className="h-3.5 w-3.5 mr-1" /> Remove Blacklist
+                            </Button>
+                          )
                         )}
                         {can('members.blacklist') && !isClientBlacklisted(activeClient) && (
                           <Button

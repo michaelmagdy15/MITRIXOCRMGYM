@@ -160,6 +160,12 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode; isAuthentic
     salesHubSuite: isDefaultInzan,
     blacklistApprovalGate: isDefaultInzan,
     exactMemberSearch: isDefaultInzan,
+    simpleModeSwitcher: isDefaultInzan,
+    accountingHub: isDefaultInzan,
+    debtorsSidebarTab: isDefaultInzan,
+    dailyRevenueAudit: isDefaultInzan,
+    paymentsTenderBreakdown: isDefaultInzan,
+    monthFilterMembers: isDefaultInzan,
   });
 
   // Storefront CMS config

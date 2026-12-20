@@ -268,6 +268,7 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
   // receive the full dataset when canViewGlobalDashboard is true. For reps, they only see their own.
   const allClients = contextClients;
   const isInzan = isTenantInzan() || getTenantId().toLowerCase().includes('inzan');
+  const dailyRevenueAuditEnabled = features?.dailyRevenueAudit ?? isInzan;
   const hideFinancialTargetsForFrontDesk = isFrontDeskUser(currentUser);
   const isFrontDeskDashboard = isInzan && hideFinancialTargetsForFrontDesk;
   const canViewLeadsKpiCard = !isFrontDeskDashboard || can('leads.view_all') || can('leads.view_assigned_only') || can('leads.create');
@@ -1613,19 +1614,21 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
       {isInzan && <InzanExecutiveRedFlags onNavigateTab={(tab) => setActiveTab(tab)} />}
 
       {isFrontDeskDashboard ? (
-        <InzanDailyRevenueSummary
-          payments={payments}
-          users={users}
-          onSelectMember={(clientId) => {
-            setActiveClientId(clientId);
-            setActiveTab('clients');
-          }}
-        />
+        dailyRevenueAuditEnabled ? (
+          <InzanDailyRevenueSummary
+            payments={payments}
+            users={users}
+            onSelectMember={(clientId) => {
+              setActiveClientId(clientId);
+              setActiveTab('clients');
+            }}
+          />
+        ) : null
       ) : (
         kpiStatCardsSection
       )}
 
-      {!isFrontDeskDashboard && canViewGlobalDashboard && !hideFinancialTargetsForFrontDesk && (
+      {dailyRevenueAuditEnabled && !isFrontDeskDashboard && canViewGlobalDashboard && !hideFinancialTargetsForFrontDesk && (
         <InzanDailyRevenueSummary
           payments={payments}
           users={users}

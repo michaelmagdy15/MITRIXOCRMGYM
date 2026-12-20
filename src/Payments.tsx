@@ -157,7 +157,10 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
 
   const isInzan = isTenantInzan(branding?.companyName) || getTenantId() === 'inzanathletics';
+  const simpleModeEnabled = features?.simpleModeSwitcher ?? isInzan;
+  const showTenderBreakdown = features?.paymentsTenderBreakdown ?? isInzan;
   const resolvedSimpleMode = React.useMemo(() => {
+    if (!simpleModeEnabled) return false;
     if (typeof propSimpleMode === 'boolean') return propSimpleMode;
     try {
       const saved = currentUser?.id ? localStorage.getItem(`inzan_ui_mode_${currentUser.id}`) : null;
@@ -170,7 +173,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
     } catch {
       return isInzan ? resolveEffectiveUiMode(currentUser, null) === 'simple' : false;
     }
-  }, [isInzan, propSimpleMode, currentUser]);
+  }, [simpleModeEnabled, isInzan, propSimpleMode, currentUser]);
   const [simplePaymentOpen, setSimplePaymentOpen] = useState(false);
   const [simpleWizardClient, setSimpleWizardClient] = useState<Client | null>(null);
   const [hasOpenedAdvancedPos, setHasOpenedAdvancedPos] = useState<boolean>(isNewPaymentOpen);
@@ -3034,7 +3037,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
             </div>
 
             <div className="space-y-3">
-              {(() => {
+              {showTenderBreakdown ? (() => {
                 const selClientObj = clientId && !isWalkInGuest ? findClientById(clientId) : undefined;
                 const walletBal = Number((selClientObj as any)?.walletBalance || 0);
                 const syncedLegs: PaymentTenderLeg[] =
@@ -3080,7 +3083,29 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                     walletBalance={walletBal}
                   />
                 );
-              })()}
+              })() : (
+                <div className="space-y-2">
+                  <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">
+                    {t('payments.payment_method')}
+                  </Label>
+                  <select
+                    className="flex h-12 w-full rounded-xl border border-input bg-background px-3.5 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-ring"
+                    value={method}
+                    onChange={(e) => {
+                      const nextMethod = e.target.value as Payment['method'];
+                      setMethod(nextMethod);
+                      setUseSplitTender(false);
+                      setPaymentTenders([{ method: nextMethod, amount: pricingBreakdown.amountPaid }]);
+                    }}
+                  >
+                    <option value="Cash">{t('dashboard.cash')}</option>
+                    <option value="Credit Card">{t('dashboard.visa')}</option>
+                    <option value="Instapay">{t('dashboard.instapay')}</option>
+                    <option value="Bank Transfer">{t('common.bank_transfer')}</option>
+                    <option value="Other">{t('common.other')}</option>
+                  </select>
+                </div>
+              )}
             </div>
 
             {paymentTenders.some((l) => l.method === 'Instapay') && (
@@ -3606,10 +3631,14 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                 <option value="Cash">{t('dashboard.cash')}</option>
                 <option value="Credit Card">{t('dashboard.visa')}</option>
                 <option value="Instapay">{t('dashboard.instapay')}</option>
-                <option value="ValU">ValU</option>
-                <option value="Sympl">Sympl</option>
-                <option value="Souhoola">Souhoola</option>
-                <option value="Fawry">Fawry</option>
+                {showTenderBreakdown && (
+                  <>
+                    <option value="ValU">ValU</option>
+                    <option value="Sympl">Sympl</option>
+                    <option value="Souhoola">Souhoola</option>
+                    <option value="Fawry">Fawry</option>
+                  </>
+                )}
                 <option value="Bank Transfer">{t('common.bank_transfer')}</option>
                 <option value="Other">{t('common.other')}</option>
               </select>
@@ -3858,6 +3887,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
       )}
 
       {/* ── Dedicated Cash / Credit / InstaPay Filtered Totals Strip ── */}
+      {showTenderBreakdown && (
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5">
         <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-3.5 py-2.5">
           <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 flex items-center gap-1">
@@ -3900,6 +3930,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
           </div>
         </div>
       </div>
+      )}
 
       <Card className="overflow-hidden">
         <CardContent className="p-0">
@@ -3911,10 +3942,16 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                   <TableHead>{t('payments.table.client')} & {t('payments.table.package')}</TableHead>
                   <TableHead className="hidden sm:table-cell">Target Coach</TableHead>
                   <TableHead>{t('payments.table.amount')}</TableHead>
-                  <TableHead className="hidden sm:table-cell text-right text-emerald-700 dark:text-emerald-300">Cash</TableHead>
-                  <TableHead className="hidden sm:table-cell text-right text-sky-700 dark:text-sky-300">Credit / Visa</TableHead>
-                  <TableHead className="hidden sm:table-cell text-right text-purple-700 dark:text-purple-300">InstaPay</TableHead>
-                  <TableHead className="hidden md:table-cell">Branch &amp; Method Details</TableHead>
+                  {showTenderBreakdown && (
+                    <>
+                      <TableHead className="hidden sm:table-cell text-right text-emerald-700 dark:text-emerald-300">Cash</TableHead>
+                      <TableHead className="hidden sm:table-cell text-right text-sky-700 dark:text-sky-300">Credit / Visa</TableHead>
+                      <TableHead className="hidden sm:table-cell text-right text-purple-700 dark:text-purple-300">InstaPay</TableHead>
+                    </>
+                  )}
+                  <TableHead className="hidden md:table-cell">
+                    {showTenderBreakdown ? 'Branch & Method Details' : `${t('payments.table.method')} & ${t('payments.table.branch')}`}
+                  </TableHead>
                   <TableHead className="hidden lg:table-cell">{t('payments.table.sales_member')}</TableHead>
                   <TableHead className="text-right pr-4 w-[108px]">{t('payments.table.actions')}</TableHead>
                 </TableRow>
@@ -4026,7 +4063,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                             </div>
 
                             {/* Compact Mobile Tender Summary (visible on < sm phones where Cash/Visa/IPN columns hide) */}
-                            {(() => {
+                            {showTenderBreakdown && (() => {
                               const mobCols = getPaymentTenderColumns(payment);
                               return (
                                 <div className="flex sm:hidden flex-wrap items-center gap-1 text-[10px] font-bold">
@@ -4192,6 +4229,8 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                           const tCols = getPaymentTenderColumns(payment);
                           return (
                             <>
+                              {showTenderBreakdown && (
+                              <>
                               <TableCell className="hidden sm:table-cell py-3 align-top text-right whitespace-nowrap font-mono text-xs font-bold">
                                 {tCols.cash > 0 ? (
                                   <span className="text-emerald-600 dark:text-emerald-400">
@@ -4250,19 +4289,26 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                                   <span className="text-muted-foreground/40">—</span>
                                 )}
                               </TableCell>
+                              </>
+                              )}
                               {/* Column 7: Branch & Other / Split / IPN Ref Details */}
                               <TableCell className="hidden md:table-cell py-3 align-top">
                                 <div className="flex flex-col gap-1">
                                   <div className="flex items-center gap-1.5 flex-wrap">
+                                    {!showTenderBreakdown && (
+                                      <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-4 font-semibold">
+                                        {payment.method || 'Cash'}
+                                      </Badge>
+                                    )}
                                     <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4 font-medium">
                                       {resolvedBranchLabel}
                                     </Badge>
-                                    {tCols.legs.length >= 2 && (
+                                    {showTenderBreakdown && tCols.legs.length >= 2 && (
                                       <Badge variant="outline" className="text-[9px] px-1.5 py-0 h-4 font-bold bg-primary/10 text-primary border-primary/25">
                                         Split ({tCols.legs.length})
                                       </Badge>
                                     )}
-                                    {tCols.other > 0 && (
+                                    {showTenderBreakdown && tCols.other > 0 && (
                                       <Badge variant="outline" className="text-[9px] px-1.5 py-0 h-4 font-bold bg-amber-500/10 text-amber-600 border-amber-500/25">
                                         Other: {tCols.other.toLocaleString()}
                                       </Badge>
@@ -5256,7 +5302,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                   })
                 ) : (
                   <TableRow>
-                    <TableCell colSpan={10} className="text-center py-8 text-muted-foreground">
+                    <TableCell colSpan={showTenderBreakdown ? 10 : 7} className="text-center py-8 text-muted-foreground">
                       {t('payments.no_payments')}
                     </TableCell>
                   </TableRow>
