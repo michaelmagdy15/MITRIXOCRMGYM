@@ -300,10 +300,10 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
     () => (salesHubSection as WorkspaceTab) || 'queue'
   );
   useEffect(() => {
-    if (sidebarControlled && salesHubSection && salesHubSection !== workspaceTab) {
+    if (salesHubSection && salesHubSection !== workspaceTab) {
       setWorkspaceTab(salesHubSection as WorkspaceTab);
     }
-  }, [sidebarControlled, salesHubSection]);
+  }, [salesHubSection]);
   const selectWorkspaceTab = (tab: WorkspaceTab) => {
     setWorkspaceTab(tab);
     setSalesHubSection(tab as SalesHubSection);

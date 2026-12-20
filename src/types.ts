@@ -1095,6 +1095,13 @@ export interface FeatureFlags {
   twoPersonApproval?: boolean;
   shiftHandover?: boolean;
   fitnessAssessmentQueue?: boolean;
+  // Dynamic Edition Feature Toggles (toggleable per-tenant in Admin Hub)
+  liveTelemetry?: boolean;
+  guidedTourWizard?: boolean;
+  simpleModeOtherGymTools?: boolean;
+  salesHubSuite?: boolean;
+  blacklistApprovalGate?: boolean;
+  exactMemberSearch?: boolean;
 }
 
 export interface CallCenterLog {

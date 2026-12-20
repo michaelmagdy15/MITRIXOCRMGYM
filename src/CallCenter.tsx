@@ -596,7 +596,7 @@ export default function CallCenter() {
 
       {isInzan && (
         <>
-          <Card className="border-amber-500/20">
+          <Card className="border-amber-500/20 overflow-hidden">
             <CardHeader className="pb-3">
               <CardTitle className="flex items-center gap-2 text-lg">
                 <Users className="h-5 w-5 text-amber-500" />
@@ -607,7 +607,7 @@ export default function CallCenter() {
               </p>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-3 [&>div]:min-w-0">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-muted-foreground">Contact group</label>
                   <Select value={targetSegment} onValueChange={(value) => value && setTargetSegment(value as typeof targetSegment)}>
@@ -625,13 +625,13 @@ export default function CallCenter() {
                   <label className="mb-1 block text-xs font-medium text-muted-foreground">
                     {targetSegment === 'Last Seen' ? 'No-attendance window from' : 'Relevant date from'}
                   </label>
-                  <Input type="date" value={targetDateFrom} onChange={(e) => setTargetDateFrom(e.target.value)} />
+                  <Input type="date" className="w-full max-w-full min-w-0" value={targetDateFrom} onChange={(e) => setTargetDateFrom(e.target.value)} />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-muted-foreground">
                     {targetSegment === 'Last Seen' ? 'No-attendance window to' : 'Relevant date to'}
                   </label>
-                  <Input type="date" value={targetDateTo} onChange={(e) => setTargetDateTo(e.target.value)} />
+                  <Input type="date" className="w-full max-w-full min-w-0" value={targetDateTo} onChange={(e) => setTargetDateTo(e.target.value)} />
                 </div>
               </div>
               <p className="text-xs text-muted-foreground">

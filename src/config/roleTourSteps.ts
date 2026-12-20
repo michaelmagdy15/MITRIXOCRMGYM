@@ -50,13 +50,14 @@ export function resolveTourRoleTrack(params: {
   return 'front_desk';
 }
 
-export function getTourStepsForTrack(track: TourRoleTrack): RoleTourStep[] {
+export function getTourStepsForTrack(track: TourRoleTrack, brandName?: string): RoleTourStep[] {
+  const club = String(brandName || '').trim() || 'INZAN Athletics';
   if (track === 'sales_rep') {
     return [
       {
         id: 'sales-welcome',
         pageLabel: 'Sales Hub · Overview',
-        title: 'Welcome to your Sales Hub',
+        title: `Welcome to your ${club} Sales Hub`,
         body: 'This step-by-step tour actually walks you through every page you use each day and highlights where to click. You can replay it anytime from Guide.',
         actionHint: 'Press Next (or → on your keyboard) to begin.',
         tab: 'leads',
@@ -206,7 +207,7 @@ export function getTourStepsForTrack(track: TourRoleTrack): RoleTourStep[] {
       {
         id: 'coach-welcome',
         pageLabel: 'Coach Portal · Overview',
-        title: 'Welcome to INZAN Coach Portal',
+        title: `Welcome to ${club} Coach Portal`,
         body: 'This tour walks you through every page available to coaches so finding athletes, schedules, and workouts takes one tap.',
         actionHint: 'Press Next to start exploring.',
         tab: 'dashboard',
@@ -270,7 +271,7 @@ export function getTourStepsForTrack(track: TourRoleTrack): RoleTourStep[] {
       {
         id: 'desk-welcome',
         pageLabel: 'Front Desk · Overview',
-        title: 'Welcome to the Front Desk Hub',
+        title: `Welcome to the ${club} Front Desk Hub`,
         body: 'This walkthrough visits every daily station — Search, Check-In, Smart Lockers, Members, and Payments.',
         actionHint: 'Press Next to begin.',
         tab: 'dashboard',
@@ -343,7 +344,7 @@ export function getTourStepsForTrack(track: TourRoleTrack): RoleTourStep[] {
     {
       id: 'admin-welcome',
       pageLabel: 'Executive Overview',
-      title: 'Welcome to INZAN CRM',
+      title: `Welcome to ${club} CRM`,
       body: 'This detailed tour actually navigates across the Sales Hub, Analytics, Members Database, Payments, Check-In, and Lockers — highlighting each key control along the way.',
       actionHint: 'Use Next / Back (or arrow keys) anytime.',
       tab: 'dashboard',

@@ -188,3 +188,16 @@ assert.equal(snap.staffActivityRows[1].userId, 'u4');
 assert.equal(snap.staffActivityRows[1].activeToday, false);
 
 console.log('liveTelemetryService tests passed (all assertions green).');
+
+// 4. Tenant-aware Guided Tour branding check
+import { getTourStepsForTrack } from '../config/roleTourSteps';
+const strikeTour = getTourStepsForTrack('manager_admin', 'Strike');
+assert.equal(strikeTour[0].title, 'Welcome to Strike CRM');
+assert.equal(
+  strikeTour.some((s) => /inzan/i.test(s.title) || /inzan/i.test(s.body)),
+  false,
+  'Strike guided tour must not contain hardcoded INZAN copy'
+);
+const inzanTour = getTourStepsForTrack('manager_admin', 'INZAN Athletics');
+assert.equal(inzanTour[0].title, 'Welcome to INZAN Athletics CRM');
+console.log('roleTourSteps tenant branding tests passed.');

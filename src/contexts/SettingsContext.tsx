@@ -153,7 +153,13 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode; isAuthentic
     salesPipelineStages: isDefaultInzan ? '7-stage' : '5-stage',
     twoPersonApproval: isDefaultInzan,
     shiftHandover: isDefaultInzan,
-    fitnessAssessmentQueue: isDefaultInzan
+    fitnessAssessmentQueue: isDefaultInzan,
+    liveTelemetry: true,
+    guidedTourWizard: isDefaultInzan,
+    simpleModeOtherGymTools: isDefaultInzan,
+    salesHubSuite: isDefaultInzan,
+    blacklistApprovalGate: isDefaultInzan,
+    exactMemberSearch: isDefaultInzan,
   });
 
   // Storefront CMS config

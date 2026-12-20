@@ -1877,9 +1877,15 @@ function AppContent() {
     }
   }, [currentUser?.id, isInzan, isSgfOwnerScoped, isDedicatedSalesMode, activeTab, setActiveTab]);
 
-  // First-time login role-based guided tour auto-launch (per user + role track)
+  const liveTelemetryEnabled = features?.liveTelemetry !== false;
+  const guidedTourEnabled = features?.guidedTourWizard ?? isInzan;
+  const simpleOtherToolsEnabled = features?.simpleModeOtherGymTools ?? isInzan;
+  const tenantTourPrefix = isStrike ? 'strike' : 'inzan';
+  const tourBrandName = (branding?.companyName || '').trim() || (isStrike ? 'Strike' : 'INZAN Athletics');
+
+  // First-time login role-based guided tour auto-launch (per user + role track + tenant)
   React.useEffect(() => {
-    if (!currentUser?.id || currentUser.role === 'client') return;
+    if (!guidedTourEnabled || !currentUser?.id || currentUser.role === 'client') return;
     if (typeof window === 'undefined') return;
     const host = window.location.hostname;
     const path = window.location.pathname;
@@ -1896,7 +1902,7 @@ function AppContent() {
       previewRole,
       isDedicatedSalesMode,
     });
-    const key = `inzan_role_tour_done_v1_${currentUser.id}_${track}`;
+    const key = `${tenantTourPrefix}_role_tour_done_v1_${currentUser.id}_${track}`;
     let done = false;
     try {
       done = localStorage.getItem(key) === '1';
@@ -1908,7 +1914,7 @@ function AppContent() {
       setRoleTourOpen(true);
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [currentUser?.id, currentUser?.role, previewRole, isDedicatedSalesMode]);
+  }, [guidedTourEnabled, tenantTourPrefix, currentUser?.id, currentUser?.role, previewRole, isDedicatedSalesMode]);
 
   const mgmtCapabilities = React.useMemo(() => getScopedManagementHubCapabilities(currentUser as any), [currentUser]);
   const canAccessManagementHub = mgmtCapabilities.hasAnyAccess && !isDedicatedSalesMode && !isSgfOwnerScoped;
@@ -2794,7 +2800,7 @@ function AppContent() {
       id: 'live-telemetry',
       label: 'Live Telemetry',
       icon: Activity,
-      show: (isInzan || isStrike) && canAccessLiveTelemetry(currentUser?.email, isStrike ? 'strike' : 'inzan'),
+      show: liveTelemetryEnabled && (isInzan || isStrike) && canAccessLiveTelemetry(currentUser?.email, isStrike ? 'strike' : 'inzan'),
     },
     {
       id: 'admin-hub',
@@ -2930,7 +2936,7 @@ function AppContent() {
 
   // Calculator-simple primary hubs + expandable sub-tools for Simple Mode
   const SIMPLE_HUB_GROUPS = [
-    { id: 'dashboard', label: isInzan ? 'Home & Master' : 'Front Desk', icon: LayoutDashboard, tabs: (isInzan || isStrike) && canAccessLiveTelemetry(currentUser?.email, isStrike ? 'strike' : 'inzan') ? ['dashboard', 'notifications', 'live-telemetry'] : ['dashboard', 'notifications'] },
+    { id: 'dashboard', label: isInzan ? 'Home & Master' : 'Front Desk', icon: LayoutDashboard, tabs: liveTelemetryEnabled && (isInzan || isStrike) && canAccessLiveTelemetry(currentUser?.email, isStrike ? 'strike' : 'inzan') ? ['dashboard', 'notifications', 'live-telemetry'] : ['dashboard', 'notifications'] },
     { id: 'attendance', label: 'Check-In', icon: Scan, tabs: ['attendance'] },
     { id: 'lockers', label: 'Smart Lockers', icon: Lock, tabs: ['lockers'] },
     { id: 'clients', label: 'Members & Sales', icon: Users, tabs: ['leads', 'clients', 'payments', 'packages', 'corporate-accounts', 'quotes'] },
@@ -3229,8 +3235,10 @@ function AppContent() {
 
                   return (
                     <>
-                      {simpleCoreHubs.map(renderSimpleHub)}
-                      {otherToolsCount > 0 && (
+                      {simpleOtherToolsEnabled ? (
+                        <>
+                          {simpleCoreHubs.map(renderSimpleHub)}
+                          {otherToolsCount > 0 && (
                         <div className="pt-2 mt-2 border-t border-border/50 space-y-1">
                           {!isSidebarCollapsed && (
                             <button
@@ -3272,6 +3280,34 @@ function AppContent() {
                             </div>
                           )}
                         </div>
+                      )}
+                        </>
+                      ) : (
+                        <>
+                          {simplePrimaryHubs.map(renderSimpleHub)}
+                          {simpleExtraItems.map((item) => {
+                            const Icon = item.icon;
+                            const isActive = activeTab === item.id;
+                            return (
+                              <button
+                                key={item.id}
+                                onClick={() => navigateToTab(item.id)}
+                                onMouseEnter={() => preloadTab(item.id)}
+                                onFocus={() => preloadTab(item.id)}
+                                onPointerDown={() => preloadTab(item.id)}
+                                title={isSidebarCollapsed ? item.label : undefined}
+                                className={`relative overflow-hidden flex items-center rounded-xl text-left w-full h-10 px-3 text-xs font-semibold transition-colors duration-100 active:scale-[0.98] ${
+                                  isActive
+                                    ? 'bg-primary text-primary-foreground shadow-sm'
+                                    : 'text-muted-foreground hover:bg-muted/65 hover:text-foreground'
+                                } ${isSidebarCollapsed ? 'justify-center' : ''}`}
+                              >
+                                <Icon className={`relative z-10 h-4 w-4 shrink-0 ${isSidebarCollapsed ? '' : 'mr-2.5'}`} />
+                                {!isSidebarCollapsed && <span className="relative z-10 truncate">{item.label}</span>}
+                              </button>
+                            );
+                          })}
+                        </>
                       )}
                     </>
                   );
@@ -3397,17 +3433,19 @@ function AppContent() {
                 {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </Button>
 
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                onClick={() => setRoleTourOpen(true)}
-                title="Replay Guided Tour"
-                aria-label="Replay Guided Tour"
-                className="h-8 w-8 text-emerald-500 hover:bg-emerald-500/10"
-              >
-                <HelpCircle className="h-4 w-4" />
-              </Button>
+              {guidedTourEnabled && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setRoleTourOpen(true)}
+                  title="Replay Guided Tour"
+                  aria-label="Replay Guided Tour"
+                  className="h-8 w-8 text-emerald-500 hover:bg-emerald-500/10"
+                >
+                  <HelpCircle className="h-4 w-4" />
+                </Button>
+              )}
               
               <Button 
                 variant="ghost" 
@@ -3977,18 +4015,20 @@ function AppContent() {
               )}
 
               {/* 1-Click Guided Tour Replay Button */}
-              <Button
-                type="button"
-                size="sm"
-                data-tour="replay-guide-btn"
-                variant="outline"
-                onClick={() => setRoleTourOpen(true)}
-                className="h-9 rounded-xl font-bold text-xs gap-1.5 shrink-0 border-emerald-500/40 text-emerald-500 hover:bg-emerald-500/10"
-                title="Open or replay the step-by-step guided tour for your role"
-              >
-                <HelpCircle className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Guide</span>
-              </Button>
+              {guidedTourEnabled && (
+                <Button
+                  type="button"
+                  size="sm"
+                  data-tour="replay-guide-btn"
+                  variant="outline"
+                  onClick={() => setRoleTourOpen(true)}
+                  className="h-9 rounded-xl font-bold text-xs gap-1.5 shrink-0 border-emerald-500/40 text-emerald-500 hover:bg-emerald-500/10"
+                  title="Open or replay the step-by-step guided tour for your role"
+                >
+                  <HelpCircle className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Guide</span>
+                </Button>
+              )}
 
               {/* Preview role selector (desktop only) */}
               {(currentUser.role === 'crm_admin' || currentUser.role === 'super_admin') && (
@@ -4728,7 +4768,7 @@ function AppContent() {
               </TabsContent>
             )}
 
-            {(isInzan || isStrike) && canAccessLiveTelemetry(currentUser?.email, isStrike ? 'strike' : 'inzan') && (
+            {liveTelemetryEnabled && (isInzan || isStrike) && canAccessLiveTelemetry(currentUser?.email, isStrike ? 'strike' : 'inzan') && (
               <TabsContent value="live-telemetry" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
                 <LiveTelemetryDashboard tenant={isStrike ? 'strike' : 'inzan'} />
               </TabsContent>
@@ -4849,48 +4889,51 @@ function AppContent() {
           />
         </React.Suspense>
       )}
-      <RoleGuidedTour
-        open={roleTourOpen}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) setIsMobileSidebarOpen(false);
-          setRoleTourOpen(nextOpen);
-        }}
-        defaultTrack={resolveTourRoleTrack({
-          role: currentUser?.role,
-          previewRole,
-          isDedicatedSalesMode,
-        })}
-        canSwitchTrack={Boolean(
-          currentUser?.role === 'crm_admin' ||
-            currentUser?.role === 'super_admin' ||
-            currentUser?.role === 'admin' ||
-            currentUser?.role === 'manager'
-        )}
-        onComplete={(track: TourRoleTrack) => {
-          if (currentUser?.id) {
-            try {
-              localStorage.setItem(`inzan_role_tour_done_v1_${currentUser.id}_${track}`, '1');
-            } catch {}
-          }
-        }}
-        onNavigateStep={(step: RoleTourStep) => {
-          if (typeof window !== 'undefined' && window.innerWidth < 768) {
-            setIsMobileSidebarOpen(Boolean(step.openMobileSidebar));
-          }
-          if (step.tab === 'leads' && step.salesSection) {
-            openSalesHubSection(step.salesSection);
-            if (step.analyticsTab) {
-              window.setTimeout(() => {
-                window.dispatchEvent(
-                  new CustomEvent('inzan-tour-analytics-tab', { detail: step.analyticsTab })
-                );
-              }, 120);
+      {guidedTourEnabled && (
+        <RoleGuidedTour
+          open={roleTourOpen}
+          brandName={tourBrandName}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setIsMobileSidebarOpen(false);
+            setRoleTourOpen(nextOpen);
+          }}
+          defaultTrack={resolveTourRoleTrack({
+            role: currentUser?.role,
+            previewRole,
+            isDedicatedSalesMode,
+          })}
+          canSwitchTrack={Boolean(
+            currentUser?.role === 'crm_admin' ||
+              currentUser?.role === 'super_admin' ||
+              currentUser?.role === 'admin' ||
+              currentUser?.role === 'manager'
+          )}
+          onComplete={(track: TourRoleTrack) => {
+            if (currentUser?.id) {
+              try {
+                localStorage.setItem(`${tenantTourPrefix}_role_tour_done_v1_${currentUser.id}_${track}`, '1');
+              } catch {}
             }
-          } else if (step.tab) {
-            navigateToTab(step.tab);
-          }
-        }}
-      />
+          }}
+          onNavigateStep={(step: RoleTourStep) => {
+            if (typeof window !== 'undefined' && window.innerWidth < 768) {
+              setIsMobileSidebarOpen(Boolean(step.openMobileSidebar));
+            }
+            if (step.tab === 'leads' && step.salesSection) {
+              openSalesHubSection(step.salesSection);
+              if (step.analyticsTab) {
+                window.setTimeout(() => {
+                  window.dispatchEvent(
+                    new CustomEvent('inzan-tour-analytics-tab', { detail: step.analyticsTab })
+                  );
+                }, 120);
+              }
+            } else if (step.tab) {
+              navigateToTab(step.tab);
+            }
+          }}
+        />
+      )}
       {isInzan && (
         <Dialog open={macBoostOpen} onOpenChange={setMacBoostOpen}>
           <DialogContent className="sm:max-w-lg rounded-2xl">

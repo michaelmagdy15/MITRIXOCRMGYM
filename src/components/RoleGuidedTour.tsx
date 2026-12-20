@@ -22,6 +22,7 @@ interface RoleGuidedTourProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   defaultTrack: TourRoleTrack;
+  brandName?: string;
   canSwitchTrack?: boolean;
   onComplete: (track: TourRoleTrack) => void;
   onNavigateStep?: (step: RoleTourStep) => void;
@@ -38,6 +39,7 @@ export const RoleGuidedTour: React.FC<RoleGuidedTourProps> = ({
   open,
   onOpenChange,
   defaultTrack,
+  brandName,
   canSwitchTrack = false,
   onComplete,
   onNavigateStep,
@@ -59,7 +61,7 @@ export const RoleGuidedTour: React.FC<RoleGuidedTourProps> = ({
     }
   }, [open, defaultTrack]);
 
-  const steps = useMemo(() => getTourStepsForTrack(activeTrack), [activeTrack]);
+  const steps = useMemo(() => getTourStepsForTrack(activeTrack, brandName), [activeTrack, brandName]);
   const clampedIdx = Math.min(Math.max(stepIdx, 0), Math.max(0, steps.length - 1));
   const step = steps[clampedIdx];
   const isFirst = clampedIdx === 0;
@@ -220,11 +222,11 @@ export const RoleGuidedTour: React.FC<RoleGuidedTourProps> = ({
       cardStyle = dockTop
         ? {
             position: 'fixed',
-            top: 'max(12px, env(safe-area-inset-top, 12px))',
+            top: 'calc(env(safe-area-inset-top, 0px) + 56px)',
             left: '50%',
             transform: 'translateX(-50%)',
             width: `${cardWidth}px`,
-            maxHeight: 'min(48dvh, 380px)',
+            maxHeight: 'min(52dvh, 420px)',
           }
         : {
             position: 'fixed',
@@ -232,7 +234,7 @@ export const RoleGuidedTour: React.FC<RoleGuidedTourProps> = ({
             left: '50%',
             transform: 'translateX(-50%)',
             width: `${cardWidth}px`,
-            maxHeight: 'min(48dvh, 380px)',
+            maxHeight: 'min(52dvh, 420px)',
           };
     } else {
       const estCardH = 265;
@@ -295,6 +297,7 @@ export const RoleGuidedTour: React.FC<RoleGuidedTourProps> = ({
   }
 
   const badgeAbove = rect && rect.top >= 28;
+  const progressPct = Math.round(((clampedIdx + 1) / Math.max(1, steps.length)) * 100);
 
   return (
     <div
@@ -327,7 +330,7 @@ export const RoleGuidedTour: React.FC<RoleGuidedTourProps> = ({
           }}
         >
           <span
-            className={`absolute left-2 inline-flex items-center gap-1 rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-black tracking-wider text-white shadow-lg animate-pulse ${
+            className={`absolute left-2 max-w-[calc(100vw-24px)] inline-flex items-center gap-1 rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-black tracking-wider text-white shadow-lg animate-pulse ${
               badgeAbove ? '-top-6' : 'top-2'
             }`}
           >
@@ -336,13 +339,13 @@ export const RoleGuidedTour: React.FC<RoleGuidedTourProps> = ({
         </div>
       )}
 
-      {/* Anchored / Centered Guide Card */}
+      {/* Anchored / Centered Guide Card — pinned header & footer, scrollable body */}
       <div
         style={cardStyle}
-        className="z-[121] rounded-2xl border border-emerald-500/45 bg-card text-card-foreground shadow-2xl p-4 sm:p-5 space-y-3 overflow-y-auto transition-all duration-200"
+        className="z-[121] flex flex-col rounded-2xl border border-emerald-500/45 bg-card text-card-foreground shadow-2xl overflow-hidden transition-all duration-200"
       >
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex items-center gap-2 flex-wrap">
+        <div className="shrink-0 flex items-center justify-between gap-2 px-4 pt-3.5 pb-2">
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
             <Badge className="bg-emerald-500/15 text-emerald-400 border-emerald-500/35 text-[10px] font-bold gap-1">
               <Sparkles className="h-3 w-3" />
               {TOUR_TRACK_LABELS[activeTrack]}
@@ -353,91 +356,90 @@ export const RoleGuidedTour: React.FC<RoleGuidedTourProps> = ({
           </div>
           <button
             type="button"
+            data-compact="true"
             onClick={() => {
               onComplete(activeTrack);
               onOpenChange(false);
             }}
             aria-label="Close guide"
-            className="h-8 w-8 min-h-[36px] min-w-[36px] rounded-lg hover:bg-muted flex items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"
+            className="h-9 w-9 shrink-0 rounded-lg hover:bg-muted flex items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Page Breadcrumb */}
-        {(step.pageLabel || isLocating) && (
-          <div className="flex items-center gap-2 flex-wrap">
-            {step.pageLabel && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-[11px] font-semibold text-foreground">
-                <MapPin className="h-3 w-3 text-emerald-400 shrink-0" />
-                {step.pageLabel}
-              </span>
-            )}
-            {isLocating && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400 font-medium">
-                <Loader2 className="h-3 w-3 animate-spin" />
-                Opening page…
-              </span>
-            )}
-          </div>
-        )}
-
-        {canSwitchTrack && (
-          <div className="flex items-center gap-2">
-            <HelpCircle className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-            <select
-              aria-label="Choose role walkthrough"
-              value={activeTrack}
-              onChange={(e) => {
-                setActiveTrack(e.target.value as TourRoleTrack);
-                setStepIdx(0);
-              }}
-              className="h-8 flex-1 rounded-lg border border-border bg-background px-2 text-xs font-semibold text-foreground"
-            >
-              {(Object.keys(TOUR_TRACK_LABELS) as TourRoleTrack[]).map((k) => (
-                <option key={k} value={k}>
-                  {TOUR_TRACK_LABELS[k]}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-
-        <div className="space-y-1.5">
-          <h3 className="text-base font-extrabold leading-snug text-foreground">
-            {step.title}
-          </h3>
-          <p className="text-sm leading-relaxed text-muted-foreground">
-            {step.body}
-          </p>
-          {step.actionHint && (
-            <p className="text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 rounded-lg px-2.5 py-1.5">
-              {step.actionHint}
-            </p>
+        {/* Scrollable body */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-3 space-y-2.5">
+          {/* Page Breadcrumb */}
+          {(step.pageLabel || isLocating) && (
+            <div className="flex items-center gap-2 flex-wrap">
+              {step.pageLabel && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-[11px] font-semibold text-foreground">
+                  <MapPin className="h-3 w-3 text-emerald-400 shrink-0" />
+                  {step.pageLabel}
+                </span>
+              )}
+              {isLocating && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400 font-medium">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  Opening page…
+                </span>
+              )}
+            </div>
           )}
-        </div>
 
-        {/* Progress Dots */}
-        <div className="flex items-center gap-1 flex-wrap" aria-hidden="true">
-          {steps.map((s, i) => (
-            <button
-              key={s.id}
-              type="button"
-              onClick={() => setStepIdx(i)}
-              className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                i === clampedIdx
-                  ? 'w-5 bg-emerald-400'
-                  : i < clampedIdx
-                  ? 'w-2 bg-emerald-500/50'
-                  : 'w-2 bg-muted'
-              }`}
-              title={`Go to step ${i + 1}: ${s.title}`}
+          {canSwitchTrack && (
+            <div className="flex items-center gap-2">
+              <HelpCircle className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              <select
+                aria-label="Choose role walkthrough"
+                value={activeTrack}
+                onChange={(e) => {
+                  setActiveTrack(e.target.value as TourRoleTrack);
+                  setStepIdx(0);
+                }}
+                className="h-9 flex-1 min-w-0 rounded-lg border border-border bg-background px-2 text-xs font-semibold text-foreground"
+              >
+                {(Object.keys(TOUR_TRACK_LABELS) as TourRoleTrack[]).map((k) => (
+                  <option key={k} value={k}>
+                    {TOUR_TRACK_LABELS[k]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <h3 className="text-base font-extrabold leading-snug text-foreground">
+              {step.title}
+            </h3>
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              {step.body}
+            </p>
+            {step.actionHint && (
+              <p className="text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 rounded-lg px-2.5 py-1.5">
+                {step.actionHint}
+              </p>
+            )}
+          </div>
+
+          {/* Sleek linear progress bar (avoids iOS coarse-pointer 44px button dot blowout) */}
+          <div
+            className="h-1.5 w-full rounded-full bg-muted overflow-hidden"
+            role="progressbar"
+            aria-valuenow={clampedIdx + 1}
+            aria-valuemin={1}
+            aria-valuemax={steps.length}
+          >
+            <div
+              className="h-full rounded-full bg-emerald-400 transition-all duration-300 ease-out"
+              style={{ width: `${progressPct}%` }}
             />
-          ))}
+          </div>
         </div>
 
-        {/* Footer Controls (44px tap targets on mobile) */}
-        <div className="flex items-center justify-between gap-2 pt-1 pb-[env(safe-area-inset-bottom,0px)]">
+        {/* Pinned Footer Controls (always visible, 44px tap targets on mobile) */}
+        <div className="shrink-0 flex items-center justify-between gap-2 px-4 py-3 border-t border-border/60 bg-card/95">
           <div className="flex items-center gap-1">
             {isFirst ? (
               <Button

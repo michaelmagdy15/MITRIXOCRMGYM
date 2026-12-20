@@ -64,7 +64,7 @@ function Leads() {
   const { setPrefilledLeadData, setActiveTab: setNavTab, setActiveClientId } = useAppNavigationActions();
   const { clearHeaderSearch } = useHeaderSearchActions();
   const { t } = useLanguage();
-  const isInzan = getTenantId() === 'inzanathletics' || features?.salesPipelineStages === '7-stage';
+  const isInzan = getTenantId() === 'inzanathletics' || features?.salesPipelineStages === '7-stage' || features?.salesHubSuite === true;
   const hideBranchSelector = isInzan || branches.length <= 1;
   const userByIdMap = React.useMemo(() => new Map(users.map(u => [u.id, u])), [users]);
   const userByNameLowerMap = React.useMemo(() => {
