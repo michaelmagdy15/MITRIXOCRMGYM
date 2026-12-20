@@ -979,6 +979,7 @@ function AppContent() {
   const [pendingCheckInClientId, setPendingCheckInClientId] = React.useState<string | null>(null);
   const consumeQuickCheckIn = React.useCallback(() => setPendingCheckInClientId(null), []);
   const [showAllSimpleTools, setShowAllSimpleTools] = React.useState(false);
+  const [showOtherGymTools, setShowOtherGymTools] = React.useState(false);
   const [lockerWatchdog, setLockerWatchdog] = React.useState<{
     state: 'idle' | 'bridge' | 'rescue' | 'offline';
     label: string;
@@ -3062,120 +3063,136 @@ function AppContent() {
                     {isInzan ? '[ NAVIGATION · SIMPLE ]' : 'Simple Mode Hubs'}
                   </div>
                 )}
-                {simplePrimaryHubs.map((hub) => {
-                  const Icon = hub.icon;
-                  const targetTab = hub.allowedTabs.includes(activeTab) ? activeTab : hub.allowedTabs[0];
-                  const isActive = hub.allowedTabs.includes(activeTab);
-                  const badgeCount = hub.allowedTabs.reduce((s, tid) => s + (notificationTabCounts[tid] || 0), 0);
-                  const childItems = !isSidebarCollapsed && hub.allowedTabs.length > 1
-                    ? hub.allowedTabs
-                        .map((tid) => visibleNavItems.find((vi) => vi.id === tid))
-                        .filter((vi): vi is (typeof visibleNavItems)[number] => Boolean(vi))
-                    : [];
-                  return (
-                    <div key={hub.id} className="space-y-1">
-                      <button
-                        onClick={() => targetTab && navigateToTab(targetTab)}
-                        onMouseEnter={() => preloadTabList([targetTab, ...hub.allowedTabs.slice(0, 2)])}
-                        onFocus={() => preloadTabList([targetTab, ...hub.allowedTabs.slice(0, 2)])}
-                        onPointerDown={() => preloadTab(targetTab)}
-                        className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-11 px-3 relative overflow-hidden border active:scale-[0.98] ${
-                          isActive
-                            ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent'
-                            : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-300 dark:hover:bg-zinc-800/70'
-                        } ${isSidebarCollapsed ? 'justify-center' : ''}`}
-                        title={isSidebarCollapsed ? hub.label : undefined}
-                      >
-                        <Icon className="relative z-10 h-5 w-5 flex-shrink-0" />
-                        {badgeCount > 0 && (
-                          <span className="absolute z-10 right-2 top-2.5 h-4 min-w-4 px-1 flex items-center justify-center rounded-full bg-destructive text-[9px] font-bold text-destructive-foreground">
-                            {badgeCount > 9 ? '9+' : badgeCount}
+                {(() => {
+                  const CORE_SIMPLE_HUB_IDS = new Set(['dashboard', 'clients', 'attendance']);
+                  const simpleCoreHubs = simplePrimaryHubs.filter((h) => CORE_SIMPLE_HUB_IDS.has(h.id));
+                  const simpleOtherHubs = simplePrimaryHubs.filter((h) => !CORE_SIMPLE_HUB_IDS.has(h.id));
+                  const activeInOther =
+                    simpleOtherHubs.some((h) => h.allowedTabs.includes(activeTab)) ||
+                    simpleExtraItems.some((item) => item.id === activeTab);
+                  const otherToolsOpen = showOtherGymTools || activeInOther;
+                  const otherToolsCount = simpleOtherHubs.length + simpleExtraItems.length;
+
+                  const renderSimpleHub = (hub: (typeof simplePrimaryHubs)[number]) => {
+                    const Icon = hub.icon;
+                    const targetTab = hub.allowedTabs.includes(activeTab) ? activeTab : hub.allowedTabs[0];
+                    const isActive = hub.allowedTabs.includes(activeTab);
+                    const badgeCount = hub.allowedTabs.reduce((s, tid) => s + (notificationTabCounts[tid] || 0), 0);
+                    const childItems = !isSidebarCollapsed && hub.allowedTabs.length > 1
+                      ? hub.allowedTabs
+                          .map((tid) => visibleNavItems.find((vi) => vi.id === tid))
+                          .filter((vi): vi is (typeof visibleNavItems)[number] => Boolean(vi))
+                      : [];
+                    return (
+                      <div key={hub.id} className="space-y-1">
+                        <button
+                          onClick={() => targetTab && navigateToTab(targetTab)}
+                          onMouseEnter={() => preloadTabList([targetTab, ...hub.allowedTabs.slice(0, 2)])}
+                          onFocus={() => preloadTabList([targetTab, ...hub.allowedTabs.slice(0, 2)])}
+                          onPointerDown={() => preloadTab(targetTab)}
+                          className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-11 px-3 relative overflow-hidden border active:scale-[0.98] ${
+                            isActive
+                              ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent'
+                              : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-300 dark:hover:bg-zinc-800/70'
+                          } ${isSidebarCollapsed ? 'justify-center' : ''}`}
+                          title={isSidebarCollapsed ? hub.label : undefined}
+                        >
+                          <Icon className="relative z-10 h-5 w-5 flex-shrink-0" />
+                          {badgeCount > 0 && (
+                            <span className="absolute z-10 right-2 top-2.5 h-4 min-w-4 px-1 flex items-center justify-center rounded-full bg-destructive text-[9px] font-bold text-destructive-foreground">
+                              {badgeCount > 9 ? '9+' : badgeCount}
+                            </span>
+                          )}
+                          <span className={`relative z-10 text-sm font-semibold transition-all duration-300 overflow-hidden whitespace-nowrap ${
+                            isSidebarCollapsed ? 'opacity-0 max-w-0 ms-0 pointer-events-none' : 'opacity-100 max-w-[160px] ms-3'
+                          }`}>
+                            {hub.label}
                           </span>
+                        </button>
+                        {childItems.length > 0 && (
+                          <div className="ps-4 ms-4 border-s border-border/60 space-y-0.5 py-0.5">
+                            {childItems.map((sub) => {
+                              const SubIcon = sub.icon;
+                              const subActive = activeTab === sub.id;
+                              const subCount = notificationTabCounts[sub.id] || 0;
+                              return (
+                                <button
+                                  key={sub.id}
+                                  type="button"
+                                  onClick={() => navigateToTab(sub.id)}
+                                  onMouseEnter={() => preloadTab(sub.id)}
+                                  onFocus={() => preloadTab(sub.id)}
+                                  onPointerDown={() => preloadTab(sub.id)}
+                                  className={`flex items-center gap-2 rounded-lg text-left w-full h-8 px-2.5 text-xs transition-colors ${
+                                    subActive
+                                      ? 'bg-muted font-bold text-foreground'
+                                      : 'text-muted-foreground hover:text-foreground hover:bg-muted/40'
+                                  }`}
+                                >
+                                  <SubIcon className="h-3.5 w-3.5 shrink-0" />
+                                  <span className="truncate flex-1">{sub.label}</span>
+                                  {subCount > 0 && (
+                                    <span className="h-3.5 min-w-3.5 px-1 rounded-full bg-destructive text-[9px] font-bold text-destructive-foreground flex items-center justify-center">
+                                      {subCount > 9 ? '9+' : subCount}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
                         )}
-                        <span className={`relative z-10 text-sm font-semibold transition-all duration-300 overflow-hidden whitespace-nowrap ${
-                          isSidebarCollapsed ? 'opacity-0 max-w-0 ms-0 pointer-events-none' : 'opacity-100 max-w-[160px] ms-3'
-                        }`}>
-                          {hub.label}
-                        </span>
-                      </button>
-                      {/* Desktop Expanded Sidebar on INZAN: all hub sub-tools remain visible without needing nested dropdowns */}
-                      {childItems.length > 0 && (
-                        <div className="ps-4 ms-4 border-s border-border/60 space-y-0.5 py-0.5">
-                          {childItems.map((sub) => {
-                            const SubIcon = sub.icon;
-                            const subActive = activeTab === sub.id;
-                            const subCount = notificationTabCounts[sub.id] || 0;
-                            return (
-                              <button
-                                key={sub.id}
-                                type="button"
-                                onClick={() => navigateToTab(sub.id)}
-                                onMouseEnter={() => preloadTab(sub.id)}
-                                onFocus={() => preloadTab(sub.id)}
-                                onPointerDown={() => preloadTab(sub.id)}
-                                className={`flex items-center gap-2 rounded-lg text-left w-full h-8 px-2.5 text-xs transition-colors ${
-                                  subActive
-                                    ? 'bg-muted font-bold text-foreground'
-                                    : 'text-muted-foreground hover:text-foreground hover:bg-muted/40'
-                                }`}
-                              >
-                                <SubIcon className="h-3.5 w-3.5 shrink-0" />
-                                <span className="truncate flex-1">{sub.label}</span>
-                                {subCount > 0 && (
-                                  <span className="h-3.5 min-w-3.5 px-1 rounded-full bg-destructive text-[9px] font-bold text-destructive-foreground flex items-center justify-center">
-                                    {subCount > 9 ? '9+' : subCount}
-                                  </span>
-                                )}
-                              </button>
-                            );
-                          })}
+                      </div>
+                    );
+                  };
+
+                  return (
+                    <>
+                      {simpleCoreHubs.map(renderSimpleHub)}
+                      {otherToolsCount > 0 && (
+                        <div className="pt-2 mt-2 border-t border-border/50 space-y-1">
+                          {!isSidebarCollapsed && (
+                            <button
+                              type="button"
+                              onClick={() => setShowOtherGymTools((v) => !v)}
+                              aria-expanded={otherToolsOpen}
+                              className="w-full px-3 py-2.5 min-h-[40px] rounded-xl text-[11px] font-bold uppercase tracking-wider text-muted-foreground hover:text-foreground hover:bg-muted/40 flex items-center justify-between transition-colors cursor-pointer"
+                            >
+                              <span>Other Gym Tools ({otherToolsCount})</span>
+                              <ChevronDown className={`h-3.5 w-3.5 transition-transform ${otherToolsOpen ? 'rotate-180' : ''}`} />
+                            </button>
+                          )}
+                          {(otherToolsOpen || isSidebarCollapsed) && (
+                            <div className="space-y-1">
+                              {simpleOtherHubs.map(renderSimpleHub)}
+                              {simpleExtraItems.map((item) => {
+                                const Icon = item.icon;
+                                const isActive = activeTab === item.id;
+                                return (
+                                  <button
+                                    key={item.id}
+                                    onClick={() => navigateToTab(item.id)}
+                                    onMouseEnter={() => preloadTab(item.id)}
+                                    onFocus={() => preloadTab(item.id)}
+                                    onPointerDown={() => preloadTab(item.id)}
+                                    title={isSidebarCollapsed ? item.label : undefined}
+                                    className={`relative overflow-hidden flex items-center rounded-xl text-left w-full h-10 px-3 text-xs font-semibold transition-colors duration-100 active:scale-[0.98] ${
+                                      isActive
+                                        ? 'bg-primary text-primary-foreground shadow-sm'
+                                        : 'text-muted-foreground hover:bg-muted/65 hover:text-foreground'
+                                    } ${isSidebarCollapsed ? 'justify-center' : ''}`}
+                                  >
+                                    <Icon className={`relative z-10 h-4 w-4 shrink-0 ${isSidebarCollapsed ? '' : 'mr-2.5'}`} />
+                                    {!isSidebarCollapsed && <span className="relative z-10 truncate">{item.label}</span>}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       )}
-                    </div>
+                    </>
                   );
-                })}
-
-                {simpleExtraItems.length > 0 && (!isSidebarCollapsed || isInzan) && (
-                  <div className="pt-3 mt-2 border-t border-border/50 space-y-1">
-                    {!isInzan && !isSidebarCollapsed && (
-                      <button
-                        type="button"
-                        onClick={() => setShowAllSimpleTools((v) => !v)}
-                        className="w-full px-3 py-2 rounded-xl text-xs font-bold uppercase tracking-wider text-muted-foreground hover:text-foreground flex items-center justify-between"
-                      >
-                        <span>More Tools ({simpleExtraItems.length})</span>
-                        <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showAllSimpleTools ? 'rotate-180' : ''}`} />
-                      </button>
-                    )}
-                    {isInzan && !isSidebarCollapsed && (
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70 px-3 pt-1 pb-0.5">
-                        All Tools
-                      </div>
-                    )}
-                    {(isInzan || showAllSimpleTools) && simpleExtraItems.map((item) => {
-                      const Icon = item.icon;
-                      const isActive = activeTab === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          onClick={() => navigateToTab(item.id)}
-                          onMouseEnter={() => preloadTab(item.id)}
-                          onFocus={() => preloadTab(item.id)}
-                          onPointerDown={() => preloadTab(item.id)}
-                          title={isSidebarCollapsed ? item.label : undefined}
-                          className={`relative overflow-hidden flex items-center rounded-xl text-left w-full h-10 px-3 text-xs font-semibold transition-colors duration-100 active:scale-[0.98] ${
-                            isActive
-                              ? 'bg-primary text-primary-foreground shadow-sm'
-                              : 'text-muted-foreground hover:bg-muted/65 hover:text-foreground'
-                          } ${isSidebarCollapsed ? 'justify-center' : ''}`}
-                        >
-                          <Icon className={`relative z-10 h-4 w-4 shrink-0 ${isSidebarCollapsed ? '' : 'mr-2.5'}`} />
-                          {!isSidebarCollapsed && <span className="relative z-10 truncate">{item.label}</span>}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+                })()}
               </div>
             ) : (
               NAV_SECTIONS.map((sec, secIdx) => {
