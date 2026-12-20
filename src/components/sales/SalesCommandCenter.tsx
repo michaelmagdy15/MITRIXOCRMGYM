@@ -416,6 +416,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
   const [liveRedgitsExpired, setLiveRedgitsExpired] = useState<Client[]>([]);
   const [syncingRedgits, setSyncingRedgits] = useState(false);
   const [lastRedgitsSyncAt, setLastRedgitsSyncAt] = useState<string | null>(null);
+  const [lastRedgitsSyncSummary, setLastRedgitsSyncSummary] = useState<string | null>(null);
   const [loadingD1SalesFeed, setLoadingD1SalesFeed] = useState(false);
   const [hubSummary, setHubSummary] = useState<SalesHubSummaryD1 | null>(null);
 
@@ -535,6 +536,9 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
 
   const handleSyncLiveRedgits = async () => {
     if (syncingRedgits) return;
+    if (!window.confirm('Sync the latest leads and expired members from RedGITS now? Existing CRM edits will not be overwritten.')) {
+      return;
+    }
     setSyncingRedgits(true);
     try {
       const res = await syncRedgitsLiveLeadsD1<Client>();
@@ -569,6 +573,8 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
       const addedLeads = res.added?.leads ?? newLeads.length;
       const addedClients = res.added?.clients ?? 0;
       const updatedClients = res.updated?.clients ?? 0;
+      const summary = `+${addedLeads} leads · +${addedClients} members · ${updatedClients} updated`;
+      setLastRedgitsSyncSummary(summary);
       toast.success(
         `Live RedGITS synced: +${addedLeads} leads, +${addedClients} members, ${updatedClients} updated (${Math.round((res.durationMs || 0) / 1000)}s).`
       );
@@ -2350,22 +2356,25 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
             {waLang === 'ar' ? '🇪🇬 Templates: عربي' : '🇬🇧 Templates: EN'}
           </Button>
           {isD1AdapterActive() && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={syncingRedgits || loadingD1SalesFeed}
-              onClick={() => void handleSyncLiveRedgits()}
-              className="h-9 px-3 text-xs font-bold border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10 gap-1.5"
-              title={
-                lastRedgitsSyncAt
-                  ? `Last synced ${safeFormatDate(lastRedgitsSyncAt, 'HH:mm:ss')}`
-                  : 'Pull newest real-time leads & expired members from RedGITS'
-              }
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${syncingRedgits ? 'animate-spin' : ''}`} />
-              {syncingRedgits ? 'Syncing RedGITS...' : '⚡ Live RedGITS'}
-            </Button>
+            <div className="flex flex-col items-end gap-0.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={syncingRedgits || loadingD1SalesFeed}
+                onClick={() => void handleSyncLiveRedgits()}
+                className="h-9 px-3 text-xs font-bold border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10 gap-1.5"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncingRedgits ? 'animate-spin' : ''}`} />
+                {syncingRedgits ? 'Syncing RedGITS...' : 'Live RedGITS'}
+              </Button>
+              {(lastRedgitsSyncAt || lastRedgitsSyncSummary) && (
+                <span className="text-[10px] text-muted-foreground whitespace-nowrap">
+                  {lastRedgitsSyncAt ? `Last: ${safeFormatDate(lastRedgitsSyncAt, 'MMM d, HH:mm')}` : ''}
+                  {lastRedgitsSyncSummary ? ` · ${lastRedgitsSyncSummary}` : ''}
+                </span>
+              )}
+            </div>
           )}
           <Button
             type="button"
