@@ -2230,6 +2230,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
               <Button
                 type="button"
                 size="sm"
+                data-tour="alerts-tools-btn"
                 variant={showAlertsAndTools ? 'secondary' : 'outline'}
                 onClick={() => setShowAlertsAndTools((v) => !v)}
                 className="h-10 px-3.5 text-xs font-bold gap-1.5"
@@ -2249,6 +2250,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
           <Button
             type="button"
             size="sm"
+            data-tour="start-calling-btn"
             onClick={() => {
               setDialerInitialSource(
                 activeBucket === 'expired_members'
@@ -3197,6 +3199,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
 
                   <button
                     type="button"
+                    data-tour="queue-filters-btn"
                     onClick={() => setShowSegmentFilters((v) => !v)}
                     className={`h-10 px-3.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                       showSegmentFilters || activeSegmentFilterCount > 0
@@ -3929,7 +3932,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
             ];
             const activeExtra = EXTRA_BUCKETS.find((b) => radarMode === 'none' && activeBucket === b.id);
             return (
-              <div className="relative flex flex-nowrap sm:flex-wrap overflow-x-auto pb-1 sm:pb-0 gap-2 no-scrollbar items-center">
+              <div data-tour="stage-tabs" className="relative flex flex-nowrap sm:flex-wrap overflow-x-auto pb-1 sm:pb-0 gap-2 no-scrollbar items-center">
                 {PRIMARY_BUCKETS.map((bucket) => {
                   const isActive = radarMode === 'none' && activeBucket === bucket.id;
                   const count = effectiveBucketCounts[bucket.id] || 0;

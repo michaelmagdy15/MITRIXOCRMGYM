@@ -30,7 +30,7 @@ import { Button } from '@/components/ui/button';
 import { BrowserRouter } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
-import { Activity, Users, UserPlus, CreditCard, LogOut, Calendar as CalendarIcon, Shield, ShieldAlert, Settings as SettingsIcon, Eye, EyeOff, CheckSquare, Package, Search, Scan, History, BarChart3, LayoutDashboard, MoreHorizontal, X, Sun, Moon, Smartphone, FileText, Coffee, Menu, ChevronLeft, ChevronRight, AlertCircle, Clock, ShoppingCart, Phone, MessageSquare, Star, Target, ClipboardList, Bell, Dumbbell, Building2, Hash, Award, ChevronDown, Lock, Briefcase, Zap, Download, Copy, Check, Calculator, Receipt, Globe, Trophy, Tag, Ban, Columns3, ShieldQuestion, CalendarCheck2, CalendarClock } from 'lucide-react';
+import { Activity, Users, UserPlus, CreditCard, LogOut, Calendar as CalendarIcon, Shield, ShieldAlert, Settings as SettingsIcon, Eye, EyeOff, CheckSquare, Package, Search, Scan, History, BarChart3, LayoutDashboard, MoreHorizontal, X, Sun, Moon, Smartphone, FileText, Coffee, Menu, ChevronLeft, ChevronRight, AlertCircle, Clock, ShoppingCart, Phone, MessageSquare, Star, Target, ClipboardList, Bell, Dumbbell, Building2, Hash, Award, ChevronDown, Lock, Briefcase, Zap, Download, Copy, Check, Calculator, Receipt, Globe, Trophy, Tag, Ban, Columns3, ShieldQuestion, CalendarCheck2, CalendarClock, HelpCircle } from 'lucide-react';
 import { InzanLogo } from './components/InzanLogo';
 import { isPlatformDeveloper, getScopedManagementHubCapabilities } from './utils/inzanOrg';
 import { formatNavEntryLabel } from './utils/navHistoryStack';
@@ -55,6 +55,8 @@ import { TenantInitScreen } from './components/TenantInitScreen';
 import { isKitchenUser, isNutritionistUser, isFitnessManagerUser, isSalesManagerUser, isSgfAcademyOwnerUser, isGeneralManagerOrCEO, isDedicatedSalesWorkspaceUser, SALES_WORKSPACE_ALLOWED_TABS } from './utils/permissions';
 import { canUserAccessAdvancedMode, resolveEffectiveUiMode } from './utils/uiMode';
 import { applyAppUpdateNow, isChunkLoadErrorMessage } from './utils/appUpdateManager';
+import { RoleGuidedTour } from './components/RoleGuidedTour';
+import { resolveTourRoleTrack, type RoleTourStep, type TourRoleTrack } from './config/roleTourSteps';
 import type { UiDisplayMode } from './types';
 
 
@@ -980,6 +982,7 @@ function AppContent() {
   const consumeQuickCheckIn = React.useCallback(() => setPendingCheckInClientId(null), []);
   const [showAllSimpleTools, setShowAllSimpleTools] = React.useState(false);
   const [showOtherGymTools, setShowOtherGymTools] = React.useState(false);
+  const [roleTourOpen, setRoleTourOpen] = React.useState(false);
   const [lockerWatchdog, setLockerWatchdog] = React.useState<{
     state: 'idle' | 'bridge' | 'rescue' | 'offline';
     label: string;
@@ -1835,6 +1838,39 @@ function AppContent() {
       setActiveTab('leads');
     }
   }, [currentUser?.id, isInzan, isSgfOwnerScoped, isDedicatedSalesMode, activeTab, setActiveTab]);
+
+  // First-time login role-based guided tour auto-launch (per user + role track)
+  React.useEffect(() => {
+    if (!currentUser?.id || currentUser.role === 'client') return;
+    if (typeof window === 'undefined') return;
+    const host = window.location.hostname;
+    const path = window.location.pathname;
+    if (
+      host.startsWith('onboarding.') ||
+      host.startsWith('signup.') ||
+      path === '/onboarding' ||
+      path === '/help'
+    ) {
+      return;
+    }
+    const track = resolveTourRoleTrack({
+      role: currentUser.role,
+      previewRole,
+      isDedicatedSalesMode,
+    });
+    const key = `inzan_role_tour_done_v1_${currentUser.id}_${track}`;
+    let done = false;
+    try {
+      done = localStorage.getItem(key) === '1';
+    } catch {
+      return;
+    }
+    if (done) return;
+    const timer = window.setTimeout(() => {
+      setRoleTourOpen(true);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [currentUser?.id, currentUser?.role, previewRole, isDedicatedSalesMode]);
 
   const mgmtCapabilities = React.useMemo(() => getScopedManagementHubCapabilities(currentUser as any), [currentUser]);
   const canAccessManagementHub = mgmtCapabilities.hasAnyAccess && !isDedicatedSalesMode && !isSgfOwnerScoped;
@@ -2972,7 +3008,7 @@ function AppContent() {
             )}
           </div>
 
-          <nav className="flex-1 overflow-y-auto p-3 space-y-4 no-scrollbar">
+          <nav data-tour="sidebar-nav" className="flex-1 overflow-y-auto p-3 space-y-4 no-scrollbar">
             {isSgfOwnerScoped ? (
               <div className="space-y-1.5">
                 {!isSidebarCollapsed && (
@@ -3022,6 +3058,7 @@ function AppContent() {
                         <button
                           key={item.id}
                           type="button"
+                          data-tour={item.kind === 'sales' && item.section ? `sales-${item.section}` : undefined}
                           onClick={() => {
                             if (item.kind === 'sales' && item.section) {
                               preloadTab('leads');
@@ -3086,6 +3123,7 @@ function AppContent() {
                     return (
                       <div key={hub.id} className="space-y-1">
                         <button
+                          data-tour={`simple-hub-${hub.id}`}
                           onClick={() => targetTab && navigateToTab(targetTab)}
                           onMouseEnter={() => preloadTabList([targetTab, ...hub.allowedTabs.slice(0, 2)])}
                           onFocus={() => preloadTabList([targetTab, ...hub.allowedTabs.slice(0, 2)])}
@@ -3153,6 +3191,7 @@ function AppContent() {
                           {!isSidebarCollapsed && (
                             <button
                               type="button"
+                              data-tour="other-gym-tools"
                               onClick={() => setShowOtherGymTools((v) => !v)}
                               aria-expanded={otherToolsOpen}
                               className="w-full px-3 py-2.5 min-h-[40px] rounded-xl text-[11px] font-bold uppercase tracking-wider text-muted-foreground hover:text-foreground hover:bg-muted/40 flex items-center justify-between transition-colors cursor-pointer"
@@ -3313,6 +3352,18 @@ function AppContent() {
               <Button variant="ghost" size="icon" onClick={toggleTheme} disabled={themeLocked} title={t('common.toggle_theme')} className="h-8 w-8">
                 {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </Button>
+
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={() => setRoleTourOpen(true)}
+                title="Replay Guided Tour"
+                aria-label="Replay Guided Tour"
+                className="h-8 w-8 text-emerald-500 hover:bg-emerald-500/10"
+              >
+                <HelpCircle className="h-4 w-4" />
+              </Button>
               
               <Button 
                 variant="ghost" 
@@ -3428,6 +3479,7 @@ function AppContent() {
                         <button
                           key={item.id}
                           type="button"
+                          data-tour={item.kind === 'sales' && item.section ? `sales-${item.section}` : undefined}
                           onClick={() => {
                             if (item.kind === 'sales' && item.section) {
                               preloadTab('leads');
@@ -3738,7 +3790,7 @@ function AppContent() {
 
               {/* Desktop search bar */}
               {!isSgfOwnerScoped && (isSimpleUi ? (
-                <div className="hidden md:flex items-center gap-2 flex-1 max-w-2xl min-w-0">
+                <div data-tour="header-search" className="hidden md:flex items-center gap-2 flex-1 max-w-2xl min-w-0">
                   <React.Suspense fallback={null}>
                     <InzanUnifiedOmnibox
                       clients={clients}
@@ -3798,6 +3850,7 @@ function AppContent() {
                 <Button
                   type="button"
                   size="sm"
+                  data-tour="header-lockers"
                   variant={activeTab === 'lockers' ? 'default' : 'outline'}
                   onClick={() => openLockersForMember()}
                   className="hidden sm:inline-flex h-9 rounded-xl font-bold text-xs gap-1.5 shrink-0"
@@ -3839,7 +3892,7 @@ function AppContent() {
 
               {/* Simple / Advanced Switcher (ONLY for unlocked users like Michael & Mr. Fady) */}
               {canToggleAdvanced && (
-                <div className="hidden sm:inline-flex items-center rounded-xl border border-border bg-muted/60 p-0.5 shrink-0">
+                <div data-tour="ui-mode-switch" className="hidden sm:inline-flex items-center rounded-xl border border-border bg-muted/60 p-0.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => handleToggleUiMode('simple')}
@@ -3879,9 +3932,23 @@ function AppContent() {
                 </div>
               )}
 
+              {/* 1-Click Guided Tour Replay Button */}
+              <Button
+                type="button"
+                size="sm"
+                data-tour="replay-guide-btn"
+                variant="outline"
+                onClick={() => setRoleTourOpen(true)}
+                className="h-9 rounded-xl font-bold text-xs gap-1.5 shrink-0 border-emerald-500/40 text-emerald-500 hover:bg-emerald-500/10"
+                title="Open or replay the step-by-step guided tour for your role"
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Guide</span>
+              </Button>
+
               {/* Preview role selector (desktop only) */}
               {(currentUser.role === 'crm_admin' || currentUser.role === 'super_admin') && (
-                <div className="hidden sm:flex items-center space-x-2 h-8">
+                <div data-tour="preview-role-select" className="hidden sm:flex items-center space-x-2 h-8">
                   <Select 
                     value={previewRole || "none"} 
                     onValueChange={(v) => setPreviewRole(v === "none" ? null : v as any)}
@@ -4732,6 +4799,35 @@ function AppContent() {
           />
         </React.Suspense>
       )}
+      <RoleGuidedTour
+        open={roleTourOpen}
+        onOpenChange={setRoleTourOpen}
+        defaultTrack={resolveTourRoleTrack({
+          role: currentUser?.role,
+          previewRole,
+          isDedicatedSalesMode,
+        })}
+        canSwitchTrack={Boolean(
+          currentUser?.role === 'crm_admin' ||
+            currentUser?.role === 'super_admin' ||
+            currentUser?.role === 'admin' ||
+            currentUser?.role === 'manager'
+        )}
+        onComplete={(track: TourRoleTrack) => {
+          if (currentUser?.id) {
+            try {
+              localStorage.setItem(`inzan_role_tour_done_v1_${currentUser.id}_${track}`, '1');
+            } catch {}
+          }
+        }}
+        onNavigateStep={(step: RoleTourStep) => {
+          if (step.tab === 'leads' && step.salesSection) {
+            openSalesHubSection(step.salesSection);
+          } else if (step.tab) {
+            navigateToTab(step.tab);
+          }
+        }}
+      />
       {isInzan && (
         <Dialog open={macBoostOpen} onOpenChange={setMacBoostOpen}>
           <DialogContent className="sm:max-w-lg rounded-2xl">
