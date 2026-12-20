@@ -4057,13 +4057,16 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                                 </Button>
                                 {(() => {
                                   const waHref = lead.phone
-                                    ? buildSmartSalesWhatsAppUrl({
+                                    ? buildSmartSalesWhatsAppUrl(
                                         lead,
-                                        templateId: isExpiredMember ? 'winback_expired' : 'intro',
-                                        repName: currentUser?.name || 'INZAN Team',
-                                        lang: waLang,
-                                      })
-                                    : '';
+                                        isExpiredMember ? 'renewal_vip' : 'follow_up_offer',
+                                        waLang,
+                                        currentUser?.name || 'INZAN Team'
+                                      )
+                                    : null;
+                                  const waDisabledReason = !lead.phone
+                                    ? 'No phone number on record'
+                                    : 'Phone number cannot be formatted for WhatsApp';
                                   return waHref ? (
                                     <a
                                       href={waHref}
@@ -4085,8 +4088,8 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                                       size="sm"
                                       variant="outline"
                                       disabled
-                                      title="No phone number"
-                                      aria-label="No phone number"
+                                      title={waDisabledReason}
+                                      aria-label={waDisabledReason}
                                       className="h-7 px-2 text-[10px] text-muted-foreground border-border/50"
                                     >
                                       <MessageCircle className="h-3 w-3" />

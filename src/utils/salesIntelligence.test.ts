@@ -104,6 +104,20 @@ const waUrl = buildSmartSalesWhatsAppUrl(
   'Hazem'
 );
 assert.ok(waUrl?.startsWith('https://wa.me/201001112223?text='));
+const waFollowUp = buildSmartSalesWhatsAppUrl(
+  { name: 'Nadia Lead', phone: '01123456789' },
+  'follow_up_offer',
+  'en',
+  'Adel'
+);
+assert.ok(waFollowUp?.startsWith('https://wa.me/201123456789?text='));
+const waRenewal = buildSmartSalesWhatsAppUrl(
+  { name: 'Karim Expired', phone: '01198765432', packageType: 'Annual Membership' },
+  'renewal_vip',
+  'ar',
+  'Adel'
+);
+assert.ok(waRenewal?.startsWith('https://wa.me/201198765432?text='));
 
 // 4. Leaderboard ranking
 const users: User[] = [
