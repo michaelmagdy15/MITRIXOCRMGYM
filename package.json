@@ -8,6 +8,8 @@
     "dev-server": "tsx server.ts",
     "build": "vite build && node scripts/precompress-dist.mjs && esbuild server.ts --bundle --platform=node --outfile=dist-server/server.cjs --format=cjs --external:vite --external:playwright --external:pg-native",
     "build:web": "vite build && node scripts/precompress-dist.mjs",
+    "build:strike": "npm run build:web",
+    "deploy:strike": "npm run build:web && npx firebase-tools deploy --config firebase.standalone.json --project strike-production-f5242 --only hosting,firestore:rules",
     "build:inzan-pages": "node scripts/build-inzan-d1.mjs",
     "trickle:inzan": "node scripts/run-inzan-trickle.mjs",
     "verify:post-migration": "node scripts/verify-post-migration.mjs",

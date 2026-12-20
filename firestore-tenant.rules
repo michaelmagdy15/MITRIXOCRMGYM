@@ -911,6 +911,23 @@ service cloud.firestore {
       allow update, delete: if isTenantAdmin();
     }
 
+    // LIVE TELEMETRY & SURVEILLANCE (Strike: strictly Michael & Magd Gallab read-only)
+    match /live_telemetry_sessions/{sessionId} {
+      allow create, update: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow read: if isAuthenticated()
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() in ['michaelmitry13@gmail.com', 'magd.gallab@gmail.com'];
+      allow delete: if false;
+    }
+
+    match /live_telemetry_events/{eventId} {
+      allow create, update: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow read: if isAuthenticated()
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() in ['michaelmitry13@gmail.com', 'magd.gallab@gmail.com'];
+      allow delete: if false;
+    }
+
     // ===============================================================
     // Platform Super Admin Bypass (Michael Mitry — God Mode)
     // Ensures platform owner always has full access in every tenant DB.
