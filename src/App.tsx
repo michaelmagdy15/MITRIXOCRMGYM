@@ -3876,7 +3876,7 @@ function AppContent() {
                       </div>
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">{t('header.exit_preview')}</SelectItem>
+                      <SelectItem value="none">{previewRole ? t('header.exit_preview') : 'Preview as role'}</SelectItem>
                       <SelectItem value="owner">Gym Owner (Full Access)</SelectItem>
                       <SelectItem value="crm_admin">CRM Admin</SelectItem>
                       <SelectItem value="super_admin">Super Admin</SelectItem>
