@@ -4608,14 +4608,40 @@ export function InzanMemberShow({
                     />
                   </div>
 
-                  <Button
-                    size="sm"
-                    disabled={isApplyingFreeze || !freezePkgId || !freezeEndDate || requestedFreezeDays <= 0 || !normalFreezeCheck.allowed}
-                    onClick={() => handleApplyPackageFreeze()}
-                    className="w-full h-8 text-xs font-bold bg-cyan-600 hover:bg-cyan-700 text-white mt-1"
-                  >
-                    {isApplyingFreeze ? 'Applying Freeze...' : '❄️ Confirm Package Freeze'}
-                  </Button>
+                  {(() => {
+                    const selPkg = freezablePkgs.find(p => p.id === freezePkgId);
+                    const curEnd = selPkg?.endDate ? toValidDate(selPkg.endDate) : null;
+                    const newEnd = curEnd && requestedFreezeDays > 0
+                      ? new Date(curEnd.getTime() + requestedFreezeDays * 86_400_000)
+                      : null;
+                    const disabledReason = !freezePkgId
+                      ? 'Select a package to freeze.'
+                      : !normalFreezeCheck.allowed
+                      ? (normalFreezeCheck.error || 'No freeze days left on this package — ask a manager.')
+                      : !freezeEndDate || requestedFreezeDays <= 0
+                      ? 'Pick a valid freeze start and end date.'
+                      : '';
+                    return (
+                      <div className="space-y-2 pt-1">
+                        {newEnd && normalFreezeCheck.allowed && (
+                          <div className="p-2 rounded-lg border border-cyan-500/40 bg-cyan-500/10 text-xs font-semibold text-cyan-300">
+                            New expiry preview: {safeFormatDate(newEnd, 'dd MMM yyyy')} (+{requestedFreezeDays} {requestedFreezeDays === 1 ? 'day' : 'days'})
+                          </div>
+                        )}
+                        <Button
+                          size="sm"
+                          disabled={isApplyingFreeze || !freezePkgId || !freezeEndDate || requestedFreezeDays <= 0 || !normalFreezeCheck.allowed}
+                          onClick={() => handleApplyPackageFreeze()}
+                          className="w-full h-9 text-xs font-bold bg-cyan-600 hover:bg-cyan-700 text-white"
+                        >
+                          {isApplyingFreeze ? 'Applying Freeze...' : 'Confirm Package Freeze'}
+                        </Button>
+                        {disabledReason && (
+                          <p className="text-[11px] text-amber-400 font-medium">{disabledReason}</p>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
