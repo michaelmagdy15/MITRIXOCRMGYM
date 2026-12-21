@@ -33,6 +33,7 @@ import {
 import { collection, doc, getDoc, getDocs, limit, query, setDoc, updateDoc, addDoc, orderBy } from 'firebase/firestore';
 import { db, getTenantId } from '../../firebase';
 import { useAppData } from '../../context';
+import { useSettings } from '../../contexts/SettingsContext';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -280,6 +281,7 @@ function InzanMasterDashboardView({
     addTask,
     updateTask,
   } = useAppData();
+  const { features } = useSettings();
 
   const { todayIso, monthKey, dayNum } = useMemo(() => getCairoTodayAndMonth(), []);
   const warmCache = masterDashboardCache && masterDashboardCache.todayIso === todayIso ? masterDashboardCache : null;
@@ -916,7 +918,9 @@ function InzanMasterDashboardView({
       </div>
 
       {/* 0a. EXECUTIVE RED FLAG FEED, 3-SECOND VIP DISPATCH & MORNING BIOMETRIC APPROVALS */}
-      <InzanExecutiveRedFlags onNavigateTab={onNavigateTab} lockers={lockersList} />
+      {features?.executiveRedFlags === true && (
+        <InzanExecutiveRedFlags onNavigateTab={onNavigateTab} lockers={lockersList} />
+      )}
       <InzanVipComplimentaryDispatch onSelectClient={onSelectClient} />
       {isExec && (
         <InzanMultiStageApprovals

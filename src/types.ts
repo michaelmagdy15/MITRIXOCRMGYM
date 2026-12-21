@@ -1108,6 +1108,7 @@ export interface FeatureFlags {
   dailyRevenueAudit?: boolean;
   paymentsTenderBreakdown?: boolean;
   monthFilterMembers?: boolean;
+  executiveRedFlags?: boolean;
 }
 
 export interface CallCenterLog {

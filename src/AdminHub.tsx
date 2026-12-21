@@ -561,6 +561,15 @@ const FEATURE_DEFINITIONS: FeatureItemDef[] = [
     badge: 'Sierra',
     defaultVal: (isInzan) => isInzan,
   },
+  {
+    key: 'executiveRedFlags',
+    section: 'premium',
+    title: 'Executive Oversight · Live Red Flags',
+    description: 'Shows the automated Live Red Flags & 1-Tap Delegation alert panel at the top of the Executive Dashboard.',
+    icon: AlertCircle,
+    badge: 'Sierra',
+    defaultVal: () => false,
+  },
 
   // ── 6. Permissions, Governance & Enterprise Workflows ──
   {

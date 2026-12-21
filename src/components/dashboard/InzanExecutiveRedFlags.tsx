@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { collection, getDocs, limit, query } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { useAppContext } from '../../context';
+import { useSettings } from '../../contexts/SettingsContext';
 import { computeInzanRedFlags, type InzanRedFlag } from '../../utils/inzanRedFlags';
 import { isGeneralManagerOrCEO } from '../../utils/permissions';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -23,6 +24,8 @@ interface InzanExecutiveRedFlagsProps {
 
 export function InzanExecutiveRedFlags({ onNavigateTab, lockers }: InzanExecutiveRedFlagsProps) {
   const { currentUser, users, tasks, addTask } = useAppContext();
+  const { features } = useSettings();
+  const isEnabled = features?.executiveRedFlags === true;
   const isExecOrGm = isGeneralManagerOrCEO(currentUser);
 
   const [fetchedLockers, setFetchedLockers] = useState<any[]>([]);
@@ -41,7 +44,7 @@ export function InzanExecutiveRedFlags({ onNavigateTab, lockers }: InzanExecutiv
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (!isExecOrGm) return;
+    if (!isExecOrGm || !isEnabled) return;
     let cancelled = false;
     Promise.all([
       lockers ? Promise.resolve(null) : getDocs(query(collection(db, 'lockers'), limit(200))).catch(() => null),
@@ -56,7 +59,7 @@ export function InzanExecutiveRedFlags({ onNavigateTab, lockers }: InzanExecutiv
     return () => {
       cancelled = true;
     };
-  }, [isExecOrGm, lockers]);
+  }, [isExecOrGm, isEnabled, lockers]);
 
   const redFlags = useMemo(
     () =>
@@ -77,7 +80,7 @@ export function InzanExecutiveRedFlags({ onNavigateTab, lockers }: InzanExecutiv
     [users]
   );
 
-  if (!isExecOrGm) return null;
+  if (!isExecOrGm || !isEnabled) return null;
 
   const computedQuadrant: 'Q1' | 'Q2' | 'Q3' | 'Q4' =
     isUrgent && isImportant

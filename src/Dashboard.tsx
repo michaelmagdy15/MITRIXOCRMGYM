@@ -1617,7 +1617,7 @@ function Dashboard({ resetNonce }: { resetNonce?: number } = {}) {
         </div>
       )}
 
-      {isInzan && <InzanExecutiveRedFlags onNavigateTab={(tab) => setActiveTab(tab)} />}
+      {isInzan && features?.executiveRedFlags === true && <InzanExecutiveRedFlags onNavigateTab={(tab) => setActiveTab(tab)} />}
 
       {isFrontDeskDashboard ? (
         dailyRevenueAuditEnabled ? (
