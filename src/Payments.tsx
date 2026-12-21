@@ -62,9 +62,10 @@ import { uploadTenantAsset } from './services/storageService';
 import { addAuditLog } from './services/auditService';
 import { useOperationId } from './hooks/useOperationId';
 import { ActionProgressBar } from './components/ui/ActionProgressBar';
-import { ShieldAlert, Paperclip, MessageCircle, CheckCircle, Clock, Download } from 'lucide-react';
+import { ShieldAlert, Paperclip, MessageCircle, CheckCircle, Clock, Download, Copy } from 'lucide-react';
+import { toast } from 'sonner';
 import { calculateSplitTenderRemaining, splitInstallmentsEvenly } from './utils/installmentSplitter';
-import { buildWhatsAppPaymentReceiptUrl, notifyPaymentWithWhatsAppReceipt, openWhatsAppUrl } from './utils/whatsappTemplates';
+import { buildWhatsAppPaymentReceiptUrl, buildWhatsAppPackageContractMessage, notifyPaymentWithWhatsAppReceipt, openWhatsAppUrl } from './utils/whatsappTemplates';
 import {
   validateOrExtractInstapayRef,
   calculateBnplSchedule,
@@ -4423,6 +4424,33 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                                 </a>
                               ) : null;
                             })()}
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={async () => {
+                                const msg = buildWhatsAppPackageContractMessage({
+                                  clubName: branding.companyName || 'INZAN Athletics',
+                                  memberName: client?.name || payment.clientName || payment.client_name || 'Member',
+                                  packageName: payment.packageType || 'Package',
+                                  totalSessions: (payment as any).sessionsTotal ?? (client?.packages?.find?.((p: any) => p.paymentId === payment.id)?.sessionsTotal),
+                                  coachName: (payment as any).trainerName || (payment as any).coachName || client?.assignedCoachName,
+                                  startDate: payment.date || payment.created_at,
+                                  expiryDate: (payment as any).endDate || client?.membershipExpiry,
+                                  amountPaid: Number(payment.amount_paid ?? payment.amount ?? 0),
+                                  remainingBalance: Math.max(0, Number(payment.remainingBalance ?? 0)),
+                                });
+                                try {
+                                  await navigator.clipboard.writeText(msg);
+                                  toast.success('Copied bilingual Package Contract & Cancellation Policy!');
+                                } catch {
+                                  toast.error('Could not copy contract text');
+                                }
+                              }}
+                              title="Copy WhatsApp Package Contract & Cancellation Policy (EN/AR)"
+                              className="h-8 w-8 text-sky-500 hover:bg-sky-500/10"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </Button>
                             <Button
                               variant="ghost"
                               size="icon"

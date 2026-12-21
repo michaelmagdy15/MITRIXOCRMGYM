@@ -172,6 +172,10 @@ export interface InviteUserOptions {
   can_access_settings_and_history?: boolean;
   can_delete_records?: boolean;
   can_assign_leads?: boolean;
+  can_transfer_leads?: boolean;
+  can_blacklist_members?: boolean;
+  excludeFromSalesLeaderboard?: boolean;
+  managedBy?: string;
   isFitnessManager?: boolean;
   coachId?: string;
   uiModePolicy?: UiModePolicy;
@@ -218,6 +222,10 @@ export const inviteUser = async (
     ...(options?.can_access_settings_and_history !== undefined ? { can_access_settings_and_history: options.can_access_settings_and_history } : {}),
     ...(options?.can_delete_records !== undefined ? { can_delete_records: options.can_delete_records } : {}),
     ...(options?.can_assign_leads !== undefined ? { can_assign_leads: options.can_assign_leads } : {}),
+    ...(options?.can_transfer_leads !== undefined ? { can_transfer_leads: options.can_transfer_leads } : {}),
+    ...(options?.can_blacklist_members !== undefined ? { can_blacklist_members: options.can_blacklist_members } : {}),
+    ...(options?.excludeFromSalesLeaderboard !== undefined ? { excludeFromSalesLeaderboard: options.excludeFromSalesLeaderboard } : {}),
+    ...(options?.managedBy ? { managedBy: options.managedBy } : {}),
     ...(options?.isFitnessManager !== undefined ? { isFitnessManager: options.isFitnessManager } : (role === 'fitness_manager' ? { isFitnessManager: true } : {})),
     ...(options?.coachId ? { coachId: options.coachId } : {}),
     uiModePolicy: options?.uiModePolicy || 'simple_only'

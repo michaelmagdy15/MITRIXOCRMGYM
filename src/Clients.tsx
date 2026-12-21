@@ -136,6 +136,7 @@ import { MemberPhotoCapture } from './components/member/MemberPhotoCapture';
 import MemberBodyTracker from './member/MemberBodyTracker';
 import {
   buildWhatsAppPaymentReceiptUrl,
+  buildWhatsAppPackageContractMessage,
   buildWhatsAppRenewalReminderUrl,
   notifyPaymentWithWhatsAppReceipt,
   openWhatsAppUrl,
@@ -4306,6 +4307,34 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                     );
                   }}>
                     <FileText className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 text-sky-500 hover:bg-sky-500/10"
+                    title="Copy WhatsApp Package Contract & Cancellation Policy (EN/AR)"
+                    onClick={async () => {
+                      const activePkg = (client.packages || []).find((p: any) => p.status === 'Active' && !p.isWrongEntry);
+                      const msg = buildWhatsAppPackageContractMessage({
+                        clubName: branding.companyName || 'INZAN Athletics',
+                        memberName: client.name || 'Member',
+                        packageName: activePkg?.packageName || client.packageType || 'Membership',
+                        totalSessions: activePkg?.sessionsTotal ?? client.sessionsRemaining,
+                        coachName: (activePkg as any)?.coachName || (activePkg as any)?.trainerName || client.assignedCoachName,
+                        startDate: activePkg?.startDate || client.startDate,
+                        expiryDate: activePkg?.endDate || client.membershipExpiry,
+                        amountPaid: (activePkg as any)?.amountPaid,
+                        remainingBalance: (activePkg as any)?.remainingBalance,
+                      });
+                      try {
+                        await navigator.clipboard.writeText(msg);
+                        toast.success('Copied bilingual Package Contract & Policy!');
+                      } catch {
+                        toast.error('Could not copy contract text');
+                      }
+                    }}
+                  >
+                    <Copy className="h-3.5 w-3.5" />
                   </Button>
                   <BlacklistQuickButton client={client} compact />
                   <Button

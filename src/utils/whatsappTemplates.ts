@@ -518,3 +518,97 @@ export function notifyPaymentWithWhatsAppReceipt({
   });
 }
 
+export interface WhatsAppPackageContractParams {
+  clubName?: string;
+  memberName: string;
+  packageName: string;
+  totalSessions?: number | string | null;
+  coachName?: string | null;
+  startDate?: string | null;
+  expiryDate?: string | null;
+  amountPaid?: number | null;
+  remainingBalance?: number | null;
+  currency?: string;
+  cancellationNoticeHours?: number;
+}
+
+/**
+ * Generates a bilingual (English + Arabic) WhatsApp package confirmation & policy contract
+ * message so members receive written terms, expiry dates, and cancellation/no-show rules immediately.
+ */
+export function buildWhatsAppPackageContractMessage({
+  clubName = 'INZAN Athletics',
+  memberName,
+  packageName,
+  totalSessions,
+  coachName,
+  startDate,
+  expiryDate,
+  amountPaid,
+  remainingBalance,
+  currency = 'LE',
+  cancellationNoticeHours = 24,
+}: WhatsAppPackageContractParams): string {
+  const safeStart = startDate ? String(startDate).slice(0, 10) : '';
+  const safeExpiry = expiryDate ? String(expiryDate).slice(0, 10) : '';
+  const paidNum = Number(amountPaid ?? 0);
+  const remNum = Math.max(0, Number(remainingBalance ?? 0));
+
+  const lines: string[] = [
+    `📋 *${clubName} — Package Confirmation & Policy Terms*`,
+    ``,
+    `Hello *${memberName || 'Member'}*, welcome and thank you for training with us!`,
+    ``,
+    `📦 *Package:* ${packageName || 'Membership / PT Package'}`,
+  ];
+
+  if (totalSessions !== undefined && totalSessions !== null && String(totalSessions).trim() !== '') {
+    lines.push(`🔢 *Total Sessions:* ${totalSessions}`);
+  }
+  if (coachName && String(coachName).trim()) {
+    lines.push(`🏋️ *Assigned Coach:* ${coachName.trim()}`);
+  }
+  if (safeStart) {
+    lines.push(`🗓️ *Start Date:* ${safeStart}`);
+  }
+  if (safeExpiry) {
+    lines.push(`⏳ *Expiry Date:* *${safeExpiry}*`);
+  }
+  if (Number.isFinite(paidNum) && paidNum > 0) {
+    lines.push(`💳 *Amount Paid:* ${paidNum.toLocaleString()} ${currency}`);
+  }
+  if (remNum > 0) {
+    lines.push(`⚠️ *Remaining Balance:* ${remNum.toLocaleString()} ${currency}`);
+  }
+
+  lines.push(
+    ``,
+    `📌 *Cancellation & No-Show Policy (English):*`,
+    `• Please cancel or reschedule at least *${cancellationNoticeHours} hours* before your scheduled session start.`,
+    `• Late cancellations (under ${cancellationNoticeHours} hours) or *No-Show* absences deduct *1 session* from your package automatically.`,
+    `• All sessions are valid strictly until *${safeExpiry || 'the package expiry date'}* and unused sessions expire automatically after that date.`,
+    `• Every session check-in, completion, or no-show sends an instant confirmation inside your member app.`,
+    ``,
+    `📌 *سياسة الإلغاء والحضور (بالعربية):*`,
+    `• يجب الإلغاء أو إعادة الجدولة قبل موعد السيشن بـ *${cancellationNoticeHours} ساعة* على الأقل.`,
+    `• الإلغاء المتأخر (أقل من ${cancellationNoticeHours} ساعة) أو عدم الحضور (*No-Show*) يُخصم *سيشن واحدة* من الباقة تلقائياً.`,
+    `• الباقة صالحة فقط حتى تاريخ الانتهاء *${safeExpiry || 'تاريخ انتهاء الباقة'}* ولا ترحّل الجلسات غير المستخدمة بعد ذلك.`,
+    `• سيصلك إشعار فوري داخل التطبيق عند بدء كل تمرين أو إتمامه أو تسجيل عدم حضور.`,
+    ``,
+    `See you on the floor! 💪`
+  );
+
+  return lines.join('\n');
+}
+
+export function buildWhatsAppPackageContractUrl(
+  phone: string | null | undefined,
+  params: WhatsAppPackageContractParams
+): string | null {
+  const normalized = normalizeWhatsAppPhone(phone);
+  if (!normalized) return null;
+  const text = buildWhatsAppPackageContractMessage(params);
+  return `https://wa.me/${normalized}?text=${encodeURIComponent(text)}`;
+}
+
+

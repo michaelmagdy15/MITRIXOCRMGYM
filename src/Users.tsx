@@ -13,7 +13,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Switch } from '@/components/ui/switch';
 import { UserRole, User, InzanDepartment, InzanJobTitle, UiModePolicy } from './types';
 import { canUserAccessAdvancedMode, getEffectiveUiModePolicy } from './utils/uiMode';
-import { Shield, User as UserIcon, Plus, Trash2, Edit, BarChart, Clock, KeyRound, Loader2, CheckCircle2, RotateCcw, Search, Building2, Sliders, SlidersHorizontal, Sparkles, Lock, Layers, Archive, ArchiveRestore, MoreVertical, Dumbbell, AlertCircle } from 'lucide-react';
+import { Shield, User as UserIcon, Plus, Trash2, Edit, BarChart, Clock, KeyRound, Loader2, CheckCircle2, RotateCcw, Search, Building2, Sliders, SlidersHorizontal, Sparkles, Lock, Layers, Archive, ArchiveRestore, MoreVertical, Dumbbell, AlertCircle, Copy } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import Coaches from './Coaches';
 import { isArchivedStaff, type StaffHistorySummary } from './utils/staffLifecycle';
@@ -33,6 +33,7 @@ import {
   getManagementTierForJobTitle,
 } from './utils/inzanOrg';
 import { isGhostOrUnassignedTeamMember } from './utils/inzanLeaderboardRules';
+import { TRANSFER_ACCOUNT_PRESET } from './utils/liveWorkoutSync';
 import { useAppContext } from './context';
 import { PermissionTemplatesTab } from './components/PermissionTemplatesTab';
 import { PermissionMatrixEditor } from './components/PermissionMatrixEditor';
@@ -89,6 +90,50 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
   const [inviteCanTransferLeads, setInviteCanTransferLeads] = useState(false);
   const [inviteCanBlacklistMembers, setInviteCanBlacklistMembers] = useState(false);
   const [isInviting, setIsInviting] = useState(false);
+  const [isCreatingTransferAcct, setIsCreatingTransferAcct] = useState(false);
+  const [transferAcctCreatedCreds, setTransferAcctCreatedCreds] = useState<{ email: string; password: string } | null>(null);
+  const existingTransferUser = React.useMemo(
+    () => users.find((u) => String(u.email || '').trim().toLowerCase() === TRANSFER_ACCOUNT_PRESET.email),
+    [users]
+  );
+
+  const handleProvisionTransferAccount = async () => {
+    if (existingTransferUser) {
+      toast.info(`Transfer account already exists (${existingTransferUser.email}).`);
+      return;
+    }
+    setIsCreatingTransferAcct(true);
+    try {
+      await inviteUser(
+        TRANSFER_ACCOUNT_PRESET.email,
+        TRANSFER_ACCOUNT_PRESET.role,
+        TRANSFER_ACCOUNT_PRESET.name,
+        undefined,
+        TRANSFER_ACCOUNT_PRESET.permissionTemplateId,
+        {
+          department: TRANSFER_ACCOUNT_PRESET.department,
+          jobTitle: TRANSFER_ACCOUNT_PRESET.jobTitle,
+          status: 'working',
+          uiModePolicy: TRANSFER_ACCOUNT_PRESET.uiModePolicy,
+          excludeFromSalesLeaderboard: TRANSFER_ACCOUNT_PRESET.excludeFromSalesLeaderboard,
+          managedBy: TRANSFER_ACCOUNT_PRESET.managedBy,
+          customPermissions: TRANSFER_ACCOUNT_PRESET.customPermissions,
+          can_transfer_leads: true,
+          can_blacklist_members: true,
+          can_assign_leads: true,
+          can_view_global_dashboard: true,
+          can_access_settings_and_history: true,
+        }
+      );
+      setTransferAcctCreatedCreds({ email: TRANSFER_ACCOUNT_PRESET.email, password: '12345678' });
+      toast.success('Created Transfer Sales Management account for Adel (transfer@inzan.com)!');
+    } catch (err: any) {
+      console.error('[Users] Transfer account creation failed:', err);
+      toast.error(`Failed to create Transfer account: ${err?.message || String(err)}`);
+    } finally {
+      setIsCreatingTransferAcct(false);
+    }
+  };
   const [activatingUserId, setActivatingUserId] = useState<string | null>(null);
   const [activatedUserId, setActivatedUserId] = useState<string | null>(null);
   const [approvingResetId, setApprovingResetId] = useState<string | null>(null);
@@ -629,15 +674,67 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
         </TabsContent>
 
         <TabsContent value="staff" className="space-y-6 m-0 outline-none">
+          {transferAcctCreatedCreds && (
+            <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5 text-xs">
+                <p className="font-black uppercase tracking-wide text-emerald-400 flex items-center gap-1.5">
+                  <CheckCircle2 className="h-4 w-4" />
+                  Transfer Management Account Ready (Matched RedGITS trasnfer)
+                </p>
+                <p className="font-mono text-muted-foreground">
+                  Email: <strong className="text-foreground">{transferAcctCreatedCreds.email}</strong> · Default Password: <strong className="text-foreground">{transferAcctCreatedCreds.password}</strong> (must change on first login · excluded from personal rep leaderboards)
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(
+                    `Transfer Sales Management Account\nEmail: ${transferAcctCreatedCreds.email}\nDefault Password: ${transferAcctCreatedCreds.password} (must change on first login)`
+                  ).catch(() => {});
+                  toast.success('Copied Transfer account credentials!');
+                }}
+                className="h-8 text-xs font-bold border-emerald-500/40 text-emerald-400 shrink-0"
+              >
+                <Copy className="h-3.5 w-3.5 mr-1" /> Copy Credentials
+              </Button>
+            </div>
+          )}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <p className="text-sm text-muted-foreground">Manage CRM access, phone numbers, and target metrics for gym staff.</p>
             </div>
             {canInviteUsers && (
               <>
-                <Button onClick={openInviteModal} className="h-10 rounded-xl shrink-0">
-                  <Plus className="mr-2 h-4 w-4" /> Invite User
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {isInzan && (
+                    existingTransferUser ? (
+                      <Badge variant="outline" className="h-9 px-3 rounded-xl border-emerald-500/40 bg-emerald-500/10 text-emerald-500 font-bold text-xs gap-1.5">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Transfer Account Active ({existingTransferUser.email})
+                      </Badge>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={isCreatingTransferAcct}
+                        onClick={handleProvisionTransferAccount}
+                        className="h-10 rounded-xl border-amber-500/40 text-amber-500 hover:bg-amber-500/10 font-bold text-xs shrink-0"
+                      >
+                        {isCreatingTransferAcct ? (
+                          <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Shield className="mr-1.5 h-3.5 w-3.5" />
+                        )}
+                        Create Transfer Account (Adel)
+                      </Button>
+                    )
+                  )}
+                  <Button onClick={openInviteModal} className="h-10 rounded-xl shrink-0">
+                    <Plus className="mr-2 h-4 w-4" /> Invite User
+                  </Button>
+                </div>
 
                 <Dialog open={isInviteOpen} onOpenChange={setIsInviteOpen}>
                   <DialogContent className="w-[min(96vw,1380px)] !max-w-[calc(100vw-1.5rem)] h-[92dvh] max-h-[92dvh] p-0 flex flex-col gap-0 rounded-3xl border shadow-2xl bg-background overflow-hidden">

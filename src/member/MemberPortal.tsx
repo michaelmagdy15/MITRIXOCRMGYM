@@ -13,6 +13,8 @@ import { InzanLogo } from '../components/InzanLogo';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { auth, db, getTenantId } from '../firebase';
 import { isSgfOnlyClient } from '../utils/sgfScope';
+import { MemberLiveWorkout } from './MemberLiveWorkout';
+import { getLiveWorkoutDocId, type LiveWorkoutSessionDoc } from '../utils/liveWorkoutSync';
 import { collection, query, where, doc, documentId, getDoc, getDocs, limit, onSnapshot, setDoc } from 'firebase/firestore';
 import { differenceInCalendarDays, parseISO } from 'date-fns';
 import { Client } from '../types';
@@ -184,7 +186,10 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
   const [primaryClient, setPrimaryClient] = useState<Client | null>(null);
   const [activeClient, setActiveClient] = useState<Client | null>(null);
   const [linkedClients, setLinkedClients] = useState<Client[]>([]);
-  const [selectedClientId, setSelectedClientId] = useState<string>('');
+  const [liveWorkoutDoc, setLiveWorkoutDoc] = useState<LiveWorkoutSessionDoc | null>(null);
+  const [liveWorkoutOpen, setLiveWorkoutOpen] = useState(false);
+  const autoOpenedLiveStartedAtRef = React.useRef<string>('');
+    const [selectedClientId, setSelectedClientId] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [workoutsInitialSubView, setWorkoutsInitialSubView] = useState<ExerciseHubSubView | undefined>(undefined);
   const welcomeAwardCheckedRef = useRef<Set<string>>(new Set());
@@ -803,6 +808,45 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
     }),
   };
 
+
+  // Live Coach <-> Member PT Session auto-takeover listener (workoutLogs/live_{clientId})
+  useEffect(() => {
+    if (!activeClient?.id) {
+      setLiveWorkoutDoc(null);
+      setLiveWorkoutOpen(false);
+      return;
+    }
+    const ref = doc(db, 'workoutLogs', getLiveWorkoutDocId(activeClient.id));
+    const unsub = onSnapshot(
+      ref,
+      (snap) => {
+        if (!snap.exists()) {
+          setLiveWorkoutDoc(null);
+          return;
+        }
+        const data = snap.data() as LiveWorkoutSessionDoc;
+        if (data?.kind !== 'live_floor_session' || data.status !== 'active') {
+          setLiveWorkoutDoc(null);
+          setLiveWorkoutOpen(false);
+          return;
+        }
+        const startedMs = Date.parse(data.startedAt || '');
+        const isFresh = Number.isFinite(startedMs) && Date.now() - startedMs < 4 * 60 * 60 * 1000;
+        if (!isFresh) {
+          setLiveWorkoutDoc(null);
+          return;
+        }
+        setLiveWorkoutDoc(data);
+        if (autoOpenedLiveStartedAtRef.current !== data.startedAt) {
+          autoOpenedLiveStartedAtRef.current = data.startedAt;
+          setLiveWorkoutOpen(true);
+        }
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [activeClient?.id]);
+
   return (
     <MotionConfig reducedMotion="user">
     <WorkoutTimerProvider>
@@ -933,7 +977,29 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
       </header>
 
       <main className={`flex-1 overflow-y-auto overflow-x-hidden apple-overscroll-contain px-3 sm:px-4 py-4 sm:py-5 ${isInzan ? 'pb-[max(2rem,var(--safe-bottom))]' : 'pb-[calc(6.5rem+var(--safe-bottom))]'} mx-auto w-full ${activeTab === 'workouts' || activeTab === 'nutrition' ? 'max-w-5xl' : 'max-w-md'}`}>
-        {activeClient?.status === 'Expired' && (
+        {liveWorkoutDoc && !liveWorkoutOpen && (
+          <button
+            type="button"
+            onClick={() => setLiveWorkoutOpen(true)}
+            className="w-full mb-4 p-3 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 text-left flex items-center justify-between gap-3 shadow-sm active:scale-[0.99] transition-transform"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="h-3 w-3 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[11px] font-black uppercase tracking-wider text-emerald-500">
+                  Live PT Session Active
+                </div>
+                <div className="text-xs font-bold text-foreground truncate">
+                  Coach {liveWorkoutDoc.coachName} — Tap to open Calculator Mode
+                </div>
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-xl bg-emerald-500 text-zinc-950 font-black text-[10px] shrink-0">
+              OPEN
+            </span>
+          </button>
+        )}
+                {activeClient?.status === 'Expired' && (
           <div className="mb-4 p-3 bg-rose-500/10 border border-rose-500/20 text-rose-500 dark:text-rose-400 rounded-xl text-xs font-semibold space-y-2.5 shadow-sm">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -1501,7 +1567,14 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
           </div>
         </AppleBottomSheet>
       )}
-    </div>
+      {liveWorkoutDoc && liveWorkoutOpen && activeClient && (
+        <MemberLiveWorkout
+          liveDoc={liveWorkoutDoc}
+          client={activeClient}
+          onMinimize={() => setLiveWorkoutOpen(false)}
+        />
+      )}
+        </div>
     </WorkoutTimerProvider>
     </MotionConfig>
   );

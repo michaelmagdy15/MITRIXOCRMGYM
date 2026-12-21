@@ -1,4 +1,4 @@
-import { doc, runTransaction, collection } from 'firebase/firestore';
+import { doc, runTransaction, collection, addDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { calculatePTBalanceTransition, ClientPTSnapshot, PTSessionSnapshot } from '../utils/ptAttendance';
 import { classifyPtSessionForPayout, computeCancellationNoticeHours } from '../utils/ptPayoutRules';
@@ -28,6 +28,12 @@ export async function updatePTSessionStatus(
   let reasonMsg = '';
   let clientId = '';
   let clientName = '';
+  let sessionCoachName = options.authorName || 'Coach';
+  let sessionDate = '';
+  let sessionTime = '';
+  let remainingAfter: number | null = null;
+  let noticeHoursRecorded: number | null = null;
+  let forfeitedLateCancelFlag = false;
 
   await runTransaction(db, async (transaction) => {
     // 1. Read session doc
@@ -37,6 +43,9 @@ export async function updatePTSessionStatus(
     }
     const sessionData = sessionSnap.data() as PTSessionSnapshot;
     clientId = sessionData.clientId;
+    sessionCoachName = String((sessionData as any).coachName || (sessionData as any).trainerName || options.authorName || 'Coach');
+    sessionDate = String(sessionData.date || '').slice(0, 10);
+    sessionTime = String(sessionData.startTime || sessionData.time || '');
 
     // 2. Read client doc
     const clientRef = doc(db, 'clients', clientId);
@@ -51,6 +60,15 @@ export async function updatePTSessionStatus(
     const transition = calculatePTBalanceTransition(sessionData, newStatus, clientData, now);
     actionTaken = transition.actionTaken;
     reasonMsg = transition.reason;
+
+    const updatedRemRaw =
+      (transition.clientUpdates as any).ptSessionsRemaining ??
+      (transition.clientUpdates as any).sessionsRemaining ??
+      (clientData as any).ptSessionsRemaining ??
+      (clientData as any).sessionsRemaining;
+    if (typeof updatedRemRaw === 'number' && Number.isFinite(updatedRemRaw)) {
+      remainingAfter = updatedRemRaw;
+    }
 
     // 4. Update client if balances changed
     if (Object.keys(transition.clientUpdates).length > 0) {
@@ -74,10 +92,12 @@ export async function updatePTSessionStatus(
       newStatus === 'Cancelled'
         ? computeCancellationNoticeHours(sessionData.date, sessionData.time, nowIso, sessionData.startTime)
         : null;
+    noticeHoursRecorded = noticeHours;
     const forfeitedLateCancel =
       newStatus === 'Cancelled' &&
       (transition.actionTaken === 'forfeited_late_cancel' ||
         (noticeHours !== null && noticeHours < 24));
+    forfeitedLateCancelFlag = forfeitedLateCancel;
     const payoutEval = classifyPtSessionForPayout({
       ...sessionData,
       status: newStatus,
@@ -117,7 +137,62 @@ export async function updatePTSessionStatus(
     transaction.update(sessionRef, cleanData(sessionUpdates));
   });
 
-  // 6. Audit log outside transaction
+  // 6. Real-time member proof notification (non-blocking)
+  if (
+    clientId &&
+    (newStatus === 'No Show' ||
+      newStatus === 'Attended' ||
+      newStatus === 'Coach No Show' ||
+      newStatus === 'Cancelled')
+  ) {
+    try {
+      const remSuffix = remainingAfter !== null ? ` Remaining sessions: ${remainingAfter}.` : '';
+      const whenLabel = [sessionDate, sessionTime].filter(Boolean).join(' at ') || 'today';
+      const loggedTimeLabel = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+      let title = `PT Session Updated: ${newStatus}`;
+      let body = `Session on ${whenLabel} with Coach ${sessionCoachName} was marked ${newStatus} at ${loggedTimeLabel}.${remSuffix}`;
+      const extra: Record<string, any> = {};
+
+      if (newStatus === 'No Show') {
+        title = 'PT Session Marked No-Show';
+        body = `Coach ${sessionCoachName} marked your PT session on ${whenLabel} as No-Show at ${loggedTimeLabel}.${remSuffix} If this was logged in error, contact reception within 24 hours to review.`;
+        extra.disputeWindowEndsAt = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
+      } else if (newStatus === 'Attended') {
+        title = 'PT Session Completed';
+        body = `1 PT session logged by Coach ${sessionCoachName} on ${whenLabel} (recorded at ${loggedTimeLabel}).${remSuffix}`;
+      } else if (newStatus === 'Coach No Show') {
+        title = 'Coach No-Show — +7 Day Extension Applied';
+        body = `Your PT session on ${whenLabel} with Coach ${sessionCoachName} was recorded as Coach No-Show. Your session is preserved and a +7 day extension applies.${remSuffix}`;
+      } else if (newStatus === 'Cancelled') {
+        title = forfeitedLateCancelFlag
+          ? 'PT Late Cancellation (< 24h Notice)'
+          : 'PT Session Cancelled (Free Advance Cancel)';
+        body = forfeitedLateCancelFlag
+          ? `Your PT session on ${whenLabel} with Coach ${sessionCoachName} was cancelled with less than 24h notice (${noticeHoursRecorded !== null ? `${Math.max(0, Math.round(noticeHoursRecorded))}h` : '<24h'}) and 1 session was deducted.${remSuffix}`
+          : `Your PT session on ${whenLabel} with Coach ${sessionCoachName} was cancelled in advance. No session was deducted.${remSuffix}`;
+      }
+
+      await addDoc(collection(db, 'notifications'), {
+        recipientId: clientId,
+        clientId,
+        type: 'pt_session_proof',
+        sessionId,
+        status: newStatus,
+        coachName: sessionCoachName,
+        title,
+        body,
+        message: body,
+        createdAt: nowIso,
+        read: false,
+        ...extra,
+      });
+    } catch (notifErr) {
+      console.warn('[ptSessionService] Non-blocking proof notification failed:', notifErr);
+    }
+  }
+
+  // 7. Audit log outside transaction
   await addAuditLog(
     'UPDATE',
     'SESSION',

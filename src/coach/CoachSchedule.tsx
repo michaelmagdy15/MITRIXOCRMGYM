@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { format, addDays, subDays, startOfWeek, isSameDay, isToday } from 'date-fns';
 import { toValidDate } from '../utils/dateUtils';
+import { COACH_BLOCK_PRESETS } from '../utils/liveWorkoutSync';
 
 const SESSION_TYPES: { key: SessionType; label: string; icon: any; defaultMax: number; badgeColor: string }[] = [
   { key: '1-on-1', label: '1-on-1', icon: Target, defaultMax: 1, badgeColor: 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-200/50' },
@@ -562,6 +563,7 @@ export default function CoachSchedule({
 
       const rule = currentDayConfig.slotRules?.[slotStartTime] || currentDayConfig.slotRules?.[slotId];
       let isBlocked = (currentDayConfig.blockedSlots || []).includes(slotId) || (currentDayConfig.blockedSlots || []).includes(slotStartTime);
+      const blockRuleLabel = ((currentDayConfig.slotRules as any)?.[slotStartTime]?.label as string | undefined) || undefined;
       let dedicatedType: SessionType | undefined = undefined;
 
       // Find sessions that belong to this date and slot
@@ -801,7 +803,48 @@ export default function CoachSchedule({
     }
   };
 
-  // Filtered client list for assignment search
+  // Quick prayer / meal / rest block preset toggle
+  const handleToggleBlockPreset = async (preset: (typeof COACH_BLOCK_PRESETS)[number]) => {
+    const dayKey = format(selectedDate, 'EEEE').toLowerCase();
+    const cur = schedule[dayKey] || DEFAULT_SCHEDULE[dayKey]!;
+    const blockedList = [...(cur.blockedSlots || [])];
+    const rules = { ...(cur.slotRules || {}) } as Record<string, any>;
+    const exists = blockedList.includes(preset.startTime) || rules[preset.startTime]?.type === 'Break';
+
+    let nextBlocked: string[];
+    if (exists) {
+      nextBlocked = blockedList.filter((b) => b !== preset.startTime);
+      if (rules[preset.startTime]?.type === 'Break') {
+        delete rules[preset.startTime];
+      }
+    } else {
+      nextBlocked = blockedList.includes(preset.startTime) ? blockedList : [...blockedList, preset.startTime];
+      rules[preset.startTime] = { type: 'Break', capacity: 0, label: `${preset.emoji} ${preset.label}` };
+    }
+
+    const updatedSchedule = {
+      ...schedule,
+      [dayKey]: {
+        ...cur,
+        blockedSlots: nextBlocked,
+        slotRules: rules,
+      },
+    };
+    setSchedule(updatedSchedule);
+    if (currentUser?.id) {
+      try {
+        await setDoc(
+          doc(db, 'coachSchedules', currentUser.id),
+          { days: updatedSchedule, updatedAt: new Date().toISOString() },
+          { merge: true }
+        );
+      } catch (err) {
+        console.warn('[CoachSchedule] Block preset save failed:', err);
+      }
+    }
+  };
+
+    // Filtered client list for assignment search
   const filteredClients = useMemo(() => {
     const baseList = (isInzan && !isFitnessManagerOrAdmin)
       ? clients.filter(c =>
@@ -939,7 +982,17 @@ export default function CoachSchedule({
                 >
                   Today
                 </Button>
-                <Button 
+                {onStartFloor && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onStartFloor()}
+                    className="h-7 text-[11px] font-bold gap-1 px-2.5 rounded-lg border-amber-500/40 text-amber-500 hover:bg-amber-500/10"
+                  >
+                    <Flame className="h-3.5 w-3.5" /> Walk-In Workout
+                  </Button>
+                )}
+                                <Button 
                   size="sm" 
                   onClick={() => handleOpenAssignModal()}
                   className="h-7 text-[11px] font-bold gap-1 px-3 rounded-lg shadow-sm"
@@ -995,7 +1048,35 @@ export default function CoachSchedule({
             </CardContent>
           </Card>
 
-          {/* Selected Day Status Bar */}
+          {/* Quick Prayer / Meal / Rest Block Presets */}
+          <div className="flex flex-wrap items-center gap-1.5 px-1">
+            <span className="text-[10px] font-black uppercase tracking-wider text-muted-foreground mr-1">
+              Quick Block:
+            </span>
+            {COACH_BLOCK_PRESETS.map((preset) => {
+              const dayKey = format(selectedDate, 'EEEE').toLowerCase();
+              const curDay = schedule[dayKey] || DEFAULT_SCHEDULE[dayKey]!;
+              const active =
+                (curDay.blockedSlots || []).includes(preset.startTime) ||
+                (curDay.slotRules as any)?.[preset.startTime]?.type === 'Break';
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => handleToggleBlockPreset(preset)}
+                  className={`px-2.5 py-1 rounded-xl border text-[10px] font-bold transition-colors ${
+                    active
+                      ? 'bg-amber-500/20 border-amber-500/50 text-amber-500'
+                      : 'bg-card border-border text-muted-foreground hover:text-foreground hover:border-primary/40'
+                  }`}
+                >
+                  {preset.emoji} {preset.shortLabel}{active ? ' ✓' : ''}
+                </button>
+              );
+            })}
+          </div>
+
+                    {/* Selected Day Status Bar */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-1">
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-sm font-bold capitalize text-foreground">
@@ -1126,7 +1207,7 @@ export default function CoachSchedule({
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {slot.isBlocked ? (
                             <Badge variant="secondary" className="text-[10px] font-semibold gap-1 bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                              <Lock className="h-3 w-3" /> Break / Blocked
+                              <Lock className="h-3 w-3" /> {(slot as any).blockLabel || 'Break / Blocked'}
                             </Badge>
                           ) : isFull ? (
                             <Badge className="text-[10px] font-bold bg-blue-600 text-white hover:bg-blue-600">

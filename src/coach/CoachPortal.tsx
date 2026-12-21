@@ -22,6 +22,7 @@ import CoachProfile from './CoachProfile';
 import CoachClassPortal from './CoachClassPortal';
 import CoachEarnings from './CoachEarnings';
 import CoachFloorMode from './CoachFloorMode';
+import { COACH_AVAILABILITY_STATUSES, type CoachLiveAvailability } from '../utils/liveWorkoutSync';
 import CoachFitnessManagerView from './CoachFitnessManagerView';
 import ExerciseLibraryHub from '../components/ExerciseLibraryHub';
 import InzanNutritionGuidelines from '../components/InzanNutritionGuidelines';
@@ -100,6 +101,35 @@ export default function CoachPortal() {
   });
   const [notifOpen, setNotifOpen] = useState(false);
   const [coachDrawerOpen, setCoachDrawerOpen] = useState(false);
+  const [liveStatus, setLiveStatus] = useState<CoachLiveAvailability>('available');
+
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    getDocs(query(collection(db, 'coachSchedules'), where('__name__', '==', currentUser.id))).then((snap) => {
+      const first = snap.docs[0];
+      const st = first?.data()?.liveStatus as CoachLiveAvailability | undefined;
+      if (st && COACH_AVAILABILITY_STATUSES.some((s) => s.key === st)) {
+        setLiveStatus(st);
+      }
+    }).catch(() => {});
+  }, [currentUser?.id]);
+
+  const handleCycleLiveStatus = async () => {
+    if (!currentUser?.id) return;
+    const idx = COACH_AVAILABILITY_STATUSES.findIndex((s) => s.key === liveStatus);
+    const next = COACH_AVAILABILITY_STATUSES[(idx + 1) % COACH_AVAILABILITY_STATUSES.length]!;
+    setLiveStatus(next.key);
+    try {
+      await setDoc(
+        doc(db, 'coachSchedules', currentUser.id),
+        { liveStatus: next.key, liveStatusUpdatedAt: new Date().toISOString() },
+        { merge: true }
+      );
+      toast.success(`Status updated: ${next.label}`);
+    } catch {
+      // non-blocking
+    }
+  };
   const hasLoadedInitialNotifs = useRef(false);
 
   useEffect(() => {
@@ -324,6 +354,22 @@ export default function CoachPortal() {
               <span>Triage</span>
             </Button>
           )}
+
+          {/* 1-Tap Coach Live Availability Pill */}
+          {(() => {
+            const st = COACH_AVAILABILITY_STATUSES.find((s) => s.key === liveStatus) || COACH_AVAILABILITY_STATUSES[0]!;
+            return (
+              <button
+                type="button"
+                onClick={handleCycleLiveStatus}
+                title="Tap to cycle status: Available / In Session / On Break / Offline"
+                className={`h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl border text-[10px] sm:text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors ${st.pillClass}`}
+              >
+                <span className={`h-2 w-2 rounded-full ${st.dotClass}`} />
+                <span className="hidden min-[430px]:inline">{st.label}</span>
+              </button>
+            );
+          })()}
 
           {/* Quick Floor Mode Launcher Button */}
           <Button

@@ -11,6 +11,7 @@ import {
   ProgramCategory,
 } from '../data/workoutTemplatesData';
 import { db, getTenantId } from '../firebase';
+import { AddCustomExerciseDialog } from './AddCustomExerciseDialog';
 import {
   collection,
   query,
@@ -192,6 +193,8 @@ export default function ExerciseLibraryHub({
 
   // Custom templates from Firestore
   const [customTemplates, setCustomTemplates] = useState<WorkoutTemplateDoc[]>([]);
+  const [customExercises, setCustomExercises] = useState<ExerciseCatalogItem[]>([]);
+  const [addCustomExOpen, setAddCustomExOpen] = useState(false);
   // Assigned workouts from Firestore
   const [assignedWorkouts, setAssignedWorkouts] = useState<any[]>([]);
 
@@ -263,6 +266,31 @@ export default function ExerciseLibraryHub({
   }, [searchQuery, selectedCategory, selectedEquipment]);
 
   useEffect(() => {
+    const unsub = onSnapshot(
+      collection(db, 'exerciseLibrary'),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .filter((d) => d && d.name)
+          .map((d) => ({
+            id: d.id,
+            name: String(d.name),
+            category: (d.category || 'Calisthenics') as ExerciseCategory,
+            equipment: (d.equipment || 'Bodyweight') as ExerciseEquipment,
+            bodyPart: String(d.bodyPart || d.category || 'full body'),
+            target: String(d.target || d.category || 'general'),
+            gifUrl: String(d.gifUrl || ''),
+            instructions: Array.isArray(d.instructions) ? d.instructions : [],
+            secondary: Array.isArray(d.secondary) ? d.secondary : [],
+          })) as ExerciseCatalogItem[];
+        setCustomExercises(list);
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, []);
+
+    useEffect(() => {
     const q = query(collection(db, 'workoutTemplates'));
     const unsub = onSnapshot(
       q,
@@ -402,11 +430,12 @@ export default function ExerciseLibraryHub({
   };
 
   const categoryCounts = useMemo(() => {
-    const counts: Record<string, number> = { All: FULL_EXERCISE_CATALOG.length };
+    const mergedCatalog = [...customExercises, ...FULL_EXERCISE_CATALOG];
+    const counts: Record<string, number> = { All: mergedCatalog.length };
     for (const c of CATEGORIES) {
       if (c !== 'All') counts[c] = 0;
     }
-    for (const ex of FULL_EXERCISE_CATALOG) {
+    for (const ex of mergedCatalog) {
       counts[ex.category] = (counts[ex.category] || 0) + 1;
     }
     return counts;
@@ -414,7 +443,7 @@ export default function ExerciseLibraryHub({
 
   const filteredExercises = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return FULL_EXERCISE_CATALOG.filter((ex) => {
+    return [...customExercises, ...FULL_EXERCISE_CATALOG].filter((ex) => {
       if (selectedCategory !== 'All' && ex.category !== selectedCategory) return false;
       if (selectedEquipment !== 'All' && ex.equipment !== selectedEquipment) return false;
       if (!q) return true;
@@ -815,7 +844,7 @@ export default function ExerciseLibraryHub({
     toast.success(`Completed "${w.title}"!`);
   };
 
-  const catalogCountLabel = FULL_EXERCISE_CATALOG.length.toLocaleString();
+  const catalogCountLabel = (customExercises.length + FULL_EXERCISE_CATALOG.length).toLocaleString();
   const hasActiveLibraryFilters = Boolean(searchQuery.trim()) || selectedCategory !== 'All' || selectedEquipment !== 'All';
 
   return (
@@ -973,6 +1002,18 @@ export default function ExerciseLibraryHub({
                   <Plus className="h-3.5 w-3.5" />
                   <span>New Template</span>
                 </Button>
+                {mode === 'staff' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setAddCustomExOpen(true)}
+                    className="h-9 rounded-xl border-emerald-500/40 text-emerald-500 hover:bg-emerald-500/10 text-xs font-bold gap-1.5"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Add Exercise</span>
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   onClick={() => {
@@ -2413,6 +2454,12 @@ export default function ExerciseLibraryHub({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+          <AddCustomExerciseDialog
+        open={addCustomExOpen}
+        onOpenChange={setAddCustomExOpen}
+        currentUserId={currentUser?.id}
+        currentUserName={currentUser?.name || 'Coach'}
+      />
     </div>
   );
 }

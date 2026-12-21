@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { db, getTenantId } from '../firebase';
 import { 
-  collection, query, where, getDocs, addDoc, doc, updateDoc, deleteDoc, onSnapshot, limit 
+  collection, query, where, getDocs, addDoc, doc, setDoc, updateDoc, deleteDoc, onSnapshot, limit 
 } from 'firebase/firestore';
 import { Client, Session } from '../types';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -26,6 +26,16 @@ import {
   ExerciseEquipment
 } from '../data/exerciseLibraryData';
 import { POPULAR_WORKOUT_TEMPLATES } from '../data/workoutTemplatesData';
+import { SmartWodTimer } from '../components/SmartWodTimer';
+import { AddCustomExerciseDialog } from '../components/AddCustomExerciseDialog';
+import {
+  buildAthleteQuickBrief,
+  getLiveWorkoutDocId,
+  stepReps,
+  stepWeightKg,
+  type LiveWorkoutSessionDoc,
+  type SmartWodTimerSnapshot,
+} from '../utils/liveWorkoutSync';
 
 export type EquipmentType = ExerciseEquipment;
 
@@ -299,6 +309,13 @@ export default function CoachFloorMode({ initialClient, initialClients, initialS
   const [previewCatalogItem, setPreviewCatalogItem] = useState<ExerciseCatalogItem | null>(null);
   const [customExerciseName, setCustomExerciseName] = useState('');
   const [customExerciseCategory, setCustomExerciseCategory] = useState<ExerciseCategory>('Calisthenics');
+  const [customCatalogExercises, setCustomCatalogExercises] = useState<ExerciseCatalogItem[]>([]);
+  const [addCustomExOpen, setAddCustomExOpen] = useState(false);
+  const [showSmartWod, setShowSmartWod] = useState(false);
+  const [liveTimerSnap, setLiveTimerSnap] = useState<SmartWodTimerSnapshot | null>(null);
+  const notifiedStartRef = useRef<Set<string>>(new Set());
+  const isApplyingRemoteSyncRef = useRef(false);
+  const liveSessionStartedAtRef = useRef<Record<string, string>>({});
 
   // Custom Templates & Builder Modal State
   const [customTemplates, setCustomTemplates] = useState<WorkoutTemplateRecord[]>([]);
@@ -628,7 +645,122 @@ export default function CoachFloorMode({ initialClient, initialClients, initialS
     return () => clearInterval(restTimerRef.current);
   }, [isRestRunning, restSecondsRemaining]);
 
-  // All templates combined (deduplicated by ID across Firestore & 78 Popular Open-Source Templates)
+  // 6b. Subscribe to shared club custom exercises in exerciseLibrary
+  useEffect(() => {
+    const unsub = onSnapshot(collection(db, 'exerciseLibrary'), (snap) => {
+      const items = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as any) }))
+        .filter((d) => d && d.name)
+        .map((d) => ({
+          id: d.id,
+          name: String(d.name),
+          category: (d.category || 'Calisthenics') as ExerciseCategory,
+          equipment: (d.equipment || inferEquipment(String(d.name))) as EquipmentType,
+          bodyPart: String(d.bodyPart || d.category || 'full body'),
+          target: String(d.target || d.category || 'general'),
+          gifUrl: String(d.gifUrl || ''),
+          instructions: Array.isArray(d.instructions) ? d.instructions : [],
+          secondary: Array.isArray(d.secondary) ? d.secondary : [],
+        })) as ExerciseCatalogItem[];
+      setCustomCatalogExercises(items);
+    }, () => {});
+    return () => unsub();
+  }, []);
+
+  // 6c. Subscribe to member-side live workout updates (dual-input sync)
+  useEffect(() => {
+    if (!selectedClient?.id) return;
+    const liveRef = doc(db, 'workoutLogs', getLiveWorkoutDocId(selectedClient.id));
+    const unsub = onSnapshot(liveRef, (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data() as LiveWorkoutSessionDoc;
+      if (data?.kind !== 'live_floor_session' || data.status !== 'active') return;
+      if (data.updatedBy !== 'member') return;
+      if (!Array.isArray(data.exercises)) return;
+      isApplyingRemoteSyncRef.current = true;
+      setExercises(data.exercises as any);
+      window.setTimeout(() => {
+        isApplyingRemoteSyncRef.current = false;
+      }, 250);
+    }, () => {});
+    return () => unsub();
+  }, [selectedClient?.id]);
+
+  // 6d. Broadcast active live PT session to member app & send 1-time start proof notification
+  useEffect(() => {
+    if (!selectedClient?.id || !currentUser?.id) return;
+    if (isApplyingRemoteSyncRef.current) return;
+    const clientId = selectedClient.id;
+    const startIso = liveSessionStartedAtRef.current[clientId] || new Date().toISOString();
+    liveSessionStartedAtRef.current[clientId] = startIso;
+
+    const payload: LiveWorkoutSessionDoc = {
+      kind: 'live_floor_session',
+      status: 'active',
+      clientId,
+      clientName: selectedClient.name || 'Member',
+      coachId: currentUser.id,
+      coachName: currentUser.name || 'Coach',
+      startedAt: startIso,
+      ...(activeSession?.id ? { sessionId: activeSession.id } : {}),
+      isWalkIn: !activeSession,
+      exercises: exercises.map((ex) => ({
+        id: ex.id,
+        name: ex.name,
+        category: ex.category,
+        equipment: ex.equipment,
+        gifUrl: ex.gifUrl || '',
+        ...(ex.previousBest ? { previousBest: ex.previousBest } : {}),
+        sets: ex.sets.map((s) => ({
+          id: s.id,
+          setNumber: s.setNumber,
+          type: s.type === 'Working' ? 'Normal' : s.type,
+          weightKg: Number(s.weightKg || 0),
+          reps: Number(s.reps || 1),
+          ...(typeof s.rpe === 'number' ? { rpe: s.rpe } : {}),
+          completed: Boolean(s.completed),
+        })),
+      })),
+      timerState: liveTimerSnap,
+      updatedAt: new Date().toISOString(),
+      updatedBy: 'coach',
+    };
+
+    const timer = window.setTimeout(() => {
+      void setDoc(doc(db, 'workoutLogs', getLiveWorkoutDocId(clientId)), payload, { merge: true }).catch(() => {});
+    }, 350);
+
+    if (!notifiedStartRef.current.has(clientId)) {
+      notifiedStartRef.current.add(clientId);
+      const timeLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      void addDoc(collection(db, 'notifications'), {
+        recipientId: clientId,
+        clientId,
+        type: 'pt_session_started',
+        coachName: currentUser.name || 'Coach',
+        title: `PT Workout Started with Coach ${currentUser.name || 'Coach'}`,
+        body: `Your live PT session started at ${timeLabel}. Open the app anytime to track your sets live alongside your coach!`,
+        message: `Your live PT session started at ${timeLabel}.`,
+        createdAt: new Date().toISOString(),
+        read: false,
+      }).catch(() => {});
+    }
+
+    return () => window.clearTimeout(timer);
+  }, [selectedClient?.id, currentUser?.id, exercises, liveTimerSnap]);
+
+  const athleteQuickBrief = useMemo(
+    () => (selectedClient ? buildAthleteQuickBrief(selectedClient, selectedClientPerfLogs) : null),
+    [selectedClient, selectedClientPerfLogs]
+  );
+
+  // Merge custom club exercises with built-in catalog
+  const combinedExerciseCatalog = useMemo(
+    () => [...customCatalogExercises, ...FULL_EXERCISE_CATALOG],
+    [customCatalogExercises]
+  );
+
+    // All templates combined (deduplicated by ID across Firestore & 78 Popular Open-Source Templates)
   const allTemplates = useMemo(() => {
     const byId = new Map<string, WorkoutTemplateRecord>();
     for (const tpl of POPULAR_WORKOUT_TEMPLATES) {
@@ -655,17 +787,17 @@ export default function CoachFloorMode({ initialClient, initialClients, initialS
 
   // Category counts for the Exercise Library
   const categoryCounts = useMemo(() => {
-    const counts: Record<string, number> = { All: FULL_EXERCISE_CATALOG.length };
-    FULL_EXERCISE_CATALOG.forEach(ex => {
+    const counts: Record<string, number> = { All: combinedExerciseCatalog.length };
+    combinedExerciseCatalog.forEach(ex => {
       counts[ex.category] = (counts[ex.category] || 0) + 1;
     });
     return counts;
-  }, []);
+  }, [combinedExerciseCatalog]);
 
-  // Filtered 1,585-exercise catalog
+  // Filtered catalog (built-in + shared club custom exercises)
   const filteredCatalog = useMemo(() => {
     const q = exerciseSearch.trim().toLowerCase();
-    return FULL_EXERCISE_CATALOG.filter(item => {
+    return combinedExerciseCatalog.filter(item => {
       if (selectedCategory !== 'All' && item.category !== selectedCategory) return false;
       if (selectedEquipment !== 'All' && item.equipment !== selectedEquipment) return false;
       if (q) {
@@ -676,7 +808,7 @@ export default function CoachFloorMode({ initialClient, initialClients, initialS
       }
       return true;
     });
-  }, [selectedCategory, selectedEquipment, exerciseSearch]);
+  }, [combinedExerciseCatalog, selectedCategory, selectedEquipment, exerciseSearch]);
 
   const startRestTimer = (seconds: number) => {
     setRestDuration(seconds);
@@ -1278,7 +1410,39 @@ export default function CoachFloorMode({ initialClient, initialClients, initialS
         });
       }
 
-      setCompletionSummary({
+      // Mark live coach<->member workout doc completed & send instant proof notification
+      try {
+        await setDoc(
+          doc(db, 'workoutLogs', getLiveWorkoutDocId(selectedClient.id)),
+          {
+            kind: 'live_floor_session',
+            status: 'completed',
+            endedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            updatedBy: 'coach',
+          },
+          { merge: true }
+        );
+        notifiedStartRef.current.delete(selectedClient.id);
+        delete liveSessionStartedAtRef.current[selectedClient.id];
+
+        await addDoc(collection(db, 'notifications'), {
+          recipientId: selectedClient.id,
+          clientId: selectedClient.id,
+          type: 'pt_session_proof',
+          status: 'Attended',
+          coachName: currentUser.name || 'Coach',
+          title: 'PT Session Completed',
+          body: `Coach ${currentUser.name || 'Coach'} completed your PT workout (${durationMins}m, ${totalSetsCount} sets, ${totalVolume.toLocaleString()} kg volume).`,
+          message: `Coach ${currentUser.name || 'Coach'} completed your PT workout (${durationMins}m).`,
+          createdAt: new Date().toISOString(),
+          read: false,
+        });
+      } catch (liveErr) {
+        console.warn('[CoachFloorMode] Non-blocking live session close failed:', liveErr);
+      }
+
+            setCompletionSummary({
         durationMinutes: durationMins,
         totalVolumeKg: totalVolume,
         totalSets: totalSetsCount,
@@ -1648,7 +1812,69 @@ export default function CoachFloorMode({ initialClient, initialClients, initialS
         </div>
       )}
 
-      {/* Workout Templates & Client Assignment Hub */}
+      {/* Shared Athlete Quick-Brief Strip (InBody + Last Workout + PT Balance) */}
+      {selectedClient && athleteQuickBrief && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+          <div className="rounded-2xl border bg-card/80 p-3 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[10px] font-black uppercase tracking-wider text-sky-500">Latest InBody / Visbody</div>
+              {athleteQuickBrief.latestInBody ? (
+                <div className="text-xs font-bold mt-0.5 tabular-nums">
+                  {athleteQuickBrief.latestInBody.weightKg ?? '--'}kg · SMM {athleteQuickBrief.latestInBody.muscleMassKg ?? '--'}kg · PBF {athleteQuickBrief.latestInBody.bodyFatPct ?? '--'}%
+                  {athleteQuickBrief.latestInBody.score ? <span className="ml-1.5 text-emerald-500">({athleteQuickBrief.latestInBody.score}/100)</span> : null}
+                </div>
+              ) : (
+                <div className="text-xs text-muted-foreground mt-0.5">No scan logged yet</div>
+              )}
+            </div>
+            {athleteQuickBrief.latestInBody?.date && (
+              <Badge variant="outline" className="text-[9px] font-mono shrink-0">{athleteQuickBrief.latestInBody.date}</Badge>
+            )}
+          </div>
+
+          <div className="rounded-2xl border bg-card/80 p-3 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[10px] font-black uppercase tracking-wider text-amber-500">Last Workout (Handoff Brief)</div>
+              {athleteQuickBrief.latestWorkout ? (
+                <div className="text-xs font-bold mt-0.5 truncate">
+                  {athleteQuickBrief.latestWorkout.date} · {athleteQuickBrief.latestWorkout.coachName}
+                  {athleteQuickBrief.latestWorkout.exercises[0]
+                    ? ` · ${athleteQuickBrief.latestWorkout.exercises[0].name}: ${athleteQuickBrief.latestWorkout.exercises[0].bestWeightKg}kg×${athleteQuickBrief.latestWorkout.exercises[0].bestReps}`
+                    : ''}
+                </div>
+              ) : (
+                <div className="text-xs text-muted-foreground mt-0.5">First recorded workout</div>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border bg-card/80 p-3 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[10px] font-black uppercase tracking-wider text-emerald-500">PT Balance &amp; Expiry</div>
+              <div className="text-xs font-bold mt-0.5 tabular-nums truncate">
+                <span className="text-emerald-500 font-black">{athleteQuickBrief.ptSummary.sessionsRemaining}</span> left
+                {athleteQuickBrief.ptSummary.expiryDate ? ` · Exp: ${athleteQuickBrief.ptSummary.expiryDate}` : ''}
+              </div>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant={showSmartWod ? 'default' : 'outline'}
+              onClick={() => setShowSmartWod((v) => !v)}
+              className="h-8 text-[10px] font-black rounded-xl gap-1 shrink-0"
+            >
+              <Timer className="h-3.5 w-3.5" /> {showSmartWod ? 'Hide WOD Timer' : 'WOD Timer'}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* SmartWOD Integrated Floor Timer (EMOM / AMRAP / Tabata / For Time / Rest) */}
+      {showSmartWod && (
+        <SmartWodTimer compact onStateChange={setLiveTimerSnap} />
+      )}
+
+            {/* Workout Templates & Client Assignment Hub */}
       <div className="bg-card/70 border rounded-2xl p-3.5 space-y-2.5 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -1966,35 +2192,49 @@ export default function CoachFloorMode({ initialClient, initialClients, initialS
                         </span>
                       </div>
 
-                      <div className="col-span-4 sm:col-span-3 flex items-center justify-center gap-1">
+                      <div className="col-span-4 sm:col-span-4 flex items-center justify-center gap-0.5 sm:gap-1">
                         <button
                           type="button"
-                          onClick={() => handleUpdateSet(exercise.id, set.id, 'weightKg', Math.max(0, set.weightKg - 2.5))}
-                          className="h-7 w-6 rounded bg-muted hover:bg-muted/80 text-muted-foreground text-xs font-bold flex items-center justify-center shrink-0"
+                          onClick={() => handleUpdateSet(exercise.id, set.id, 'weightKg', stepWeightKg(set.weightKg, -5))}
+                          className="h-8 px-1.5 rounded-lg bg-muted hover:bg-muted/80 text-foreground text-[10px] font-black flex items-center justify-center shrink-0"
                         >
-                          -
+                          -5
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateSet(exercise.id, set.id, 'weightKg', stepWeightKg(set.weightKg, -2.5))}
+                          className="h-8 px-1 rounded-lg bg-muted hover:bg-muted/80 text-muted-foreground text-[10px] font-bold hidden sm:flex items-center justify-center shrink-0"
+                        >
+                          -2.5
                         </button>
                         <Input
                           type="number"
                           step="0.5"
                           value={set.weightKg}
                           onChange={e => handleUpdateSet(exercise.id, set.id, 'weightKg', parseFloat(e.target.value) || 0)}
-                          className="h-8 text-center text-xs font-mono font-black px-1"
+                          className="h-8 min-w-[46px] text-center text-xs font-mono font-black px-1"
                         />
                         <button
                           type="button"
-                          onClick={() => handleUpdateSet(exercise.id, set.id, 'weightKg', set.weightKg + 2.5)}
-                          className="h-7 w-6 rounded bg-muted hover:bg-muted/80 text-muted-foreground text-xs font-bold flex items-center justify-center shrink-0"
+                          onClick={() => handleUpdateSet(exercise.id, set.id, 'weightKg', stepWeightKg(set.weightKg, 2.5))}
+                          className="h-8 px-1 rounded-lg bg-muted hover:bg-muted/80 text-muted-foreground text-[10px] font-bold hidden sm:flex items-center justify-center shrink-0"
                         >
-                          +
+                          +2.5
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateSet(exercise.id, set.id, 'weightKg', stepWeightKg(set.weightKg, 5))}
+                          className="h-8 px-1.5 rounded-lg bg-muted hover:bg-muted/80 text-foreground text-[10px] font-black flex items-center justify-center shrink-0"
+                        >
+                          +5
                         </button>
                       </div>
 
-                      <div className="col-span-3 sm:col-span-3 flex items-center justify-center gap-1">
+                      <div className="col-span-3 sm:col-span-2 flex items-center justify-center gap-0.5 sm:gap-1">
                         <button
                           type="button"
-                          onClick={() => handleUpdateSet(exercise.id, set.id, 'reps', Math.max(1, set.reps - 1))}
-                          className="h-7 w-6 rounded bg-muted hover:bg-muted/80 text-muted-foreground text-xs font-bold flex items-center justify-center shrink-0"
+                          onClick={() => handleUpdateSet(exercise.id, set.id, 'reps', stepReps(set.reps, -1))}
+                          className="h-8 w-6 rounded-lg bg-muted hover:bg-muted/80 text-foreground text-xs font-black flex items-center justify-center shrink-0"
                         >
                           -
                         </button>
@@ -2002,12 +2242,12 @@ export default function CoachFloorMode({ initialClient, initialClients, initialS
                           type="number"
                           value={set.reps}
                           onChange={e => handleUpdateSet(exercise.id, set.id, 'reps', parseInt(e.target.value, 10) || 1)}
-                          className="h-8 text-center text-xs font-mono font-black px-1"
+                          className="h-8 min-w-[38px] text-center text-xs font-mono font-black px-1"
                         />
                         <button
                           type="button"
-                          onClick={() => handleUpdateSet(exercise.id, set.id, 'reps', set.reps + 1)}
-                          className="h-7 w-6 rounded bg-muted hover:bg-muted/80 text-muted-foreground text-xs font-bold flex items-center justify-center shrink-0"
+                          onClick={() => handleUpdateSet(exercise.id, set.id, 'reps', stepReps(set.reps, 1))}
+                          className="h-8 w-6 rounded-lg bg-muted hover:bg-muted/80 text-foreground text-xs font-black flex items-center justify-center shrink-0"
                         >
                           +
                         </button>
@@ -2343,7 +2583,18 @@ export default function CoachFloorMode({ initialClient, initialClients, initialS
 
             {/* Custom Exercise Box */}
             <div className="pt-2 border-t space-y-2">
-              <Label className="text-xs font-bold">Or Add Custom Movement</Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-xs font-bold">Or Add Custom Movement</Label>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setAddCustomExOpen(true)}
+                  className="h-7 text-[10px] font-bold border-emerald-500/40 text-emerald-500 hover:bg-emerald-500/10"
+                >
+                  + Save to Shared Library (Photo/URL)
+                </Button>
+              </div>
               <div className="flex items-center gap-2">
                 <Input
                   placeholder="e.g. Ring Maltese Press, Deficit Deadlift..."
@@ -2848,6 +3099,32 @@ export default function CoachFloorMode({ initialClient, initialClients, initialS
           </DialogContent>
         )}
       </Dialog>
+          <AddCustomExerciseDialog
+        open={addCustomExOpen}
+        onOpenChange={setAddCustomExOpen}
+        defaultName={customExerciseName}
+        defaultCategory={customExerciseCategory}
+        currentUserId={currentUser?.id}
+        currentUserName={currentUser?.name || 'Coach'}
+        onCreated={(item) => {
+          if (libraryPickerTarget === 'template') {
+            setNewTemplateItems((prev) => [
+              ...prev,
+              {
+                name: item.name,
+                category: item.category,
+                equipment: item.equipment,
+                targetSets: 3,
+                targetReps: 10,
+                targetWeightKg: item.category === 'Calisthenics' ? 0 : 20,
+              },
+            ]);
+          } else {
+            handleSelectCatalogExercise(item);
+          }
+          setCustomExerciseName('');
+        }}
+      />
     </div>
   );
 }
