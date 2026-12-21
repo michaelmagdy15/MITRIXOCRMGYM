@@ -22,6 +22,8 @@ import {
   AlertTriangle,
   FileText,
   Box,
+  Loader2,
+  Activity,
 } from 'lucide-react';
 import { db, getTenantId } from '../firebase';
 import { collection, query, where, getDocs } from 'firebase/firestore';
@@ -57,6 +59,7 @@ export default function MemberBodyTracker({
   const [isSaving, setIsSaving] = useState(false);
   const [ocrPasteText, setOcrPasteText] = useState('');
   const [lifeChangerGoal, setLifeChangerGoal] = useState<LifeChangerGoal>('recomp');
+  const [loadingVisbodyLink, setLoadingVisbodyLink] = useState<string | null>(null);
   const [form, setForm] = useState({
     weight: '',
     bodyFat: '',
@@ -193,58 +196,62 @@ export default function MemberBodyTracker({
   return (
     <div className="space-y-4 animate-in fade-in slide-in-from-bottom-4 duration-300">
       {/* ─── Hero Stats ─── */}
-      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-cyan-500/15 via-cyan-500/5 to-transparent border border-cyan-500/20 p-5">
-        <div className="absolute top-0 right-0 w-32 h-32 bg-cyan-500/5 rounded-full -translate-y-8 translate-x-8" />
+      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-cyan-500/15 via-cyan-500/5 to-transparent border border-cyan-500/25 p-4 sm:p-5">
+        <div className="absolute top-0 right-0 w-36 h-36 bg-cyan-500/5 rounded-full -translate-y-10 translate-x-10 pointer-events-none" />
 
-        <div className="relative z-10 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <div className="p-2 bg-cyan-500/15 rounded-xl">
-                <Scale className="h-5 w-5 text-cyan-500" />
-              </div>
-              <div>
-                <span className="text-xs font-extrabold uppercase tracking-widest text-cyan-600 dark:text-cyan-400">
-                  {isInzan ? 'Visbody / InBody Composition & Transformation' : 'InBody 270/570 Composition & Transformation'}
-                </span>
-                <p className="text-[11px] text-muted-foreground">{transformation.coachingHeadline}</p>
-              </div>
+        <div className="relative z-10 space-y-4">
+          {/* Header */}
+          <div className="flex items-start gap-3">
+            <div className="p-2.5 bg-cyan-500/15 rounded-xl border border-cyan-500/20 shrink-0">
+              <Scale className="h-5 w-5 text-cyan-400" />
             </div>
-            <div className="flex items-center gap-1.5">
-              {whatsappReportUrl && (
-                <a
-                  href={whatsappReportUrl}
-                  target="whatsapp_crm"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    openWhatsAppUrl(whatsappReportUrl);
-                  }}
-                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors"
-                  title="Send InBody Transformation Report via WhatsApp"
-                >
-                  <MessageCircle className="h-3.5 w-3.5" />
-                  WhatsApp InBody
-                </a>
-              )}
-              <Button size="sm" className="h-7 text-xs font-bold" onClick={() => setShowForm(!showForm)}>
-                {showForm ? <Minus className="h-3 w-3 mr-1" /> : <Plus className="h-3 w-3 mr-1" />}
-                {showForm ? 'Cancel' : isInzan ? 'Log Visbody / InBody Scan' : 'Log InBody Scan'}
-              </Button>
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-cyan-600 dark:text-cyan-400 leading-snug">
+                  {isInzan ? 'Visbody / InBody Composition' : 'InBody 270/570 Composition'}
+                </h3>
+                {latest && (
+                  <Badge
+                    variant="outline"
+                    className="text-[10px] font-mono border-cyan-500/35 bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 whitespace-nowrap"
+                  >
+                    {latest.source === 'visbody' ? 'Visbody-M60' : 'Scan'}
+                    {latest.date
+                      ? (() => {
+                          try {
+                            return ` · ${format(parseISO(latest.date), 'dd MMM yyyy')}`;
+                          } catch {
+                            return '';
+                          }
+                        })()
+                      : ''}
+                  </Badge>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground leading-snug">
+                {transformation.coachingHeadline}
+              </p>
             </div>
           </div>
 
+          {/* Balanced 2x2 KPI Grid (fits cleanly inside mobile & desktop Member Portal column) */}
           {latest ? (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              <div className="text-center p-3 bg-card/70 rounded-xl border">
-                <p className="text-2xl font-black">
-                  {latest.weight}
-                  <span className="text-xs font-medium text-muted-foreground ml-0.5">kg</span>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="min-w-0 p-3.5 bg-card/80 rounded-xl border border-border/80 flex flex-col items-center justify-center text-center">
+                <div className="flex items-baseline justify-center gap-1 whitespace-nowrap">
+                  <span className="text-2xl font-black tabular-nums tracking-tight text-foreground">
+                    {latest.weight}
+                  </span>
+                  <span className="text-xs font-semibold text-muted-foreground">kg</span>
+                </div>
+                <p className="text-[10px] text-muted-foreground font-bold uppercase tracking-wider mt-1">
+                  Weight
                 </p>
-                <p className="text-[9px] text-muted-foreground font-bold uppercase mt-0.5">Weight</p>
                 {weightChange !== 0 && (
                   <Badge
-                    className={`mt-1 text-[8px] font-bold ${
+                    className={`mt-1.5 text-[9px] font-bold ${
                       weightChange < 0
-                        ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/25'
+                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
                         : 'bg-secondary text-muted-foreground border-border'
                     }`}
                   >
@@ -254,17 +261,21 @@ export default function MemberBodyTracker({
                 )}
               </div>
 
-              <div className="text-center p-3 bg-card/70 rounded-xl border">
-                <p className="text-2xl font-black">
-                  {latest.muscleMass || '—'}
-                  <span className="text-xs font-medium text-muted-foreground ml-0.5">kg</span>
+              <div className="min-w-0 p-3.5 bg-card/80 rounded-xl border border-border/80 flex flex-col items-center justify-center text-center">
+                <div className="flex items-baseline justify-center gap-1 whitespace-nowrap">
+                  <span className="text-2xl font-black tabular-nums tracking-tight text-foreground">
+                    {latest.muscleMass || '—'}
+                  </span>
+                  <span className="text-xs font-semibold text-muted-foreground">kg</span>
+                </div>
+                <p className="text-[10px] text-muted-foreground font-bold uppercase tracking-wider mt-1">
+                  Muscle (SMM)
                 </p>
-                <p className="text-[9px] text-muted-foreground font-bold uppercase mt-0.5">Muscle Mass (SMM)</p>
                 {muscleChange !== 0 && (
                   <Badge
-                    className={`mt-1 text-[8px] font-bold ${
+                    className={`mt-1.5 text-[9px] font-bold ${
                       muscleChange > 0
-                        ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/25'
+                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
                         : 'bg-secondary text-muted-foreground border-border'
                     }`}
                   >
@@ -274,17 +285,21 @@ export default function MemberBodyTracker({
                 )}
               </div>
 
-              <div className="text-center p-3 bg-card/70 rounded-xl border">
-                <p className="text-2xl font-black">
-                  {latest.bodyFat || '—'}
-                  <span className="text-xs font-medium text-muted-foreground ml-0.5">%</span>
+              <div className="min-w-0 p-3.5 bg-card/80 rounded-xl border border-border/80 flex flex-col items-center justify-center text-center">
+                <div className="flex items-baseline justify-center gap-1 whitespace-nowrap">
+                  <span className="text-2xl font-black tabular-nums tracking-tight text-foreground">
+                    {latest.bodyFat || '—'}
+                  </span>
+                  <span className="text-xs font-semibold text-muted-foreground">%</span>
+                </div>
+                <p className="text-[10px] text-muted-foreground font-bold uppercase tracking-wider mt-1">
+                  Body Fat (PBF)
                 </p>
-                <p className="text-[9px] text-muted-foreground font-bold uppercase mt-0.5">Body Fat (PBF)</p>
                 {fatChange !== 0 && (
                   <Badge
-                    className={`mt-1 text-[8px] font-bold ${
+                    className={`mt-1.5 text-[9px] font-bold ${
                       fatChange < 0
-                        ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/25'
+                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
                         : 'bg-secondary text-muted-foreground border-border'
                     }`}
                   >
@@ -294,14 +309,18 @@ export default function MemberBodyTracker({
                 )}
               </div>
 
-              <div className="text-center p-3 bg-card/70 rounded-xl border">
-                <p className="text-2xl font-black text-cyan-600 dark:text-cyan-400">
-                  {latest.inbodyScore || '—'}
-                  <span className="text-xs font-medium text-muted-foreground ml-0.5">/100</span>
+              <div className="min-w-0 p-3.5 bg-card/80 rounded-xl border border-cyan-500/30 flex flex-col items-center justify-center text-center">
+                <div className="flex items-baseline justify-center gap-0.5 whitespace-nowrap">
+                  <span className="text-2xl font-black tabular-nums tracking-tight text-cyan-600 dark:text-cyan-400">
+                    {latest.inbodyScore || '—'}
+                  </span>
+                  <span className="text-xs font-semibold text-muted-foreground">/100</span>
+                </div>
+                <p className="text-[10px] text-muted-foreground font-bold uppercase tracking-wider mt-1">
+                  Body Score
                 </p>
-                <p className="text-[9px] text-muted-foreground font-bold uppercase mt-0.5">InBody Score</p>
                 {scoreDelta !== 0 && (
-                  <Badge className="mt-1 text-[8px] font-bold bg-cyan-500/15 text-cyan-600 border-cyan-500/30">
+                  <Badge className="mt-1.5 text-[9px] font-bold bg-cyan-500/15 text-cyan-400 border-cyan-500/30">
                     {scoreDelta > 0 ? '+' : ''}
                     {scoreDelta} pts
                   </Badge>
@@ -310,14 +329,91 @@ export default function MemberBodyTracker({
             </div>
           ) : (
             <p className="text-xs text-muted-foreground text-center py-4 italic">
-              No InBody composition records yet. Tap "Log InBody Scan" to start tracking!
+              No InBody composition records yet. Tap &ldquo;Log Scan&rdquo; to start tracking!
             </p>
           )}
+
+          {/* Clean Action Bar */}
+          <div className="flex flex-wrap items-center gap-2">
+            {isInzan && latest?.visbodyNumericId && (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={loadingVisbodyLink === 'hero-pdf'}
+                  onClick={async () => {
+                    setLoadingVisbodyLink('hero-pdf');
+                    try {
+                      const links = await fetchVisbodyScanLinks(latest.visbodyNumericId!).catch(() => null);
+                      if (links?.pdfUrl) window.open(links.pdfUrl, '_blank', 'noopener,noreferrer');
+                    } finally {
+                      setLoadingVisbodyLink(null);
+                    }
+                  }}
+                  className="min-h-[38px] px-3 text-xs font-bold border-cyan-500/40 bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 hover:bg-cyan-500/20 whitespace-nowrap"
+                >
+                  {loadingVisbodyLink === 'hero-pdf' ? (
+                    <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                  ) : (
+                    <FileText className="h-3.5 w-3.5 mr-1.5" />
+                  )}
+                  PDF Report
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={loadingVisbodyLink === 'hero-3d'}
+                  onClick={async () => {
+                    setLoadingVisbodyLink('hero-3d');
+                    try {
+                      const links = await fetchVisbodyScanLinks(latest.visbodyNumericId!).catch(() => null);
+                      if (links?.htmlUrl) window.open(links.htmlUrl, '_blank', 'noopener,noreferrer');
+                    } finally {
+                      setLoadingVisbodyLink(null);
+                    }
+                  }}
+                  className="min-h-[38px] px-3 text-xs font-bold border-purple-500/40 bg-purple-500/10 text-purple-600 dark:text-purple-300 hover:bg-purple-500/20 whitespace-nowrap"
+                >
+                  {loadingVisbodyLink === 'hero-3d' ? (
+                    <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                  ) : (
+                    <Box className="h-3.5 w-3.5 mr-1.5" />
+                  )}
+                  3D Body View
+                </Button>
+              </>
+            )}
+            {whatsappReportUrl && (
+              <a
+                href={whatsappReportUrl}
+                target="whatsapp_crm"
+                onClick={(e) => {
+                  e.preventDefault();
+                  openWhatsAppUrl(whatsappReportUrl);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs transition-colors whitespace-nowrap"
+                title="Send InBody Transformation Report via WhatsApp"
+              >
+                <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                WhatsApp Report
+              </a>
+            )}
+            <Button
+              size="sm"
+              className="min-h-[38px] px-3 text-xs font-bold whitespace-nowrap ml-auto"
+              onClick={() => setShowForm(!showForm)}
+            >
+              {showForm ? <Minus className="h-3.5 w-3.5 mr-1" /> : <Plus className="h-3.5 w-3.5 mr-1" />}
+              {showForm ? 'Cancel' : 'Log Scan'}
+            </Button>
+          </div>
 
           {transformation.coachingAlerts.map((alertText, i) => (
             <div
               key={i}
-              className="flex items-center gap-2 rounded-xl bg-amber-500/10 border border-amber-500/25 px-3 py-1.5 text-[11px] text-amber-700 dark:text-amber-300 font-medium"
+              className="flex items-center gap-2 rounded-xl bg-amber-500/10 border border-amber-500/25 px-3 py-2 text-xs text-amber-700 dark:text-amber-300 font-medium"
             >
               <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
               <span>{alertText}</span>
@@ -467,40 +563,59 @@ export default function MemberBodyTracker({
       {/* ─── Secondary Metrics Row ─── */}
       {latest &&
         (latest.visceralFatLevel || latest.bmr || latest.bmi || latest.waist || latest.chest) && (
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
             {latest.visceralFatLevel && (
-              <div className="p-2.5 rounded-xl bg-card/50 border text-center">
-                <Trophy className="h-3.5 w-3.5 mx-auto text-amber-500 mb-0.5" />
-                <p className="text-base font-black">{latest.visceralFatLevel}</p>
-                <p className="text-[9px] text-muted-foreground font-bold">Visceral Fat</p>
+              <div className="p-3 rounded-xl bg-card/60 border border-border/70 flex flex-col items-center justify-center text-center min-w-0">
+                <Trophy className="h-4 w-4 text-amber-500 mb-1" />
+                <p className="text-lg font-black tabular-nums leading-none">{latest.visceralFatLevel}</p>
+                <p className="text-[10px] text-muted-foreground font-semibold mt-1">Visceral Fat</p>
               </div>
             )}
             {latest.bmr && (
-              <div className="p-2.5 rounded-xl bg-card/50 border text-center">
-                <Flame className="h-3.5 w-3.5 mx-auto text-orange-500 mb-0.5" />
-                <p className="text-base font-black">{latest.bmr}</p>
-                <p className="text-[9px] text-muted-foreground font-bold">BMR (kcal)</p>
+              <div className="p-3 rounded-xl bg-card/60 border border-border/70 flex flex-col items-center justify-center text-center min-w-0">
+                <Flame className="h-4 w-4 text-orange-500 mb-1" />
+                <p className="text-lg font-black tabular-nums leading-none">
+                  {latest.bmr}
+                  <span className="text-[10px] font-medium text-muted-foreground ml-0.5">kcal</span>
+                </p>
+                <p className="text-[10px] text-muted-foreground font-semibold mt-1">BMR</p>
               </div>
             )}
             {latest.bmi && (
-              <div className="p-2.5 rounded-xl bg-card/50 border text-center">
-                <Percent className="h-3.5 w-3.5 mx-auto text-cyan-500 mb-0.5" />
-                <p className="text-base font-black">{latest.bmi}</p>
-                <p className="text-[9px] text-muted-foreground font-bold">BMI</p>
+              <div className="p-3 rounded-xl bg-card/60 border border-border/70 flex flex-col items-center justify-center text-center min-w-0">
+                <Percent className="h-4 w-4 text-cyan-500 mb-1" />
+                <p className="text-lg font-black tabular-nums leading-none">{latest.bmi}</p>
+                <p className="text-[10px] text-muted-foreground font-semibold mt-1">BMI</p>
               </div>
             )}
             {latest.waist && (
-              <div className="p-2.5 rounded-xl bg-card/50 border text-center">
-                <Ruler className="h-3.5 w-3.5 mx-auto text-muted-foreground mb-0.5" />
-                <p className="text-base font-black">{latest.waist}</p>
-                <p className="text-[9px] text-muted-foreground font-bold">Waist (cm)</p>
+              <div className="p-3 rounded-xl bg-card/60 border border-border/70 flex flex-col items-center justify-center text-center min-w-0">
+                <Ruler className="h-4 w-4 text-muted-foreground mb-1" />
+                <p className="text-lg font-black tabular-nums leading-none">
+                  {latest.waist}
+                  <span className="text-[10px] font-medium text-muted-foreground ml-0.5">cm</span>
+                </p>
+                <p className="text-[10px] text-muted-foreground font-semibold mt-1">Waist</p>
               </div>
             )}
             {latest.chest && (
-              <div className="p-2.5 rounded-xl bg-card/50 border text-center">
-                <Target className="h-3.5 w-3.5 mx-auto text-muted-foreground mb-0.5" />
-                <p className="text-base font-black">{latest.chest}</p>
-                <p className="text-[9px] text-muted-foreground font-bold">Chest (cm)</p>
+              <div className="p-3 rounded-xl bg-card/60 border border-border/70 flex flex-col items-center justify-center text-center min-w-0">
+                <Target className="h-4 w-4 text-muted-foreground mb-1" />
+                <p className="text-lg font-black tabular-nums leading-none">
+                  {latest.chest}
+                  <span className="text-[10px] font-medium text-muted-foreground ml-0.5">cm</span>
+                </p>
+                <p className="text-[10px] text-muted-foreground font-semibold mt-1">Chest</p>
+              </div>
+            )}
+            {latest.postureScore && (
+              <div className="p-3 rounded-xl bg-card/60 border border-purple-500/25 flex flex-col items-center justify-center text-center min-w-0">
+                <Activity className="h-4 w-4 text-purple-400 mb-1" />
+                <p className="text-lg font-black tabular-nums leading-none text-purple-400">
+                  {latest.postureScore}
+                  <span className="text-[10px] font-medium text-muted-foreground">/100</span>
+                </p>
+                <p className="text-[10px] text-muted-foreground font-semibold mt-1">Posture</p>
               </div>
             )}
           </div>
@@ -510,25 +625,27 @@ export default function MemberBodyTracker({
       {isInzan && (
         <Card className="rounded-2xl border-emerald-500/30 bg-gradient-to-br from-card via-card to-emerald-500/5">
           <CardContent className="p-4 sm:p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <Sparkles className="h-4 w-4 text-emerald-500" />
-                  <h3 className="text-sm font-black tracking-tight">
-                    &ldquo;The Life Changer&rdquo; — Current to Ideal Physique Path
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Sparkles className="h-4 w-4 text-emerald-500 shrink-0" />
+                  <h3 className="text-sm font-black tracking-tight leading-snug">
+                    &ldquo;The Life Changer&rdquo; — Physique Roadmap
                   </h3>
                   <Badge
                     variant="outline"
-                    className="text-[10px] border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300"
+                    className="text-[10px] border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 whitespace-nowrap"
                   >
-                    Visbody API Sync Ready
+                    {records.some((r) => r.source === 'visbody') ? 'Visbody-M60 Live' : 'Visbody Sync Active'}
                   </Badge>
                 </div>
-                <p className="text-[11px] text-muted-foreground mt-0.5">
-                  Powered by Visbody/InBody baselines. Automatic live scan sync activates once distributor API keys are linked.
+                <p className="text-xs text-muted-foreground leading-snug">
+                  Personalized 16-week physique roadmap powered by your live Visbody-M60 &amp; InBody scans.
                 </p>
               </div>
-              <div className="flex items-center gap-1 bg-muted/60 p-1 rounded-xl border">
+
+              {/* Dedicated full-width goal switcher — zero wrapping */}
+              <div className="grid grid-cols-3 gap-1 bg-muted/60 p-1 rounded-xl border border-border/70">
                 {(
                   [
                     { id: 'lean_cut', label: 'Lean Cut' },
@@ -540,9 +657,9 @@ export default function MemberBodyTracker({
                     key={g.id}
                     type="button"
                     onClick={() => setLifeChangerGoal(g.id)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                    className={`min-h-[38px] px-2 rounded-lg text-xs font-bold whitespace-nowrap transition-all ${
                       lifeChangerGoal === g.id
-                        ? 'bg-background text-foreground shadow-2xs'
+                        ? 'bg-background text-foreground shadow-sm border border-border/60'
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
@@ -554,43 +671,76 @@ export default function MemberBodyTracker({
 
             {lifeChangerRoadmap ? (
               <>
-                <div className="grid grid-cols-3 gap-2.5 text-xs">
-                  <div className="p-3 rounded-xl border bg-background/80">
-                    <div className="text-[10px] uppercase font-bold text-muted-foreground">Weight Path</div>
-                    <div className="font-black text-sm mt-1">
-                      {lifeChangerRoadmap.currentWeightKg} ➜ {lifeChangerRoadmap.targetWeightKg} kg
-                    </div>
+                {/* Stacked horizontal target summary rows — zero line wrapping */}
+                <div className="grid grid-cols-1 gap-2">
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-border/80 bg-background/80">
+                    <span className="text-[11px] uppercase tracking-wider font-bold text-muted-foreground">
+                      Weight Path
+                    </span>
+                    <span className="flex items-center gap-2 whitespace-nowrap tabular-nums">
+                      <span className="font-black text-sm text-foreground">
+                        {lifeChangerRoadmap.currentWeightKg} → {lifeChangerRoadmap.targetWeightKg} kg
+                      </span>
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                        {(lifeChangerRoadmap.targetWeightKg - lifeChangerRoadmap.currentWeightKg) > 0 ? '+' : ''}
+                        {(lifeChangerRoadmap.targetWeightKg - lifeChangerRoadmap.currentWeightKg).toFixed(1)} kg
+                      </span>
+                    </span>
                   </div>
-                  <div className="p-3 rounded-xl border bg-background/80">
-                    <div className="text-[10px] uppercase font-bold text-muted-foreground">Body Fat % Path</div>
-                    <div className="font-black text-sm text-emerald-500 mt-1">
-                      {lifeChangerRoadmap.currentBodyFatPct}% ➜ {lifeChangerRoadmap.targetBodyFatPct}%
-                    </div>
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-emerald-500/25 bg-background/80">
+                    <span className="text-[11px] uppercase tracking-wider font-bold text-muted-foreground">
+                      Body Fat % Path
+                    </span>
+                    <span className="flex items-center gap-2 whitespace-nowrap tabular-nums">
+                      <span className="font-black text-sm text-emerald-500">
+                        {lifeChangerRoadmap.currentBodyFatPct}% → {lifeChangerRoadmap.targetBodyFatPct}%
+                      </span>
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">
+                        {(lifeChangerRoadmap.targetBodyFatPct - lifeChangerRoadmap.currentBodyFatPct) > 0 ? '+' : ''}
+                        {(lifeChangerRoadmap.targetBodyFatPct - lifeChangerRoadmap.currentBodyFatPct).toFixed(1)}%
+                      </span>
+                    </span>
                   </div>
-                  <div className="p-3 rounded-xl border bg-background/80">
-                    <div className="text-[10px] uppercase font-bold text-muted-foreground">Muscle (SMM) Path</div>
-                    <div className="font-black text-sm text-cyan-500 mt-1">
-                      {lifeChangerRoadmap.currentMuscleKg} ➜ {lifeChangerRoadmap.targetMuscleKg} kg
-                    </div>
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-cyan-500/25 bg-background/80">
+                    <span className="text-[11px] uppercase tracking-wider font-bold text-muted-foreground">
+                      Muscle (SMM) Path
+                    </span>
+                    <span className="flex items-center gap-2 whitespace-nowrap tabular-nums">
+                      <span className="font-black text-sm text-cyan-500">
+                        {lifeChangerRoadmap.currentMuscleKg} → {lifeChangerRoadmap.targetMuscleKg} kg
+                      </span>
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-400">
+                        {(lifeChangerRoadmap.targetMuscleKg - lifeChangerRoadmap.currentMuscleKg) > 0 ? '+' : ''}
+                        {(lifeChangerRoadmap.targetMuscleKg - lifeChangerRoadmap.currentMuscleKg).toFixed(1)} kg
+                      </span>
+                    </span>
                   </div>
                 </div>
 
-                <div className="grid sm:grid-cols-4 gap-2">
+                {/* Spacious 2x2 phase timeline cards */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {lifeChangerRoadmap.milestones.map((m) => (
-                    <div key={m.week} className="p-2.5 rounded-xl border bg-background/60 space-y-1 text-xs">
-                      <div className="flex items-center justify-between">
-                        <Badge variant="secondary" className="text-[10px] font-mono">
+                    <div
+                      key={m.week}
+                      className="p-3 rounded-xl border border-border/80 bg-background/60 flex flex-col gap-1.5 min-w-0"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <Badge variant="secondary" className="text-[10px] font-mono whitespace-nowrap">
                           Week {m.week}
                         </Badge>
-                        <span className="text-[10px] font-bold text-emerald-500">
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/25 whitespace-nowrap">
                           {m.projectedBodyFatPct}% BF
                         </span>
                       </div>
-                      <div className="font-bold text-foreground">{m.label}</div>
-                      <div className="text-[11px] text-muted-foreground">
-                        {m.projectedWeightKg}kg · {m.projectedMuscleKg}kg SMM
+                      <div className="text-xs font-extrabold text-foreground leading-snug">
+                        {m.label}
                       </div>
-                      <p className="text-[10px] text-muted-foreground leading-snug">{m.focus}</p>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono text-foreground/85">
+                        <span>{m.projectedWeightKg} kg</span>
+                        <span className="text-muted-foreground">·</span>
+                        <span className="text-cyan-400">{m.projectedMuscleKg} kg SMM</span>
+                      </div>
+                      <p className="text-[11px] text-muted-foreground leading-relaxed">{m.focus}</p>
                     </div>
                   ))}
                 </div>
@@ -611,82 +761,39 @@ export default function MemberBodyTracker({
             <Calendar className="h-3.5 w-3.5" /> InBody Scan History ({records.length})
           </h3>
 
-          <div className="space-y-1.5 max-h-64 overflow-y-auto">
+          <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
             {records.map((r, idx) => {
               const prev = records[idx + 1];
               const wDiff = prev ? r.weight - prev.weight : 0;
               return (
                 <div
                   key={r.id}
-                  className="flex items-center justify-between p-2.5 rounded-lg bg-card/50 border text-xs"
+                  className="p-3 rounded-xl bg-card/60 border border-border/70 text-xs flex flex-col gap-2"
                 >
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <p className="font-bold font-mono">{r.weight} kg</p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="font-black font-mono text-sm tabular-nums">{r.weight} kg</p>
                       {r.source === 'visbody' && (
-                        <Badge variant="outline" className="text-[9px] h-4 px-1.5 border-cyan-500/40 bg-cyan-500/10 text-cyan-600 dark:text-cyan-300">
+                        <Badge variant="outline" className="text-[9px] h-5 px-1.5 border-cyan-500/40 bg-cyan-500/10 text-cyan-600 dark:text-cyan-300">
                           Visbody-M60
                         </Badge>
                       )}
                       {r.inbodyScore && (
-                        <Badge variant="outline" className="text-[9px] h-4 px-1.5 border-cyan-500/40 text-cyan-600">
+                        <Badge variant="outline" className="text-[9px] h-5 px-1.5 border-cyan-500/40 text-cyan-600 dark:text-cyan-300">
                           Score {r.inbodyScore}/100
                         </Badge>
                       )}
                       {r.postureScore && (
-                        <Badge variant="outline" className="text-[9px] h-4 px-1.5 border-purple-500/40 text-purple-600">
+                        <Badge variant="outline" className="text-[9px] h-5 px-1.5 border-purple-500/40 text-purple-600 dark:text-purple-300">
                           Posture {r.postureScore}/100
                         </Badge>
                       )}
                     </div>
-                    <p className="text-[10px] text-muted-foreground mt-0.5">
-                      {(() => {
-                        try {
-                          return format(parseISO(r.date), 'dd MMM yyyy');
-                        } catch {
-                          return '';
-                        }
-                      })()}
-                      {r.muscleMass ? ` · ${r.muscleMass}kg SMM` : ''}
-                      {r.bodyFat ? ` · ${r.bodyFat}% PBF` : ''}
-                      {r.visceralFatLevel ? ` · VF ${r.visceralFatLevel}` : ''}
-                      {r.bmr ? ` · ${r.bmr} kcal` : ''}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {r.visbodyNumericId && isInzan && (
-                      <>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          className="h-6 px-1.5 text-[10px] font-bold text-cyan-600 dark:text-cyan-300"
-                          onClick={async () => {
-                            const links = await fetchVisbodyScanLinks(r.visbodyNumericId!).catch(() => null);
-                            if (links?.pdfUrl) window.open(links.pdfUrl, '_blank', 'noopener,noreferrer');
-                          }}
-                        >
-                          <FileText className="h-3 w-3 mr-0.5" /> PDF
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          className="h-6 px-1.5 text-[10px] font-bold text-purple-600 dark:text-purple-300"
-                          onClick={async () => {
-                            const links = await fetchVisbodyScanLinks(r.visbodyNumericId!).catch(() => null);
-                            if (links?.htmlUrl) window.open(links.htmlUrl, '_blank', 'noopener,noreferrer');
-                          }}
-                        >
-                          <Box className="h-3 w-3 mr-0.5" /> 3D
-                        </Button>
-                      </>
-                    )}
                     {wDiff !== 0 && (
                       <Badge
                         className={`text-[9px] font-bold ${
                           wDiff < 0
-                            ? 'bg-emerald-500/10 text-emerald-600'
+                            ? 'bg-emerald-500/10 text-emerald-400'
                             : 'bg-secondary text-muted-foreground'
                         }`}
                       >
@@ -695,6 +802,71 @@ export default function MemberBodyTracker({
                       </Badge>
                     )}
                   </div>
+
+                  <p className="text-[11px] text-muted-foreground">
+                    {(() => {
+                      try {
+                        return format(parseISO(r.date), 'dd MMM yyyy');
+                      } catch {
+                        return '';
+                      }
+                    })()}
+                    {r.muscleMass ? ` · ${r.muscleMass} kg SMM` : ''}
+                    {r.bodyFat ? ` · ${r.bodyFat}% PBF` : ''}
+                    {r.visceralFatLevel ? ` · VF ${r.visceralFatLevel}` : ''}
+                    {r.bmr ? ` · ${r.bmr} kcal` : ''}
+                  </p>
+
+                  {r.visbodyNumericId && isInzan && (
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={loadingVisbodyLink === `pdf-${r.id}`}
+                        className="min-h-[34px] px-3 text-[11px] font-bold border-cyan-500/35 text-cyan-600 dark:text-cyan-300 hover:bg-cyan-500/10"
+                        onClick={async () => {
+                          setLoadingVisbodyLink(`pdf-${r.id}`);
+                          try {
+                            const links = await fetchVisbodyScanLinks(r.visbodyNumericId!).catch(() => null);
+                            if (links?.pdfUrl) window.open(links.pdfUrl, '_blank', 'noopener,noreferrer');
+                          } finally {
+                            setLoadingVisbodyLink(null);
+                          }
+                        }}
+                      >
+                        {loadingVisbodyLink === `pdf-${r.id}` ? (
+                          <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                        ) : (
+                          <FileText className="h-3 w-3 mr-1" />
+                        )}
+                        PDF Report
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={loadingVisbodyLink === `3d-${r.id}`}
+                        className="min-h-[34px] px-3 text-[11px] font-bold border-purple-500/35 text-purple-600 dark:text-purple-300 hover:bg-purple-500/10"
+                        onClick={async () => {
+                          setLoadingVisbodyLink(`3d-${r.id}`);
+                          try {
+                            const links = await fetchVisbodyScanLinks(r.visbodyNumericId!).catch(() => null);
+                            if (links?.htmlUrl) window.open(links.htmlUrl, '_blank', 'noopener,noreferrer');
+                          } finally {
+                            setLoadingVisbodyLink(null);
+                          }
+                        }}
+                      >
+                        {loadingVisbodyLink === `3d-${r.id}` ? (
+                          <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                        ) : (
+                          <Box className="h-3 w-3 mr-1" />
+                        )}
+                        3D Model
+                      </Button>
+                    </div>
+                  )}
                 </div>
               );
             })}

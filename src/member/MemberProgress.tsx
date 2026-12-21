@@ -582,12 +582,12 @@ export default function MemberProgress({ client }: { client: Client | null }) {
                 
                 <Card className="border bg-card/30 group-hover:bg-card/50 transition-colors shadow-none">
                   <CardContent className="p-3.5 space-y-2.5">
-                    <div className="flex justify-between items-center text-[10px] text-zinc-400">
-                      <span className="font-bold text-zinc-950 dark:text-zinc-50">
+                    <div className="flex flex-wrap justify-between items-start gap-x-2 gap-y-1 text-[10px] text-zinc-400">
+                      <span className="font-bold text-zinc-950 dark:text-zinc-50 leading-snug">
                         Logged by Coach {log.coachName || 'Trainer'}
                       </span>
-                      <span className="font-mono flex items-center gap-1">
-                        <Calendar className="h-3 w-3" />
+                      <span className="font-mono flex items-center gap-1 shrink-0 whitespace-nowrap">
+                        <Calendar className="h-3 w-3 shrink-0" />
                         {safeFormatDate(log.date, 'dd MMM yyyy, h:mm a')}
                       </span>
                     </div>
