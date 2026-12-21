@@ -30,7 +30,7 @@ export default function CoachEarnings() {
     try {
       const [snap, clientsSnap, policySnap] = await Promise.all([
         getDocs(query(collection(db, 'payoutRecords'), where('coachId', '==', currentUser.id))),
-        getDocs(collection(db, 'clients')),
+        getDocs(query(collection(db, 'clients'), where('assignedCoachId', '==', currentUser.id))),
         getDoc(doc(db, 'settings', 'coach_kpi_policy')).catch(() => null),
       ]);
 

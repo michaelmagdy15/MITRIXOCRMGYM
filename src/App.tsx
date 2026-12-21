@@ -174,6 +174,7 @@ const Complaints = lazyRetry(() => import('./Complaints'));
 const Bookings = lazyRetry(() => import('./Bookings'));
 const ClassManager = lazyRetry(() => import('./components/ClassManager').then(m => ({ default: m.ClassManager || m.default })));
 const CoachPortal = lazyRetry(() => import('./coach/CoachPortal'));
+const InstructorPortal = lazyRetry(() => import('./coach/InstructorPortal'));
 const MemberPortal = lazyRetry(() => import('./member/MemberPortal'));
 const GuestPortal = lazyRetry(() => import('./member/GuestPortal'));
 const CorporateAccountManager = lazyRetry(() => import('./components/CorporateAccountManager'));
@@ -1115,7 +1116,7 @@ function AppContent() {
       setQuotaBanner(null);
       return;
     }
-    if (!currentUser?.id || effectiveRole === 'client' || effectiveRole === 'coach') {
+    if (!currentUser?.id || effectiveRole === 'client' || effectiveRole === 'coach' || effectiveRole === 'instructor') {
       setQuotaBanner(null);
       return;
     }
@@ -1974,7 +1975,7 @@ function AppContent() {
 
   // Idle background prewarm for high-frequency CRM modules (skipped on saveData)
   React.useEffect(() => {
-    if (!isAuthReady || !currentUser || currentUser.role === 'client' || currentUser.role === 'coach') return;
+    if (!isAuthReady || !currentUser || currentUser.role === 'client' || currentUser.role === 'coach' || currentUser.role === 'instructor') return;
     if (typeof navigator !== 'undefined' && (navigator as any)?.connection?.saveData) return;
 
     const priorityOrder = [
@@ -2032,7 +2033,7 @@ function AppContent() {
 
   // Quietly pre-mount core keep-alive tabs one-by-one during browser idle gaps (non-lite desktop) so first click is <3ms
   React.useEffect(() => {
-    if (!isInzan || liteModeActive || !isAuthReady || !currentUser || currentUser.role === 'client' || currentUser.role === 'coach') {
+    if (!isInzan || liteModeActive || !isAuthReady || !currentUser || currentUser.role === 'client' || currentUser.role === 'coach' || currentUser.role === 'instructor') {
       return;
     }
     if (typeof navigator !== 'undefined' && (navigator as any)?.connection?.saveData) return;
@@ -2591,6 +2592,14 @@ function AppContent() {
     return (
       <React.Suspense fallback={<PortalLoadingFallback />}>
         <KitchenKioskView onLogout={logout} />
+      </React.Suspense>
+    );
+  }
+
+  if (currentUser.role === 'instructor') {
+    return (
+      <React.Suspense fallback={<PortalLoadingFallback />}>
+        <InstructorPortal standalone />
       </React.Suspense>
     );
   }

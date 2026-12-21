@@ -43,6 +43,7 @@ export interface ClassSchedule {
   noShowsProcessed?: boolean;
   branch?: string;
   branch_id?: string;
+  room?: string;
   tier?: string;
   allowed_tiers?: string[];
   allowedTiers?: string[];

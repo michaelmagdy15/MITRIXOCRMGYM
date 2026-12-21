@@ -12,6 +12,7 @@ import { safeFormatDate, safeIsSameDay, toValidDate } from '../utils/dateUtils';
 import { Input } from '@/components/ui/input';
 import { isFitnessManagerUser, isStudioManagerUser } from '../utils/permissions';
 import { ClassManager } from '../components/ClassManager';
+import InstructorPortal from './InstructorPortal';
 
 export default function CoachClassPortal() {
   const { currentUser } = useAuth();
@@ -140,6 +141,10 @@ export default function CoachClassPortal() {
         <ClassManager />
       </div>
     );
+  }
+
+  if (!isFitnessManager) {
+    return <InstructorPortal standalone={false} />;
   }
 
   if (loading) {

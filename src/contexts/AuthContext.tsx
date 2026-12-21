@@ -44,6 +44,9 @@ interface AuthContextType {
   refreshUserData: () => Promise<void>;
   updateBranding: (updates: Partial<BrandingSettings>) => Promise<void>;
   deleteUser: (id: UserId) => Promise<void>;
+  archiveUser: (id: UserId, reason?: string) => Promise<void>;
+  restoreUser: (id: UserId) => Promise<void>;
+  getStaffHistorySummary: (user: Partial<User> & { id: string }) => Promise<import('../utils/staffLifecycle').StaffHistorySummary>;
   inviteUser: (email: string, role: UserRole, displayName?: string, phone?: string, permissionTemplateId?: string, options?: userService.InviteUserOptions) => Promise<void>;
   activatePendingUser: (pendingDocId: string, email: string, role: UserRole, name: string) => Promise<void>;
   createCoachAccount: (name: string, email: string, branch?: string) => Promise<{ uid: string; coachId: string }>;
@@ -196,11 +199,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             userData.id = userId;
             if (
               userData.status === 'nonworking' ||
+              String((userData as any).status || '').toLowerCase() === 'archived' ||
               String((userData as any).status || '') === 'Deleted' ||
+              Boolean(userData.archivedAt) ||
               (userData as any).accountDeleted === true
             ) {
               setCurrentUser(null);
-              setAuthError('This account has been deactivated or deleted.');
+              setAuthError('This account has been archived or deactivated. Contact an administrator to restore access.');
               await logOut();
               clearTimeout(safetyTimeout);
               setIsAuthReady(true);
@@ -1218,11 +1223,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const archiveUser = async (id: UserId, reason?: string) => {
+    if (!isSuperUser && currentUser?.role !== 'admin' && currentUser?.role !== 'crm_admin') {
+      throw new Error('Unauthorized');
+    }
+    const target = users.find(u => u.id === id);
+    if (target && isSuperAdmin(target.role)) throw new Error('Cannot archive a super user account.');
+    await userService.archiveUser(
+      id,
+      { id: currentUser?.id, name: currentUser?.name, email: currentUser?.email },
+      target?.name,
+      reason
+    );
+  };
+
+  const restoreUser = async (id: UserId) => {
+    if (!isSuperUser && currentUser?.role !== 'admin' && currentUser?.role !== 'crm_admin') {
+      throw new Error('Unauthorized');
+    }
+    const target = users.find(u => u.id === id);
+    await userService.restoreUser(id, target?.name);
+  };
+
+  const getStaffHistorySummary = async (user: Partial<User> & { id: string }) => {
+    return userService.getStaffHistorySummary(user);
+  };
+
   const deleteUser = async (id: UserId) => {
     if (!isSuperUser) throw new Error("Unauthorized");
     const user = users.find(u => u.id === id);
     if (user && isSuperAdmin(user.role)) throw new Error("Cannot delete a super user account.");
-    await userService.deleteUser(id, user?.name);
+    await userService.deleteUser(id, user?.name, user);
   };
 
   const inviteUser = async (email: string, role: UserRole, displayName?: string, phone?: string, permissionTemplateId?: string, options?: userService.InviteUserOptions) => {
@@ -1565,6 +1596,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     refreshUserData,
     updateBranding,
     deleteUser,
+    archiveUser,
+    restoreUser,
+    getStaffHistorySummary,
     inviteUser,
     createCoachAccount,
     createClientAccount,

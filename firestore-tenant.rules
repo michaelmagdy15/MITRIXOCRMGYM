@@ -554,17 +554,55 @@ service cloud.firestore {
       allow update: if isTenantStaff();
     }
 
+    function isInstructor() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'instructor';
+    }
+
+    function isCoachOrInstructor() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['coach', 'instructor'];
+    }
+
+    function isActiveUserDoc(data) {
+      return data.get('status', 'working') != 'nonworking' &&
+        data.get('status', 'working') != 'archived' &&
+        data.get('status', 'working') != 'disabled' &&
+        data.get('disabled', false) != true &&
+        data.get('archivedAt', null) == null;
+    }
+
+    function ownsClassSchedule(data) {
+      return isAuthenticated() && (
+        data.instructorId == request.auth.uid ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('coachId', '') != '' &&
+          data.instructorId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.coachId)
+      );
+    }
+
     match /classSchedules/{scheduleId} {
-      allow read: if true;
-      allow create, delete: if isTenantStaff();
-      allow update: if isTenantStaff();
+      allow read: if !isInstructor() || ownsClassSchedule(resource.data);
+      allow create, delete: if isTenantStaff() && !isCoachOrInstructor();
+      allow update: if (isTenantStaff() && !isCoachOrInstructor()) || (
+        isCoachOrInstructor() &&
+        isActiveUserDoc(get(/databases/$(database)/documents/users/$(request.auth.uid)).data) &&
+        ownsClassSchedule(resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['checkedIn', 'noShows', 'updatedAt'])
+      );
     }
 
     match /classBookings/{bookingId} {
-      allow read: if isTenantStaff() || (isAuthenticated() && (resource.data.clientId != null && isOwnClientRecord(resource.data.clientId) || resource.data.memberId != null && isOwnClientRecord(resource.data.memberId)));
-      allow create: if isTenantStaff() || (isAuthenticated() && (request.resource.data.clientId != null && isOwnClientRecord(request.resource.data.clientId) || request.resource.data.memberId != null && isOwnClientRecord(request.resource.data.memberId)));
-      allow update: if isTenantStaff() || (isAuthenticated() && (resource.data.clientId != null && isOwnClientRecord(resource.data.clientId) || resource.data.memberId != null && isOwnClientRecord(resource.data.memberId)));
-      allow delete: if isTenantStaff();
+      allow read: if (isTenantStaff() && !isInstructor()) ||
+        (isCoachOrInstructor() && resource.data.classId != null && ownsClassSchedule(get(/databases/$(database)/documents/classSchedules/$(resource.data.classId)).data)) ||
+        (isAuthenticated() && (resource.data.clientId != null && isOwnClientRecord(resource.data.clientId) || resource.data.memberId != null && isOwnClientRecord(resource.data.memberId)));
+      allow create: if (isTenantStaff() && !isInstructor()) || (isAuthenticated() && (request.resource.data.clientId != null && isOwnClientRecord(request.resource.data.clientId) || request.resource.data.memberId != null && isOwnClientRecord(request.resource.data.memberId)));
+      allow update: if (isTenantStaff() && !isInstructor()) ||
+        (isCoachOrInstructor() && resource.data.classId != null && ownsClassSchedule(get(/databases/$(database)/documents/classSchedules/$(resource.data.classId)).data)) ||
+        (isAuthenticated() && (resource.data.clientId != null && isOwnClientRecord(resource.data.clientId) || resource.data.memberId != null && isOwnClientRecord(resource.data.memberId)));
+      allow delete: if isTenantStaff() && !isCoachOrInstructor();
     }
 
     match /payoutRecords/{payoutId} {

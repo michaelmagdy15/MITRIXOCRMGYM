@@ -13,7 +13,11 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Switch } from '@/components/ui/switch';
 import { UserRole, User, InzanDepartment, InzanJobTitle, UiModePolicy } from './types';
 import { canUserAccessAdvancedMode, getEffectiveUiModePolicy } from './utils/uiMode';
-import { Shield, User as UserIcon, Plus, Trash2, Edit, BarChart, Clock, KeyRound, Loader2, CheckCircle2, RotateCcw, Search, Building2, Sliders, SlidersHorizontal, Sparkles, Lock, Layers } from 'lucide-react';
+import { Shield, User as UserIcon, Plus, Trash2, Edit, BarChart, Clock, KeyRound, Loader2, CheckCircle2, RotateCcw, Search, Building2, Sliders, SlidersHorizontal, Sparkles, Lock, Layers, Archive, ArchiveRestore, MoreVertical, Dumbbell, AlertCircle } from 'lucide-react';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import Coaches from './Coaches';
+import { isArchivedStaff, type StaffHistorySummary } from './utils/staffLifecycle';
+import { toast } from 'sonner';
 import { formatDistanceToNow, parseISO } from 'date-fns';
 import { safeFormatDistanceToNow } from './utils/dateUtils';
 import { UserPerformanceDialog } from './components/UserPerformanceDialog';
@@ -44,8 +48,17 @@ import {
   isFitnessManagerUser
 } from './utils/permissions';
 
-export default function Users() {
-  const { users, currentUser, updateUser, inviteUser, deleteUser, activatePendingUser, passwordResetRequests, approvePasswordResetRequest, denyPasswordResetRequest } = useAuth();
+export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' | 'coaches' | 'members' | 'templates' } = {}) {
+  const { users, currentUser, updateUser, inviteUser, deleteUser, archiveUser, restoreUser, getStaffHistorySummary, activatePendingUser, passwordResetRequests, approvePasswordResetRequest, denyPasswordResetRequest } = useAuth();
+  const [activeUsersTab, setActiveUsersTab] = useState<'staff' | 'coaches' | 'members' | 'templates'>(initialTab);
+  const [archiveTargetUser, setArchiveTargetUser] = useState<User | null>(null);
+  const [archiveReason, setArchiveReason] = useState('');
+  const [archivingBusy, setArchivingBusy] = useState(false);
+  const [deleteTargetUser, setDeleteTargetUser] = useState<User | null>(null);
+  const [deleteHistory, setDeleteHistory] = useState<StaffHistorySummary | null>(null);
+  const [checkingDeleteHistory, setCheckingDeleteHistory] = useState(false);
+  const [deletingBusy, setDeletingBusy] = useState(false);
+  const [restoringUserId, setRestoringUserId] = useState<string | null>(null);
   const { 
     permissionTemplates, 
     createPermissionTemplate, 
@@ -111,20 +124,25 @@ export default function Users() {
   const [staffSearchQuery, setStaffSearchQuery] = useState('');
   const [staffRoleFilter, setStaffRoleFilter] = useState<string>('all');
   const [staffBranchFilter, setStaffBranchFilter] = useState<string>('all');
-  const [staffStatusFilter, setStaffStatusFilter] = useState<'all' | 'working' | 'nonworking'>('all');
+  const [staffStatusFilter, setStaffStatusFilter] = useState<'working' | 'nonworking' | 'all'>('working');
   const [staffHygieneFilter, setStaffHygieneFilter] = useState<'all' | 'ghost'>('all');
 
+  const workingUsersCount = React.useMemo(() => users.filter(u => !isArchivedStaff(u)).length, [users]);
+  const archivedUsersCount = React.useMemo(() => users.filter(u => isArchivedStaff(u)).length, [users]);
+
   const ghostAccountsCount = React.useMemo(
-    () => users.filter(u => isGhostOrUnassignedTeamMember(u)).length,
+    () => users.filter(u => !isArchivedStaff(u) && isGhostOrUnassignedTeamMember(u)).length,
     [users]
   );
 
   const filteredStaffUsers = React.useMemo(() => {
     const q = staffSearchQuery.trim().toLowerCase();
     return users.filter(u => {
+      const archived = isArchivedStaff(u);
       if (staffRoleFilter !== 'all' && u.role !== staffRoleFilter) return false;
       if (staffBranchFilter !== 'all' && (u.branch || '') !== staffBranchFilter) return false;
-      if (staffStatusFilter !== 'all' && (u.status || 'working') !== staffStatusFilter) return false;
+      if (staffStatusFilter === 'working' && archived) return false;
+      if (staffStatusFilter === 'nonworking' && !archived) return false;
       if (staffHygieneFilter === 'ghost' && !isGhostOrUnassignedTeamMember(u)) return false;
       if (!q) return true;
       const hay = `${u.name || ''} ${u.email || ''} ${u.phone || ''} ${u.role || ''} ${u.department || ''} ${u.jobTitle || ''} ${u.branch || ''}`.toLowerCase();
@@ -169,6 +187,10 @@ export default function Users() {
       updates.isFitnessManager = false;
       updates.department = 'Fitness';
       updates.jobTitle = 'Coach';
+    } else if (newRole === 'instructor') {
+      updates.isFitnessManager = false;
+      updates.department = 'Fitness';
+      updates.jobTitle = 'Group Class Instructor';
     }
     try {
       await updateUser(userId, updates);
@@ -332,9 +354,68 @@ export default function Users() {
     }
   };
 
-  const handleDeleteUser = (userId: string) => {
-    if (window.confirm("Are you sure you want to delete this user? This revokes their access.")) {
-      deleteUser(userId);
+  const handleOpenDeleteCheck = async (target: User) => {
+    setDeleteTargetUser(target);
+    setDeleteHistory(null);
+    setCheckingDeleteHistory(true);
+    try {
+      const summary = await getStaffHistorySummary(target);
+      setDeleteHistory(summary);
+    } catch (err: any) {
+      toast.error('Failed to check account history: ' + (err?.message || String(err)));
+      setDeleteHistory({
+        userId: target.id,
+        hasSignedIn: Boolean(target.lastSeen),
+        lastSeen: target.lastSeen || null,
+        counts: { attendance: 0, classSchedules: 0, sessions: 0, payments: 0, notes: 0, auditLogs: 0, assignedClients: 0, tasks: 0 },
+        totalRecords: 0,
+        canDelete: false,
+        reasons: ['Unable to verify history right now. Use Archive instead.'],
+      });
+    } finally {
+      setCheckingDeleteHistory(false);
+    }
+  };
+
+  const handleConfirmArchive = async () => {
+    if (!archiveTargetUser) return;
+    setArchivingBusy(true);
+    try {
+      await archiveUser(archiveTargetUser.id, archiveReason.trim() || undefined);
+      toast.success(`${archiveTargetUser.name} archived. All historical records stay intact.`);
+      setArchiveTargetUser(null);
+      setArchiveReason('');
+    } catch (err: any) {
+      toast.error('Failed to archive staff member: ' + (err?.message || String(err)));
+    } finally {
+      setArchivingBusy(false);
+    }
+  };
+
+  const handleRestoreUser = async (target: User) => {
+    setRestoringUserId(target.id);
+    try {
+      await restoreUser(target.id);
+      toast.success(`${target.name} restored to active Working staff.`);
+    } catch (err: any) {
+      toast.error('Failed to restore staff member: ' + (err?.message || String(err)));
+    } finally {
+      setRestoringUserId(null);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTargetUser) return;
+    setDeletingBusy(true);
+    try {
+      await deleteUser(deleteTargetUser.id);
+      toast.success(`Deleted empty account: ${deleteTargetUser.name}`);
+      setDeleteTargetUser(null);
+      setDeleteHistory(null);
+    } catch (err: any) {
+      toast.error(err?.message || 'Delete blocked. Archive instead.');
+    } finally {
+      setDeletingBusy(false);
     }
   };
 
@@ -523,10 +604,14 @@ export default function Users() {
         <h2 className="text-2xl font-bold tracking-tight">User Management</h2>
       </div>
 
-      <Tabs defaultValue="staff" className="space-y-6">
+      <Tabs value={activeUsersTab} onValueChange={(v) => setActiveUsersTab(v as any)} className="space-y-6">
         <TabsList className="flex flex-wrap sm:inline-flex w-full sm:w-fit h-auto bg-muted rounded-lg p-1 gap-1">
           <TabsTrigger value="staff" className="data-[state=active]:bg-background data-[state=active]:shadow-sm px-3 sm:px-4 py-1.5 text-xs sm:text-sm">
-            Staff Accounts
+            Staff Accounts ({workingUsersCount})
+          </TabsTrigger>
+          <TabsTrigger value="coaches" className="data-[state=active]:bg-background data-[state=active]:shadow-sm px-3 sm:px-4 py-1.5 text-xs sm:text-sm">
+            <Dumbbell className="w-3.5 h-3.5 mr-1.5 inline-block" />
+            Coaches &amp; Instructors
           </TabsTrigger>
           <TabsTrigger value="members" className="data-[state=active]:bg-background data-[state=active]:shadow-sm px-3 sm:px-4 py-1.5 text-xs sm:text-sm">
             Member Portal Accounts
@@ -538,6 +623,10 @@ export default function Users() {
             </TabsTrigger>
           )}
         </TabsList>
+
+        <TabsContent value="coaches" className="m-0 outline-none">
+          <Coaches />
+        </TabsContent>
 
         <TabsContent value="staff" className="space-y-6 m-0 outline-none">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -593,7 +682,8 @@ export default function Users() {
                                 <SelectItem value="manager">Manager</SelectItem>
                                 <SelectItem value="fitness_manager">Fitness Manager</SelectItem>
                                 <SelectItem value="studio_manager">Studio Manager</SelectItem>
-                                <SelectItem value="coach">Coach</SelectItem>
+                                <SelectItem value="coach">Coach (PT)</SelectItem>
+                                <SelectItem value="instructor">Instructor (Classes)</SelectItem>
                                 <SelectItem value="kitchen">Kitchen (Earth's Kitchen)</SelectItem>
                                 {canInviteUsers && (
                                   <SelectItem value="admin">Admin</SelectItem>
@@ -1026,9 +1116,10 @@ export default function Users() {
               className="h-10 rounded-lg border border-border/60 bg-muted/30 px-3 text-xs sm:text-sm font-medium focus:outline-none focus:ring-1 focus:ring-primary"
               aria-label="Filter by role"
             >
-              <option value="all">All Roles ({users.length})</option>
+              <option value="all">All Roles ({workingUsersCount} active)</option>
               <option value="rep">Sales / Rep</option>
-              <option value="coach">Coach</option>
+              <option value="coach">Coach (PT)</option>
+              <option value="instructor">Instructor (Classes)</option>
               <option value="fitness_manager">Fitness Manager</option>
               <option value="manager">Manager</option>
               <option value="admin">Admin</option>
@@ -1053,12 +1144,12 @@ export default function Users() {
             <select
               value={staffStatusFilter}
               onChange={(e) => setStaffStatusFilter(e.target.value as any)}
-              className="h-10 rounded-lg border border-border/60 bg-muted/30 px-3 text-xs sm:text-sm font-medium focus:outline-none focus:ring-1 focus:ring-primary"
+              className="h-10 rounded-lg border border-border/60 bg-muted/30 px-3 text-xs sm:text-sm font-bold focus:outline-none focus:ring-1 focus:ring-primary"
               aria-label="Filter by employment status"
             >
-              <option value="all">All Statuses</option>
-              <option value="working">Working Only</option>
-              <option value="nonworking">Non-Working</option>
+              <option value="working">Working Only ({workingUsersCount})</option>
+              <option value="nonworking">Non-Working / Archived ({archivedUsersCount})</option>
+              <option value="all">All Statuses ({users.length})</option>
             </select>
 
             {isInzan && (
@@ -1074,7 +1165,7 @@ export default function Users() {
             )}
 
             <Badge variant="secondary" className="text-xs font-semibold px-2.5 py-1 h-8">
-              Showing {filteredStaffUsers.length} of {users.length}
+              Showing {filteredStaffUsers.length} of {staffStatusFilter === 'working' ? workingUsersCount : staffStatusFilter === 'nonworking' ? archivedUsersCount : users.length}
             </Badge>
           </div>
 
@@ -1094,6 +1185,15 @@ export default function Users() {
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-bold text-sm text-foreground">{user.name}</span>
                         {user.id === currentUser.id && <Badge variant="outline" className="text-[10px] px-1.5 py-0">You</Badge>}
+                        {isArchivedStaff(user) ? (
+                          <Badge className="bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/35 text-[10px] font-extrabold uppercase tracking-wide px-1.5 py-0">
+                            NON-WORKING
+                          </Badge>
+                        ) : (
+                          <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/35 text-[10px] font-extrabold uppercase tracking-wide px-1.5 py-0">
+                            WORKING
+                          </Badge>
+                        )}
                       </div>
                       <p className="text-[11px] text-muted-foreground break-all">{user.email}</p>
                       <p className="text-xs font-mono text-foreground/80">{user.phone || 'No Phone'}</p>
@@ -1136,6 +1236,59 @@ export default function Users() {
                           >
                             {forcingResetUserId === user.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
                           </Button>
+                          <DropdownMenu>
+                            <DropdownMenuTrigger
+                              render={
+                                <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={`More actions for ${user.name}`} />
+                              }
+                            >
+                              <MoreVertical className="h-4 w-4" />
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-72">
+                              {isArchivedStaff(user) ? (
+                                <DropdownMenuItem
+                                  onClick={() => handleRestoreUser(user)}
+                                  disabled={restoringUserId === user.id}
+                                  className="flex flex-col items-start gap-0.5 py-2"
+                                >
+                                  <span className="flex items-center gap-1.5 font-bold text-emerald-600 dark:text-emerald-400">
+                                    <ArchiveRestore className="h-3.5 w-3.5" /> Restore Account
+                                  </span>
+                                  <span className="text-[11px] text-muted-foreground leading-snug">
+                                    Re-enables sign-in and returns them to active staff lists.
+                                  </span>
+                                </DropdownMenuItem>
+                              ) : (
+                                <DropdownMenuItem
+                                  onClick={() => { setArchiveTargetUser(user); setArchiveReason(''); }}
+                                  disabled={user.role === 'super_admin'}
+                                  className="flex flex-col items-start gap-0.5 py-2"
+                                >
+                                  <span className="flex items-center gap-1.5 font-bold text-amber-600 dark:text-amber-400">
+                                    <Archive className="h-3.5 w-3.5" /> Archive
+                                  </span>
+                                  <span className="text-[11px] text-muted-foreground leading-snug">
+                                    Blocks sign-in &amp; hides from active lists. Keeps all history intact.
+                                  </span>
+                                </DropdownMenuItem>
+                              )}
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                onClick={() => void handleOpenDeleteCheck(user)}
+                                disabled={user.role === 'super_admin' || Boolean(user.lastSeen)}
+                                className="flex flex-col items-start gap-0.5 py-2 text-destructive focus:text-destructive"
+                              >
+                                <span className="flex items-center gap-1.5 font-bold">
+                                  <Trash2 className="h-3.5 w-3.5" /> Delete
+                                </span>
+                                <span className="text-[11px] text-muted-foreground leading-snug">
+                                  {user.lastSeen
+                                    ? 'Disabled: account has signed in. Use Archive instead.'
+                                    : 'Permanently removes this empty account (no data left behind).'}
+                                </span>
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
                         </>
                       )}
                     </div>
@@ -1153,7 +1306,7 @@ export default function Users() {
                     <TableHead className="pl-4">Staff Member & Contact</TableHead>
                     <TableHead className="hidden sm:table-cell">Branch & Activity</TableHead>
                     <TableHead>Role & Department</TableHead>
-                    <TableHead className="hidden lg:table-cell">UI Mode</TableHead>
+                    <TableHead className="hidden lg:table-cell">Status & UI Mode</TableHead>
                     <TableHead className="hidden md:table-cell">Access & Role Switcher</TableHead>
                     <TableHead className="text-right pr-4">Actions</TableHead>
                   </TableRow>
@@ -1161,7 +1314,7 @@ export default function Users() {
                 <TableBody>
                   {filteredStaffUsers.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={5} className="text-center py-8 text-muted-foreground text-sm">
+                      <TableCell colSpan={6} className="text-center py-8 text-muted-foreground text-sm">
                         No staff members match your search or filters.
                       </TableCell>
                     </TableRow>
@@ -1174,8 +1327,14 @@ export default function Users() {
                             <UserIcon className="h-4 w-4 text-muted-foreground shrink-0" />
                             <span className="font-bold text-sm text-foreground">{user.name}</span>
                             {user.id === currentUser.id && <Badge variant="outline" className="text-[10px] px-1.5 py-0">You</Badge>}
-                            {user.status === 'nonworking' && (
-                              <Badge variant="destructive" className="bg-red-50 text-red-700 border-red-200 text-[10px] px-1.5 py-0">Non-Working</Badge>
+                            {isArchivedStaff(user) ? (
+                              <Badge className="bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/35 text-[10px] font-extrabold uppercase tracking-wide px-1.5 py-0">
+                                NON-WORKING{user.archivedAt ? ' · ARCHIVED' : ''}
+                              </Badge>
+                            ) : (
+                              <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/35 text-[10px] font-extrabold uppercase tracking-wide px-1.5 py-0">
+                                WORKING
+                              </Badge>
                             )}
                             {user.isPending && (
                               <Badge variant="outline" className="text-amber-600 border-amber-400 bg-amber-50 gap-1 text-[10px] px-1.5 py-0">
@@ -1183,6 +1342,11 @@ export default function Users() {
                               </Badge>
                             )}
                           </div>
+                          {user.lastSeen && (
+                            <span className="text-[10px] text-amber-600/90 dark:text-amber-400/90 font-medium">
+                              Delete blocked (signed in) — use Archive
+                            </span>
+                          )}
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
                             <span className="truncate max-w-[220px]">{user.email}</span>
                             <span>•</span>
@@ -1225,9 +1389,19 @@ export default function Users() {
                         </div>
                       </TableCell>
 
-                      {/* Column 3b: Per-User UI Display Mode Toggle (Simple vs Advanced) */}
+                      {/* Column 3b: Bold Employment Status + Per-User UI Display Mode Toggle */}
                       <TableCell className="hidden lg:table-cell py-3 align-top">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-col gap-1.5 items-start">
+                          <span
+                            className={`text-xs font-extrabold uppercase tracking-wider ${
+                              isArchivedStaff(user)
+                                ? 'text-red-600 dark:text-red-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                            }`}
+                          >
+                            {isArchivedStaff(user) ? 'NON-WORKING' : 'WORKING'}
+                          </span>
+                          <div className="flex items-center gap-2 flex-wrap">
                           {canChangeRoles && String(user.email || '').toLowerCase() !== 'michaelmitry13@gmail.com' ? (
                             <Switch
                               checked={canUserAccessAdvancedMode(user)}
@@ -1265,6 +1439,7 @@ export default function Users() {
                               Blacklist
                             </Badge>
                           )}
+                          </div>
                         </div>
                       </TableCell>
 
@@ -1288,7 +1463,8 @@ export default function Users() {
                                 <SelectItem value="manager">Manager</SelectItem>
                                 <SelectItem value="fitness_manager">Fitness Manager</SelectItem>
                                 <SelectItem value="studio_manager">Studio Manager</SelectItem>
-                                <SelectItem value="coach">Coach</SelectItem>
+                                <SelectItem value="coach">Coach (PT)</SelectItem>
+                                <SelectItem value="instructor">Instructor (Classes)</SelectItem>
                                 <SelectItem value="admin">Admin</SelectItem>
                                 <SelectItem value="crm_admin">CRM Admin</SelectItem>
                                 <SelectItem value="super_admin">Super Admin</SelectItem>
@@ -1354,26 +1530,6 @@ export default function Users() {
                               <BarChart className="h-4 w-4 text-blue-500" />
                             </Button>
                           )}
-                          {isInzan &&
-                            canChangeRoles &&
-                            user.id !== currentUser.id &&
-                            isGhostOrUnassignedTeamMember(user) &&
-                            user.status !== 'nonworking' && (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                className="h-7 px-2 text-[10px] font-semibold text-amber-600 border-amber-500/40 hover:bg-amber-500/10 mr-1"
-                                onClick={async () => {
-                                  await updateUser(user.id, {
-                                    status: 'nonworking',
-                                    excludeFromSalesLeaderboard: true,
-                                  });
-                                }}
-                                title="Archive ghost / unassigned account and hide from leaderboards"
-                              >
-                                Archive Ghost
-                              </Button>
-                            )}
                           {canChangeRoles &&
                             user.id !== currentUser.id &&
                             (!isInzan ||
@@ -1401,16 +1557,67 @@ export default function Users() {
                                   ? <Loader2 className="h-4 w-4 animate-spin" />
                                   : <RotateCcw className="h-4 w-4" />}
                               </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-8 w-8 text-destructive hover:bg-destructive/10"
-                                onClick={() => handleDeleteUser(user.id)}
-                                disabled={user.role === 'super_admin'}
-                                title="Delete User"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </Button>
+                              {/* Unified Removal Menu: Archive (or Restore) & Delete side by side */}
+                              <DropdownMenu>
+                                <DropdownMenuTrigger
+                                  render={
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                                      aria-label={`Archive or delete ${user.name}`}
+                                      title="Archive or Delete"
+                                    />
+                                  }
+                                >
+                                  <MoreVertical className="h-4 w-4" />
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-80">
+                                  {isArchivedStaff(user) ? (
+                                    <DropdownMenuItem
+                                      onClick={() => handleRestoreUser(user)}
+                                      disabled={restoringUserId === user.id}
+                                      className="flex flex-col items-start gap-0.5 py-2.5 cursor-pointer"
+                                    >
+                                      <span className="flex items-center gap-1.5 font-bold text-emerald-600 dark:text-emerald-400">
+                                        {restoringUserId === user.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArchiveRestore className="h-3.5 w-3.5" />}
+                                        Restore
+                                      </span>
+                                      <span className="text-[11px] text-muted-foreground leading-snug">
+                                        Re-enables sign-in and returns this staff member to active lists.
+                                      </span>
+                                    </DropdownMenuItem>
+                                  ) : (
+                                    <DropdownMenuItem
+                                      onClick={() => { setArchiveTargetUser(user); setArchiveReason(''); }}
+                                      disabled={user.role === 'super_admin'}
+                                      className="flex flex-col items-start gap-0.5 py-2.5 cursor-pointer"
+                                    >
+                                      <span className="flex items-center gap-1.5 font-bold text-amber-600 dark:text-amber-400">
+                                        <Archive className="h-3.5 w-3.5" /> Archive
+                                      </span>
+                                      <span className="text-[11px] text-muted-foreground leading-snug">
+                                        Blocks sign-in &amp; hides from active lists. Keeps all history intact.
+                                      </span>
+                                    </DropdownMenuItem>
+                                  )}
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem
+                                    onClick={() => void handleOpenDeleteCheck(user)}
+                                    disabled={user.role === 'super_admin' || Boolean(user.lastSeen)}
+                                    className="flex flex-col items-start gap-0.5 py-2.5 text-destructive focus:text-destructive cursor-pointer"
+                                  >
+                                    <span className="flex items-center gap-1.5 font-bold">
+                                      <Trash2 className="h-3.5 w-3.5" /> Delete
+                                    </span>
+                                    <span className="text-[11px] text-muted-foreground leading-snug">
+                                      {user.lastSeen
+                                        ? 'Disabled: account has signed in (use Archive instead).'
+                                        : 'Permanently removes this empty account (no data left behind).'}
+                                    </span>
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
                             </>
                           )}
                         </div>
@@ -1560,7 +1767,7 @@ export default function Users() {
                                     ? 'bg-muted-foreground'
                                     : 'bg-green-500'
                               }`} />
-                              {user.isPending ? 'Pending (not logged in yet)' : user.status === 'nonworking' ? 'Non-Working' : 'Active'}
+                              {user.isPending ? 'Pending (not logged in yet)' : isArchivedStaff(user) ? 'NON-WORKING (Archived)' : 'WORKING'}
                             </span>
                             <span className="text-xs text-muted-foreground">
                               {user.lastSeen ? `Last seen ${safeFormatDistanceToNow(user.lastSeen, { addSuffix: true })}` : 'Never logged in'}
@@ -2195,6 +2402,115 @@ export default function Users() {
           onClose={() => setPerformanceUser(null)}
         />
       )}
+
+      {/* 1-Step Archive Confirmation Dialog */}
+      <Dialog open={Boolean(archiveTargetUser)} onOpenChange={(open) => { if (!open) { setArchiveTargetUser(null); setArchiveReason(''); } }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
+              <Archive className="h-5 w-5" /> Archive {archiveTargetUser?.name}?
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            <p className="text-muted-foreground">
+              This immediately blocks sign-in and removes <strong>{archiveTargetUser?.name}</strong> from active staff lists, filters, assignment pickers, and headcounts.
+            </p>
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-xs text-emerald-700 dark:text-emerald-300">
+              Every record they created (attendance, sessions, payments, notes, audit logs) stays completely intact and marked <strong>(Archived)</strong>. You can restore them anytime.
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Reason (optional)</Label>
+              <Input
+                value={archiveReason}
+                onChange={(e) => setArchiveReason(e.target.value)}
+                placeholder="e.g. Left the club, contract ended"
+                className="h-9"
+              />
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" onClick={() => setArchiveTargetUser(null)} disabled={archivingBusy}>
+              Cancel
+            </Button>
+            <Button
+              onClick={handleConfirmArchive}
+              disabled={archivingBusy}
+              className="bg-amber-600 hover:bg-amber-700 text-white font-bold gap-1.5"
+            >
+              {archivingBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Archive className="h-4 w-4" />}
+              Archive Staff Member
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Safe Delete Eligibility Check Dialog */}
+      <Dialog open={Boolean(deleteTargetUser)} onOpenChange={(open) => { if (!open) { setDeleteTargetUser(null); setDeleteHistory(null); } }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-destructive">
+              <Trash2 className="h-5 w-5" /> Delete {deleteTargetUser?.name}?
+            </DialogTitle>
+          </DialogHeader>
+          {checkingDeleteHistory ? (
+            <div className="py-6 flex items-center justify-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" /> Checking account history…
+            </div>
+          ) : deleteHistory && !deleteHistory.canDelete ? (
+            <div className="space-y-3 text-sm">
+              <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 flex items-start gap-2.5 text-destructive">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-bold">Delete is blocked for this account</p>
+                  <p className="text-xs">
+                    Found: {deleteHistory.reasons.join(', ')}.
+                  </p>
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                To keep attendance, sessions, payments, and audit trails intact, <strong>Archive</strong> this account instead.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3 text-sm">
+              <p className="text-muted-foreground">
+                This account has <strong>never signed in</strong> and has <strong>zero records</strong>. Deleting it will permanently remove the account and leave no orphaned rows behind.
+              </p>
+            </div>
+          )}
+          <DialogFooter className="gap-2">
+            <Button variant="outline" onClick={() => { setDeleteTargetUser(null); setDeleteHistory(null); }} disabled={deletingBusy}>
+              Cancel
+            </Button>
+            {deleteHistory && !deleteHistory.canDelete ? (
+              <Button
+                onClick={() => {
+                  const target = deleteTargetUser;
+                  setDeleteTargetUser(null);
+                  setDeleteHistory(null);
+                  if (target) {
+                    setArchiveTargetUser(target);
+                    setArchiveReason('');
+                  }
+                }}
+                className="bg-amber-600 hover:bg-amber-700 text-white font-bold gap-1.5"
+              >
+                <Archive className="h-4 w-4" /> Archive Instead
+              </Button>
+            ) : (
+              <Button
+                variant="destructive"
+                onClick={handleConfirmDelete}
+                disabled={checkingDeleteHistory || deletingBusy || !deleteHistory?.canDelete}
+                className="font-bold gap-1.5"
+              >
+                {deletingBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                Delete Empty Account
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -340,9 +340,10 @@ export const getSystemRoleForJobTitle = (title: InzanJobTitle): UserRole => {
       return 'studio_manager';
     case 'Kitchen':
       return 'kitchen';
+    case 'Group Class Instructor':
+      return 'instructor';
     case 'Full-Time Trainer':
     case 'Part-Time Trainer':
-    case 'Group Class Instructor':
     case 'Zone Head':
       return 'coach';
     case 'Client Relationship Manager':

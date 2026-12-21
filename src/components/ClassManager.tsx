@@ -193,6 +193,7 @@ export const ClassManager: React.FC = () => {
   const [capacity, setCapacity] = useState(15);
   const [price, setPrice] = useState(0);
   const [branch, setBranch] = useState(branches?.[0] || 'Maxim Compound');
+  const [room, setRoom] = useState('');
   const [cutoffMinutes, setCutoffMinutes] = useState<number>(defaultCutoffMinutes);
   const [repeatWeekly, setRepeatWeekly] = useState(false);
   const [repeatWeeks, setRepeatWeeks] = useState(4);
@@ -380,6 +381,7 @@ export const ClassManager: React.FC = () => {
     setCapacity(15);
     setPrice(0);
     setBranch(branches?.[0] || 'Maxim Compound');
+    setRoom('');
     setCutoffMinutes(defaultCutoffMinutes);
     setRepeatWeekly(false);
     setRepeatWeeks(4);
@@ -411,6 +413,7 @@ export const ClassManager: React.FC = () => {
     setCapacity(cls.capacity);
     setPrice(cls.price);
     setBranch(cls.branch || branches?.[0] || 'Maxim Compound');
+    setRoom(cls.room || '');
     setCutoffMinutes(cls.cutoffMinutes ?? defaultCutoffMinutes);
     setRepeatWeekly(false);
     setRepeatWeeks(4);
@@ -480,6 +483,7 @@ export const ClassManager: React.FC = () => {
           startTime: startIso,
           endTime: endIso,
           branch,
+          ...(room.trim() ? { room: room.trim() } : { room: '' }),
           updatedAt: new Date().toISOString()
         });
       } else {
@@ -512,6 +516,7 @@ export const ClassManager: React.FC = () => {
             endTime: eIso,
             status: 'active',
             branch,
+            ...(room.trim() ? { room: room.trim() } : {}),
             attendees: [],
             waitlist: [],
             checkedIn: [],
@@ -2540,6 +2545,16 @@ export const ClassManager: React.FC = () => {
                   />
                 )}
               </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="text-xs font-bold uppercase text-muted-foreground">Studio / Room (Optional)</Label>
+              <Input
+                placeholder="e.g. Pilates Studio A, Main Ring, Room 2"
+                value={room}
+                onChange={e => setRoom(e.target.value)}
+                className="h-9 text-xs"
+              />
             </div>
 
             <div className="space-y-1.5 p-3 bg-muted/20 border border-border/50 rounded-xl">

@@ -672,8 +672,7 @@ export default function Settings() {
       items: [
         { id: 'branding', label: 'Branding', icon: Building2, description: 'Gym identity, club name, logo, currency and theme colors' },
         { id: 'branches', label: 'Branches', icon: MapPin, description: 'Club locations and branch QR check-in posters' },
-        { id: 'users', label: 'Users & Roles', icon: Users, description: 'Staff accounts, role assignments and security permissions' },
-        { id: 'coaches', label: 'Coaches', icon: Dumbbell, description: 'Trainer directory, bios and specialties' },
+        { id: 'users', label: 'Users & Roles', icon: Users, description: 'Staff accounts, coaches, instructors, role assignments & security permissions' },
       ],
     },
     {
@@ -1450,7 +1449,7 @@ export default function Settings() {
         </TabsContent>
 
         <TabsContent value="coaches" className="animate-in fade-in-50 duration-500">
-          <Coaches />
+          <UsersManagement initialTab="coaches" />
         </TabsContent>
 
         <TabsContent value="commission" className="animate-in fade-in-50 duration-500">

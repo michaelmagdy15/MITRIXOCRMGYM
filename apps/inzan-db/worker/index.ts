@@ -46,6 +46,20 @@ import {
 import { validatePaymentMutation } from './financialGuardrails';
 import { isWorkerBlacklistApprover, validateClientBlacklistMutation } from './blacklistGuardrails';
 import {
+  buildStaffHistorySummaryWorker,
+  checkAttendanceWindow,
+  computeSessionTotalsWorker,
+  deriveRosterPaymentStatusWorker,
+  getInstructorDateRange,
+  getSessionYmdCairo,
+  INSTRUCTOR_ONLY_FORBIDDEN_COLS,
+  isInstructorOrCoach,
+  isStaffAccountInactive,
+  sessionOwnedByInstructor,
+  type RosterBookingStatus,
+  type StaffHistoryCountsWorker,
+} from './instructorAndStaffGuardrails';
+import {
   applyFieldOps,
   executeQueryInMemory,
   type SerializedQuery,
@@ -446,9 +460,11 @@ interface StaffProfile {
   email?: string;
   name?: string;
   role: string;
+  coachId?: string;
   permissionTemplateId?: string;
   isStaff: boolean;
   isAdmin: boolean;
+  isArchived?: boolean;
 }
 
 const STAFF_PROFILE_CACHE_TTL_MS = 300_000;
@@ -624,6 +640,7 @@ const STAFF_ROLES = new Set([
   'frontdesk',
   'staff',
   'coach',
+  'instructor',
   'trainer',
   'nutritionist',
   'kitchen',
@@ -901,18 +918,22 @@ async function resolveUserContext(
           `SELECT json_extract(data, '$.role') AS role,
                   json_extract(data, '$.disabled') AS disabled,
                   json_extract(data, '$.status') AS status,
+                  json_extract(data, '$.archivedAt') AS archivedAt,
+                  json_extract(data, '$.coachId') AS coachId,
                   json_extract(data, '$.email') AS email,
                   json_extract(data, '$.name') AS name,
                   json_extract(data, '$.permissionTemplateId') AS permissionTemplateId
            FROM fs_docs WHERE col_path = 'users' AND doc_id = ? LIMIT 1`
         )
           .bind(user.uid)
-          .first<{ role?: unknown; disabled?: unknown; status?: unknown; email?: unknown; name?: unknown; permissionTemplateId?: unknown }>();
+          .first<{ role?: unknown; disabled?: unknown; status?: unknown; archivedAt?: unknown; coachId?: unknown; email?: unknown; name?: unknown; permissionTemplateId?: unknown }>();
         if (!row) return null;
         return {
           role: row.role,
           disabled: row.disabled === 1 || row.disabled === true || row.disabled === 'true',
           status: row.status,
+          archivedAt: row.archivedAt,
+          coachId: row.coachId,
           email: row.email,
           name: row.name,
           permissionTemplateId: row.permissionTemplateId,
@@ -948,19 +969,23 @@ async function resolveUserContext(
             `SELECT json_extract(data, '$.role') AS role,
                     json_extract(data, '$.disabled') AS disabled,
                     json_extract(data, '$.status') AS status,
+                    json_extract(data, '$.archivedAt') AS archivedAt,
+                    json_extract(data, '$.coachId') AS coachId,
                     json_extract(data, '$.email') AS email,
                     json_extract(data, '$.name') AS name,
                     json_extract(data, '$.permissionTemplateId') AS permissionTemplateId
              FROM fs_docs WHERE col_path = 'users' AND lower(json_extract(data, '$.email')) = lower(?) LIMIT 1`
           )
             .bind(user.email)
-            .first<{ role?: unknown; disabled?: unknown; status?: unknown; email?: unknown; name?: unknown; permissionTemplateId?: unknown }>();
+            .first<{ role?: unknown; disabled?: unknown; status?: unknown; archivedAt?: unknown; coachId?: unknown; email?: unknown; name?: unknown; permissionTemplateId?: unknown }>();
           if (!emailRow) return null;
           return {
             role: emailRow.role,
             disabled:
               emailRow.disabled === 1 || emailRow.disabled === true || emailRow.disabled === 'true',
             status: emailRow.status,
+            archivedAt: emailRow.archivedAt,
+            coachId: emailRow.coachId,
             email: emailRow.email,
             name: emailRow.name,
             permissionTemplateId: emailRow.permissionTemplateId,
@@ -982,9 +1007,9 @@ async function resolveUserContext(
 
   const role =
     typeof userData?.role === 'string' ? userData.role.toLowerCase().trim() : 'member';
-  const disabled = userData?.disabled === true || userData?.status === 'disabled';
+  const isArchived = Boolean(userData) && isStaffAccountInactive(userData);
   const isStaff =
-    !disabled &&
+    !isArchived &&
     !!userData &&
     role !== 'member' &&
     (STAFF_ROLES.has(role) || role.length > 0);
@@ -994,6 +1019,10 @@ async function resolveUserContext(
     typeof userData?.name === 'string' && userData.name.trim()
       ? userData.name.trim()
       : user.name;
+  const coachId =
+    typeof userData?.coachId === 'string' && userData.coachId.trim()
+      ? userData.coachId.trim()
+      : undefined;
   const permissionTemplateId =
     typeof userData?.permissionTemplateId === 'string'
       ? userData.permissionTemplateId.trim().toLowerCase()
@@ -1004,9 +1033,11 @@ async function resolveUserContext(
     email: user.email,
     name: profileName,
     role,
+    coachId,
     permissionTemplateId,
     isStaff,
     isAdmin,
+    isArchived,
   };
 
   if (!overlayIndex.cols.users) {
@@ -1056,6 +1087,12 @@ function canReadDoc(
     if (profile?.isAdmin) return { allowed: true, status: 200 };
     return { allowed: false, status: 403, reason: 'Admin permission required for privateConfig' };
   }
+  if (profile?.isArchived) {
+    return { allowed: false, status: 403, reason: 'This staff account has been archived.' };
+  }
+  if (profile?.role === 'instructor' && INSTRUCTOR_ONLY_FORBIDDEN_COLS.has(c)) {
+    return { allowed: false, status: 403, reason: 'Instructors can only access their own class sessions and rosters.' };
+  }
   if (c === 'settings') {
     // Non-public settings (e.g. inzan_locker_config, secrets) require staff
     if (profile?.isStaff) return { allowed: true, status: 200 };
@@ -1098,6 +1135,12 @@ function canWriteDoc(
   if (c === 'privateConfig') {
     if (profile?.isAdmin) return { allowed: true, status: 200 };
     return { allowed: false, status: 403, reason: 'Admin permission required for privateConfig writes' };
+  }
+  if (profile?.isArchived) {
+    return { allowed: false, status: 403, reason: 'This staff account has been archived.' };
+  }
+  if (profile?.role === 'instructor' && (c === 'clients' || c === 'payments' || c === 'leads' || c === 'packages')) {
+    return { allowed: false, status: 403, reason: 'Instructors cannot modify members, prices, or payments.' };
   }
 
   if (op === 'delete' && ADMIN_DELETE_COLLECTIONS.has(c)) {
@@ -1888,11 +1931,23 @@ export default {
             return jsonResponse(request, { error: perm.reason || 'Forbidden' }, perm.status);
           }
 
+          const checkDocOwnership = (docData: Record<string, unknown> | null | undefined) => {
+            if (col === 'classSchedules' && profile && isInstructorOrCoach(profile.role) && docData) {
+              if (!sessionOwnedByInstructor(docData, { uid: user!.uid, coachId: profile.coachId })) {
+                return false;
+              }
+            }
+            return true;
+          };
+
           const overlayEntry = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, col, id);
           if (overlayEntry === 'deleted') {
             return jsonResponse(request, { exists: false, id, col, source: 'overlay' });
           }
           if (overlayEntry) {
+            if (!checkDocOwnership(overlayEntry.data)) {
+              return jsonResponse(request, { error: 'Forbidden: session belongs to another instructor.' }, 403);
+            }
             return jsonResponse(request, {
               exists: true,
               id,
@@ -1910,6 +1965,9 @@ export default {
               const pgRow = await pgGetDoc(env, activeTenantId, col, id);
               if (!pgRow) {
                 return jsonResponse(request, { exists: false, id, col, source: 'postgres' });
+              }
+              if (!checkDocOwnership(pgRow.data)) {
+                return jsonResponse(request, { error: 'Forbidden: session belongs to another instructor.' }, 403);
               }
               return jsonResponse(request, {
                 exists: true,
@@ -1957,6 +2015,9 @@ export default {
           const row = readRes.value;
           if (!row) {
             return jsonResponse(request, { exists: false, id, col, source: readRes.source });
+          }
+          if (!checkDocOwnership(row.data)) {
+            return jsonResponse(request, { error: 'Forbidden: session belongs to another instructor.' }, 403);
           }
 
           return jsonResponse(request, {
@@ -2654,6 +2715,23 @@ export default {
           body.filters = [
             ...(body.filters ?? []),
             { kind: 'where', field: '__name__', op: '==', value: user.uid },
+          ];
+        }
+        if (profile?.isArchived) {
+          return jsonResponse(request, { error: 'This staff account has been archived.' }, 403);
+        }
+        if (profile?.role === 'instructor' && INSTRUCTOR_ONLY_FORBIDDEN_COLS.has(col)) {
+          return jsonResponse(
+            request,
+            { error: 'Instructors can only access their own class sessions and rosters.' },
+            403
+          );
+        }
+        if (col === 'classSchedules' && profile && isInstructorOrCoach(profile.role)) {
+          const allowedIds = [user!.uid, ...(profile.coachId ? [profile.coachId] : [])];
+          body.filters = [
+            ...(body.filters ?? []),
+            { kind: 'where', field: 'instructorId', op: 'in', value: allowedIds },
           ];
         }
 
@@ -5978,6 +6056,448 @@ export default {
         };
         setEdgeSummaryCached(guestsCacheKey, finalGuestsPayload);
         return jsonResponse(request, finalGuestsPayload);
+      }
+
+      // ── Backend-Scoped Instructor / Coach Portal & Staff Removal Endpoints ──
+      const loadColDocsWorker = async (colName: string): Promise<StoredDoc[]> => {
+        if (primaryBackend === 'postgres' && !overlayIndex.cols[colName]) {
+          try {
+            const res = await pgQueryCollection(env, activeTenantId, { query: { colPath: colName } });
+            if (Array.isArray(res?.docs)) return res.docs;
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+          }
+        }
+        const rows = await readDb
+          .prepare(`SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE col_path = ?`)
+          .bind(colName)
+          .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+        const out: StoredDoc[] = [];
+        for (const r of rows.results ?? []) {
+          try {
+            out.push({
+              id: r.doc_id,
+              data: JSON.parse(r.data) as Record<string, unknown>,
+              createdAt: r.created_at,
+              updatedAt: r.updated_at,
+            });
+          } catch {
+            // skip malformed row
+          }
+        }
+        return out;
+      };
+
+      const loadSingleDocWorker = async (colName: string, docId: string): Promise<StoredDoc | null> => {
+        const ov = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, colName, docId);
+        if (ov === 'deleted') return null;
+        if (ov) return { id: docId, data: ov.data, createdAt: ov.createdAt, updatedAt: ov.updatedAt };
+        if (primaryBackend === 'postgres') {
+          try {
+            const pgDoc = await pgGetDoc(env, activeTenantId, colName, docId);
+            if (!pgDoc) return null;
+            return { id: docId, data: pgDoc.data, createdAt: pgDoc.createdAt, updatedAt: pgDoc.updatedAt };
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+          }
+        }
+        const d1Doc = await readD1Doc(readDb, colName, docId).catch(() => null);
+        if (!d1Doc) return null;
+        return { id: docId, data: d1Doc.data, createdAt: d1Doc.createdAt, updatedAt: d1Doc.createdAt };
+      };
+
+      // GET /v1/instructor/schedule?range=today|week|next_week
+      if (pathname === '/v1/instructor/schedule' && request.method === 'GET') {
+        if (!user || !profile || !profile.isStaff) {
+          return jsonResponse(request, { error: profile?.isArchived ? 'Account archived' : 'Authentication required' }, profile?.isArchived ? 403 : 401);
+        }
+        const { range, from, to } = getInstructorDateRange(url.searchParams.get('range'));
+        const identity = { uid: user.uid, coachId: profile.coachId };
+        const [allSchedules, allBookings] = await Promise.all([
+          loadColDocsWorker('classSchedules'),
+          loadColDocsWorker('classBookings'),
+        ]);
+        const bookingsByClass = new Map<string, StoredDoc[]>();
+        for (const b of allBookings) {
+          const cid = String(b.data?.classId || b.data?.scheduleId || '');
+          if (!cid) continue;
+          const list = bookingsByClass.get(cid) || [];
+          list.push(b);
+          bookingsByClass.set(cid, list);
+        }
+        const sessions = allSchedules
+          .filter((docItem) => {
+            if (!sessionOwnedByInstructor(docItem.data, identity)) return false;
+            const ymd = getSessionYmdCairo(docItem.data);
+            if (!ymd) return false;
+            return ymd >= from && ymd <= to;
+          })
+          .map((docItem) => {
+            const d = docItem.data;
+            const attendees = Array.isArray(d.attendees) ? d.attendees.map(String) : [];
+            const checkedIn = new Set(Array.isArray(d.checkedIn) ? d.checkedIn.map(String) : []);
+            const noShows = new Set(Array.isArray(d.noShows) ? d.noShows.map(String) : []);
+            const clsBookings = (bookingsByClass.get(docItem.id) || []).filter(
+              (b) => String(b.data?.status || '').toLowerCase() !== 'cancelled'
+            );
+            const bookedCount = Math.max(attendees.length, clsBookings.length);
+            const win = checkAttendanceWindow(d);
+            return {
+              id: docItem.id,
+              name: String(d.name || 'Class'),
+              category: String(d.category || ''),
+              date: getSessionYmdCairo(d),
+              startTime: String(d.startTime || ''),
+              endTime: String(d.endTime || ''),
+              branch: String(d.branch || 'Main'),
+              room: String(d.room || 'Studio'),
+              capacity: Number(d.capacity || 0),
+              bookedCount,
+              attendedCount: checkedIn.size,
+              noShowCount: noShows.size,
+              price: Number(d.price || 0),
+              classType: Number(d.price || 0) === 0 || String(d.classType || '').toLowerCase() === 'free' ? 'Free' : 'Paid',
+              status: String(d.status || 'active'),
+              attendanceWindowOpen: win.allowed,
+              attendanceWindowReason: win.reason || null,
+            };
+          })
+          .sort((a, b) => String(a.startTime || a.date).localeCompare(String(b.startTime || b.date)));
+
+        return jsonResponse(request, { range, from, to, sessions });
+      }
+
+      // GET /v1/instructor/sessions/:sessionId
+      const instSessionMatch = pathname.match(/^\/v1\/instructor\/sessions\/([^/]+)$/);
+      if (instSessionMatch && request.method === 'GET') {
+        if (!user || !profile || !profile.isStaff) {
+          return jsonResponse(request, { error: profile?.isArchived ? 'Account archived' : 'Authentication required' }, profile?.isArchived ? 403 : 401);
+        }
+        const sessionId = decodeURIComponent(instSessionMatch[1]);
+        const sessionDoc = await loadSingleDocWorker('classSchedules', sessionId);
+        if (!sessionDoc) {
+          return jsonResponse(request, { error: 'Session not found' }, 404);
+        }
+        const identity = { uid: user.uid, coachId: profile.coachId };
+        if (!sessionOwnedByInstructor(sessionDoc.data, identity) && !profile.isAdmin) {
+          return jsonResponse(request, { error: 'Forbidden: you can only view sessions assigned to you.' }, 403);
+        }
+        const d = sessionDoc.data;
+        const attendees = Array.isArray(d.attendees) ? d.attendees.map(String) : [];
+        const checkedInSet = new Set(Array.isArray(d.checkedIn) ? d.checkedIn.map(String) : []);
+        const noShowSet = new Set(Array.isArray(d.noShows) ? d.noShows.map(String) : []);
+        const allBookings = await loadColDocsWorker('classBookings');
+        const clsBookings = allBookings.filter(
+          (b) => String(b.data?.classId || b.data?.scheduleId || '') === sessionId
+        );
+
+        const rosterIdSet = new Set<string>(attendees);
+        for (const b of clsBookings) {
+          const mid = String(b.data?.clientId || b.data?.memberId || '');
+          if (mid) rosterIdSet.add(mid);
+        }
+
+        // Load ONLY client name/phone/packages for members on THIS session roster (no gym-wide list returned!)
+        const rosterClients = new Map<string, Record<string, unknown>>();
+        if (rosterIdSet.size > 0) {
+          const allClients = await loadColDocsWorker('clients');
+          for (const c of allClients) {
+            const memId = String(c.data?.memberId || '');
+            const portalId = String(c.data?.portalUserId || '');
+            if (rosterIdSet.has(c.id) || (memId && rosterIdSet.has(memId)) || (portalId && rosterIdSet.has(portalId))) {
+              rosterClients.set(c.id, c.data);
+              if (memId) rosterClients.set(memId, c.data);
+              if (portalId) rosterClients.set(portalId, c.data);
+            }
+          }
+        }
+
+        const sessionPrice = Number(d.price || 0);
+        const sessionClassType = sessionPrice === 0 || String(d.classType || '').toLowerCase() === 'free' ? 'Free' : 'Paid';
+        const rosterRows = Array.from(rosterIdSet).map((memberKey) => {
+          const booking = clsBookings.find(
+            (b) => String(b.data?.clientId || b.data?.memberId || '') === memberKey
+          );
+          const clientData = rosterClients.get(memberKey);
+          const bStatusRaw = String(booking?.data?.status || '').toLowerCase();
+          let bookingStatus: RosterBookingStatus = 'booked';
+          if (bStatusRaw === 'cancelled') bookingStatus = 'cancelled';
+          else if (checkedInSet.has(memberKey) || bStatusRaw === 'attended') bookingStatus = 'attended';
+          else if (noShowSet.has(memberKey) || bStatusRaw === 'no-show') bookingStatus = 'no-show';
+
+          const hasActivePackage =
+            String(clientData?.status || '').toLowerCase() === 'active' ||
+            (Array.isArray(clientData?.packages) && clientData!.packages.length > 0);
+          const paymentStatus = deriveRosterPaymentStatusWorker({
+            sessionPrice,
+            classType: sessionClassType,
+            bookingPaymentStatus: booking?.data?.paymentStatus ? String(booking.data.paymentStatus) : undefined,
+            hasActivePackage,
+            amountPaid: Number(booking?.data?.amountPaid || 0),
+          });
+          return {
+            memberId: memberKey,
+            bookingId: booking?.id || null,
+            name: String(clientData?.name || booking?.data?.memberName || 'Member'),
+            phone: String(clientData?.phone || booking?.data?.memberPhone || '—'),
+            bookingStatus,
+            paymentStatus,
+            amountPaid: Number(booking?.data?.amountPaid || (paymentStatus === 'paid' ? sessionPrice : 0)),
+          };
+        });
+
+        const totals = computeSessionTotalsWorker(rosterRows);
+        const win = checkAttendanceWindow(d);
+        const sessionCollected = rosterRows
+          .filter((r) => r.bookingStatus !== 'cancelled')
+          .reduce((s, r) => s + (r.paymentStatus === 'paid' ? Math.max(r.amountPaid, sessionPrice) : r.amountPaid), 0);
+
+        return jsonResponse(request, {
+          session: {
+            id: sessionDoc.id,
+            name: String(d.name || 'Class'),
+            category: String(d.category || ''),
+            date: getSessionYmdCairo(d),
+            startTime: String(d.startTime || ''),
+            endTime: String(d.endTime || ''),
+            branch: String(d.branch || 'Main'),
+            room: String(d.room || 'Studio'),
+            capacity: Number(d.capacity || 0),
+            price: sessionPrice,
+            classType: sessionClassType,
+            status: String(d.status || 'active'),
+            sessionCollected,
+            attendanceWindowOpen: win.allowed,
+            attendanceWindowReason: win.reason || null,
+            opensAtIso: win.opensAtMs ? new Date(win.opensAtMs).toISOString() : null,
+            closesAtIso: win.closesAtMs ? new Date(win.closesAtMs).toISOString() : null,
+          },
+          totals,
+          roster: rosterRows,
+        });
+      }
+
+      // POST /v1/instructor/sessions/:sessionId/attendance
+      const instAttMatch = pathname.match(/^\/v1\/instructor\/sessions\/([^/]+)\/attendance$/);
+      if (instAttMatch && request.method === 'POST') {
+        if (!user || !profile || !profile.isStaff) {
+          return jsonResponse(request, { error: profile?.isArchived ? 'Account archived' : 'Authentication required' }, profile?.isArchived ? 403 : 401);
+        }
+        const sessionId = decodeURIComponent(instAttMatch[1]);
+        const body = (await request.json().catch(() => ({}))) as { memberId?: string; status?: string };
+        const memberId = String(body.memberId || '').trim();
+        const nextStatus = String(body.status || '').trim() as RosterBookingStatus;
+        if (!memberId || !['booked', 'attended', 'no-show'].includes(nextStatus)) {
+          return jsonResponse(request, { error: 'Invalid memberId or status' }, 400);
+        }
+        const sessionDoc = await loadSingleDocWorker('classSchedules', sessionId);
+        if (!sessionDoc) return jsonResponse(request, { error: 'Session not found' }, 404);
+        const identity = { uid: user.uid, coachId: profile.coachId };
+        if (!sessionOwnedByInstructor(sessionDoc.data, identity) && !profile.isAdmin) {
+          return jsonResponse(request, { error: 'Forbidden: you can only mark attendance for your own sessions.' }, 403);
+        }
+        const win = checkAttendanceWindow(sessionDoc.data);
+        if (!win.allowed && !profile.isAdmin) {
+          return jsonResponse(request, { error: win.reason || 'Outside attendance time window.' }, 403);
+        }
+        const d = sessionDoc.data;
+        const checkedIn = new Set(Array.isArray(d.checkedIn) ? d.checkedIn.map(String) : []);
+        const noShows = new Set(Array.isArray(d.noShows) ? d.noShows.map(String) : []);
+        if (nextStatus === 'attended') {
+          checkedIn.add(memberId);
+          noShows.delete(memberId);
+        } else if (nextStatus === 'no-show') {
+          noShows.add(memberId);
+          checkedIn.delete(memberId);
+        } else {
+          checkedIn.delete(memberId);
+          noShows.delete(memberId);
+        }
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const ops: SecondaryMutationOp[] = [
+          {
+            type: 'update',
+            col: 'classSchedules',
+            id: sessionId,
+            data: {
+              checkedIn: Array.from(checkedIn),
+              noShows: Array.from(noShows),
+              updatedAt: nowIso,
+            },
+          },
+          {
+            type: 'set',
+            col: 'auditLogs',
+            id: `inst-att-${sessionId}-${nowMs}`,
+            data: {
+              action: 'UPDATE',
+              entityType: 'CLASS_ATTENDANCE',
+              entityId: sessionId,
+              details: `Instructor marked ${memberId} as ${nextStatus} for ${String(d.name || sessionId)}`,
+              userId: user.uid,
+              userName: profile.name || user.email || user.uid,
+              timestamp: nowIso,
+            },
+          },
+        ];
+        if (primaryBackend === 'postgres' && !overlayIndex.cols.classSchedules) {
+          await pgApplyMutations(env, activeTenantId, ops, nowMs);
+          scheduleD1BurnInMirror(
+            ops.map((op) => ({
+              type: op.type === 'delete' ? ('delete' as const) : ('upsert' as const),
+              col: op.col,
+              id: op.id,
+              ...(op.data ? { data: op.data } : {}),
+            })),
+            nowMs
+          );
+        } else {
+          const stmts = ops.map((op) =>
+            op.type === 'update'
+              ? env.DB.prepare(`UPDATE fs_docs SET data = json_patch(data, ?), updated_at = ? WHERE col_path = ? AND doc_id = ?`).bind(
+                  JSON.stringify(op.data),
+                  nowMs,
+                  op.col,
+                  op.id
+                )
+              : env.DB.prepare(
+                  `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(col_path, doc_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
+                ).bind(op.col, op.id, JSON.stringify(op.data), nowMs, nowMs)
+          );
+          stmts.push(buildBumpMetaStmt(env.DB, 'classSchedules', nowMs));
+          stmts.push(buildBumpMetaStmt(env.DB, 'auditLogs', nowMs));
+          await env.DB.batch(stmts);
+        }
+        return jsonResponse(request, { ok: true, sessionId, memberId, status: nextStatus });
+      }
+
+      // GET /v1/staff/:userId/history (Admin only)
+      const staffHistoryMatch = pathname.match(/^\/v1\/staff\/([^/]+)\/history$/);
+      if (staffHistoryMatch && request.method === 'GET') {
+        if (!user || !profile?.isAdmin) {
+          return jsonResponse(request, { error: 'Admin permission required' }, 403);
+        }
+        const targetUid = decodeURIComponent(staffHistoryMatch[1]);
+        const targetUser = await loadSingleDocWorker('users', targetUid);
+        const [attendance, schedules, sessions, payments, auditLogs, clients, tasks] = await Promise.all([
+          loadColDocsWorker('attendance'),
+          loadColDocsWorker('classSchedules'),
+          loadColDocsWorker('sessions'),
+          loadColDocsWorker('payments'),
+          loadColDocsWorker('auditLogs'),
+          loadColDocsWorker('clients'),
+          loadColDocsWorker('tasks'),
+        ]);
+        const targetCoachId = String(targetUser?.data?.coachId || '');
+        const matchesUser = (val: unknown) =>
+          typeof val === 'string' && (val === targetUid || (targetCoachId && val === targetCoachId));
+
+        let notesCount = 0;
+        let assignedClients = 0;
+        for (const c of clients) {
+          if (matchesUser(c.data?.assignedTo) || matchesUser(c.data?.assignedCoachId)) assignedClients += 1;
+          if (Array.isArray(c.data?.comments)) {
+            for (const cm of c.data.comments as Array<Record<string, unknown>>) {
+              if (matchesUser(cm?.authorId) || matchesUser(cm?.createdBy)) notesCount += 1;
+            }
+          }
+        }
+        const counts: StaffHistoryCountsWorker = {
+          attendance: attendance.filter((a) => matchesUser(a.data?.markedBy) || matchesUser(a.data?.recordedBy) || matchesUser(a.data?.staffId)).length,
+          classSchedules: schedules.filter((s) => matchesUser(s.data?.instructorId)).length,
+          sessions: sessions.filter((s) => matchesUser(s.data?.coachId) || matchesUser(s.data?.trainerId) || matchesUser(s.data?.createdBy)).length,
+          payments: payments.filter((p) => matchesUser(p.data?.recordedBy) || matchesUser(p.data?.sales_rep_id) || matchesUser(p.data?.createdBy)).length,
+          notes: notesCount,
+          auditLogs: auditLogs.filter((l) => matchesUser(l.data?.userId)).length,
+          assignedClients,
+          tasks: tasks.filter((t) => matchesUser(t.data?.assignedTo) || matchesUser(t.data?.createdBy) || matchesUser(t.data?.delegatedBy)).length,
+        };
+        return jsonResponse(request, buildStaffHistorySummaryWorker(targetUid, targetUser?.data ?? null, counts));
+      }
+
+      // POST /v1/staff/:userId/delete (Admin only — strictly blocks if any history exists!)
+      const staffDeleteMatch = pathname.match(/^\/v1\/staff\/([^/]+)\/delete$/);
+      if (staffDeleteMatch && request.method === 'POST') {
+        if (!user || !profile?.isAdmin) {
+          return jsonResponse(request, { error: 'Admin permission required' }, 403);
+        }
+        const targetUid = decodeURIComponent(staffDeleteMatch[1]);
+        const targetUser = await loadSingleDocWorker('users', targetUid);
+        if (!targetUser) return jsonResponse(request, { error: 'User not found' }, 404);
+        const [attendance, schedules, sessions, payments, auditLogs, clients, tasks, userTargets, coaches] = await Promise.all([
+          loadColDocsWorker('attendance'),
+          loadColDocsWorker('classSchedules'),
+          loadColDocsWorker('sessions'),
+          loadColDocsWorker('payments'),
+          loadColDocsWorker('auditLogs'),
+          loadColDocsWorker('clients'),
+          loadColDocsWorker('tasks'),
+          loadColDocsWorker('userTargets'),
+          loadColDocsWorker('coaches'),
+        ]);
+        const targetCoachId = String(targetUser.data?.coachId || '');
+        const matchesUser = (val: unknown) =>
+          typeof val === 'string' && (val === targetUid || (targetCoachId && val === targetCoachId));
+
+        let notesCount = 0;
+        let assignedClients = 0;
+        for (const c of clients) {
+          if (matchesUser(c.data?.assignedTo) || matchesUser(c.data?.assignedCoachId)) assignedClients += 1;
+          if (Array.isArray(c.data?.comments)) {
+            for (const cm of c.data.comments as Array<Record<string, unknown>>) {
+              if (matchesUser(cm?.authorId) || matchesUser(cm?.createdBy)) notesCount += 1;
+            }
+          }
+        }
+        const summary = buildStaffHistorySummaryWorker(targetUid, targetUser.data, {
+          attendance: attendance.filter((a) => matchesUser(a.data?.markedBy) || matchesUser(a.data?.recordedBy) || matchesUser(a.data?.staffId)).length,
+          classSchedules: schedules.filter((s) => matchesUser(s.data?.instructorId)).length,
+          sessions: sessions.filter((s) => matchesUser(s.data?.coachId) || matchesUser(s.data?.trainerId) || matchesUser(s.data?.createdBy)).length,
+          payments: payments.filter((p) => matchesUser(p.data?.recordedBy) || matchesUser(p.data?.sales_rep_id) || matchesUser(p.data?.createdBy)).length,
+          notes: notesCount,
+          auditLogs: auditLogs.filter((l) => matchesUser(l.data?.userId)).length,
+          assignedClients,
+          tasks: tasks.filter((t) => matchesUser(t.data?.assignedTo) || matchesUser(t.data?.createdBy) || matchesUser(t.data?.delegatedBy)).length,
+        });
+        if (!summary.canDelete) {
+          return jsonResponse(
+            request,
+            {
+              error: `Cannot delete account with history (${summary.reasons.join(', ')}). Archive it instead.`,
+              ...summary,
+            },
+            409
+          );
+        }
+        const nowMs = Date.now();
+        const delOps: SecondaryMutationOp[] = [{ type: 'delete', col: 'users', id: targetUid }];
+        for (const ut of userTargets) {
+          if (ut.id === targetUid || ut.data?.userId === targetUid) {
+            delOps.push({ type: 'delete', col: 'userTargets', id: ut.id });
+          }
+        }
+        for (const ch of coaches) {
+          if (ch.data?.userId === targetUid) {
+            delOps.push({ type: 'delete', col: 'coaches', id: ch.id });
+          }
+        }
+        if (primaryBackend === 'postgres' && !overlayIndex.cols.users) {
+          await pgApplyMutations(env, activeTenantId, delOps, nowMs);
+          scheduleD1BurnInMirror(
+            delOps.map((op) => ({ type: 'delete' as const, col: op.col, id: op.id })),
+            nowMs
+          );
+        } else {
+          const stmts = delOps.map((op) =>
+            env.DB.prepare(`DELETE FROM fs_docs WHERE col_path = ? AND doc_id = ?`).bind(op.col, op.id)
+          );
+          stmts.push(buildBumpMetaStmt(env.DB, 'users', nowMs));
+          await env.DB.batch(stmts);
+        }
+        invalidateStaffProfileCacheForCol('users');
+        return jsonResponse(request, { ok: true, deletedId: targetUid, cleanedOrphans: delOps.length - 1 });
       }
 
       // 5. Atomic batch write endpoint (for writeBatch & runTransaction)
