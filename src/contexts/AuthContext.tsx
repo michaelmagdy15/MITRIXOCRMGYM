@@ -243,33 +243,55 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               try { await updateDoc(userDocRef, { phone: firebaseUser.phoneNumber }); } catch { /* ignore */ }
             }
 
-            // Self-heal coach / fitness_manager users if role, name, or coachId was missing on users/{uid}
-            if (!userData.role || userData.name === 'Member' || userData.name === 'New User' || (!userData.coachId && (userData.role === 'coach' || userData.role === 'fitness_manager'))) {
-              try {
-                const coachSnapByUid = await getDocs(query(collection(db, 'coaches'), where('userId', '==', userId), limit(1)));
-                let matchedCoachDoc: any = !coachSnapByUid.empty ? coachSnapByUid.docs[0] : null;
-                if (!matchedCoachDoc && firebaseUser.email) {
-                  const coachSnapByEmail = await getDocs(query(collection(db, 'coaches'), where('email', '==', firebaseUser.email.toLowerCase()), limit(1)));
-                  if (!coachSnapByEmail.empty) matchedCoachDoc = coachSnapByEmail.docs[0];
+            const emailLowerAuth = (firebaseUser.email || '').toLowerCase().trim();
+            const DEDICATED_KITCHEN_EMAILS = ['kitchen@inzanathletics.com'];
+            const isDedicatedKitchenAuth = DEDICATED_KITCHEN_EMAILS.includes(emailLowerAuth);
+
+            // Guard dedicated Earth's Kitchen admin account against any stale/corrupted role
+            if (isDedicatedKitchenAuth) {
+              if (userData.role !== 'kitchen') {
+                userData = {
+                  ...userData,
+                  role: 'kitchen',
+                  name: "Earth's Kitchen Admin",
+                  department: 'Kitchen',
+                  jobTitle: "Earth's Kitchen Admin",
+                  isFitnessManager: false,
+                };
+              }
+            } else if (!userData.role || userData.name === 'Member' || userData.name === 'New User' || (!userData.coachId && (userData.role === 'coach' || userData.role === 'fitness_manager'))) {
+              // Self-heal coach / fitness_manager users if role, name, or coachId was missing on users/{uid}
+              if (userData.role !== 'kitchen') {
+                try {
+                  const coachSnapByUid = await getDocs(query(collection(db, 'coaches'), where('userId', '==', userId), limit(1)));
+                  let matchedCoachDoc: any = !coachSnapByUid.empty ? coachSnapByUid.docs[0] : null;
+                  if (!matchedCoachDoc && firebaseUser.email) {
+                    const coachSnapByEmail = await getDocs(query(collection(db, 'coaches'), where('email', '==', emailLowerAuth), limit(1)));
+                    if (!coachSnapByEmail.empty) matchedCoachDoc = coachSnapByEmail.docs[0];
+                  }
+                  if (matchedCoachDoc) {
+                    const cData = matchedCoachDoc.data();
+                    const coachUidMatch = Boolean(cData.userId && String(cData.userId) === userId);
+                    const coachEmailMatch = Boolean(emailLowerAuth && cData.email && String(cData.email).toLowerCase().trim() === emailLowerAuth);
+                    if (coachUidMatch || coachEmailMatch) {
+                      const isFM = Boolean(cData.isFitnessManager || userData.isFitnessManager || userData.role === 'fitness_manager');
+                      const nextRole: UserRole = isFM ? 'fitness_manager' : (userData.role && userData.role !== 'client' ? userData.role : 'coach');
+                      const nextName = (cData.name && cData.name !== 'Member' && cData.name !== 'New User') ? cData.name : (userData.name || 'Coach');
+                      const nextCoachId = cData.coachId || userData.coachId;
+                      const healUpdates: Record<string, any> = {
+                        role: nextRole,
+                        isFitnessManager: isFM,
+                        name: nextName,
+                        ...(nextCoachId ? { coachId: nextCoachId } : {}),
+                        ...(firebaseUser.email && !userData.email ? { email: emailLowerAuth } : {}),
+                      };
+                      userData = { ...userData, ...healUpdates };
+                      try { await updateDoc(userDocRef, healUpdates); } catch { /* ignore */ }
+                    }
+                  }
+                } catch (coachHealErr) {
+                  console.warn('Could not self-heal coach profile on login:', coachHealErr);
                 }
-                if (matchedCoachDoc) {
-                  const cData = matchedCoachDoc.data();
-                  const isFM = Boolean(cData.isFitnessManager || userData.isFitnessManager || userData.role === 'fitness_manager');
-                  const nextRole: UserRole = isFM ? 'fitness_manager' : (userData.role && userData.role !== 'client' ? userData.role : 'coach');
-                  const nextName = (cData.name && cData.name !== 'Member' && cData.name !== 'New User') ? cData.name : (userData.name || 'Coach');
-                  const nextCoachId = cData.coachId || userData.coachId;
-                  const healUpdates: Record<string, any> = {
-                    role: nextRole,
-                    isFitnessManager: isFM,
-                    name: nextName,
-                    ...(nextCoachId ? { coachId: nextCoachId } : {}),
-                    ...(firebaseUser.email && !userData.email ? { email: firebaseUser.email.toLowerCase() } : {}),
-                  };
-                  userData = { ...userData, ...healUpdates };
-                  try { await updateDoc(userDocRef, healUpdates); } catch { /* ignore */ }
-                }
-              } catch (coachHealErr) {
-                console.warn('Could not self-heal coach profile on login:', coachHealErr);
               }
             }
 
@@ -409,10 +431,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             let coachId: string | undefined = undefined;
             let matchedExistingData: Record<string, any> = {};
 
+            const DEDICATED_KITCHEN_EMAILS_NEW = ['kitchen@inzanathletics.com'];
+            const firebaseEmailLower = (firebaseUser.email || '').toLowerCase().trim();
+
             if (firebaseUser.email === "michaelmitry13@gmail.com") {
               role = 'crm_admin';
             } else if (OWNER_EMAILS_NEW.includes(firebaseUser.email || '')) {
               role = 'super_admin';
+            } else if (DEDICATED_KITCHEN_EMAILS_NEW.includes(firebaseEmailLower)) {
+              role = 'kitchen';
+              initialName = "Earth's Kitchen Admin";
+              matchedExistingData = {
+                ...matchedExistingData,
+                department: 'Kitchen',
+                jobTitle: "Earth's Kitchen Admin",
+                status: 'working',
+                isFitnessManager: false,
+              };
             } else if (firebaseUser.email) {
               const emailLower = firebaseUser.email.toLowerCase();
               const emailsToSearch = [...new Set([firebaseUser.email, emailLower])];
@@ -454,34 +489,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
 
             // Coach / Fitness Manager lookup in coaches collection when userDoc does not exist yet
-            if (role === 'client') {
+            if (role === 'client' && !DEDICATED_KITCHEN_EMAILS_NEW.includes(firebaseEmailLower)) {
               try {
                 let matchedCoachDoc: any = null;
                 const coachSnapByUid = await getDocs(query(collection(db, 'coaches'), where('userId', '==', userId), limit(1)));
                 if (!coachSnapByUid.empty) {
                   matchedCoachDoc = coachSnapByUid.docs[0];
-                } else if (firebaseUser.email) {
-                  const coachSnapByEmail = await getDocs(query(collection(db, 'coaches'), where('email', '==', firebaseUser.email.toLowerCase()), limit(1)));
+                } else if (firebaseEmailLower) {
+                  const coachSnapByEmail = await getDocs(query(collection(db, 'coaches'), where('email', '==', firebaseEmailLower), limit(1)));
                   if (!coachSnapByEmail.empty) {
                     matchedCoachDoc = coachSnapByEmail.docs[0];
                   }
                 }
                 if (matchedCoachDoc) {
                   const cData = matchedCoachDoc.data();
-                  const isFM = Boolean(cData.isFitnessManager);
-                  role = isFM ? 'fitness_manager' : 'coach';
-                  if (cData.name) initialName = cData.name;
-                  if (cData.coachId) coachId = cData.coachId;
-                  matchedExistingData = {
-                    ...matchedExistingData,
-                    isFitnessManager: isFM,
-                    jobTitle: isFM ? 'Fitness Manager' : 'Coach',
-                    department: 'Fitness',
-                    ...(cData.phone ? { phone: cData.phone } : {}),
-                    ...(cData.branch ? { branch: cData.branch } : {}),
-                  };
-                  if (cData.userId !== userId) {
-                    try { await updateDoc(doc(db, 'coaches', matchedCoachDoc.id), { userId }); } catch {}
+                  const coachUidMatch = Boolean(cData.userId && String(cData.userId) === userId);
+                  const coachEmailMatch = Boolean(firebaseEmailLower && cData.email && String(cData.email).toLowerCase().trim() === firebaseEmailLower);
+                  if (coachUidMatch || coachEmailMatch) {
+                    const isFM = Boolean(cData.isFitnessManager);
+                    role = isFM ? 'fitness_manager' : 'coach';
+                    if (cData.name) initialName = cData.name;
+                    if (cData.coachId) coachId = cData.coachId;
+                    matchedExistingData = {
+                      ...matchedExistingData,
+                      isFitnessManager: isFM,
+                      jobTitle: isFM ? 'Fitness Manager' : 'Coach',
+                      department: 'Fitness',
+                      ...(cData.phone ? { phone: cData.phone } : {}),
+                      ...(cData.branch ? { branch: cData.branch } : {}),
+                    };
+                    if (cData.userId !== userId) {
+                      try { await updateDoc(doc(db, 'coaches', matchedCoachDoc.id), { userId }); } catch {}
+                    }
                   }
                 }
               } catch (cLookupErr) {

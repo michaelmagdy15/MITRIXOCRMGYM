@@ -671,6 +671,58 @@ const STAFF_ROLES = new Set([
 
 const ADMIN_ROLES = new Set(['super_admin', 'crm_admin', 'admin', 'owner']);
 
+const DEDICATED_KITCHEN_EMAILS = new Set(['kitchen@inzanathletics.com']);
+
+const PRIVILEGED_USER_SELF_FIELDS = [
+  'role',
+  'isAdmin',
+  'isSuperAdmin',
+  'isFitnessManager',
+  'permissions',
+  'permissionTemplateId',
+  'disabled',
+  'archivedAt',
+  'accountDeleted',
+  'coachId',
+];
+
+function isDedicatedKitchenEmail(email?: string | null): boolean {
+  return Boolean(email && DEDICATED_KITCHEN_EMAILS.has(email.toLowerCase().trim()));
+}
+
+function buildCanonicalKitchenUserDoc(uid: string, email: string): Record<string, unknown> {
+  return {
+    id: uid,
+    name: "Earth's Kitchen Admin",
+    email: email.toLowerCase().trim() || 'kitchen@inzanathletics.com',
+    role: 'kitchen',
+    department: 'Kitchen',
+    jobTitle: "Earth's Kitchen Admin",
+    status: 'working',
+    isPending: false,
+    disabled: false,
+    authActivated: true,
+    isFitnessManager: false,
+  };
+}
+
+function stripPrivilegedUserFields(
+  data: Record<string, unknown>,
+  existing?: Record<string, unknown> | null
+): Record<string, unknown> {
+  const clean: Record<string, unknown> = { ...data };
+  for (const field of PRIVILEGED_USER_SELF_FIELDS) {
+    if (field in clean) {
+      if (existing && field in existing) {
+        clean[field] = existing[field];
+      } else {
+        delete clean[field];
+      }
+    }
+  }
+  return clean;
+}
+
 async function mirrorSecondaryWriteToOverlay(
   kv: KVNamespace | undefined,
   secondary: SecondaryStore | null,
@@ -917,6 +969,21 @@ async function resolveUserContext(
     };
   }
 
+  if (isDedicatedKitchenEmail(normalizedEmail)) {
+    return {
+      user,
+      tenantId,
+      profile: {
+        uid: user.uid,
+        email: user.email,
+        name: "Earth's Kitchen Admin",
+        role: 'kitchen',
+        isStaff: true,
+        isAdmin: false,
+      },
+    };
+  }
+
   const profileCacheKey = `${tenantId}:${user.uid}`;
   if (!overlayIndex.cols.users) {
     const cached = staffProfileCache.get(profileCacheKey);
@@ -930,40 +997,52 @@ async function resolveUserContext(
   if (overlayUserState && overlayUserState !== 'deleted') {
     userData = overlayUserState.data;
   } else if (overlayUserState !== 'deleted') {
-    const userRes = await executeReadWithFailover({
-      breaker: circuitBreaker,
-      label: 'readUserProfile',
-      primaryFn: async () => {
-        const row = await db.prepare(
-          `SELECT json_extract(data, '$.role') AS role,
-                  json_extract(data, '$.disabled') AS disabled,
-                  json_extract(data, '$.status') AS status,
-                  json_extract(data, '$.archivedAt') AS archivedAt,
-                  json_extract(data, '$.coachId') AS coachId,
-                  json_extract(data, '$.email') AS email,
-                  json_extract(data, '$.name') AS name,
-                  json_extract(data, '$.permissionTemplateId') AS permissionTemplateId
-           FROM fs_docs WHERE col_path = 'users' AND doc_id = ? LIMIT 1`
-        )
-          .bind(user.uid)
-          .first<{ role?: unknown; disabled?: unknown; status?: unknown; archivedAt?: unknown; coachId?: unknown; email?: unknown; name?: unknown; permissionTemplateId?: unknown }>();
-        if (!row) return null;
-        return {
-          role: row.role,
-          disabled: row.disabled === 1 || row.disabled === true || row.disabled === 'true',
-          status: row.status,
-          archivedAt: row.archivedAt,
-          coachId: row.coachId,
-          email: row.email,
-          name: row.name,
-          permissionTemplateId: row.permissionTemplateId,
-        } as Record<string, unknown>;
-      },
-      secondaryFn: secondary
-        ? async () => (await secondary.getDoc('users', user.uid))?.data ?? null
-        : null,
-    });
-    userData = userRes.value;
+    if (resolvePrimaryBackend(env) === 'postgres') {
+      try {
+        const pgUser = await pgGetDoc(env, tenantId, 'users', user.uid);
+        if (pgUser?.data) {
+          userData = pgUser.data;
+        }
+      } catch (pgErr) {
+        if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+      }
+    }
+    if (!userData) {
+      const userRes = await executeReadWithFailover({
+        breaker: circuitBreaker,
+        label: 'readUserProfile',
+        primaryFn: async () => {
+          const row = await db.prepare(
+            `SELECT json_extract(data, '$.role') AS role,
+                    json_extract(data, '$.disabled') AS disabled,
+                    json_extract(data, '$.status') AS status,
+                    json_extract(data, '$.archivedAt') AS archivedAt,
+                    json_extract(data, '$.coachId') AS coachId,
+                    json_extract(data, '$.email') AS email,
+                    json_extract(data, '$.name') AS name,
+                    json_extract(data, '$.permissionTemplateId') AS permissionTemplateId
+             FROM fs_docs WHERE col_path = 'users' AND doc_id = ? LIMIT 1`
+          )
+            .bind(user.uid)
+            .first<{ role?: unknown; disabled?: unknown; status?: unknown; archivedAt?: unknown; coachId?: unknown; email?: unknown; name?: unknown; permissionTemplateId?: unknown }>();
+          if (!row) return null;
+          return {
+            role: row.role,
+            disabled: row.disabled === 1 || row.disabled === true || row.disabled === 'true',
+            status: row.status,
+            archivedAt: row.archivedAt,
+            coachId: row.coachId,
+            email: row.email,
+            name: row.name,
+            permissionTemplateId: row.permissionTemplateId,
+          } as Record<string, unknown>;
+        },
+        secondaryFn: secondary
+          ? async () => (await secondary.getDoc('users', user.uid))?.data ?? null
+          : null,
+      });
+      userData = userRes.value;
+    }
   }
 
   // Fallback by email if legacy user doc used email as ID
@@ -1973,10 +2052,62 @@ export default {
           };
 
           const overlayEntry = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, col, id);
+          const isSelfKitchenAccount =
+            col === 'users' &&
+            Boolean(user) &&
+            id === user!.uid &&
+            (isDedicatedKitchenEmail(user!.email) || profile?.role === 'kitchen');
+          const healKitchenUserDoc = async (existing?: Record<string, unknown> | null) => {
+            const healNowMs = Date.now();
+            const canonical = {
+              ...(existing || {}),
+              ...buildCanonicalKitchenUserDoc(id, user!.email || 'kitchen@inzanathletics.com'),
+              updatedAt: new Date(healNowMs).toISOString(),
+            };
+            if (primaryBackend === 'postgres') {
+              await pgApplyMutations(
+                env,
+                activeTenantId,
+                [{ type: 'set', col: 'users', id, data: canonical }],
+                healNowMs
+              ).catch((err) => {
+                if (!isTransientPgPrimaryError(err)) throw err;
+              });
+            }
+            scheduleD1BurnInMirror([{ type: 'upsert', col: 'users', id, data: canonical }], healNowMs);
+            invalidateStaffProfileCacheForCol('users');
+            return { canonical, healNowMs };
+          };
           if (overlayEntry === 'deleted') {
+            if (isSelfKitchenAccount) {
+              const { canonical, healNowMs } = await healKitchenUserDoc(null);
+              return jsonResponse(request, {
+                exists: true,
+                id,
+                col,
+                data: canonical,
+                createdAt: healNowMs,
+                updatedAt: healNowMs,
+                source: primaryBackend === 'postgres' ? 'postgres' : 'd1',
+                healed: true,
+              });
+            }
             return jsonResponse(request, { exists: false, id, col, source: 'overlay' });
           }
           if (overlayEntry) {
+            if (isSelfKitchenAccount && String(overlayEntry.data?.role || '').toLowerCase().trim() !== 'kitchen') {
+              const { canonical, healNowMs } = await healKitchenUserDoc(overlayEntry.data);
+              return jsonResponse(request, {
+                exists: true,
+                id,
+                col,
+                data: canonical,
+                createdAt: overlayEntry.createdAt,
+                updatedAt: healNowMs,
+                source: primaryBackend === 'postgres' ? 'postgres' : 'overlay',
+                healed: true,
+              });
+            }
             if (!checkDocOwnership(overlayEntry.data)) {
               return jsonResponse(request, { error: 'Forbidden: session belongs to another instructor.' }, 403);
             }
@@ -1996,7 +2127,33 @@ export default {
             try {
               const pgRow = await pgGetDoc(env, activeTenantId, col, id);
               if (!pgRow) {
+                if (isSelfKitchenAccount) {
+                  const { canonical, healNowMs } = await healKitchenUserDoc(null);
+                  return jsonResponse(request, {
+                    exists: true,
+                    id,
+                    col,
+                    data: canonical,
+                    createdAt: healNowMs,
+                    updatedAt: healNowMs,
+                    source: 'postgres',
+                    healed: true,
+                  });
+                }
                 return jsonResponse(request, { exists: false, id, col, source: 'postgres' });
+              }
+              if (isSelfKitchenAccount && String(pgRow.data?.role || '').toLowerCase().trim() !== 'kitchen') {
+                const { canonical, healNowMs } = await healKitchenUserDoc(pgRow.data);
+                return jsonResponse(request, {
+                  exists: true,
+                  id,
+                  col,
+                  data: canonical,
+                  createdAt: pgRow.createdAt,
+                  updatedAt: healNowMs,
+                  source: 'postgres',
+                  healed: true,
+                });
               }
               if (!checkDocOwnership(pgRow.data)) {
                 return jsonResponse(request, { error: 'Forbidden: session belongs to another instructor.' }, 403);
@@ -2083,6 +2240,12 @@ export default {
           if (!perm.allowed) {
             return jsonResponse(request, { error: perm.reason || 'Forbidden' }, perm.status);
           }
+
+          const sanitizedPostData =
+            col === 'users' && !profile?.isAdmin
+              ? stripPrivilegedUserFields(body.data)
+              : body.data;
+          body.data = sanitizedPostData;
 
           if (
             (col === 'passwordResetRequests' || col === 'pendingAccounts') &&
@@ -2341,6 +2504,10 @@ export default {
           const perm = canWriteDoc('update', col, id, user, profile);
           if (!perm.allowed) {
             return jsonResponse(request, { error: perm.reason || 'Forbidden' }, perm.status);
+          }
+
+          if (col === 'users' && !profile?.isAdmin) {
+            body.data = stripPrivilegedUserFields(body.data);
           }
 
           if (primaryBackend === 'postgres' && !overlayIndex.cols[col]) {
@@ -6649,7 +6816,32 @@ export default {
 
       // ─── 4e. Live Visbody-M60 / InBody Integration Endpoints ───
       const loadVisbodyConfig = async (): Promise<VisbodyConfig | null> => {
-        const docItem = await loadSingleDocWorker('privateConfig', 'visbody_config');
+        let docItem = await loadSingleDocWorker('privateConfig', 'visbody_config');
+        // Promote visbody_config from D1 into Hyperdrive Postgres if Postgres doesn't have it yet
+        if ((!docItem?.data?.email || !docItem?.data?.password) && primaryBackend === 'postgres') {
+          try {
+            const d1Cfg = await readD1Doc(env.DB, 'privateConfig', 'visbody_config');
+            if (d1Cfg?.data?.email && d1Cfg?.data?.password) {
+              const promoteNow = Date.now();
+              await pgApplyMutations(
+                env,
+                activeTenantId,
+                [{ type: 'set', col: 'privateConfig', id: 'visbody_config', data: d1Cfg.data }],
+                promoteNow
+              ).catch((err) => {
+                if (!isTransientPgPrimaryError(err)) throw err;
+              });
+              docItem = {
+                id: 'visbody_config',
+                data: d1Cfg.data,
+                createdAt: d1Cfg.createdAt,
+                updatedAt: promoteNow,
+              };
+            }
+          } catch (promoteErr) {
+            console.warn('[visbody] D1->Postgres config promotion skipped:', promoteErr);
+          }
+        }
         const d = (docItem?.data || {}) as Partial<VisbodyConfig>;
         const email = String(d.email || env.VISBODY_EMAIL || '').trim();
         const password = String(d.password || env.VISBODY_PASSWORD || '');
@@ -7773,10 +7965,22 @@ export default {
       // 4. Incremental Visbody-M60 scan sync (only when configured & autoSyncEnabled)
       try {
         const primaryCron = resolvePrimaryBackend(env);
-        const cfgDoc =
+        let cfgDoc =
           primaryCron === 'postgres'
             ? await pgGetDoc(env, 'inzanathletics', 'privateConfig', 'visbody_config').catch(() => null)
             : await readD1Doc(env.DB, 'privateConfig', 'visbody_config').catch(() => null);
+        if ((!cfgDoc?.data?.email || !cfgDoc?.data?.password) && primaryCron === 'postgres') {
+          const d1Cfg = await readD1Doc(env.DB, 'privateConfig', 'visbody_config').catch(() => null);
+          if (d1Cfg?.data?.email && d1Cfg?.data?.password) {
+            await pgApplyMutations(
+              env,
+              'inzanathletics',
+              [{ type: 'set', col: 'privateConfig', id: 'visbody_config', data: d1Cfg.data }],
+              Date.now()
+            ).catch(() => null);
+            cfgDoc = d1Cfg;
+          }
+        }
         const cfgData = (cfgDoc?.data || {}) as Partial<VisbodyConfig>;
         if (cfgData.autoSyncEnabled && cfgData.email && cfgData.password) {
           const loginRes = await visbodyLogin(

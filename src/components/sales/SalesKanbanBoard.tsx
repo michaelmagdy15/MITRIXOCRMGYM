@@ -1,20 +1,29 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
-  Phone,
-  MessageCircle,
-  ArrowRight,
-  Ban,
-  Sparkles,
-  Flame,
-  Columns3,
-  Footprints,
-  PanelRightOpen,
-  Pin,
   CalendarCheck2,
   GripVertical,
+  ArrowRight,
+  Ban,
+  Columns3,
+  Flame,
+  Footprints,
+  MessageCircle,
+  PanelRightOpen,
+  Phone,
+  Pin,
+  Sparkles,
+  FileText,
+  SkipForward,
+  Loader2,
+  X,
 } from 'lucide-react';
 import type { Client } from '../../types';
 import type { SalesPinnedNote, SalesTask } from '../../utils/frappeSalesSuite';
+import {
+  KANBAN_QUICK_NOTE_CHIPS,
+  type KanbanMoveNoteOptions,
+  type KanbanTargetStage,
+} from '../../utils/kanbanMoveLog';
 import {
   getLatestLeadNote,
   isConvertedLead,
@@ -36,6 +45,8 @@ export type KanbanColumnId =
   | 'converted'
   | 'out_of_selection';
 
+export type { KanbanMoveNoteOptions, KanbanTargetStage };
+
 interface SalesKanbanBoardProps {
   leads: Client[];
   avgDealSizeLe: number;
@@ -44,7 +55,8 @@ interface SalesKanbanBoardProps {
   busyLeadId: string | null;
   onAdvanceStage: (
     lead: Client,
-    targetStage: 'New' | 'Follow Up' | 'Trial' | 'No Answer' | 'Out of Selection'
+    targetStage: KanbanTargetStage,
+    options?: KanbanMoveNoteOptions
   ) => Promise<void>;
   onConvertLead: (lead: Client) => void;
   onCallLead: (lead: Client) => void;
@@ -195,8 +207,20 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
   const [dragOverCol, setDragOverCol] = useState<KanbanColumnId | null>(null);
   const [optimisticCols, setOptimisticCols] = useState<Record<string, KanbanColumnId>>({});
   const [justDroppedId, setJustDroppedId] = useState<string | null>(null);
+  const [pendingMove, setPendingMove] = useState<{
+    lead: Client;
+    sourceColId: KanbanColumnId;
+    sourceColTitle: string;
+    targetColId: KanbanColumnId;
+    targetColTitle: string;
+    targetStage: KanbanTargetStage;
+  } | null>(null);
+  const [moveNoteDraft, setMoveNoteDraft] = useState('');
+  const [moveFollowUpDraft, setMoveFollowUpDraft] = useState('');
+  const [moveSubmitting, setMoveSubmitting] = useState(false);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const dropHighlightTimerRef = useRef<number | null>(null);
+  const noteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const assumedDealLe = avgDealSizeLe > 0 ? avgDealSizeLe : 6500;
 
@@ -257,6 +281,100 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
     }
   };
 
+  const mapTargetStageToColumn = (stage: KanbanTargetStage): KanbanColumnId => {
+    if (stage === 'New') return 'fresh';
+    if (stage === 'Follow Up') return 'following';
+    if (stage === 'Trial') return 'trial';
+    if (stage === 'No Answer') return 'no_answer';
+    return 'out_of_selection';
+  };
+
+  const getColumnTitle = (colId: KanbanColumnId): string => {
+    return COLUMNS.find((c) => c.id === colId)?.title || colId;
+  };
+
+  const clearOptimisticCol = (leadId: string) => {
+    setOptimisticCols((prev) => {
+      if (!(leadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[leadId];
+      return next;
+    });
+  };
+
+  const requestStageMove = (
+    lead: Client,
+    sourceColId: KanbanColumnId,
+    targetColId: KanbanColumnId
+  ) => {
+    if (sourceColId === targetColId) return;
+    if (targetColId === 'converted') {
+      onConvertLead(lead);
+      return;
+    }
+    const targetStage = mapColumnToTargetStage(targetColId);
+    if (!targetStage) return;
+
+    setOptimisticCols((prev) => ({ ...prev, [lead.id]: targetColId }));
+    setJustDroppedId(lead.id);
+    if (dropHighlightTimerRef.current) {
+      window.clearTimeout(dropHighlightTimerRef.current);
+    }
+    dropHighlightTimerRef.current = window.setTimeout(() => {
+      setJustDroppedId((curr) => (curr === lead.id ? null : curr));
+    }, 900);
+
+    const tomorrowIso = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    setMoveNoteDraft('');
+    setMoveFollowUpDraft(
+      targetStage === 'Follow Up' || targetStage === 'Trial' ? tomorrowIso : ''
+    );
+    setPendingMove({
+      lead,
+      sourceColId,
+      sourceColTitle: getColumnTitle(sourceColId),
+      targetColId,
+      targetColTitle: getColumnTitle(targetColId),
+      targetStage,
+    });
+    window.setTimeout(() => {
+      noteTextareaRef.current?.focus();
+    }, 60);
+  };
+
+  const cancelPendingMove = () => {
+    if (moveSubmitting) return;
+    if (pendingMove) {
+      clearOptimisticCol(pendingMove.lead.id);
+    }
+    setPendingMove(null);
+    setMoveNoteDraft('');
+    setMoveFollowUpDraft('');
+  };
+
+  const confirmPendingMove = async (skipNote: boolean) => {
+    if (!pendingMove || moveSubmitting) return;
+    const trimmed = moveNoteDraft.trim();
+    if (!skipNote && !trimmed) return;
+
+    const current = pendingMove;
+    setMoveSubmitting(true);
+    try {
+      await onAdvanceStage(current.lead, current.targetStage, {
+        note: skipNote ? '' : trimmed,
+        noteSkipped: skipNote,
+        fromStageLabel: current.sourceColTitle,
+        followUpDate: moveFollowUpDraft || undefined,
+      });
+      setPendingMove(null);
+      setMoveNoteDraft('');
+      setMoveFollowUpDraft('');
+    } finally {
+      setMoveSubmitting(false);
+      clearOptimisticCol(current.lead.id);
+    }
+  };
+
   const handleColumnDrop = async (e: React.DragEvent<HTMLDivElement>, targetColId: KanbanColumnId) => {
     e.preventDefault();
     const leadId = e.dataTransfer.getData('text/plain') || draggingLeadId;
@@ -270,32 +388,7 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
     const effectiveSource = sourceCol || optimisticCols[lead.id] || classifyKanbanColumn(lead);
     if (effectiveSource === targetColId) return;
 
-    if (targetColId === 'converted') {
-      onConvertLead(lead);
-      return;
-    }
-
-    const targetStage = mapColumnToTargetStage(targetColId);
-    if (!targetStage) return;
-
-    setOptimisticCols((prev) => ({ ...prev, [lead.id]: targetColId }));
-    setJustDroppedId(lead.id);
-    if (dropHighlightTimerRef.current) {
-      window.clearTimeout(dropHighlightTimerRef.current);
-    }
-    dropHighlightTimerRef.current = window.setTimeout(() => {
-      setJustDroppedId((curr) => (curr === lead.id ? null : curr));
-    }, 900);
-
-    try {
-      await onAdvanceStage(lead, targetStage);
-    } finally {
-      setOptimisticCols((prev) => {
-        const next = { ...prev };
-        delete next[lead.id];
-        return next;
-      });
-    }
+    requestStageMove(lead, effectiveSource, targetColId);
   };
 
   const openPipelineTotalLe = useMemo(() => {
@@ -578,10 +671,13 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
                               value=""
                               onMouseDown={(e) => e.stopPropagation()}
                               onChange={(e) => {
-                                const val = e.target.value as 'New' | 'Follow Up' | 'Trial' | 'No Answer' | 'Out of Selection' | 'CONVERT' | '';
+                                const val = e.target.value as KanbanTargetStage | 'CONVERT' | '';
                                 if (!val) return;
-                                if (val === 'CONVERT') onConvertLead(lead);
-                                else void onAdvanceStage(lead, val);
+                                if (val === 'CONVERT') {
+                                  onConvertLead(lead);
+                                } else {
+                                  requestStageMove(lead, col.id, mapTargetStageToColumn(val));
+                                }
                               }}
                               className="block h-7 max-w-[130px] rounded-md border border-border bg-background px-1.5 text-[10px] font-semibold text-foreground"
                             >
@@ -622,6 +718,172 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
           );
         })}
       </div>
+
+      {pendingMove && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="kanban-move-note-title"
+          onClick={cancelPendingMove}
+        >
+          <div
+            className="w-full sm:max-w-lg max-h-[90dvh] flex flex-col rounded-t-2xl sm:rounded-2xl border border-border bg-card text-foreground shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3 px-4 py-3.5 border-b border-border/70 bg-muted/30 shrink-0">
+              <div className="min-w-0 space-y-1">
+                <div className="flex items-center gap-2">
+                  <FileText className="h-4 w-4 text-emerald-400 shrink-0" />
+                  <h3 id="kanban-move-note-title" className="text-sm font-extrabold tracking-tight truncate">
+                    Log Note for Stage Move
+                  </h3>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="font-bold truncate max-w-[180px]">
+                    {pendingMove.lead.name || 'Unnamed Lead'}
+                  </span>
+                  {pendingMove.lead.phone && (
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      · {pendingMove.lead.phone}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
+                  <Badge variant="outline" className="text-[10px] font-semibold">
+                    {pendingMove.sourceColTitle}
+                  </Badge>
+                  <ArrowRight className="h-3 w-3 text-muted-foreground shrink-0" />
+                  <Badge className="text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/35">
+                    {pendingMove.targetColTitle}
+                  </Badge>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={cancelPendingMove}
+                disabled={moveSubmitting}
+                aria-label="Cancel move"
+                className="h-9 w-9 shrink-0 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Scrollable Body */}
+            <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-3">
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">
+                  Quick Notes
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {KANBAN_QUICK_NOTE_CHIPS[pendingMove.targetStage].map((chip) => {
+                    const active = moveNoteDraft.trim() === chip;
+                    return (
+                      <button
+                        key={chip}
+                        type="button"
+                        disabled={moveSubmitting}
+                        onClick={() => setMoveNoteDraft(chip)}
+                        className={`rounded-full border px-2.5 py-1.5 text-[11px] font-medium transition-colors min-h-[34px] ${
+                          active
+                            ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
+                            : 'border-border bg-background hover:bg-muted/60 text-foreground'
+                        }`}
+                      >
+                        {chip}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="kanban-move-note-textarea" className="text-xs font-bold block">
+                  Note (recorded in lead history & audit log)
+                </label>
+                <textarea
+                  ref={noteTextareaRef}
+                  id="kanban-move-note-textarea"
+                  dir="auto"
+                  rows={3}
+                  value={moveNoteDraft}
+                  disabled={moveSubmitting}
+                  onChange={(e) => setMoveNoteDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && moveNoteDraft.trim()) {
+                      e.preventDefault();
+                      void confirmPendingMove(false);
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      cancelPendingMove();
+                    }
+                  }}
+                  placeholder="Write what happened or why this lead is moving..."
+                  className="w-full rounded-xl border border-border bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-emerald-500/50 resize-none"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <label htmlFor="kanban-move-followup" className="text-xs font-semibold text-muted-foreground">
+                  Next follow-up date (optional)
+                </label>
+                <input
+                  id="kanban-move-followup"
+                  type="date"
+                  value={moveFollowUpDraft}
+                  disabled={moveSubmitting}
+                  onChange={(e) => setMoveFollowUpDraft(e.target.value)}
+                  className="h-10 rounded-lg border border-border bg-background px-2.5 text-xs text-foreground [color-scheme:dark]"
+                />
+              </div>
+
+              <p className="text-[11px] text-muted-foreground rounded-lg border border-border/60 bg-muted/25 px-3 py-2">
+                Skipping the note still moves the lead and saves a full timestamped record and audit log under your name.
+              </p>
+            </div>
+
+            {/* Pinned Footer */}
+            <div className="shrink-0 border-t border-border/70 bg-muted/20 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={moveSubmitting}
+                onClick={cancelPendingMove}
+                className="min-h-[44px] text-xs font-semibold"
+              >
+                Cancel
+              </Button>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={moveSubmitting}
+                  onClick={() => void confirmPendingMove(true)}
+                  className="min-h-[44px] text-xs font-bold border-amber-500/40 text-amber-300 hover:bg-amber-500/10"
+                >
+                  <SkipForward className="h-3.5 w-3.5 mr-1.5" />
+                  Skip &amp; Move
+                </Button>
+                <Button
+                  type="button"
+                  disabled={moveSubmitting || moveNoteDraft.trim().length === 0}
+                  onClick={() => void confirmPendingMove(false)}
+                  className="min-h-[44px] text-xs font-bold bg-emerald-500 text-black hover:bg-emerald-400"
+                >
+                  {moveSubmitting ? (
+                    <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                  ) : (
+                    <FileText className="h-3.5 w-3.5 mr-1.5" />
+                  )}
+                  Save Note &amp; Move
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

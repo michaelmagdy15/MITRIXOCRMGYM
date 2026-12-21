@@ -133,7 +133,13 @@ import { evaluateSlaPulse } from '../../utils/salesPolicyEngine';
 import { DialerQueueSource, PowerDialerModal, QuickOutcomeConfig } from './PowerDialerModal';
 import { SalesAnalyticsPanel } from './SalesAnalyticsPanel';
 import { SalesMemberTrackerPanel } from './SalesMemberTrackerPanel';
-import { SalesKanbanBoard } from './SalesKanbanBoard';
+import { SalesKanbanBoard, type KanbanMoveNoteOptions } from './SalesKanbanBoard';
+import {
+  buildKanbanMoveAuditEntry,
+  buildKanbanMoveLogText,
+  KANBAN_STAGE_LABELS,
+  type KanbanTargetStage,
+} from '../../utils/kanbanMoveLog';
 import { SalesAgendaPanel } from './SalesAgendaPanel';
 import { FiveTouchCadenceNodes } from './FiveTouchCadenceNodes';
 import { LiveSlaPulseBar } from './LiveSlaPulseBar';
@@ -1360,49 +1366,128 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
 
   const handleKanbanStageMove = async (
     lead: Client,
-    targetStage: 'New' | 'Follow Up' | 'Trial' | 'No Answer' | 'Out of Selection'
+    targetStage: KanbanTargetStage,
+    options?: KanbanMoveNoteOptions
   ) => {
+    const nowIso = new Date().toISOString();
+    const fromStageLabel = options?.fromStageLabel || String(lead.stage || 'Pipeline');
+    const toStageLabel = KANBAN_STAGE_LABELS[targetStage] || targetStage;
+    const repName = currentUser?.name || currentUser?.email || 'Sales Rep';
+    const builtLog = buildKanbanMoveLogText({
+      fromStageLabel,
+      toStageLabel,
+      note: options?.note,
+      noteSkipped: options?.noteSkipped,
+    });
+    const auditEntry = buildKanbanMoveAuditEntry({
+      leadId: lead.id,
+      leadName: lead.name,
+      memberId: lead.memberId || null,
+      fromStageLabel,
+      toStageLabel,
+      note: options?.note,
+      noteSkipped: options?.noteSkipped,
+      followUpDate: options?.followUpDate,
+      performedBy: currentUser?.id || '',
+      performedByName: repName,
+      nowIso,
+    });
+
+    const recordAuditLog = async () => {
+      try {
+        await setDoc(doc(db, 'auditLogs', `kanban-move-${lead.id}-${Date.now()}`), auditEntry);
+      } catch (auditErr) {
+        console.warn('Could not write kanban_stage_move audit log:', auditErr);
+      }
+    };
+
     if (targetStage === 'New') {
       try {
+        await addInteraction(lead.id, {
+          type: 'Note',
+          outcome: 'Reopened',
+          notes: builtLog.text,
+          date: nowIso,
+        });
+        await addComment(lead.id, builtLog.text);
         await updateClient(lead.id, {
           stage: 'New',
           status: 'Lead',
+          outOfSelection: false,
+          ...(options?.followUpDate
+            ? { nextFollowUpDate: options.followUpDate, nextReminderDate: options.followUpDate }
+            : {}),
+          lastContactDate: nowIso,
+          lastCallDate: nowIso,
+          lastCallText: builtLog.text,
+          lastCallBy: repName,
+          lastNote: builtLog.text,
         } as any);
-        toast.success(`Moved ${lead.name || 'lead'} to Fresh / New`);
+        await recordAuditLog();
+        toast.success(
+          builtLog.noteSkipped
+            ? `Moved ${lead.name || 'lead'} to Fresh / New (log recorded, note skipped)`
+            : `Moved ${lead.name || 'lead'} to Fresh / New with note logged`
+        );
       } catch (err: any) {
         toast.error(err?.message || 'Could not move lead to Fresh / New.');
         throw err;
       }
-    } else if (targetStage === 'Follow Up') {
-      await handleQuickOutcome(lead, {
-        stage: 'Follow Up',
-        outcome: 'Interested',
-        defaultNote: 'Moved to Follow Up (Kanban)',
-        followUpDays: 1,
-      });
-    } else if (targetStage === 'Trial') {
-      await handleQuickOutcome(lead, {
-        stage: 'Trial',
-        outcome: 'Scheduled Trial',
-        defaultNote: 'Moved to Trial / Walk-In (Kanban)',
-        followUpDays: 1,
-      });
-    } else if (targetStage === 'No Answer') {
-      await handleQuickOutcome(lead, {
-        stage: 'Contacted',
-        category: 'No answer',
-        outcome: 'Not Answered',
-        defaultNote: 'No Answer (Kanban)',
-      });
-    } else {
-      await handleQuickOutcome(lead, {
-        stage: 'Lost',
-        interest: 'Not Interested',
-        outcome: 'Rejected',
-        outOfSelection: true,
-        defaultNote: 'Archived / DNC (Kanban)',
-      });
+      return;
     }
+
+    if (targetStage === 'Follow Up') {
+      await handleQuickOutcome(
+        lead,
+        {
+          stage: 'Follow Up',
+          outcome: 'Interested',
+          defaultNote: 'Moved to Follow Up (Kanban)',
+          followUpDays: 1,
+        },
+        builtLog.text,
+        options?.followUpDate
+      );
+    } else if (targetStage === 'Trial') {
+      await handleQuickOutcome(
+        lead,
+        {
+          stage: 'Trial',
+          outcome: 'Scheduled Trial',
+          defaultNote: 'Moved to Trial / Walk-In (Kanban)',
+          followUpDays: 1,
+        },
+        builtLog.text,
+        options?.followUpDate
+      );
+    } else if (targetStage === 'No Answer') {
+      await handleQuickOutcome(
+        lead,
+        {
+          stage: 'Contacted',
+          category: 'No answer',
+          outcome: 'Not Answered',
+          defaultNote: 'No Answer (Kanban)',
+        },
+        builtLog.text,
+        options?.followUpDate
+      );
+    } else {
+      await handleQuickOutcome(
+        lead,
+        {
+          stage: 'Lost',
+          interest: 'Not Interested',
+          outcome: 'Rejected',
+          outOfSelection: true,
+          defaultNote: 'Archived / DNC (Kanban)',
+        },
+        builtLog.text,
+        options?.followUpDate
+      );
+    }
+
+    await recordAuditLog();
   };
 
   const handleRescheduleLead = async (lead: Client, addDays: number) => {

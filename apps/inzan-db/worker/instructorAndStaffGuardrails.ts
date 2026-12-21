@@ -256,6 +256,7 @@ export const KITCHEN_ONLY_FORBIDDEN_COLS = new Set([
   'pendingApprovals',
   'liveTelemetry',
   'liveTelemetrySessions',
+  'coaches',
 ]);
 
 export const KITCHEN_ALLOWED_WRITE_COLS = new Set([

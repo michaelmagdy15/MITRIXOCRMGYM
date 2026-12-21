@@ -87,6 +87,7 @@ describe('instructorAndStaffGuardrails', () => {
     expect(KITCHEN_ONLY_FORBIDDEN_COLS.has('payroll')).toBe(true);
     expect(KITCHEN_ONLY_FORBIDDEN_COLS.has('privateConfig')).toBe(true);
     expect(KITCHEN_ONLY_FORBIDDEN_COLS.has('bodyRecords')).toBe(true);
+    expect(KITCHEN_ONLY_FORBIDDEN_COLS.has('coaches')).toBe(true);
     expect(KITCHEN_ONLY_FORBIDDEN_COLS.has('juiceBarOrders')).toBe(false);
     expect(KITCHEN_ONLY_FORBIDDEN_COLS.has('payments')).toBe(false);
 
