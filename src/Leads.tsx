@@ -2379,7 +2379,7 @@ function Leads() {
               <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showHeaderTools ? 'rotate-180' : ''}`} />
             </Button>
             {showHeaderTools && (
-              <div className="absolute right-0 top-full mt-1.5 w-64 z-50 rounded-xl border border-border bg-card shadow-2xl p-2 flex flex-col gap-1.5">
+              <div className="absolute right-0 top-full mt-1.5 w-72 max-w-[calc(100vw-2rem)] z-50 rounded-xl border border-border bg-card shadow-2xl p-2 flex flex-col gap-1.5">
                 {can('leads.transfer') && (
                   <Button
                     type="button"
@@ -2421,8 +2421,8 @@ function Leads() {
                     }}
                     className="w-full justify-start text-xs"
                   >
-                    <RefreshCw className={`mr-2 h-4 w-4 ${loadingHistoricalLeads ? 'animate-spin' : ''}`} />
-                    {loadingHistoricalLeads ? 'Loading Leads...' : 'Load Historical Leads (2020–2026)'}
+                    <RefreshCw className={`mr-2 h-4 w-4 shrink-0 ${loadingHistoricalLeads ? 'animate-spin' : ''}`} />
+                    <span className="truncate">{loadingHistoricalLeads ? 'Loading Leads...' : 'Load Historical Leads (2020–2026)'}</span>
                   </Button>
                 )}
                 <Button
@@ -2438,7 +2438,7 @@ function Leads() {
                   <Download className="mr-2 h-4 w-4" />
                   {t('leads.export_csv')}
                 </Button>
-                <div className="flex items-center gap-1.5 pt-1 border-t border-border/60">
+                <div className="flex flex-col gap-1.5 pt-1.5 border-t border-border/60 [&_button]:w-full [&_button]:justify-start [&_button]:text-xs">
                   <ImportData type="Lead" />
                   <ImportHistory />
                 </div>

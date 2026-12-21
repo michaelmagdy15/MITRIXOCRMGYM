@@ -64,6 +64,11 @@ import {
   type StaffHistoryCountsWorker,
 } from './instructorAndStaffGuardrails';
 import {
+  buildCoachAssignmentPatch,
+  matchClientForCoachAssignment,
+  type CoachAssignmentInput,
+} from './coachAssignmentSync';
+import {
   applyFieldOps,
   executeQueryInMemory,
   type SerializedQuery,
@@ -7877,6 +7882,150 @@ export default {
             overlayFallback: true,
           });
         }
+      }
+
+      // ─── 4f. Admin Bulk Coach Assignment (Hyperdrive Postgres + D1 mirror) ───
+      if (pathname === '/v1/admin/bulk-assign-coaches' && request.method === 'POST') {
+        if (!user || !profile?.isAdmin) {
+          return jsonResponse(request, { error: 'Admin permission required' }, user ? 403 : 401);
+        }
+        const body = (await request.json().catch(() => ({}))) as {
+          assignments?: CoachAssignmentInput[];
+          dryRun?: boolean;
+        };
+        const assignments = Array.isArray(body.assignments) ? body.assignments : [];
+        const dryRun = Boolean(body.dryRun);
+        if (assignments.length === 0) {
+          return jsonResponse(request, { error: 'assignments array is required' }, 400);
+        }
+
+        const allClients = await loadColDocsWorker('clients');
+        const clientById = new Map(allClients.map((c) => [c.id, c]));
+        const workingDataById = new Map<string, Record<string, unknown>>(
+          allClients.map((c) => [c.id, c.data || {}])
+        );
+
+        const perCoach: Record<string, { total: number; updated: number; alreadyAssigned: number }> = {};
+        const unmatched: Array<{ memberId?: string; name: string; phone?: string; coachName: string }> = [];
+        const updatedOps: Array<{ id: string; data: Record<string, unknown> }> = [];
+        const updatedSample: Array<{ id: string; memberId?: string; name: string; from: string; to: string; matchedBy: string }> = [];
+        const transfers: Array<{ id: string; memberId?: string; name: string; from: string; to: string }> = [];
+
+        let matchedCount = 0;
+        let updatedCount = 0;
+        let alreadyAssignedCount = 0;
+
+        for (const item of assignments) {
+          const coachName = String(item?.coachName || '').trim();
+          const coachUserId = String(item?.coachUserId || '').trim();
+          if (!coachName || !coachUserId || !item?.name) continue;
+
+          if (!perCoach[coachName]) {
+            perCoach[coachName] = { total: 0, updated: 0, alreadyAssigned: 0 };
+          }
+          const matchRes = matchClientForCoachAssignment(item, allClients);
+          if (!matchRes.client) {
+            unmatched.push({
+              memberId: item.memberId,
+              name: item.name,
+              phone: item.phone,
+              coachName,
+            });
+            continue;
+          }
+
+          matchedCount += 1;
+          perCoach[coachName].total += 1;
+          const cid = matchRes.client.id;
+          const currentData = workingDataById.get(cid) || clientById.get(cid)?.data || {};
+          const patchRes = buildCoachAssignmentPatch(currentData, {
+            coachName,
+            coachUserId,
+            coachDocId: item.coachDocId,
+            coachCustomId: item.coachCustomId,
+          });
+
+          if (!patchRes.changed) {
+            alreadyAssignedCount += 1;
+            perCoach[coachName].alreadyAssigned += 1;
+            continue;
+          }
+
+          workingDataById.set(cid, patchRes.nextData);
+          updatedCount += 1;
+          perCoach[coachName].updated += 1;
+          updatedOps.push({ id: cid, data: patchRes.nextData });
+
+          if (patchRes.previousCoachName && patchRes.previousCoachName.toLowerCase() !== coachName.toLowerCase()) {
+            transfers.push({
+              id: cid,
+              memberId: String(currentData.memberId || ''),
+              name: String(currentData.name || item.name),
+              from: patchRes.previousCoachName,
+              to: coachName,
+            });
+          }
+          if (updatedSample.length < 30) {
+            updatedSample.push({
+              id: cid,
+              memberId: String(currentData.memberId || ''),
+              name: String(currentData.name || item.name),
+              from: patchRes.previousCoachName || '(unassigned)',
+              to: coachName,
+              matchedBy: matchRes.matchedBy || 'unknown',
+            });
+          }
+        }
+
+        if (!dryRun && updatedOps.length > 0) {
+          const nowMs = Date.now();
+          // Deduplicate in case the same client doc was touched twice
+          const finalById = new Map<string, Record<string, unknown>>();
+          for (const op of updatedOps) {
+            finalById.set(op.id, op.data);
+          }
+          const dedupedOps = Array.from(finalById.entries()).map(([id, data]) => ({
+            type: 'set' as const,
+            col: 'clients',
+            id,
+            data,
+          }));
+
+          if (primaryBackend === 'postgres') {
+            for (let i = 0; i < dedupedOps.length; i += 80) {
+              await pgApplyMutations(env, activeTenantId, dedupedOps.slice(i, i + 80), nowMs);
+            }
+          }
+
+          const d1Stmts: D1PreparedStatement[] = dedupedOps.map((op) =>
+            env.DB.prepare(
+              `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(col_path, doc_id) DO UPDATE SET
+                 data = excluded.data,
+                 updated_at = excluded.updated_at`
+            ).bind('clients', op.id, JSON.stringify(op.data), nowMs, nowMs)
+          );
+          d1Stmts.push(buildBumpMetaStmt(env.DB, 'clients', nowMs));
+          for (let i = 0; i < d1Stmts.length; i += 40) {
+            await env.DB.batch(d1Stmts.slice(i, i + 40));
+          }
+          invalidateStaffProfileCacheForCol('clients');
+        }
+
+        return jsonResponse(request, {
+          ok: true,
+          dryRun,
+          totalInput: assignments.length,
+          matchedCount,
+          updatedCount,
+          alreadyAssignedCount,
+          unmatchedCount: unmatched.length,
+          perCoach,
+          transfers,
+          unmatched,
+          updatedSample,
+        });
       }
 
       return jsonResponse(request, { error: 'Not found' }, 404);
