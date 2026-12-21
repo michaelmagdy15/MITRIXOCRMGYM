@@ -12,6 +12,7 @@ import { QrCode, Lock, Globe, UserPlus, User, LogOut, Sun, Moon, Calendar, Users
 import { InzanLogo } from '../components/InzanLogo';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { auth, db, getTenantId } from '../firebase';
+import { isSgfOnlyClient } from '../utils/sgfScope';
 import { collection, query, where, doc, documentId, getDoc, getDocs, limit, onSnapshot, setDoc } from 'firebase/firestore';
 import { differenceInCalendarDays, parseISO } from 'date-fns';
 import { Client } from '../types';
@@ -720,19 +721,36 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
   }, [activeClient?.id, activeClient?.name, activeClient?.memberId, activeClient?.phone, activeClient?.status, currentUser?.id]);
 
   const isPendingOnboarding = Boolean(activeClient?.onboardingPending || primaryClient?.onboardingPending) || String(activeClient?.status || primaryClient?.status || '').toUpperCase() === 'PENDING_ONBOARDING';
+  const isSgfOnly = useMemo(() => isSgfOnlyClient(activeClient), [activeClient]);
   const isActiveMember =
     !activeClient ||
     activeClient.status === 'Active' ||
     activeClient.status === 'Nearly Expired';
-  const visibleNavItems = isPendingOnboarding
-    ? filteredNavItems.filter(item => item.tab !== 'booking')
-    : filteredNavItems;
+  const visibleNavItems = useMemo(() => {
+    let base = isPendingOnboarding
+      ? filteredNavItems.filter(item => item.tab !== 'booking')
+      : filteredNavItems;
+    if (isSgfOnly) {
+      base = base
+        .filter(item => item.tab === 'booking' || item.tab === 'home' || item.tab === 'profile')
+        .map(item =>
+          item.tab === 'booking'
+            ? { ...item, label: language === 'ar' ? 'حصص SGF' : 'SGF Classes' }
+            : item.tab === 'home'
+            ? { ...item, label: language === 'ar' ? 'بطاقة SGF' : 'SGF Pass' }
+            : { ...item, label: language === 'ar' ? 'اشتراكي' : 'My Plan' }
+        );
+    }
+    return base;
+  }, [isPendingOnboarding, filteredNavItems, isSgfOnly, language]);
 
   useEffect(() => {
     if (isPendingOnboarding && activeTab === 'booking') {
       setActiveTab('home');
+    } else if (isSgfOnly && !['booking', 'home', 'profile'].includes(activeTab)) {
+      setActiveTab('booking');
     }
-  }, [isPendingOnboarding, activeTab]);
+  }, [isPendingOnboarding, isSgfOnly, activeTab]);
 
   if (isGuest) {
     return (

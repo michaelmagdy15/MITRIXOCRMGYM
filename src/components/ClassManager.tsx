@@ -16,6 +16,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { collection, getDocs, doc, updateDoc, setDoc, arrayUnion, arrayRemove, query, where, increment } from 'firebase/firestore';
 import { isTenantInzan, getScopedManagementHubCapabilities } from '../utils/inzanOrg';
 import { isSgfAcademyOwnerUser, isPaymentInRevenueScope } from '../utils/permissions';
+import { isSgfOnlyInstructor } from '../utils/sgfScope';
 import { addAuditLog } from '../services/auditService';
 import { db, auth } from '../firebase';
 import { User, Client } from '../types';
@@ -148,11 +149,14 @@ export const ClassManager: React.FC = () => {
         id: ref.id,
         name: newSgfCoachName.trim(),
         email: newSgfCoachEmail.trim().toLowerCase(),
-        role: 'coach',
-        department: 'Fitness',
-        jobTitle: 'Personal Trainer',
+        role: 'instructor',
+        department: 'SGF Academy' as any,
+        jobTitle: 'SGF Instructor',
+        academyScope: 'sgf',
+        isSgfInstructor: true,
+        status: 'working',
       };
-      await setDoc(ref, { ...payload, specialty: 'SGF / MMA Academy', status: 'Active', active: true });
+      await setDoc(ref, { ...payload, specialty: 'SGF / MMA Academy', active: true });
       await setDoc(doc(db, 'coaches', ref.id), { ...payload, specialty: 'SGF / MMA Academy', status: 'Active', active: true });
       setCoaches((prev) => [...prev, payload]);
       setNewSgfCoachName('');
@@ -232,8 +236,14 @@ export const ClassManager: React.FC = () => {
         const snap = await getDocs(collection(db, 'users'));
         const users = snap.docs.map(d => ({ id: d.id, ...d.data() } as User));
         const activeCoaches = users.filter((u) => {
-          const isInactive = u.status === 'nonworking' || (u as any).active === false;
+          const isInactive = u.status === 'nonworking' || (u as any).active === false || Boolean(u.archivedAt);
           if (isInactive) return false;
+          const isSgfInst = isSgfOnlyInstructor(u);
+          // Isolate SGF instructors strictly to SGF Academy owner/classes
+          if (isSgfOwner) {
+            return isSgfInst || u.id === currentUser?.id;
+          }
+          if (isSgfInst) return false;
           return (
             u.role === 'coach' ||
             (u.role as string) === 'trainer' ||

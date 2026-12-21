@@ -21,6 +21,7 @@ import {
   pgGetSalesHubSummary,
   pgQueryCollection,
   pgSearchClients,
+  pgGetRecentLeads,
   pgSyncVersions,
   resolvePrimaryBackend,
 } from './pgPrimaryStore';
@@ -3231,6 +3232,85 @@ export default {
         });
       }
 
+      // 4b-1b. Latest registered leads endpoint for global search Enter shortcut (/v1/leads/recent)
+      if (pathname === '/v1/leads/recent' && request.method === 'GET') {
+        if (!user) {
+          return jsonResponse(request, { error: 'Authentication required' }, 401);
+        }
+
+        const limitRaw = parseInt(url.searchParams.get('limit') || '10', 10);
+        const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 25) : 10;
+
+        if (primaryBackend === 'postgres' && !overlayIndex.cols.clients) {
+          try {
+            const pgRecent = await pgGetRecentLeads(env, activeTenantId, { limit });
+            return jsonResponse(request, pgRecent);
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+          }
+        }
+
+        const readRes = await executeReadWithFailover({
+          breaker: circuitBreaker,
+          label: `GET /v1/leads/recent`,
+          primaryFn: async () => {
+            const rows = await readDb.prepare(
+              `SELECT doc_id, data, created_at, updated_at
+               FROM fs_docs
+               WHERE col_path = 'clients'
+                 AND LOWER(COALESCE(json_extract(data, '$.status'), '')) = 'lead'
+                 AND COALESCE(json_extract(data, '$.isDeleted'), 0) != 1
+                 AND json_extract(data, '$.mergedInto') IS NULL
+               ORDER BY COALESCE(NULLIF(json_extract(data, '$.createdAt'), ''), '') DESC, created_at DESC
+               LIMIT ?`
+            )
+              .bind(limit)
+              .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+            const list: StoredDoc[] = [];
+            for (const r of rows.results ?? []) {
+              try {
+                list.push({
+                  id: r.doc_id,
+                  data: JSON.parse(r.data) as Record<string, unknown>,
+                  createdAt: r.created_at,
+                  updatedAt: r.updated_at,
+                });
+              } catch {
+                // Skip malformed JSON
+              }
+            }
+            return list;
+          },
+          secondaryFn: secondary ? async () => secondary.queryCollection('clients') : null,
+        });
+
+        const overlayShards = await loadOverlayShardsForCollection(
+          env.WRITE_OVERLAY,
+          overlayIndex,
+          'clients'
+        );
+        const merged = mergeOverlayShardsIntoDocs(overlayShards, readRes.value)
+          .filter((doc) => {
+            const d = doc.data || {};
+            if (d.isDeleted === true || d.mergedInto) return false;
+            return String(d.status || '').trim().toLowerCase() === 'lead';
+          })
+          .sort((a, b) => {
+            const ta = Date.parse(String(a.data?.createdAt || '')) || a.createdAt || 0;
+            const tb = Date.parse(String(b.data?.createdAt || '')) || b.createdAt || 0;
+            return tb - ta;
+          })
+          .slice(0, limit)
+          .map((doc) => projectSlimClientDoc(doc));
+
+        return jsonResponse(request, {
+          docs: merged,
+          total: merged.length,
+          source: readRes.source,
+          ...(readRes.failoverUsed ? { secondaryFallback: true } : {}),
+        });
+      }
+
       // 4b-2. RedGITS-speed Server-Side Paginated Members Directory (/v1/clients/page — relational clients_idx)
       if (pathname === '/v1/clients/page' && request.method === 'GET') {
         if (!user || !profile?.isStaff) {
@@ -4003,10 +4083,6 @@ export default {
           return jsonResponse(request, { error: 'Staff authentication required' }, !user ? 401 : 403);
         }
         const userDoc = await readD1Doc(readDb, 'users', user.uid).catch(() => null);
-        if (!hasWorkerFeaturePermission(userDoc, profile, 'members.blacklist', 'can_blacklist_members')) {
-          return jsonResponse(request, { error: 'Forbidden: Blacklist permission required' }, 403);
-        }
-
         const body = (await request.json().catch(() => ({}))) as {
           clientIds?: string[];
           blacklisted?: boolean;

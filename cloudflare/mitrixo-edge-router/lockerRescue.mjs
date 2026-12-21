@@ -435,7 +435,7 @@ async function getHardwareJwt(cfg, force = false) {
       password: cfg.password,
       rememberMe: true,
     }),
-    signal: AbortSignal.timeout(2500),
+    signal: AbortSignal.timeout(4500),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data?.token) {
@@ -454,7 +454,7 @@ async function getHardwareJwt(cfg, force = false) {
 
 async function lockerApi(cfg, path, options = {}) {
   const method = options.method || 'GET';
-  const timeoutMs = options.timeoutMs || (method === 'GET' ? 2800 : 4000);
+  const timeoutMs = options.timeoutMs || (method === 'GET' ? 4000 : 6000);
   const headers = { 'Content-Type': 'application/json' };
   if (!options.isPublic) {
     const jwt = await getHardwareJwt(cfg);
@@ -541,6 +541,78 @@ function buildMemberGroupsSummary(groups, lockers) {
   });
 }
 
+function convertRfidUid(raw) {
+  const cleaned = String(raw || '').split('\n').pop()?.trim().toUpperCase() || '';
+  if (!cleaned) return '';
+
+  if (/^\d+$/.test(cleaned)) {
+    const dec = parseInt(cleaned, 10);
+    if (!Number.isNaN(dec) && dec > 0) {
+      const hex = ('00000000' + dec.toString(16).toUpperCase()).slice(-8);
+      return hex.slice(6, 8) + hex.slice(4, 6) + hex.slice(2, 4) + hex.slice(0, 2);
+    }
+  }
+
+  const hexOnly = cleaned.replace(/[^0-9A-F]/gi, '').toUpperCase();
+  if (hexOnly.length >= 8) {
+    const hex8 = hexOnly.slice(-8);
+    return hex8.slice(6, 8) + hex8.slice(4, 6) + hex8.slice(2, 4) + hex8.slice(0, 2);
+  }
+  if (hexOnly.length > 0) {
+    const hex8 = ('00000000' + hexOnly).slice(-8);
+    return hex8.slice(6, 8) + hex8.slice(4, 6) + hex8.slice(2, 4) + hex8.slice(0, 2);
+  }
+  return cleaned;
+}
+
+function getRfidCandidateKeys(raw) {
+  const trimmed = String(raw || '').trim().toUpperCase();
+  if (!trimmed) return [];
+  const converted = convertRfidUid(trimmed).toUpperCase();
+  const keys = new Set();
+  if (converted) keys.add(converted);
+  keys.add(trimmed);
+  return Array.from(keys);
+}
+
+async function syncD1LockerMirror(env, lockerId, patch) {
+  if (!env.CRM_DB || !lockerId) return;
+  const docId = String(lockerId);
+  try {
+    const existingRow = await env.CRM_DB.prepare(
+      'SELECT data FROM fs_docs WHERE col_path = ? AND doc_id = ? LIMIT 1'
+    )
+      .bind('lockers', docId)
+      .first();
+    let existing = {};
+    if (existingRow?.data) {
+      try {
+        existing = JSON.parse(existingRow.data) || {};
+      } catch {
+        existing = {};
+      }
+    }
+    const merged = {
+      ...existing,
+      ...patch,
+      id: docId,
+      hardwareId: Number(lockerId),
+      updatedAt: patch.updatedAt || new Date().toISOString(),
+    };
+    const nowMs = Date.now();
+    await env.CRM_DB.prepare(
+      `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(col_path, doc_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
+    )
+      .bind('lockers', docId, JSON.stringify(merged), nowMs, nowMs)
+      .run();
+    cachedD1Lockers = null;
+  } catch {
+    // Non-blocking D1 mirror update
+  }
+}
+
 async function saveLiveLockerKv(env, record) {
   if (!env.QUOTA_BACKUPS || !record?.lockerId) return;
   const puts = [
@@ -555,15 +627,47 @@ async function saveLiveLockerKv(env, record) {
       })
     );
   }
+  const rfidKeys = new Set([
+    ...getRfidCandidateKeys(record.rfidTag),
+    ...getRfidCandidateKeys(record.rawRfidTag),
+  ]);
+  for (const key of rfidKeys) {
+    puts.push(
+      env.QUOTA_BACKUPS.put(`locker_live:rfid:${key}`, JSON.stringify(record), {
+        expirationTtl: LIVE_KV_TTL_SECONDS,
+      })
+    );
+  }
   await Promise.all(puts);
 }
 
-async function clearLiveLockerKv(env, clientId, lockerId) {
+async function clearLiveLockerKv(env, clientId, lockerId, rfidTag, rawRfidTag) {
   if (!env.QUOTA_BACKUPS) return;
+  const existing = lockerId ? await getLiveKvByLockerId(env, lockerId) : null;
   const dels = [];
-  if (clientId) dels.push(env.QUOTA_BACKUPS.delete(`locker_live:client:${clientId}`));
+  const targetClientId = clientId || existing?.assignedTo;
+  if (targetClientId) dels.push(env.QUOTA_BACKUPS.delete(`locker_live:client:${targetClientId}`));
   if (lockerId) dels.push(env.QUOTA_BACKUPS.delete(`locker_live:id:${lockerId}`));
+  const rfidKeys = new Set([
+    ...getRfidCandidateKeys(rfidTag),
+    ...getRfidCandidateKeys(rawRfidTag),
+    ...getRfidCandidateKeys(existing?.rfidTag),
+    ...getRfidCandidateKeys(existing?.rawRfidTag),
+  ]);
+  for (const key of rfidKeys) {
+    dels.push(env.QUOTA_BACKUPS.delete(`locker_live:rfid:${key}`));
+  }
   await Promise.all(dels);
+}
+
+async function getLiveKvByRfid(env, uid) {
+  if (!env.QUOTA_BACKUPS || !uid) return null;
+  const keys = getRfidCandidateKeys(uid);
+  for (const key of keys) {
+    const found = await env.QUOTA_BACKUPS.get(`locker_live:rfid:${key}`, 'json').catch(() => null);
+    if (found) return found;
+  }
+  return null;
 }
 
 async function getLiveKvByClient(env, clientId) {
@@ -1094,6 +1198,14 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
       const kvById = new Map(kvEntries);
       const backupLockers = backup?.collections?.lockers || {};
 
+      const isFrontdeskMode = cfg.username.toLowerCase() === 'frontdesk';
+      let hwUsers = [];
+      if (!bridgeOffline && !isFrontdeskMode) {
+        const uRes = await lockerApi(cfg, '/api/users').catch(() => null);
+        hwUsers = Array.isArray(uRes) ? uRes : Array.isArray(uRes?.users) ? uRes.users : [];
+      }
+      const hwUserById = new Map(hwUsers.map((u) => [Number(u.id), u]));
+
       const enrichedLockers = lockers.map((l) => {
         const kvDoc = kvById.get(String(l.id));
         const bkDoc = backupLockers[String(l.id)] || {};
@@ -1102,13 +1214,21 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
         const grp = groups.find((g) => g.locker_ids.includes(Number(l.id))) || null;
         const rawName = String(l.name || l.id);
         const isFemale = /^F\d/i.test(rawName) || grp?.slug === 'women';
+        const matchedUser =
+          (l.user_id && hwUserById.get(Number(l.user_id))) ||
+          hwUsers.find((u) => Number(u.locker_id) === Number(l.id)) ||
+          null;
         return {
           ...l,
           gender: l.gender || (isFemale ? 'women' : 'men'),
+          occupant: matchedUser || l.occupant || null,
           group: grp,
           crmClientId: isOccupied ? kvDoc?.assignedTo || bkDoc.assignedTo || null : null,
           crmClientName: isOccupied ? kvDoc?.assignedToName || bkDoc.assignedToName || null : null,
           crmPin: isOccupied ? kvDoc?.pin || bkDoc.code || null : null,
+          crmRfidTag: isOccupied
+            ? matchedUser?.rfid_tag || kvDoc?.rfidTag || bkDoc.rfidTag || null
+            : null,
         };
       });
 
@@ -1119,7 +1239,7 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
         bridgeOffline,
         serverUrl: cfg.baseUrl,
         serverUsername: cfg.username,
-        serverMode: cfg.username.toLowerCase() === 'frontdesk' ? 'frontdesk' : 'admin',
+        serverMode: isFrontdeskMode ? 'frontdesk' : 'admin',
         status: { mqtt: bridgeOffline ? 'offline' : 'connected', connected: !bridgeOffline },
         heartbeat: {
           total: enrichedLockers.length,
@@ -1136,7 +1256,7 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
         ...(areas.length > 0 ? { areas } : {}),
         controllers,
         readers: [],
-        users: [],
+        users: hwUsers,
         syncedAt: nowIso,
         bridge: {
           online: !bridgeOffline,
@@ -1176,12 +1296,40 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
       const groupId = Number(body.groupId);
       if (!groupId) return jsonResponse({ error: 'groupId is required.' }, 400);
 
-      const payload = {
-        group_id: groupId,
-        request_id: crypto.randomUUID(),
-        ...(subPath === '/rfid-scan' && body.uid ? { card: String(body.uid).trim() } : {}),
-      };
-      const data = await lockerApi(cfg, '/api/frontdesk/assign', { method: 'POST', body: payload });
+      const isFrontdeskMode = cfg.username.toLowerCase() === 'frontdesk';
+      const rawUid = subPath === '/rfid-scan' ? String(body.uid || '').trim() : '';
+      const convertedUid = rawUid ? convertRfidUid(rawUid) : '';
+      if (subPath === '/rfid-scan' && !convertedUid) {
+        return jsonResponse({ error: 'Valid RFID uid is required.' }, 400);
+      }
+
+      let data;
+      if (subPath === '/rfid-scan' && !isFrontdeskMode) {
+        try {
+          data = await lockerApi(cfg, '/api/rfid/scan', {
+            method: 'POST',
+            body: {
+              uid: convertedUid,
+              reader_id: body.readerId || 'kiosk-frontdesk',
+              source: body.source || 'usb',
+              group_id: groupId,
+            },
+          });
+        } catch (adminErr) {
+          if (adminErr?.status !== 403 && adminErr?.status !== 404) throw adminErr;
+          data = await lockerApi(cfg, '/api/frontdesk/assign', {
+            method: 'POST',
+            body: { group_id: groupId, request_id: crypto.randomUUID(), card: convertedUid },
+          });
+        }
+      } else {
+        const payload = {
+          group_id: groupId,
+          request_id: crypto.randomUUID(),
+          ...(subPath === '/rfid-scan' && convertedUid ? { card: convertedUid } : {}),
+        };
+        data = await lockerApi(cfg, '/api/frontdesk/assign', { method: 'POST', body: payload });
+      }
       const locker = data?.locker;
       const pin = data?.pin ? String(data.pin) : null;
       let sessionToken = '';
@@ -1198,18 +1346,358 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
         }
       }
       if (locker?.id) {
+        const expiresAt = data?.expires_at || data?.valid_until || new Date(Date.now() + 3 * 3600 * 1000).toISOString();
+        const assignedTo = body.clientId || data?.user?.gym_id || `guest_${Date.now()}`;
+        const assignedToName =
+          body.clientName ||
+          (data?.user ? `${data.user.first_name || ''} ${data.user.last_name || ''}`.trim() : '') ||
+          (convertedUid ? `RFID ${convertedUid}` : 'Frontdesk Guest');
+        const updatedAt = new Date().toISOString();
         await saveLiveLockerKv(env, {
           lockerId: Number(locker.id),
           lockerName: locker.name || String(locker.id),
-          assignedTo: body.clientId || `guest_${Date.now()}`,
-          assignedToName: body.clientName || 'Frontdesk Guest',
+          assignedTo,
+          assignedToName,
           pin: pin || '',
           sessionToken,
-          expiresAt: data?.expires_at || new Date(Date.now() + 3 * 3600 * 1000).toISOString(),
+          ...(convertedUid ? { rfidTag: convertedUid, rawRfidTag: rawUid } : {}),
+          expiresAt,
+          updatedAt,
+        });
+        await syncD1LockerMirror(env, Number(locker.id), {
+          number: locker.name || String(locker.id),
+          status: 'Assigned',
+          hardwareStatus: 'occupied',
+          hardwareUserId: data?.user?.id ?? null,
+          assignedTo,
+          assignedToName,
+          code: pin || '',
+          sessionToken,
+          ...(convertedUid ? { rfidTag: convertedUid, rawRfidTag: rawUid } : {}),
+          expiresAt,
+          updatedAt,
+        });
+      }
+      return jsonResponse({ ok: true, ...(convertedUid ? { rfidTag: convertedUid } : {}), ...data });
+    }
+
+    const rfidCheckMatch = subPath.match(/^\/rfid-check\/(.+)$/);
+    if (rfidCheckMatch && method === 'GET') {
+      const rawUid = decodeURIComponent(rfidCheckMatch[1] || '').trim();
+      const convertedUid = convertRfidUid(rawUid);
+      if (!convertedUid) {
+        return jsonResponse({ error: 'Valid RFID UID is required.' }, 400);
+      }
+      const candidates = new Set(getRfidCandidateKeys(rawUid));
+      const isFrontdeskMode = cfg.username.toLowerCase() === 'frontdesk';
+
+      const kvMatch = await getLiveKvByRfid(env, rawUid);
+      const backupLockers = backup?.collections?.lockers || {};
+      let mirrorMatch = null;
+      for (const [docId, d] of Object.entries(backupLockers)) {
+        if (!d) continue;
+        const docKeys = [
+          ...getRfidCandidateKeys(d.rfidTag),
+          ...getRfidCandidateKeys(d.rawRfidTag),
+        ];
+        if (docKeys.some((k) => candidates.has(k))) {
+          mirrorMatch = { id: Number(docId), ...d };
+          break;
+        }
+      }
+
+      let hardwareAvailable = null;
+      let hardwareUser = null;
+      if (!isFrontdeskMode) {
+        try {
+          const chk = await lockerApi(cfg, `/api/rfid/check/${encodeURIComponent(convertedUid)}`);
+          if (typeof chk?.available === 'boolean') hardwareAvailable = chk.available;
+        } catch {
+          // ignore
+        }
+        try {
+          const uRes = await lockerApi(cfg, '/api/users');
+          const uList = Array.isArray(uRes) ? uRes : Array.isArray(uRes?.users) ? uRes.users : [];
+          hardwareUser =
+            uList.find((u) => getRfidCandidateKeys(u?.rfid_tag).some((k) => candidates.has(k))) || null;
+        } catch {
+          // ignore
+        }
+      }
+
+      const assignedLocker = kvMatch
+        ? {
+            id: Number(kvMatch.lockerId),
+            name: kvMatch.lockerName || String(kvMatch.lockerId),
+            assignedTo: kvMatch.assignedTo || null,
+            assignedToName: kvMatch.assignedToName || null,
+          }
+        : mirrorMatch
+        ? {
+            id: Number(mirrorMatch.id),
+            name: mirrorMatch.number || String(mirrorMatch.id),
+            assignedTo: mirrorMatch.assignedTo || null,
+            assignedToName: mirrorMatch.assignedToName || null,
+          }
+        : null;
+
+      const available =
+        hardwareAvailable !== null
+          ? hardwareAvailable && !assignedLocker && !hardwareUser
+          : !assignedLocker && !hardwareUser;
+
+      return jsonResponse({
+        ok: true,
+        uid: convertedUid,
+        rawUid,
+        available,
+        assignedLocker,
+        hardwareUser,
+        serverMode: isFrontdeskMode ? 'frontdesk' : 'admin',
+      });
+    }
+
+    if (subPath === '/rfid-unassign' && method === 'POST') {
+      const body = parseJsonBodyBuffer(bodyBuf);
+      const rawUid = String(body.uid || '').trim();
+      const convertedUid = rawUid ? convertRfidUid(rawUid) : '';
+      const inputLockerId = body.lockerId ? Number(body.lockerId) : null;
+      const inputUserId = body.userId ? Number(body.userId) : null;
+      if (!convertedUid && !inputLockerId && !inputUserId) {
+        return jsonResponse({ error: 'Provide uid, lockerId, or userId to unassign.' }, 400);
+      }
+
+      const isFrontdeskMode = cfg.username.toLowerCase() === 'frontdesk';
+      const candidates = new Set(getRfidCandidateKeys(rawUid));
+      const kvByRfid = rawUid ? await getLiveKvByRfid(env, rawUid) : null;
+      const kvByLocker = inputLockerId ? await getLiveKvByLockerId(env, inputLockerId) : null;
+      const kvMatch = kvByRfid || kvByLocker;
+
+      const backupLockers = backup?.collections?.lockers || {};
+      let mirrorMatch = null;
+      if (inputLockerId && backupLockers[String(inputLockerId)]) {
+        mirrorMatch = { id: inputLockerId, ...backupLockers[String(inputLockerId)] };
+      } else if (candidates.size > 0) {
+        for (const [docId, d] of Object.entries(backupLockers)) {
+          if (!d) continue;
+          const docKeys = [
+            ...getRfidCandidateKeys(d.rfidTag),
+            ...getRfidCandidateKeys(d.rawRfidTag),
+          ];
+          if (docKeys.some((k) => candidates.has(k))) {
+            mirrorMatch = { id: Number(docId), ...d };
+            break;
+          }
+        }
+      }
+
+      let hwUser = null;
+      if (!isFrontdeskMode) {
+        try {
+          const uRes = await lockerApi(cfg, '/api/users');
+          const uList = Array.isArray(uRes) ? uRes : Array.isArray(uRes?.users) ? uRes.users : [];
+          if (inputUserId) {
+            hwUser = uList.find((u) => Number(u.id) === inputUserId) || null;
+          }
+          if (!hwUser && candidates.size > 0) {
+            hwUser =
+              uList.find((u) => getRfidCandidateKeys(u?.rfid_tag).some((k) => candidates.has(k))) || null;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      const resolvedLockerId =
+        inputLockerId ||
+        (kvMatch?.lockerId ? Number(kvMatch.lockerId) : null) ||
+        (mirrorMatch?.id ? Number(mirrorMatch.id) : null) ||
+        (hwUser?.locker_id ? Number(hwUser.locker_id) : null) ||
+        null;
+      const resolvedLockerName =
+        kvMatch?.lockerName ||
+        mirrorMatch?.number ||
+        (resolvedLockerId ? String(resolvedLockerId) : null);
+      const resolvedUserId = inputUserId || (hwUser?.id ? Number(hwUser.id) : null) || (mirrorMatch?.hardwareUserId ? Number(mirrorMatch.hardwareUserId) : null);
+      const resolvedRfidTag =
+        convertedUid || hwUser?.rfid_tag || kvMatch?.rfidTag || mirrorMatch?.rfidTag || '';
+      const resolvedRawRfidTag = rawUid || kvMatch?.rawRfidTag || mirrorMatch?.rawRfidTag || '';
+
+      let releasedLocker = false;
+      if (resolvedLockerId) {
+        if (!isFrontdeskMode) {
+          try {
+            await lockerApi(cfg, `/api/lockers/${resolvedLockerId}/unassign`, { method: 'POST' });
+            releasedLocker = true;
+          } catch {
+            // Fall through to frontdesk cascade
+          }
+        }
+        if (!releasedLocker) {
+          let tok = String(kvMatch?.sessionToken || mirrorMatch?.sessionToken || '').trim();
+          if (tok) {
+            try {
+              await lockerApi(cfg, '/api/public/session/release', {
+                method: 'POST',
+                body: { token: tok },
+                isPublic: true,
+              });
+              releasedLocker = true;
+            } catch {
+              tok = '';
+            }
+          }
+          if (!releasedLocker) {
+            try {
+              const r = await lockerApi(cfg, '/api/frontdesk/reissue-pin', {
+                method: 'POST',
+                body: { locker_id: resolvedLockerId },
+              });
+              if (r?.pin) {
+                const u = await lockerApi(cfg, '/api/public/unlock', {
+                  method: 'POST',
+                  body: { pin: String(r.pin) },
+                  isPublic: true,
+                });
+                const freshTok = String(u?.session?.token || '');
+                if (freshTok) {
+                  await lockerApi(cfg, '/api/public/session/release', {
+                    method: 'POST',
+                    body: { token: freshTok },
+                    isPublic: true,
+                  });
+                  releasedLocker = true;
+                }
+              }
+            } catch {
+              // Fall through to direct endpoints
+            }
+          }
+          if (!releasedLocker) {
+            for (const attempt of [
+              { path: '/api/frontdesk/release', body: { locker_id: resolvedLockerId } },
+              { path: '/api/frontdesk/unassign', body: { locker_id: resolvedLockerId } },
+              { path: `/api/lockers/${resolvedLockerId}/unassign`, body: undefined },
+            ]) {
+              try {
+                await lockerApi(cfg, attempt.path, {
+                  method: 'POST',
+                  ...(attempt.body ? { body: attempt.body } : {}),
+                });
+                releasedLocker = true;
+                break;
+              } catch {
+                // continue
+              }
+            }
+          }
+        }
+      }
+
+      let unregisteredHardwareUser = false;
+      if (resolvedUserId && !isFrontdeskMode) {
+        try {
+          await lockerApi(cfg, `/api/users/${resolvedUserId}`, {
+            method: 'PUT',
+            body: { rfid_tag: '' },
+          });
+          unregisteredHardwareUser = true;
+        } catch {
+          // ignore if endpoint blocked
+        }
+      }
+
+      await clearLiveLockerKv(
+        env,
+        kvMatch?.assignedTo || mirrorMatch?.assignedTo,
+        resolvedLockerId,
+        resolvedRfidTag,
+        resolvedRawRfidTag
+      );
+      if (resolvedLockerId) {
+        await syncD1LockerMirror(env, resolvedLockerId, {
+          status: 'Available',
+          hardwareStatus: 'available',
+          assignedTo: '',
+          assignedToName: '',
+          code: '',
+          sessionToken: '',
+          rfidTag: '',
+          rawRfidTag: '',
+          hardwareUserId: null,
+          expiresAt: null,
           updatedAt: new Date().toISOString(),
         });
       }
-      return jsonResponse({ ok: true, ...data });
+      cachedHardwareSnapshot = null;
+
+      const alreadyFree = !resolvedLockerId && !resolvedUserId && !kvMatch && !mirrorMatch;
+      const message = alreadyFree
+        ? `RFID ${resolvedRfidTag || 'card'} is not currently assigned to any locker.`
+        : releasedLocker && unregisteredHardwareUser
+        ? `Released locker ${resolvedLockerName} and unregistered RFID ${resolvedRfidTag}.`
+        : releasedLocker
+        ? `Released locker ${resolvedLockerName} and cleared RFID ${resolvedRfidTag} from CRM.${isFrontdeskMode ? ' (Note: hardware server user tag requires Admin credentials to wipe permanently.)' : ''}`
+        : unregisteredHardwareUser
+        ? `Unregistered RFID ${resolvedRfidTag} from locker user #${resolvedUserId}.`
+        : `Cleared RFID ${resolvedRfidTag} from CRM cache (no active locker session remained on server).`;
+
+      return jsonResponse({
+        ok: true,
+        uid: resolvedRfidTag || null,
+        releasedLockerId: resolvedLockerId || null,
+        releasedLockerName: resolvedLockerName || null,
+        releasedLocker,
+        unregisteredHardwareUser,
+        alreadyFree,
+        serverMode: isFrontdeskMode ? 'frontdesk' : 'admin',
+        message,
+      });
+    }
+
+    if (subPath === '/settings' && method === 'POST') {
+      const isAdminCaller =
+        caller.role === 'admin' ||
+        caller.role === 'crm_admin' ||
+        caller.role === 'super_admin' ||
+        caller.role === 'owner';
+      if (!isAdminCaller) {
+        return jsonResponse({ error: 'Forbidden: Admin role required to update locker settings.' }, 403);
+      }
+      const body = parseJsonBodyBuffer(bodyBuf);
+      const existing = (await loadD1Doc(env, 'settings', 'inzan_locker_config')) || {};
+      const nextUrl = String(body.serverUrl || body.baseUrl || existing.baseUrl || 'https://inzan.tailaf3d90.ts.net')
+        .trim()
+        .replace(/\/+$/, '');
+      const nextUser = String(body.username || existing.username || 'frontdesk').trim();
+      const nextPass =
+        typeof body.password === 'string' && body.password.trim()
+          ? body.password.trim()
+          : String(existing.password || '');
+      const nextDoc = {
+        ...existing,
+        baseUrl: nextUrl,
+        username: nextUser,
+        password: nextPass,
+        ...(body.lockerExpiryHours ? { lockerExpiryHours: Number(body.lockerExpiryHours) } : {}),
+        updatedAt: new Date().toISOString(),
+        updatedBy: caller.email || caller.uid,
+      };
+      if (env.CRM_DB) {
+        const nowMs = Date.now();
+        await env.CRM_DB.prepare(
+          `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(col_path, doc_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
+        )
+          .bind('settings', 'inzan_locker_config', JSON.stringify(nextDoc), nowMs, nowMs)
+          .run();
+      }
+      cachedLockerJwt = null;
+      cachedD1Settings.delete('settings/inzan_locker_config');
+      cachedHardwareSnapshot = null;
+      lastHardwareFailAt = 0;
+      return jsonResponse({ ok: true, serverUrl: nextUrl, username: nextUser });
     }
 
     const RELAY_BLOCKED_GUIDANCE =
@@ -1331,12 +1819,81 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
       return jsonResponse({ ok: true, resetCount, failedCount, results, errors });
     }
 
-    const cmdMatch = subPath.match(/^\/(\d+)\/(command|unassign|reissue-pin)$/);
+    const cmdMatch = subPath.match(/^\/(\d+)\/(command|unassign|reissue-pin|assign)$/);
     if (cmdMatch && method === 'POST') {
       const lockerId = Number(cmdMatch[1]);
       const action = cmdMatch[2];
       const kvDoc = await getLiveKvByLockerId(env, lockerId);
       const bkDoc = backup?.collections?.lockers?.[String(lockerId)] || {};
+
+      if (action === 'assign') {
+        const body = parseJsonBodyBuffer(bodyBuf);
+        const groupId = Number(body.groupId) || (/^F\d/i.test(String(bkDoc.number || '')) ? 41 : 40);
+        const rawRfid = String(body.rfidTag || '').trim();
+        const convertedRfid = rawRfid ? convertRfidUid(rawRfid) : '';
+        const isFrontdeskMode = cfg.username.toLowerCase() === 'frontdesk';
+        const data = isFrontdeskMode
+          ? await lockerApi(cfg, '/api/frontdesk/assign', {
+              method: 'POST',
+              body: {
+                group_id: groupId,
+                request_id: crypto.randomUUID(),
+                ...(convertedRfid ? { card: convertedRfid } : {}),
+              },
+            })
+          : await lockerApi(cfg, `/api/lockers/${lockerId}/assign`, {
+              method: 'POST',
+              body: {
+                ...(body.userId ? { user_id: Number(body.userId) } : {}),
+                ...(convertedRfid ? { rfid_tag: convertedRfid } : {}),
+              },
+            });
+        const assignedLocker = data?.locker || data;
+        const targetId = Number(assignedLocker?.id || lockerId);
+        const pin = data?.pin ? String(data.pin) : '';
+        let sessionToken = '';
+        if (pin) {
+          try {
+            const u = await lockerApi(cfg, '/api/public/unlock', {
+              method: 'POST',
+              body: { pin },
+              isPublic: true,
+            });
+            sessionToken = String(u?.session?.token || '');
+          } catch {
+            // ignore
+          }
+        }
+        const hours = Number(body.expiryHours) || 3;
+        const expiresAt = data?.expires_at || data?.valid_until || body.expiryDate || new Date(Date.now() + hours * 3600 * 1000).toISOString();
+        const assignedTo = body.clientId || data?.user?.gym_id || `guest_${Date.now()}`;
+        const assignedToName = body.clientName || 'Assigned Member';
+        const updatedAt = new Date().toISOString();
+        await saveLiveLockerKv(env, {
+          lockerId: targetId,
+          lockerName: assignedLocker?.name || String(targetId),
+          assignedTo,
+          assignedToName,
+          pin,
+          sessionToken,
+          ...(convertedRfid ? { rfidTag: convertedRfid, rawRfidTag: rawRfid } : {}),
+          expiresAt,
+          updatedAt,
+        });
+        await syncD1LockerMirror(env, targetId, {
+          number: assignedLocker?.name || String(targetId),
+          status: 'Assigned',
+          hardwareStatus: 'occupied',
+          assignedTo,
+          assignedToName,
+          code: pin,
+          sessionToken,
+          ...(convertedRfid ? { rfidTag: convertedRfid, rawRfidTag: rawRfid } : {}),
+          expiresAt,
+          updatedAt,
+        });
+        return jsonResponse({ ok: true, locker: assignedLocker, pin: pin || null, expiresAt });
+      }
 
       if (action === 'reissue-pin') {
         const data = await lockerApi(cfg, '/api/frontdesk/reissue-pin', {
@@ -1358,28 +1915,112 @@ export async function handleInzanLockerRescue(request, url, bodyBuf, env) {
       }
 
       if (action === 'unassign') {
-        let tok = String(kvDoc?.sessionToken || bkDoc.sessionToken || '').trim();
-        if (!tok) {
-          const r = await lockerApi(cfg, '/api/frontdesk/reissue-pin', {
-            method: 'POST',
-            body: { locker_id: lockerId },
-          });
-          if (r?.pin) {
-            const u = await lockerApi(cfg, '/api/public/unlock', {
-              method: 'POST',
-              body: { pin: String(r.pin) },
-              isPublic: true,
-            });
-            tok = String(u?.session?.token || '');
+        const body = parseJsonBodyBuffer(bodyBuf);
+        const isFrontdeskMode = cfg.username.toLowerCase() === 'frontdesk';
+        let rel = null;
+        let released = false;
+
+        if (!isFrontdeskMode) {
+          try {
+            rel = await lockerApi(cfg, `/api/lockers/${lockerId}/unassign`, { method: 'POST' });
+            released = true;
+          } catch {
+            // fall through to frontdesk release cascade
           }
         }
-        if (!tok) return jsonResponse({ error: 'No active session token/PIN found for this locker.' }, 400);
-        const rel = await lockerApi(cfg, '/api/public/session/release', {
-          method: 'POST',
-          body: { token: tok },
-          isPublic: true,
+
+        if (!released) {
+          let tok = String(kvDoc?.sessionToken || bkDoc.sessionToken || '').trim();
+          if (tok) {
+            try {
+              rel = await lockerApi(cfg, '/api/public/session/release', {
+                method: 'POST',
+                body: { token: tok },
+                isPublic: true,
+              });
+              released = true;
+            } catch {
+              tok = '';
+            }
+          }
+          if (!released) {
+            try {
+              const r = await lockerApi(cfg, '/api/frontdesk/reissue-pin', {
+                method: 'POST',
+                body: { locker_id: lockerId },
+              });
+              if (r?.pin) {
+                const u = await lockerApi(cfg, '/api/public/unlock', {
+                  method: 'POST',
+                  body: { pin: String(r.pin) },
+                  isPublic: true,
+                });
+                const freshTok = String(u?.session?.token || '');
+                if (freshTok) {
+                  rel = await lockerApi(cfg, '/api/public/session/release', {
+                    method: 'POST',
+                    body: { token: freshTok },
+                    isPublic: true,
+                  });
+                  released = true;
+                }
+              }
+            } catch {
+              // fall through to direct endpoints
+            }
+          }
+          if (!released) {
+            for (const attempt of [
+              { path: '/api/frontdesk/release', body: { locker_id: lockerId } },
+              { path: '/api/frontdesk/unassign', body: { locker_id: lockerId } },
+              { path: `/api/lockers/${lockerId}/unassign`, body: undefined },
+            ]) {
+              try {
+                rel = await lockerApi(cfg, attempt.path, {
+                  method: 'POST',
+                  ...(attempt.body ? { body: attempt.body } : {}),
+                });
+                released = true;
+                break;
+              } catch {
+                // continue
+              }
+            }
+          }
+        }
+
+        if (!released) {
+          return jsonResponse({ error: 'No active session token/PIN found for this locker.' }, 400);
+        }
+
+        if (!isFrontdeskMode && body?.clearRfid && body?.userId) {
+          await lockerApi(cfg, `/api/users/${Number(body.userId)}`, {
+            method: 'PUT',
+            body: { rfid_tag: '' },
+          }).catch(() => {});
+        }
+
+        await clearLiveLockerKv(
+          env,
+          kvDoc?.assignedTo || bkDoc.assignedTo,
+          lockerId,
+          kvDoc?.rfidTag || bkDoc.rfidTag,
+          kvDoc?.rawRfidTag || bkDoc.rawRfidTag
+        );
+        await syncD1LockerMirror(env, lockerId, {
+          status: 'Available',
+          hardwareStatus: 'available',
+          assignedTo: '',
+          assignedToName: '',
+          code: '',
+          sessionToken: '',
+          rfidTag: '',
+          rawRfidTag: '',
+          hardwareUserId: null,
+          expiresAt: null,
+          updatedAt: new Date().toISOString(),
         });
-        await clearLiveLockerKv(env, kvDoc?.assignedTo || bkDoc.assignedTo, lockerId);
+        cachedHardwareSnapshot = null;
         return jsonResponse({ ok: true, locker: rel?.locker || rel });
       }
 

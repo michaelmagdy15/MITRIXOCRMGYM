@@ -289,9 +289,9 @@ export default {
 
     const lockerTimeoutMs =
       isInzanLockerPath && (request.method === 'GET' || url.pathname.endsWith('/public/session/status'))
-        ? 2_800
-        : isInzanLockerPath
         ? 4_500
+        : isInzanLockerPath
+        ? 6_500
         : 10_000;
 
     let upstreamRes = null;

@@ -18,6 +18,7 @@ import { safeFormatDate, safeFormatTime, safeParseExpiryToEndOfDay } from '../..
 import { isSessionBranchAllowed, getMemberCategory } from '../../utils/memberCategories';
 import { isBookingCutoffExceeded, formatCutoffBadgeText, getBookingCutoffMinutes } from '../../utils/bookingCutoff';
 import { useSettings } from '../../contexts/SettingsContext';
+import { canClientBookSgfClass, isSgfClassSchedule } from '../../utils/sgfScope';
 import { useCart } from '../CartContext';
 
 interface ClassBookingDialogProps {
@@ -56,6 +57,19 @@ export function ClassBookingDialog({
     if (!open || !client?.id) return;
     const verifyEntitlement = async () => {
       try {
+        if (gymClass && isSgfClassSchedule(gymClass)) {
+          const sgfCheck = canClientBookSgfClass(client, gymClass);
+          if (!sgfCheck.allowed) {
+            setHasActiveCredits(false);
+            setErrorMessage(sgfCheck.reason || 'Your SGF enrollment does not cover this class.');
+            setCheckingEntitlement(false);
+            return;
+          }
+          setHasActiveCredits(true);
+          setCheckingEntitlement(false);
+          return;
+        }
+
         // First check client's direct packages / session balance (Strike tenant format)
         const now = Date.now();
         const hasActiveDirectPkg = (client.packages || []).some(
@@ -230,6 +244,13 @@ export function ClassBookingDialog({
   };
 
   const handleConfirmBooking = async () => {
+    if (isSgfClassSchedule(gymClass)) {
+      const sgfCheck = canClientBookSgfClass(client, gymClass);
+      if (!sgfCheck.allowed) {
+        setErrorMessage(sgfCheck.reason || 'Your SGF enrollment does not cover this class.');
+        return;
+      }
+    }
     if (isCutoff && !isBooked && !isWaitlisted) {
       setErrorMessage(
         `Booking for this session closed ${cutoffMinutes} minutes before start time. Please see the front desk for walk-in availability.`

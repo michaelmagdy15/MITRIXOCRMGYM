@@ -59,6 +59,7 @@ export interface InzanHardwareLocker {
   crmClientId?: string | null;
   crmClientName?: string | null;
   crmPin?: string | null;
+  crmRfidTag?: string | null;
   has_assignment?: boolean;
 }
 
@@ -345,7 +346,7 @@ async function requestJson<T>(
 ): Promise<T> {
   const { timeoutMs: customTimeoutMs, signal: externalSignal, ...fetchOpts } = options;
   const method = String(fetchOpts.method || 'GET').toUpperCase();
-  const timeoutMs = customTimeoutMs ?? (method === 'GET' ? 3500 : 8000);
+  const timeoutMs = customTimeoutMs ?? (method === 'GET' ? 7000 : 10000);
   const authHeaders = await getAuthHeaders();
 
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -548,10 +549,50 @@ export async function scanInzanRfid(payload: {
   });
 }
 
-export async function unassignInzanLocker(lockerId: number): Promise<{ ok: boolean; locker?: InzanHardwareLocker }> {
+export async function unassignInzanLocker(
+  lockerId: number,
+  options?: { clearRfid?: boolean; userId?: number }
+): Promise<{ ok: boolean; locker?: InzanHardwareLocker }> {
   invalidateLockerCaches();
   return requestJson(`/api/inzan/lockers/${lockerId}/unassign`, {
     method: 'POST',
+    ...(options ? { body: JSON.stringify(options) } : {}),
+  });
+}
+
+export async function checkInzanRfidTag(uid: string): Promise<{
+  ok: boolean;
+  uid: string;
+  rawUid: string;
+  available: boolean;
+  assignedLocker?: { id: number; name: string; assignedTo?: string | null; assignedToName?: string | null } | null;
+  hardwareUser?: InzanLockerUser | null;
+  serverMode?: string;
+}> {
+  return requestJson(`/api/inzan/lockers/rfid-check/${encodeURIComponent(uid)}`, {
+    method: 'GET',
+  });
+}
+
+export async function unassignInzanRfidCard(payload: {
+  uid?: string;
+  lockerId?: number;
+  userId?: number;
+}): Promise<{
+  ok: boolean;
+  uid: string | null;
+  releasedLockerId: number | null;
+  releasedLockerName: string | null;
+  releasedLocker?: boolean;
+  unregisteredHardwareUser?: boolean;
+  alreadyFree?: boolean;
+  serverMode?: string;
+  message: string;
+}> {
+  invalidateLockerCaches();
+  return requestJson('/api/inzan/lockers/rfid-unassign', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
 }
 

@@ -28,6 +28,8 @@ import ImportHistory from './ImportHistory';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Trash2, ChevronLeft, ChevronRight, User, Search, MapPin, Tag, Info, AlertCircle, Activity, QrCode, Copy, RefreshCw, BarChart3, MoreHorizontal, ChevronDown } from 'lucide-react';
 import { isPlatformDeveloper } from './utils/inzanOrg';
+import { BlacklistQuickButton, BulkBlacklistButton } from './components/BlacklistActionTools';
+import { SourceWithReferrerLink } from './components/SourceWithReferrerLink';
 import { isDedicatedSalesWorkspaceUser } from './utils/permissions';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { resolveUserDisplay } from './utils/resolveUserDisplay';
@@ -1365,7 +1367,9 @@ function Leads() {
                     {currentUser?.role === 'rep' && lead.assignedTo !== currentUser.id ? '**********' : lead.phone}
                   </button>
                   {lead.comeFromType && <Badge variant="secondary" className="text-[10px] h-4 px-1.5">{lead.comeFromType}</Badge>}
-                  {lead.source && <Badge variant="outline" className="text-[10px] h-4 px-1.5">{lead.source}</Badge>}
+                  {(lead.source || (lead as any).referredByName || (lead as any).invitedByName) && (
+                    <SourceWithReferrerLink client={lead} sourceOverride={lead.source} compact />
+                  )}
                   {repLabel && <Badge variant="outline" className="text-[10px] h-4 px-1.5 border-primary/30 text-primary">{repLabel}</Badge>}
                 </div>
                 {(latestCall || latestComment) && (
@@ -1547,7 +1551,7 @@ function Leads() {
                         {lead.comeFromType}
                       </Badge>
                     )}
-                    <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-4">{lead.source || 'Unknown'}</Badge>
+                    <SourceWithReferrerLink client={lead} sourceOverride={lead.source || 'Unknown'} compact />
                     {lead.createdAt && (
                       <span className="text-[10px] text-muted-foreground/80">
                         • {safeFormatDate(lead.createdAt, 'yyyy-MM-dd')}
@@ -1776,6 +1780,7 @@ function Leads() {
               {/* Column 7: Actions */}
               <TableCell className="text-right pr-4 pl-3 py-3 align-top whitespace-nowrap w-[1%]" onClick={(e) => e.stopPropagation()}>
                 <div className="flex items-center justify-end gap-1">
+                  <BlacklistQuickButton client={lead} compact />
                   <Button
                     variant="ghost"
                     size="icon"
@@ -2805,6 +2810,22 @@ function Leads() {
         variant="destructive"
         confirmText="Delete"
       />
+
+      {selectedLeadIds.length > 0 && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 rounded-2xl border border-border bg-card/95 backdrop-blur px-4 py-2.5 shadow-2xl">
+          <Badge variant="secondary" className="font-bold text-xs">
+            {selectedLeadIds.length} selected
+          </Badge>
+          <BulkBlacklistButton
+            selectedIds={selectedLeadIds}
+            selectedClients={leads.filter((l) => selectedLeadIds.includes(l.id))}
+            onCompleted={() => setSelectedLeadIds([])}
+          />
+          <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={() => setSelectedLeadIds([])}>
+            Clear
+          </Button>
+        </div>
+      )}
 
       <ConfirmDialog 
         isOpen={isBulkDeleteDialogOpen}

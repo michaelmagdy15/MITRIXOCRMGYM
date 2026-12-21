@@ -23,6 +23,9 @@ import {
   matchMemberIdOnly,
   matchMemberAccountInfo,
   MemberMatchResult,
+  matchMemberAccountInfo,
+  formatLeadRegisteredCairo,
+  getClientSearchBadge,
 } from './utils/memberSearch';
 import { resolveExactSearchClient } from './utils/memberLookup';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -49,7 +52,7 @@ import BuildVersionFooter from './components/BuildVersionFooter';
 import { CartProvider, useCart } from './member/CartContext';
 import { OfflineBanner } from './components/OfflineBanner';
 import { GlobalLoadingBar, InlineSearchLoadingBar } from './components/ui/GlobalLoadingBar';
-import { isD1AdapterActive, searchClientsFastD1 } from './lib/d1FirestoreAdapter';
+import { isD1AdapterActive, searchClientsFastD1, fetchRecentLeadsFastD1 } from './lib/d1FirestoreAdapter';
 import { initGlobalErrorTelemetry } from './services/errorTelemetry';
 import {
   canAccessLiveTelemetry,
@@ -439,12 +442,57 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
 }) => {
   const [idInput, setIdInput] = React.useState(() => (searchScope === 'id' ? searchQuery : ''));
   const [accountInput, setAccountInput] = React.useState(() => (searchScope === 'account' ? searchQuery : ''));
-  const [openDropdown, setOpenDropdown] = React.useState<'id' | 'account' | null>(null);
+  const [openDropdown, setOpenDropdown] = React.useState<'id' | 'account' | 'recent_leads' | null>(null);
   const [asyncMatches, setAsyncMatches] = React.useState<any[]>([]);
+  const [recentLeads, setRecentLeads] = React.useState<any[]>([]);
+  const [loadingRecentLeads, setLoadingRecentLeads] = React.useState(false);
+  const [highlightedIdx, setHighlightedIdx] = React.useState(0);
+  const [userMovedHighlight, setUserMovedHighlight] = React.useState(false);
   const [isDropdownSearching, setIsDropdownSearching] = React.useState(false);
+  const recentLeadsAbortRef = React.useRef<AbortController | null>(null);
   const containerRef = React.useRef<HTMLDivElement>(null);
   const idDirtyRef = React.useRef(false);
   const accountDirtyRef = React.useRef(false);
+
+  const openRecentLeadsDropdown = React.useCallback(() => {
+    setOpenDropdown('recent_leads');
+    setHighlightedIdx(0);
+    setUserMovedHighlight(false);
+
+    const optimistic = [...clients]
+      .filter(
+        (c) =>
+          c &&
+          !(c as any).isDeleted &&
+          !(c as any).mergedInto &&
+          String(c.status || '').trim().toLowerCase() === 'lead'
+      )
+      .sort((a, b) => {
+        const ta = Date.parse(String(a.createdAt || '')) || 0;
+        const tb = Date.parse(String(b.createdAt || '')) || 0;
+        return tb - ta;
+      })
+      .slice(0, 10);
+    setRecentLeads(optimistic);
+
+    if (!isD1AdapterActive()) return;
+    recentLeadsAbortRef.current?.abort();
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    recentLeadsAbortRef.current = ctrl;
+    setLoadingRecentLeads(true);
+    void fetchRecentLeadsFastD1<Record<string, any>>(10, ctrl?.signal, true)
+      .then((res) => {
+        if (!ctrl?.signal.aborted && res.docs.length > 0) {
+          setRecentLeads(res.docs);
+        }
+      })
+      .catch(() => {
+        // keep optimistic leads
+      })
+      .finally(() => {
+        if (!ctrl?.signal.aborted) setLoadingRecentLeads(false);
+      });
+  }, [clients]);
 
   React.useEffect(() => {
     if (resetNonce > 0) {
@@ -582,6 +630,7 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
     if (!openDropdown || !activeQuery) return { items: [] as Array<{ client: any; match: MemberMatchResult }>, total: 0 };
 
     const mergedByKey = new Map<string, any>();
+    const remoteIdSet = new Set(asyncMatches.map((c) => c?.id).filter(Boolean));
     for (const c of clients) {
       if (!c) continue;
       const key = (c as any).mergedInto || c.id;
@@ -599,18 +648,31 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
       const match = matcher(client, activeQuery);
       if (match.matched) {
         ranked.push({ client, match });
+      } else if (remoteIdSet.has(client.id)) {
+        ranked.push({
+          client,
+          match: {
+            matched: true,
+            exact: false,
+            score: 120,
+            matchReason: 'Database Match',
+            matchedValue: String(client.memberId || client.leadId || client.phone || client.name || activeQuery),
+          },
+        });
       }
     }
     ranked.sort((a, b) => b.match.score - a.match.score);
     return {
-      items: ranked.slice(0, openDropdown === 'id' ? 6 : 8),
+      items: ranked.slice(0, openDropdown === 'id' ? 6 : 10),
       total: ranked.length,
     };
   }, [clients, asyncMatches, openDropdown, activeQuery]);
 
+  const isRecentLeadsOpen = openDropdown === 'recent_leads';
   const showDropdown =
-    openDropdown !== null &&
-    (openDropdown === 'id' ? idInput.trim().length >= 1 : accountInput.trim().length >= 1);
+    isRecentLeadsOpen ||
+    (openDropdown !== null &&
+      (openDropdown === 'id' ? idInput.trim().length >= 1 : accountInput.trim().length >= 1));
 
   const viewAllInMembers = () => {
     if (!openDropdown) return;
@@ -669,6 +731,10 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
+                if (!idInput.trim()) {
+                  openRecentLeadsDropdown();
+                  return;
+                }
                 const q = idInput;
                 idDirtyRef.current = false;
                 setIdInput('');
@@ -705,7 +771,7 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
             type="search"
             aria-label="Search member account info"
             title="Search anything on a member's account (name, phone, ID, lead #, email, package)"
-            placeholder="Search member info (name, phone, ID, lead...)"
+            placeholder="Search members & leads (Enter = latest 10 leads)"
             className={`w-full ps-9 bg-muted/50 border border-border/50 text-xs sm:text-sm focus-visible:ring-1 ${accountInput ? 'pe-8' : 'pe-14'}`}
             value={accountInput}
             onFocus={() => {
@@ -716,12 +782,45 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
               accountDirtyRef.current = true;
               idDirtyRef.current = false;
               setAccountInput(val);
+              setHighlightedIdx(0);
+              setUserMovedHighlight(false);
               if (idInput) setIdInput('');
               setOpenDropdown(val.trim() ? 'account' : null);
             }}
             onKeyDown={(e) => {
+              const navList = isRecentLeadsOpen ? recentLeads : dropdownResults.items;
+              if (e.key === 'ArrowDown' && showDropdown && navList.length > 0) {
+                e.preventDefault();
+                setUserMovedHighlight(true);
+                setHighlightedIdx((prev) => (prev + 1) % navList.length);
+                return;
+              }
+              if (e.key === 'ArrowUp' && showDropdown && navList.length > 0) {
+                e.preventDefault();
+                setUserMovedHighlight(true);
+                setHighlightedIdx((prev) => (prev - 1 + navList.length) % navList.length);
+                return;
+              }
               if (e.key === 'Enter') {
                 e.preventDefault();
+                if (!accountInput.trim()) {
+                  if (isRecentLeadsOpen && userMovedHighlight && recentLeads[highlightedIdx]) {
+                    const target = recentLeads[highlightedIdx];
+                    setOpenDropdown(null);
+                    onSelectClient((target as any).mergedInto || target.id);
+                    return;
+                  }
+                  openRecentLeadsDropdown();
+                  return;
+                }
+                if (userMovedHighlight && dropdownResults.items[highlightedIdx]) {
+                  const chosen = dropdownResults.items[highlightedIdx]!.client;
+                  accountDirtyRef.current = false;
+                  setAccountInput('');
+                  setOpenDropdown(null);
+                  onSelectClient((chosen as any).mergedInto || chosen.id);
+                  return;
+                }
                 const q = accountInput;
                 accountDirtyRef.current = false;
                 setAccountInput('');
@@ -767,27 +866,96 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
         <div className="absolute left-0 right-0 top-full mt-1.5 z-[80] rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl overflow-hidden">
           <div className="flex items-center justify-between px-3 py-1.5 border-b border-border/60 bg-muted/40 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
             <span>
-              {openDropdown === 'id'
+              {isRecentLeadsOpen
+                ? 'Latest 10 Registered Leads'
+                : openDropdown === 'id'
                 ? 'ID-Only Matches (Member / Lead / Account / Barcode)'
-                : 'Account Info Matches (ID, Lead, Phone, Name, Email, Package)'}
+                : 'Account Info Matches (Members & Fresh Leads)'}
             </span>
-            <span>{isDropdownSearching ? 'Searching...' : `${dropdownResults.total} found`}</span>
+            <span>
+              {isRecentLeadsOpen
+                ? loadingRecentLeads
+                  ? 'Loading...'
+                  : `${recentLeads.length} shown`
+                : isDropdownSearching
+                ? 'Searching...'
+                : `${dropdownResults.total} found`}
+            </span>
           </div>
 
-          <InlineSearchLoadingBar active={isDropdownSearching} />
+          <InlineSearchLoadingBar active={isRecentLeadsOpen ? loadingRecentLeads : isDropdownSearching} />
 
-          {dropdownResults.items.length === 0 ? (
+          {isRecentLeadsOpen ? (
+            recentLeads.length === 0 ? (
+              <div className="px-3 py-4 text-xs text-muted-foreground text-center">
+                {loadingRecentLeads ? 'Loading latest registered leads...' : 'No leads found.'}
+              </div>
+            ) : (
+              <div className="max-h-80 overflow-y-auto divide-y divide-border/40">
+                {recentLeads.map((lead, idx) => {
+                  const targetId = (lead as any).mergedInto || lead.id;
+                  const displayCode = (lead as any).leadId || lead.memberId || '—';
+                  const badge = getClientSearchBadge(lead);
+                  const isActiveRow = userMovedHighlight && idx === highlightedIdx;
+                  return (
+                    <button
+                      key={lead.id}
+                      type="button"
+                      data-compact="true"
+                      onClick={() => {
+                        setOpenDropdown(null);
+                        onSelectClient(targetId);
+                      }}
+                      className={`w-full px-3 py-2 text-left transition-colors flex items-center justify-between gap-2 ${
+                        isActiveRow ? 'bg-primary/10' : 'hover:bg-muted/60'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-semibold text-foreground truncate">{lead.name || 'Unnamed Lead'}</span>
+                          <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-4 font-mono shrink-0">
+                            #{displayCode}
+                          </Badge>
+                          <Badge
+                            variant="secondary"
+                            className={`text-[10px] px-1.5 py-0 h-4 shrink-0 ${
+                              badge.kind === 'fresh_lead'
+                                ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
+                                : badge.kind === 'blacklisted'
+                                ? 'bg-rose-500/15 text-rose-500'
+                                : 'bg-indigo-500/15 text-indigo-500'
+                            }`}
+                          >
+                            {badge.label}
+                          </Badge>
+                        </div>
+                        <div className="text-[11px] text-muted-foreground truncate mt-0.5">
+                          {lead.phone || 'No phone'}
+                          {lead.source ? ` • ${lead.source}` : ''}
+                          {lead.salesName ? ` • ${lead.salesName}` : ''}
+                        </div>
+                      </div>
+                      <span className="text-[10px] font-mono text-muted-foreground shrink-0">
+                        {formatLeadRegisteredCairo(lead)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )
+          ) : dropdownResults.items.length === 0 ? (
             <div className="px-3 py-4 text-xs text-muted-foreground text-center">
               {isDropdownSearching
-                ? `Searching all member records for "${activeQuery}"...`
+                ? `Searching all member & lead records for "${activeQuery}"...`
                 : `No ${openDropdown === 'id' ? 'ID' : 'account'} match for "${activeQuery}". Press Enter to check cloud records.`}
             </div>
           ) : (
             <div className="max-h-80 overflow-y-auto divide-y divide-border/40">
-              {dropdownResults.items.map(({ client, match }) => {
+              {dropdownResults.items.map(({ client, match }, idx) => {
                 const targetId = (client as any).mergedInto || client.id;
                 const displayCode = client.memberId || (client as any).leadId || (client as any).accountNumber || '—';
-                const statusLabel = client.status || 'Active';
+                const badge = getClientSearchBadge(client);
+                const isActiveRow = userMovedHighlight && idx === highlightedIdx;
                 return (
                   <button
                     key={client.id}
@@ -801,7 +969,9 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
                       setOpenDropdown(null);
                       onSelectClient(targetId);
                     }}
-                    className="w-full px-3 py-2 text-left hover:bg-muted/60 transition-colors flex items-center justify-between gap-2"
+                    className={`w-full px-3 py-2 text-left transition-colors flex items-center justify-between gap-2 ${
+                      isActiveRow ? 'bg-primary/10' : 'hover:bg-muted/60'
+                    }`}
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -812,14 +982,18 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
                         <Badge
                           variant="secondary"
                           className={`text-[10px] px-1.5 py-0 h-4 shrink-0 ${
-                            String(statusLabel).toLowerCase() === 'active'
+                            badge.kind === 'active'
                               ? 'bg-emerald-500/15 text-emerald-500'
-                              : String(statusLabel).toLowerCase() === 'lead'
-                              ? 'bg-sky-500/15 text-sky-500'
+                              : badge.kind === 'fresh_lead'
+                              ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
+                              : badge.kind === 'lead'
+                              ? 'bg-indigo-500/15 text-indigo-500'
+                              : badge.kind === 'blacklisted' || badge.kind === 'expired'
+                              ? 'bg-rose-500/15 text-rose-500'
                               : 'bg-amber-500/15 text-amber-500'
                           }`}
                         >
-                          {statusLabel}
+                          {badge.label}
                         </Badge>
                       </div>
                       <div className="text-[11px] text-muted-foreground truncate mt-0.5">
@@ -840,7 +1014,7 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
             </div>
           )}
 
-          {dropdownResults.total > 0 && (
+          {!isRecentLeadsOpen && dropdownResults.total > 0 && (
             <button
               type="button"
               data-compact="true"

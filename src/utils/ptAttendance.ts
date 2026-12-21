@@ -165,6 +165,13 @@ export function calculatePTBalanceTransition(
   let matchedPackageIndex = -1;
   for (let i = 0; i < packages.length; i++) {
     const pkg = packages[i]!;
+    if (
+      (pkg as any).isWrongEntry === true ||
+      String(pkg.status || '').toLowerCase() === 'wrong entry' ||
+      String((pkg as any).subscriptionType || '').toLowerCase() === 'wrongentry'
+    ) {
+      continue;
+    }
     const isPt =
       pkg.isPT === true ||
       pkg.type === 'pt' ||

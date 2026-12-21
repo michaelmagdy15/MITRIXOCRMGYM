@@ -19,6 +19,7 @@ import {
   assignInzanLockerCardless,
   scanInzanRfid,
   unassignInzanLocker,
+  unassignInzanRfidCard,
   reissueInzanLockerPin,
   extendInzanLockerUserExpiry,
   fetchInzanLockerUserLogs,
@@ -356,6 +357,14 @@ function InzanLockerConsole({
   const [qrClientId, setQrClientId] = useState<string>('');
   const [qrClientSearch, setQrClientSearch] = useState<string>('');
   const [rfidInput, setRfidInput] = useState<string>('');
+  const [unassignRfidInput, setUnassignRfidInput] = useState<string>('');
+  const [unassignRfidResult, setUnassignRfidResult] = useState<{
+    message: string;
+    uid?: string | null;
+    releasedLockerName?: string | null;
+    alreadyFree?: boolean;
+  } | null>(null);
+  const unassignRfidInputRef = useRef<HTMLInputElement | null>(null);
   const [lastAllocation, setLastAllocation] = useState<{
     mode: 'rfid' | 'pin';
     lockerName: string;
@@ -628,6 +637,7 @@ function InzanLockerConsole({
           crmClientId: l.crmClientId || fsDoc?.crmClientId || null,
           crmClientName: l.crmClientName || fsDoc?.crmClientName || null,
           crmPin: l.crmPin || fsDoc?.crmPin || null,
+          crmRfidTag: l.crmRfidTag || fsDoc?.crmRfidTag || null,
         };
       })
       .sort(naturalCompareLocker);
@@ -722,7 +732,7 @@ function InzanLockerConsole({
           ? `${l.occupant.first_name || ''} ${l.occupant.last_name || ''} ${l.occupant.username || ''}`.toLowerCase()
           : '';
         const crmName = (l.crmClientName || '').toLowerCase();
-        const rfid = (l.occupant?.rfid_tag || '').toLowerCase();
+        const rfid = (l.occupant?.rfid_tag || l.crmRfidTag || '').toLowerCase();
         const match =
           l.name.toLowerCase().includes(q) ||
           (l.locker_id || '').toLowerCase().includes(q) ||
@@ -756,11 +766,11 @@ function InzanLockerConsole({
         if (selectedLockerId === locker.id) {
           setDrawerPin(res.pin);
         }
-        toast.success(`🔓 Locker ${locker.name} opened! (Updated PIN: ${res.pin})`);
+        toast.success(`Locker ${locker.name} opened (Updated PIN: ${res.pin})`);
       } else {
         toast.success(
           command === 'openlock'
-            ? `🔓 Locker ${locker.name} relay pulsed OPEN!`
+            ? `Locker ${locker.name} relay pulsed OPEN`
             : command === 'maintenance'
             ? `Locker ${locker.name} placed in maintenance`
             : `Locker ${locker.name} returned to normal service`
@@ -930,12 +940,55 @@ function InzanLockerConsole({
   const handleUnassign = async (locker: InzanHardwareLocker) => {
     setActionBusy(`unassign-${locker.id}`);
     try {
-      await unassignInzanLocker(locker.id);
+      await unassignInzanLocker(locker.id, {
+        clearRfid: Boolean(locker.occupant?.rfid_tag || locker.crmRfidTag),
+        userId: locker.occupant?.id,
+      });
       setDrawerPin(null);
       toast.success(`Locker ${locker.name} released and returned to available pool`);
       await loadOverview(true);
     } catch (err: any) {
       toast.error(err?.message || `Failed to release locker ${locker.name}`);
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleUnassignRfidCard = async (params: { uid?: string; lockerId?: number; userId?: number }) => {
+    const rawUid = String(params.uid || '').trim();
+    const converted = rawUid ? convertRfidUid(rawUid) : '';
+    if (!converted && !params.lockerId && !params.userId) {
+      toast.error('Scan or enter a valid RFID card UID to unassign');
+      return;
+    }
+    const busyKey = params.lockerId ? `unreg-rfid-${params.lockerId}` : 'qr-rfid-unassign';
+    setActionBusy(busyKey);
+    try {
+      const res = await unassignInzanRfidCard({
+        ...(converted ? { uid: rawUid } : {}),
+        ...(params.lockerId ? { lockerId: params.lockerId } : {}),
+        ...(params.userId ? { userId: params.userId } : {}),
+      });
+      setUnassignRfidResult({
+        message: res.message,
+        uid: res.uid,
+        releasedLockerName: res.releasedLockerName,
+        alreadyFree: res.alreadyFree,
+      });
+      if (!params.lockerId) {
+        setUnassignRfidInput('');
+        unassignRfidInputRef.current?.focus();
+      } else {
+        setDrawerPin(null);
+      }
+      if (res.alreadyFree) {
+        toast.info(res.message);
+      } else {
+        toast.success(res.message);
+      }
+      await loadOverview(true);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to unassign / unregister RFID card');
     } finally {
       setActionBusy(null);
     }
@@ -1990,10 +2043,30 @@ function InzanLockerConsole({
                             selectedLocker.occupant?.username ||
                             'Assigned Member'}
                         </p>
-                        {selectedLocker.occupant?.rfid_tag && (
-                          <p className="font-mono text-[11px] text-muted-foreground">
-                            RFID UID: <strong className="text-foreground">{selectedLocker.occupant.rfid_tag}</strong>
-                          </p>
+                        {(selectedLocker.occupant?.rfid_tag || selectedLocker.crmRfidTag) && (
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                            <p className="font-mono text-[11px] text-muted-foreground truncate">
+                              RFID UID:{' '}
+                              <strong className="text-foreground">
+                                {selectedLocker.occupant?.rfid_tag || selectedLocker.crmRfidTag}
+                              </strong>
+                            </p>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={actionBusy === `unreg-rfid-${selectedLocker.id}`}
+                              onClick={() =>
+                                handleUnassignRfidCard({
+                                  uid: selectedLocker.occupant?.rfid_tag || selectedLocker.crmRfidTag || undefined,
+                                  lockerId: selectedLocker.id,
+                                  userId: selectedLocker.occupant?.id,
+                                })
+                              }
+                              className="h-6 px-2 text-[10px] font-bold border-rose-500/40 text-rose-500 hover:bg-rose-500/10 shrink-0"
+                            >
+                              Unregister RFID
+                            </Button>
+                          </div>
                         )}
                         {selectedLocker.occupant?.valid_until && (
                           <p className="text-[11px] text-muted-foreground">
@@ -2163,7 +2236,7 @@ function InzanLockerConsole({
                   {[
                     {
                       id: 40,
-                      name: '♂ Male Lockers (M)',
+                      name: 'Male Lockers (M)',
                       desc:
                         areaCounts.menAvailable !== null
                           ? `${areaCounts.menAvailable} hardware assignable`
@@ -2172,7 +2245,7 @@ function InzanLockerConsole({
                     },
                     {
                       id: 41,
-                      name: '♀ Female Lockers (F)',
+                      name: 'Female Lockers (F)',
                       desc:
                         areaCounts.womenAvailable !== null
                           ? `${areaCounts.womenAvailable} hardware assignable`
@@ -2275,6 +2348,56 @@ function InzanLockerConsole({
                   <Key className="h-4 w-4 mr-2" /> Assign Next Free Locker & Generate 6-Digit PIN
                 </Button>
               </div>
+
+              {/* Step 3C: Unassign / Unregister RFID Card */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleUnassignRfidCard({ uid: unassignRfidInput });
+                }}
+                className="space-y-2 pt-3 border-t border-border dark:border-zinc-800"
+              >
+                <Label className="text-xs font-bold uppercase tracking-wider text-rose-500">
+                  Option C: Unassign / Unregister RFID Card
+                </Label>
+                <p className="text-[11px] text-muted-foreground">
+                  Scan or enter a wristband/card UID to release its locker session and clear the RFID tag.
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <Input
+                    ref={unassignRfidInputRef}
+                    placeholder="Focus here & tap wristband to unregister..."
+                    value={unassignRfidInput}
+                    onChange={(e) => setUnassignRfidInput(e.target.value)}
+                    className="font-mono text-xs bg-muted/60 dark:bg-zinc-900"
+                  />
+                  <Button
+                    type="submit"
+                    variant="outline"
+                    disabled={actionBusy === 'qr-rfid-unassign' || !unassignRfidInput.trim()}
+                    className="font-bold text-xs shrink-0 border-rose-500/40 text-rose-500 hover:bg-rose-500/10"
+                  >
+                    <Radio className="h-3.5 w-3.5 mr-1.5" />
+                    {actionBusy === 'qr-rfid-unassign' ? 'Unassigning...' : 'Unassign & Unregister Card'}
+                  </Button>
+                </div>
+                {unassignRfidInput.trim() && (
+                  <p className="text-[11px] font-mono text-rose-400">
+                    Converted ESP Hex UID: <strong>{convertRfidUid(unassignRfidInput)}</strong>
+                  </p>
+                )}
+                {unassignRfidResult && (
+                  <div
+                    className={`rounded-xl border px-3 py-2 text-xs ${
+                      unassignRfidResult.alreadyFree
+                        ? 'border-border bg-muted/40 text-muted-foreground'
+                        : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-500'
+                    }`}
+                  >
+                    {unassignRfidResult.message}
+                  </div>
+                )}
+              </form>
             </CardContent>
           </Card>
 
@@ -2295,7 +2418,7 @@ function InzanLockerConsole({
                     {lastAllocation.groupName} Locker Assigned
                   </Badge>
                   <p className="text-4xl font-black font-mono text-foreground">{lastAllocation.lockerName}</p>
-                  <p className="text-xs font-bold text-muted-foreground">👤 {lastAllocation.memberName}</p>
+                  <p className="text-xs font-bold text-muted-foreground">{lastAllocation.memberName}</p>
 
                   {lastAllocation.pin && (
                     <div className="p-3 rounded-xl bg-card dark:bg-zinc-950 border border-amber-500/40">

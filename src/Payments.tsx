@@ -14,6 +14,7 @@ import { format, parseISO, addDays } from 'date-fns';
 import { safeFormatDate, safeAddDays, toValidDate, safeIsoDate, getGymDateString } from './utils/dateUtils';
 import { Payment, Client, RefundDetails, PaymentTenderLeg } from './types';
 import SimpleSaleWizardModal from './components/simple/SimpleSaleWizardModal';
+import { BlacklistQuickButton } from './components/BlacklistActionTools';
 import { SplitTenderBuilder } from './components/SplitTenderBuilder';
 import {
   aggregateTenderTotals,
@@ -4400,6 +4401,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                         {/* Column 6: Compact Actions (WhatsApp + Thermal Receipt + ⋯ More Menu) */}
                         <TableCell className="sticky right-0 z-10 bg-card group-hover:bg-muted/40 text-right pr-4 py-3 align-top whitespace-nowrap shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.2)]">
                           <div className="flex items-center justify-end gap-0.5">
+                            {client && <BlacklistQuickButton client={client} compact />}
                             {(() => {
                               const waUrl = buildWhatsAppPaymentReceiptUrl({
                                 payment,

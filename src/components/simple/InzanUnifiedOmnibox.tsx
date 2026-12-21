@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Award, Lock, Scan, Search, User as UserIcon, X } from 'lucide-react';
+import { Award, Clock, Lock, Scan, Search, User as UserIcon, X } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import type { Client } from '../../types';
 import { getPreferredMemberCode } from '../../constants';
+import { getTenantId } from '../../firebase';
+import { fetchRecentLeadsFastD1, isD1AdapterActive, searchClientsFastD1 } from '../../lib/d1FirestoreAdapter';
+import { searchMembersLocalBroad } from '../../services/localDb';
 import { scoreNameMatch } from '../../utils/fuzzyNameSearch';
 import { convertArabicNumerals, matchesPhoneSearch } from '../../utils/phoneUtils';
 import { isLegacyAliasOfDifferentMemberId, resolveExactSearchClient } from '../../utils/memberLookup';
+import { formatLeadRegisteredCairo, getClientSearchBadge } from '../../utils/memberSearch';
 
 interface InzanUnifiedOmniboxProps {
   clients: Client[];
@@ -41,9 +45,15 @@ export default function InzanUnifiedOmnibox({
 }: InzanUnifiedOmniboxProps) {
   const [localInput, setLocalInput] = useState(searchQuery);
   const [open, setOpen] = useState(false);
+  const [recentMode, setRecentMode] = useState(false);
+  const [recentLeads, setRecentLeads] = useState<Client[]>([]);
+  const [loadingRecent, setLoadingRecent] = useState(false);
+  const [remoteMatches, setRemoteMatches] = useState<Client[]>([]);
+  const [isRemoteSearching, setIsRemoteSearching] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [userMovedHighlight, setUserMovedHighlight] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const recentAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     setLocalInput(searchQuery);
@@ -55,6 +65,7 @@ export default function InzanUnifiedOmnibox({
     if (resetNonce > 0) {
       setLocalInput('');
       setOpen(false);
+      setRecentMode(false);
       setHighlightedIndex(0);
       setUserMovedHighlight(false);
     }
@@ -62,6 +73,7 @@ export default function InzanUnifiedOmnibox({
 
   const clearLocalAndClose = () => {
     setOpen(false);
+    setRecentMode(false);
     setLocalInput('');
     setHighlightedIndex(0);
     setUserMovedHighlight(false);
@@ -71,11 +83,105 @@ export default function InzanUnifiedOmnibox({
     const onOutside = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false);
+        setRecentMode(false);
       }
     };
     document.addEventListener('mousedown', onOutside);
     return () => document.removeEventListener('mousedown', onOutside);
   }, []);
+
+  const triggerRecentLeads = () => {
+    setRecentMode(true);
+    setOpen(true);
+    setHighlightedIndex(0);
+    setUserMovedHighlight(false);
+
+    const optimistic = [...clients]
+      .filter(
+        (c) =>
+          c &&
+          !(c as any).isDeleted &&
+          !(c as any).mergedInto &&
+          String(c.status || '').trim().toLowerCase() === 'lead'
+      )
+      .sort((a, b) => {
+        const ta = Date.parse(String(a.createdAt || '')) || 0;
+        const tb = Date.parse(String(b.createdAt || '')) || 0;
+        return tb - ta;
+      })
+      .slice(0, 10);
+    setRecentLeads(optimistic);
+
+    if (!isD1AdapterActive()) return;
+    recentAbortRef.current?.abort();
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    recentAbortRef.current = ctrl;
+    setLoadingRecent(true);
+    void fetchRecentLeadsFastD1<Client>(10, ctrl?.signal, true)
+      .then((res) => {
+        if (!ctrl?.signal.aborted && res.docs.length > 0) {
+          setRecentLeads(res.docs);
+        }
+      })
+      .catch(() => {
+        // keep optimistic leads on transient failure
+      })
+      .finally(() => {
+        if (!ctrl?.signal.aborted) setLoadingRecent(false);
+      });
+  };
+
+  useEffect(() => {
+    const raw = localInput.trim();
+    if (!open || recentMode || !raw) {
+      setRemoteMatches([]);
+      setIsRemoteSearching(false);
+      return;
+    }
+
+    let cancelled = false;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    setIsRemoteSearching(true);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const merged = new Map<string, Client>();
+        const tid = getTenantId();
+        if (tid) {
+          try {
+            const localRows = await searchMembersLocalBroad(tid, raw);
+            if (!cancelled && localRows && localRows.length > 0) {
+              for (const row of localRows) {
+                if (row?.id) merged.set(row.id, row as Client);
+              }
+              setRemoteMatches(Array.from(merged.values()));
+            }
+          } catch {
+            // ignore IndexedDB error
+          }
+        }
+        if ((typeof navigator === 'undefined' || navigator.onLine !== false) && isD1AdapterActive()) {
+          const fastRes = await searchClientsFastD1<Client>(raw, 'all', 15, controller?.signal);
+          if (!cancelled && fastRes.docs.length > 0) {
+            for (const docItem of fastRes.docs) {
+              if (docItem?.id) merged.set(docItem.id, docItem);
+            }
+            setRemoteMatches(Array.from(merged.values()));
+          }
+        }
+      } catch {
+        // ignore abort or transient network error
+      } finally {
+        if (!cancelled) setIsRemoteSearching(false);
+      }
+    }, 80);
+
+    return () => {
+      cancelled = true;
+      controller?.abort();
+      window.clearTimeout(timer);
+    };
+  }, [open, recentMode, localInput]);
 
   const matches = useMemo(() => {
     const raw = convertArabicNumerals(localInput || '').trim();
@@ -86,6 +192,9 @@ export default function InzanUnifiedOmnibox({
     const hasLetters = /[a-z\u0600-\u06FF]/i.test(raw);
     const digitsOnly = cleanId.replace(/[^\d]/g, '');
     const scored: Array<{ client: Client; score: number; matchedCodeLen: number }> = [];
+    const seenIds = new Set<string>();
+    const remoteIdSet = new Set(remoteMatches.map((r) => r?.id).filter(Boolean));
+    const pool: Client[] = [...clients, ...remoteMatches];
 
     const normField = (val: unknown) => {
       if (val === null || val === undefined || typeof val === 'object') return '';
@@ -94,10 +203,12 @@ export default function InzanUnifiedOmnibox({
       return s;
     };
 
-    for (let i = 0; i < clients.length; i++) {
-      const c = clients[i];
+    for (let i = 0; i < pool.length; i++) {
+      const c = pool[i];
       if (!c || (c as any).isDeleted || (c as any).mergedInto) continue;
       if (String(c.status || '').toLowerCase().trim() === 'merged') continue;
+      const canonicalId = (c as any).mergedInto || c.id;
+      if (!canonicalId || seenIds.has(canonicalId)) continue;
 
       const mId = normField(c.memberId);
       const accNum = normField((c as any).accountNumber);
@@ -173,8 +284,10 @@ export default function InzanUnifiedOmnibox({
 
       if (
         !hasLetters &&
-        digitsOnly.length >= 4 &&
-        (matchesPhoneSearch(c.phone, q) || matchesPhoneSearch((c as any).mobile, q))
+        digitsOnly.length >= 3 &&
+        (matchesPhoneSearch(c.phone, q) ||
+          matchesPhoneSearch((c as any).mobile, q) ||
+          matchesPhoneSearch((c as any).whatsapp, q))
       ) {
         if (350 > bestScore) bestScore = 350;
       }
@@ -190,7 +303,12 @@ export default function InzanUnifiedOmnibox({
         }
       }
 
+      if (bestScore === 0 && remoteIdSet.has(c.id)) {
+        bestScore = 120;
+      }
+
       if (bestScore > 0) {
+        seenIds.add(canonicalId);
         scored.push({ client: c, score: bestScore, matchedCodeLen });
       }
     }
@@ -203,8 +321,26 @@ export default function InzanUnifiedOmnibox({
       if (a.matchedCodeLen !== b.matchedCodeLen) return a.matchedCodeLen - b.matchedCodeLen;
       return String(a.client.name || '').localeCompare(String(b.client.name || ''));
     });
-    return scored.slice(0, 8).map((x) => x.client);
-  }, [clients, localInput]);
+    return scored.slice(0, 10).map((x) => x.client);
+  }, [clients, remoteMatches, localInput]);
+
+  const activeList = recentMode ? recentLeads : matches;
+
+  const badgeToneClass = (kind: string) => {
+    switch (kind) {
+      case 'fresh_lead':
+        return 'border-sky-500/40 text-sky-600 dark:text-sky-300 bg-sky-500/15';
+      case 'lead':
+        return 'border-indigo-500/40 text-indigo-600 dark:text-indigo-300 bg-indigo-500/10';
+      case 'active':
+        return 'border-emerald-500/40 text-emerald-700 dark:text-emerald-300 bg-emerald-500/10';
+      case 'expired':
+      case 'blacklisted':
+        return 'border-rose-500/40 text-rose-700 dark:text-rose-300 bg-rose-500/10';
+      default:
+        return 'border-amber-500/40 text-amber-700 dark:text-amber-300 bg-amber-500/10';
+    }
+  };
 
   return (
     <div ref={containerRef} className="relative w-full max-w-2xl">
@@ -217,6 +353,7 @@ export default function InzanUnifiedOmnibox({
           onChange={(e) => {
             const v = e.target.value;
             setLocalInput(v);
+            setRecentMode(false);
             setOpen(true);
             setHighlightedIndex(0);
             setUserMovedHighlight(false);
@@ -225,29 +362,36 @@ export default function InzanUnifiedOmnibox({
             }
           }}
           onKeyDown={(e) => {
-            if (e.key === 'ArrowDown' && matches.length > 0) {
+            if (e.key === 'ArrowDown' && activeList.length > 0) {
               e.preventDefault();
               setOpen(true);
               setUserMovedHighlight(true);
-              setHighlightedIndex((prev) => (prev + 1) % matches.length);
+              setHighlightedIndex((prev) => (prev + 1) % activeList.length);
               return;
             }
-            if (e.key === 'ArrowUp' && matches.length > 0) {
+            if (e.key === 'ArrowUp' && activeList.length > 0) {
               e.preventDefault();
               setOpen(true);
               setUserMovedHighlight(true);
-              setHighlightedIndex((prev) => (prev - 1 + matches.length) % matches.length);
+              setHighlightedIndex((prev) => (prev - 1 + activeList.length) % activeList.length);
               return;
             }
             if (e.key === 'Escape') {
               setOpen(false);
+              setRecentMode(false);
               return;
             }
             if (e.key === 'Enter') {
               e.preventDefault();
               const q = localInput.trim();
               if (!q) {
-                clearLocalAndClose();
+                if (recentMode && open && userMovedHighlight && recentLeads[highlightedIndex]) {
+                  const chosen = recentLeads[highlightedIndex]!;
+                  clearLocalAndClose();
+                  onSelectClient((chosen as any).mergedInto || chosen.id);
+                  return;
+                }
+                triggerRecentLeads();
                 return;
               }
               if (open && userMovedHighlight && matches[highlightedIndex]) {
@@ -256,7 +400,7 @@ export default function InzanUnifiedOmnibox({
                 onSelectClient((chosen as any).mergedInto || chosen.id);
                 return;
               }
-              const exactClient = resolveExactSearchClient(clients, q);
+              const exactClient = resolveExactSearchClient([...clients, ...remoteMatches], q);
               if (exactClient) {
                 clearLocalAndClose();
                 onSelectClient((exactClient as any).mergedInto || exactClient.id);
@@ -272,7 +416,7 @@ export default function InzanUnifiedOmnibox({
               onSubmitSearch(q);
             }
           }}
-          placeholder="Search member by name, phone, ID, or barcode..."
+          placeholder="Search members & leads (Enter = latest 10 leads)"
           className={`w-full ps-10 pe-9 bg-muted/55 border-border/80 rounded-xl font-medium [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden [&::-ms-clear]:hidden ${
             compact ? 'h-10 text-sm' : 'h-11 text-sm'
           }`}
@@ -283,6 +427,7 @@ export default function InzanUnifiedOmnibox({
             data-compact="true"
             onClick={() => {
               setLocalInput('');
+              setRecentMode(false);
               if (searchQuery) setSearchQuery('');
               setOpen(false);
             }}
@@ -294,36 +439,54 @@ export default function InzanUnifiedOmnibox({
         )}
       </div>
 
-      {open && localInput.trim().length > 0 && (
+      {open && (recentMode || localInput.trim().length > 0) && (
         <div className="absolute left-0 right-0 top-[calc(100%+6px)] z-50 rounded-2xl border bg-card shadow-2xl overflow-hidden max-h-[70vh] overflow-y-auto">
-          {matches.length === 0 ? (
+          {recentMode && (
+            <div className="flex items-center justify-between px-3.5 py-2 border-b border-border/60 bg-muted/40 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+              <span className="flex items-center gap-1.5">
+                <Clock className="h-3.5 w-3.5 text-sky-500" />
+                Latest 10 Registered Leads
+              </span>
+              <span>{loadingRecent ? 'Loading...' : `${recentLeads.length} shown`}</span>
+            </div>
+          )}
+          {!recentMode && isRemoteSearching && (
+            <div className="px-3.5 py-1.5 border-b border-border/60 bg-muted/30 text-[11px] text-muted-foreground">
+              Searching all members &amp; leads...
+            </div>
+          )}
+          {activeList.length === 0 ? (
             <div className="p-4 text-center space-y-2">
-              <p className="text-xs text-muted-foreground">No instant cached match for &ldquo;{localInput}&rdquo;.</p>
-              <button
-                type="button"
-                onClick={() => {
-                  const q = localInput.trim();
-                  clearLocalAndClose();
-                  if (q) {
-                    onSubmitSearch(q);
-                  }
-                }}
-                className="px-3.5 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold cursor-pointer"
-              >
-                Deep Search Database (Press Enter)
-              </button>
+              <p className="text-xs text-muted-foreground">
+                {recentMode
+                  ? loadingRecent
+                    ? 'Loading latest registered leads...'
+                    : 'No leads found yet.'
+                  : isRemoteSearching
+                  ? `Searching database for "${localInput}"...`
+                  : `No match found for "${localInput}".`}
+              </p>
+              {!recentMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const q = localInput.trim();
+                    clearLocalAndClose();
+                    if (q) {
+                      onSubmitSearch(q);
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold cursor-pointer"
+                >
+                  Deep Search Database (Press Enter)
+                </button>
+              )}
             </div>
           ) : (
             <div className="divide-y divide-border/60">
-              {matches.map((m, idx) => {
-                const code = getPreferredMemberCode(m) || m.memberId || m.id.slice(0, 6);
-                const status = m.status || 'Active';
-                const statusClass =
-                  status === 'Active'
-                    ? 'border-emerald-500/40 text-emerald-700 dark:text-emerald-300 bg-emerald-500/10'
-                    : status === 'Expired'
-                      ? 'border-rose-500/40 text-rose-700 dark:text-rose-300 bg-rose-500/10'
-                      : 'border-amber-500/40 text-amber-700 dark:text-amber-300 bg-amber-500/10';
+              {activeList.map((m, idx) => {
+                const code = getPreferredMemberCode(m) || (m as any).leadId || m.memberId || m.id.slice(0, 6);
+                const badge = getClientSearchBadge(m);
                 const isHighlighted = open && idx === highlightedIndex && (userMovedHighlight || idx === 0);
                 return (
                   <div
@@ -346,12 +509,16 @@ export default function InzanUnifiedOmnibox({
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-bold text-sm text-foreground truncate">{m.name}</span>
-                          <Badge variant="outline" className={`text-[10px] px-1.5 py-0 ${statusClass}`}>
-                            {status}
+                          <Badge variant="outline" className={`text-[10px] px-1.5 py-0 ${badgeToneClass(badge.kind)}`}>
+                            {badge.label}
                           </Badge>
+                          {recentMode && m.source && (
+                            <span className="text-[10px] text-muted-foreground font-medium">{m.source}</span>
+                          )}
                         </div>
                         <p className="text-xs text-muted-foreground truncate">
                           #{code} {m.phone ? `· ${m.phone}` : ''}
+                          {recentMode ? ` · ${formatLeadRegisteredCairo(m)}` : ''}
                         </p>
                       </div>
                     </button>
@@ -367,7 +534,7 @@ export default function InzanUnifiedOmnibox({
                       >
                         Profile
                       </button>
-                      {canCheckIn && onQuickCheckIn && (
+                      {canCheckIn && onQuickCheckIn && badge.kind !== 'fresh_lead' && badge.kind !== 'lead' && (
                         <button
                           type="button"
                           onClick={() => {
@@ -379,7 +546,7 @@ export default function InzanUnifiedOmnibox({
                           <Scan className="h-3 w-3" /> Check-In
                         </button>
                       )}
-                      {canAccessLockers && onQuickLocker && (
+                      {canAccessLockers && onQuickLocker && badge.kind !== 'fresh_lead' && badge.kind !== 'lead' && (
                         <button
                           type="button"
                           onClick={() => {
@@ -391,7 +558,7 @@ export default function InzanUnifiedOmnibox({
                           <Lock className="h-3 w-3" /> Locker
                         </button>
                       )}
-                      {canAwardLoyalty && onQuickAwardLoyalty && (
+                      {canAwardLoyalty && onQuickAwardLoyalty && badge.kind !== 'fresh_lead' && badge.kind !== 'lead' && (
                         <button
                           type="button"
                           onClick={() => {

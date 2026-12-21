@@ -391,6 +391,7 @@ export function lookupSheetDualPricing(pkg?: Partial<Package> | null): DualPrici
 export function hasActivePtPackage(client?: Client | null, now: Date = new Date()): boolean {
   if (!client || !Array.isArray(client.packages)) return false;
   return client.packages.some((cp) => {
+    if ((cp as any).isWrongEntry === true || String(cp.subscriptionType || '').toLowerCase() === 'wrongentry') return false;
     if (cp.status !== 'Active') return false;
     if (cp.endDate && new Date(cp.endDate) < now) return false;
     if (!isPersonalTrainingPackage({ name: cp.packageName, hierarchy: (cp as any).hierarchy })) return false;
@@ -412,6 +413,7 @@ export function getClientAnnualTier(client?: Client | null, now: Date = new Date
   };
   if (Array.isArray(client.packages)) {
     for (const cp of client.packages) {
+      if ((cp as any).isWrongEntry === true || String(cp.subscriptionType || '').toLowerCase() === 'wrongentry') continue;
       if (cp.status !== 'Active') continue;
       if (cp.endDate && new Date(cp.endDate) < now) continue;
       const tier = detectFromName(cp.packageName);

@@ -148,6 +148,11 @@ export interface Coach {
   phone?: string;
   isFitnessManager?: boolean;
   specialties?: string[];
+  academyScope?: 'sgf' | 'inzan';
+  isSgfInstructor?: boolean;
+  department?: string;
+  specialty?: string;
+  status?: string;
 }
 
 export interface PendingAccount {
@@ -350,6 +355,8 @@ export interface User {
   archivedByName?: string;
   archivedReason?: string;
   isFitnessManager?: boolean;
+  academyScope?: 'sgf' | 'inzan';
+  isSgfInstructor?: boolean;
   // INZAN Athletics Org & UX Mode Fields
   department?: InzanDepartment;
   jobTitle?: InzanJobTitle | string;
@@ -839,7 +846,12 @@ export interface ClientPackage {
   totalSessions?: number | 'unlimited';
   sessionsRemaining?: number | 'unlimited';
   sessionsUsed?: number;
-  status: 'Active' | 'Expired' | 'Cancelled' | 'Pending' | 'Hold' | 'Frozen';
+  status: 'Active' | 'Expired' | 'Cancelled' | 'Pending' | 'Hold' | 'Frozen' | 'Wrong Entry';
+  isWrongEntry?: boolean;
+  wrongEntryAt?: string;
+  wrongEntryBy?: string;
+  wrongEntryReason?: string;
+  previousStatus?: string;
   isOnHold?: boolean; // True if package is temporarily paused
   holdReason?: string; // Reason for holding the package
   holdDate?: string; // ISO string - when the hold was placed

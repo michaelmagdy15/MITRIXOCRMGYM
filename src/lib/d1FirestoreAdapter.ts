@@ -2793,6 +2793,57 @@ export async function searchClientsFastD1<T = DocumentData>(
   return formatted;
 }
 
+const recentLeadsCache = new Map<
+  number,
+  { value: FastClientSearchResult<any>; expiresAt: number }
+>();
+
+/**
+ * Fetches the latest N registered leads from the backend (/v1/leads/recent).
+ * Used when staff press Enter on an empty global top search bar.
+ */
+export async function fetchRecentLeadsFastD1<T = DocumentData>(
+  limit = 10,
+  signal?: AbortSignal,
+  bypassCache = false
+): Promise<FastClientSearchResult<T>> {
+  const safeLimit = Math.max(1, Math.min(25, Math.floor(limit || 10)));
+  if (!bypassCache) {
+    const cached = recentLeadsCache.get(safeLimit);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value as FastClientSearchResult<T>;
+    }
+  }
+
+  const res = await apiRequest<{
+    docs: Array<{ id: string; data: Record<string, unknown>; createdAt?: number; updatedAt?: number }>;
+    total: number;
+    source?: string;
+  }>(`/v1/leads/recent?limit=${encodeURIComponent(String(safeLimit))}`, {
+    method: 'GET',
+    signal,
+  });
+
+  const rawDocs = Array.isArray(res?.docs) ? res.docs : [];
+  if (rawDocs.length > 0) {
+    void cacheDocs('clients', rawDocs).catch(() => {});
+  }
+
+  const formatted: FastClientSearchResult<T> = {
+    docs: rawDocs.map((item) => ({
+      ...(hydrateData(item.data) as T),
+      id: item.id,
+    })),
+    total: typeof res?.total === 'number' ? res.total : rawDocs.length,
+    source: res?.source,
+  };
+  setBoundedCache(recentLeadsCache, safeLimit, {
+    value: formatted,
+    expiresAt: Date.now() + 8_000,
+  });
+  return formatted;
+}
+
 /**
  * RedGITS-style server-side paginated directory fetch (/v1/clients/page).
  * Transfers only the active page (20-25 slim rows) instead of hydrating thousands of historical records.

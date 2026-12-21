@@ -228,6 +228,7 @@ export function matchMemberAccountInfo(client: any, rawQuery: string): MemberMat
     client.normalized_phone,
     client.normalizedPhone,
     client.mobile,
+    client.whatsapp,
     client.parentPhone,
     client.emergencyPhone,
   ].filter(Boolean);
@@ -552,4 +553,75 @@ export function rankClientsForPicker<T extends Record<string, any>>(
   });
 
   return limit > 0 ? scored.slice(0, limit) : scored;
+}
+
+export function isFreshLeadRecord(client: any, nowMs: number = Date.now()): boolean {
+  if (!client || isExcludedClientRecord(client)) return false;
+  if (client.isBlacklisted === true || String(client.status || '').trim().toLowerCase() === 'blacklisted') return false;
+  if (client.outOfSelection === true) return false;
+  const statusLower = String(client.status || '').trim().toLowerCase();
+  if (statusLower !== 'lead') return false;
+  const stageLower = String(client.stage || '').trim().toLowerCase();
+  if (stageLower === '' || stageLower === 'new' || stageLower === 'fresh') return true;
+  if (stageLower === 'lost' || stageLower === 'out of selection' || stageLower === 'converted' || stageLower === 'won') {
+    return false;
+  }
+  const hasCall = Boolean(client.lastCall || client.lastCalledAt || client.lastCallDate || client.lastContactDate);
+  if (!hasCall && client.createdAt) {
+    const dt = new Date(client.createdAt).getTime();
+    if (!Number.isNaN(dt) && nowMs - dt <= 7 * 86_400_000) return true;
+  }
+  return false;
+}
+
+export function getClientSearchBadge(client: any): {
+  label: string;
+  kind: 'fresh_lead' | 'lead' | 'active' | 'expired' | 'blacklisted' | 'other';
+} {
+  if (!client) return { label: 'Record', kind: 'other' };
+  const statusLower = String(client.status || '').trim().toLowerCase();
+  const repLower = String(client.salesName || client.salesRep || client.assignedTo || '').trim().toLowerCase();
+  if (
+    client.isBlacklisted === true ||
+    statusLower === 'blacklisted' ||
+    repLower === 'redgits-rep-black-list' ||
+    /^black[\s_-]*list$/.test(repLower)
+  ) {
+    return { label: 'Blacklisted', kind: 'blacklisted' };
+  }
+  if (statusLower === 'lead') {
+    return isFreshLeadRecord(client)
+      ? { label: 'Fresh Lead', kind: 'fresh_lead' }
+      : { label: 'Lead', kind: 'lead' };
+  }
+  if (statusLower === 'active' || statusLower === 'nearly expired') {
+    return { label: client.status || 'Active', kind: 'active' };
+  }
+  if (statusLower === 'expired') {
+    return { label: 'Expired', kind: 'expired' };
+  }
+  return { label: String(client.status || 'Member'), kind: 'other' };
+}
+
+export function formatLeadRegisteredCairo(client: any): string {
+  const raw = client?.createdAt || client?.registeredAt || client?.created_at;
+  if (!raw) return '—';
+  const dt = new Date(raw);
+  if (Number.isNaN(dt.getTime())) return '—';
+  try {
+    const datePart = new Intl.DateTimeFormat('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      timeZone: 'Africa/Cairo',
+    }).format(dt);
+    const timePart = new Intl.DateTimeFormat('en-US', {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+      timeZone: 'Africa/Cairo',
+    }).format(dt);
+    return `${datePart} · ${timePart}`;
+  } catch {
+    return dt.toISOString().slice(0, 10);
+  }
 }

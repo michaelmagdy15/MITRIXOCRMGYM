@@ -144,6 +144,8 @@ import { SalesHubRateCardPanel } from './SalesHubRateCardPanel';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { SalesHubInstantLookup } from './SalesHubInstantLookup';
 import { SalesHubBlacklistPanel } from './SalesHubBlacklistPanel';
+import { BlacklistQuickButton, BulkBlacklistButton } from '../BlacklistActionTools';
+import { SourceWithReferrerLink } from '../SourceWithReferrerLink';
 import { FrappeLeadWorkspaceDrawer } from './FrappeLeadWorkspaceDrawer';
 import { SalesTasksAndNotesPanel } from './SalesTasksAndNotesPanel';
 import { SalesTemplatesAndRulesPanel } from './SalesTemplatesAndRulesPanel';
@@ -3788,16 +3790,23 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                 </Button>
 
                 {activeBucket !== 'converted' && activeBucket !== 'out_of_selection' && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={bulkBusy}
-                    onClick={() => void handleBulkOutOfSelection()}
-                    className="h-7 text-[11px] border-slate-500/40 text-slate-300 hover:text-rose-400"
-                  >
-                    <Ban className="h-3 w-3 mr-1" /> Bulk Archive / DNC
-                  </Button>
+                  <>
+                    <BulkBlacklistButton
+                      selectedIds={bucketedLeads.slice(0, 50).map((l) => l.id)}
+                      selectedClients={bucketedLeads.slice(0, 50)}
+                      className="h-7 text-[11px]"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={bulkBusy}
+                      onClick={() => void handleBulkOutOfSelection()}
+                      className="h-7 text-[11px] border-slate-500/40 text-slate-300 hover:text-rose-400"
+                    >
+                      <Ban className="h-3 w-3 mr-1" /> Bulk Archive / DNC
+                    </Button>
+                  </>
                 )}
 
                 {canAssignLeads && salesReps.length > 0 && (
@@ -4322,7 +4331,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                               </Badge>
                             </TableCell>
                             <TableCell className="hidden xl:table-cell text-xs text-muted-foreground">
-                              {lead.source || '—'}
+                              <SourceWithReferrerLink client={lead} sourceOverride={lead.source || undefined} compact />
                             </TableCell>
                             <TableCell className="hidden lg:table-cell text-xs font-medium">{repLabel}</TableCell>
                             <TableCell className="text-[11px] text-muted-foreground max-w-[260px]">
@@ -4614,10 +4623,9 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                                 </Badge>
                               )}
                               {safeText(lead.source) && (
-                                <Badge variant="secondary" className="text-[10px] font-bold">
-                                  {safeText(lead.source)}
-                                </Badge>
+                                <SourceWithReferrerLink client={lead} sourceOverride={safeText(lead.source)} compact />
                               )}
+                              <BlacklistQuickButton client={lead} compact />
                               {safeText(lead.stage) && (
                                 <Badge variant="outline" className="text-[10px]">
                                   {safeText(lead.stage)}

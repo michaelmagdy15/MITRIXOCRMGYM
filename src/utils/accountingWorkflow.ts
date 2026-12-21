@@ -324,6 +324,8 @@ export function buildZonesInstructorAuditRows(
     if (client && Array.isArray(client.packages)) {
       const hasPaidClassPkg = client.packages.some(
         (cp) =>
+          !(cp as any).isWrongEntry &&
+          String(cp.subscriptionType || '').toLowerCase() !== 'wrongentry' &&
           cp.status === 'Active' &&
           /(class|sgf|mma|pilates|ballet|gymnastic|zumba|drop)/i.test(String(cp.packageName || ''))
       );

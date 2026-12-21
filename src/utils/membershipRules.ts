@@ -281,6 +281,7 @@ export function hasActivePrimaryMembership(client?: Client | null, now: Date = n
   // 1. Check client.packages array
   if (Array.isArray(client.packages) && client.packages.length > 0) {
     const hasActive = client.packages.some(p => {
+      if ((p as any).isWrongEntry === true || String(p.status || '').toLowerCase() === 'wrong entry' || String(p.subscriptionType || '').toLowerCase() === 'wrongentry') return false;
       if (p.status !== 'Active') return false;
       const isPrimary = isPrimaryMembershipPackage(p as any);
       if (!isPrimary) return false;

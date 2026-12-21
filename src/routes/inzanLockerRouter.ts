@@ -1581,6 +1581,7 @@ export async function syncHardwareLockersToFirestore(params: {
       crmClientId: resolvedClientId || null,
       crmClientName: resolvedClientName || null,
       crmPin: resolvedPin || null,
+      crmRfidTag: isOccupied ? (occupant?.rfid_tag || existing.rfidTag || null) : null,
     };
     enrichedLockers.push(enriched);
 
@@ -3135,6 +3136,35 @@ inzanLockerRouter.post('/assign-cardless', async (req: Request, res: Response) =
   }
 });
 
+function normalizeRfidTagServer(raw: string): string {
+  const cleaned = String(raw || '').split('\n').pop()?.trim().toUpperCase() || '';
+  if (!cleaned) return '';
+  if (/^\d+$/.test(cleaned)) {
+    const dec = parseInt(cleaned, 10);
+    if (!Number.isNaN(dec) && dec > 0) {
+      const hex = ('00000000' + dec.toString(16).toUpperCase()).slice(-8);
+      return hex.slice(6, 8) + hex.slice(4, 6) + hex.slice(2, 4) + hex.slice(0, 2);
+    }
+  }
+  const hexOnly = cleaned.replace(/[^0-9A-F]/gi, '').toUpperCase();
+  if (hexOnly.length >= 8) {
+    const hex8 = hexOnly.slice(-8);
+    return hex8.slice(6, 8) + hex8.slice(4, 6) + hex8.slice(2, 4) + hex8.slice(0, 2);
+  }
+  if (hexOnly.length > 0) {
+    const hex8 = ('00000000' + hexOnly).slice(-8);
+    return hex8.slice(6, 8) + hex8.slice(4, 6) + hex8.slice(2, 4) + hex8.slice(0, 2);
+  }
+  return cleaned;
+}
+
+function getRfidCandidatesServer(raw: string): string[] {
+  const trimmed = String(raw || '').trim().toUpperCase();
+  if (!trimmed) return [];
+  const converted = normalizeRfidTagServer(trimmed);
+  return Array.from(new Set([converted, trimmed].filter(Boolean)));
+}
+
 // ============================================================================
 // 5. POST /rfid-scan (Staff)
 // ============================================================================
@@ -3148,7 +3178,9 @@ inzanLockerRouter.post('/rfid-scan', async (req: Request, res: Response) => {
     }
 
     const { uid, groupId, readerId, source, clientId, clientName } = req.body || {};
-    if (!uid || !groupId) {
+    const rawUid = String(uid || '').trim();
+    const convertedUid = normalizeRfidTagServer(rawUid);
+    if (!convertedUid || !groupId) {
       res.status(400).json({ error: 'uid and groupId are required.' });
       return;
     }
@@ -3160,13 +3192,13 @@ inzanLockerRouter.post('/rfid-scan', async (req: Request, res: Response) => {
           body: {
             group_id: Number(groupId),
             request_id: makeFrontdeskRequestId('rfid'),
-            card: String(uid).trim(),
+            card: convertedUid,
           },
         })
       : await lockerApiRequest('/api/rfid/scan', {
           method: 'POST',
           body: {
-            uid: String(uid).trim(),
+            uid: convertedUid,
             reader_id: readerId || 'kiosk-frontdesk',
             source: source || 'usb',
             group_id: Number(groupId),
@@ -3189,6 +3221,8 @@ inzanLockerRouter.post('/rfid-scan', async (req: Request, res: Response) => {
         assignedToName:
           clientName || (user ? `${user.first_name || ''} ${user.last_name || ''}`.trim() : 'RFID Guest'),
         code: data?.pin ? String(data.pin) : undefined,
+        rfidTag: convertedUid,
+        rawRfidTag: rawUid,
         expiresAt: data?.valid_until || user?.valid_until || null,
         updatedAt: new Date().toISOString(),
       });
@@ -3196,6 +3230,7 @@ inzanLockerRouter.post('/rfid-scan', async (req: Request, res: Response) => {
 
     res.json({
       ok: true,
+      rfidTag: convertedUid,
       decision: normalizedDecision,
       ...data,
     });
@@ -3206,6 +3241,292 @@ inzanLockerRouter.post('/rfid-scan', async (req: Request, res: Response) => {
       return;
     }
     res.status(err.status || 500).json({ error: err.message || 'RFID scan failed' });
+  }
+});
+
+// ============================================================================
+// 5b. GET /rfid-check/:uid & POST /rfid-unassign (Staff)
+// ============================================================================
+inzanLockerRouter.get('/rfid-check/:uid', async (req: Request, res: Response) => {
+  try {
+    if (!(await verifyInzanTenantRequest(req, res))) return;
+    const caller = await authenticateInzanCaller(req);
+    if (!caller || !caller.isStaff) {
+      res.status(403).json({ error: 'Forbidden: Staff access required.' });
+      return;
+    }
+    const rawUid = decodeURIComponent(req.params.uid || '').trim();
+    const convertedUid = normalizeRfidTagServer(rawUid);
+    if (!convertedUid) {
+      res.status(400).json({ error: 'Valid RFID UID is required.' });
+      return;
+    }
+    const candidates = new Set(getRfidCandidatesServer(rawUid));
+    const frontdesk = await isFrontdeskSession();
+
+    let mirrorMatch: { id: number; data: Record<string, any> } | null = null;
+    for (const [docId, docData] of inMemoryLockerDocsById.entries()) {
+      const keys = [
+        ...getRfidCandidatesServer(String(docData?.rfidTag || '')),
+        ...getRfidCandidatesServer(String(docData?.rawRfidTag || '')),
+      ];
+      if (keys.some((k) => candidates.has(k))) {
+        mirrorMatch = { id: Number(docId), data: docData };
+        break;
+      }
+    }
+
+    let hardwareAvailable: boolean | null = null;
+    let hardwareUser: any = null;
+    if (!frontdesk) {
+      try {
+        const chk = await lockerApiRequest(`/api/rfid/check/${encodeURIComponent(convertedUid)}`);
+        if (typeof chk?.data?.available === 'boolean') hardwareAvailable = chk.data.available;
+      } catch {
+        // ignore
+      }
+      try {
+        const uRes = await lockerApiRequest('/api/users');
+        const uList = Array.isArray(uRes?.data) ? uRes.data : Array.isArray(uRes?.data?.users) ? uRes.data.users : [];
+        hardwareUser =
+          uList.find((u: any) => getRfidCandidatesServer(String(u?.rfid_tag || '')).some((k) => candidates.has(k))) ||
+          null;
+      } catch {
+        // ignore
+      }
+    }
+
+    const assignedLocker = mirrorMatch
+      ? {
+          id: mirrorMatch.id,
+          name: mirrorMatch.data.number || String(mirrorMatch.id),
+          assignedTo: mirrorMatch.data.assignedTo || null,
+          assignedToName: mirrorMatch.data.assignedToName || null,
+        }
+      : null;
+
+    const available =
+      hardwareAvailable !== null
+        ? hardwareAvailable && !assignedLocker && !hardwareUser
+        : !assignedLocker && !hardwareUser;
+
+    res.json({
+      ok: true,
+      uid: convertedUid,
+      rawUid,
+      available,
+      assignedLocker,
+      hardwareUser,
+      serverMode: frontdesk ? 'frontdesk' : 'admin',
+    });
+  } catch (err: any) {
+    res.status(err.status || 500).json({ error: err.message || 'Failed to check RFID card' });
+  }
+});
+
+inzanLockerRouter.post('/rfid-unassign', async (req: Request, res: Response) => {
+  try {
+    if (!(await verifyInzanTenantRequest(req, res))) return;
+    const caller = await authenticateInzanCaller(req);
+    if (!caller || !caller.isStaff) {
+      res.status(403).json({ error: 'Forbidden: Staff access required.' });
+      return;
+    }
+
+    const rawUid = String(req.body?.uid || '').trim();
+    const convertedUid = rawUid ? normalizeRfidTagServer(rawUid) : '';
+    const inputLockerId = req.body?.lockerId ? Number(req.body.lockerId) : null;
+    const inputUserId = req.body?.userId ? Number(req.body.userId) : null;
+    if (!convertedUid && !inputLockerId && !inputUserId) {
+      res.status(400).json({ error: 'Provide uid, lockerId, or userId to unassign.' });
+      return;
+    }
+
+    const frontdesk = await isFrontdeskSession();
+    const candidates = new Set(getRfidCandidatesServer(rawUid));
+
+    let mirrorMatch: { id: number; data: Record<string, any> } | null = null;
+    if (inputLockerId && inMemoryLockerDocsById.has(String(inputLockerId))) {
+      mirrorMatch = { id: inputLockerId, data: inMemoryLockerDocsById.get(String(inputLockerId))! };
+    } else if (candidates.size > 0) {
+      for (const [docId, docData] of inMemoryLockerDocsById.entries()) {
+        const keys = [
+          ...getRfidCandidatesServer(String(docData?.rfidTag || '')),
+          ...getRfidCandidatesServer(String(docData?.rawRfidTag || '')),
+        ];
+        if (keys.some((k) => candidates.has(k))) {
+          mirrorMatch = { id: Number(docId), data: docData };
+          break;
+        }
+      }
+      if (!mirrorMatch && !isQuotaShieldActive('inzanathletics')) {
+        try {
+          const inzanDb = getInzanFirestore();
+          const snap = await inzanDb.collection('lockers').where('rfidTag', '==', convertedUid).limit(1).get();
+          if (!snap.empty) {
+            const d = snap.docs[0];
+            mirrorMatch = { id: Number(d.id), data: d.data() };
+          }
+        } catch {
+          // non-blocking
+        }
+      }
+    }
+
+    let hwUser: any = null;
+    if (!frontdesk) {
+      try {
+        const uRes = await lockerApiRequest('/api/users');
+        const uList = Array.isArray(uRes?.data) ? uRes.data : Array.isArray(uRes?.data?.users) ? uRes.data.users : [];
+        if (inputUserId) {
+          hwUser = uList.find((u: any) => Number(u.id) === inputUserId) || null;
+        }
+        if (!hwUser && candidates.size > 0) {
+          hwUser =
+            uList.find((u: any) =>
+              getRfidCandidatesServer(String(u?.rfid_tag || '')).some((k) => candidates.has(k))
+            ) || null;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const resolvedLockerId =
+      inputLockerId ||
+      mirrorMatch?.id ||
+      (hwUser?.locker_id ? Number(hwUser.locker_id) : null) ||
+      null;
+    const resolvedLockerName =
+      mirrorMatch?.data?.number || (resolvedLockerId ? String(resolvedLockerId) : null);
+    const resolvedUserId =
+      inputUserId ||
+      (hwUser?.id ? Number(hwUser.id) : null) ||
+      (mirrorMatch?.data?.hardwareUserId ? Number(mirrorMatch.data.hardwareUserId) : null);
+    const resolvedRfidTag =
+      convertedUid || hwUser?.rfid_tag || mirrorMatch?.data?.rfidTag || '';
+
+    let releasedLocker = false;
+    if (resolvedLockerId) {
+      if (!frontdesk) {
+        try {
+          await lockerApiRequest(`/api/lockers/${resolvedLockerId}/unassign`, { method: 'POST' });
+          releasedLocker = true;
+        } catch {
+          // fall through to frontdesk cascade
+        }
+      }
+      if (!releasedLocker) {
+        let tok = await resolvePublicSessionTokenForLocker(resolvedLockerId);
+        if (tok) {
+          try {
+            await lockerApiRequest('/api/public/session/release', {
+              method: 'POST',
+              body: { token: tok },
+              isPublic: true,
+            });
+            releasedLocker = true;
+          } catch {
+            tok = null;
+          }
+        }
+        if (!releasedLocker) {
+          const reissued = await reissueAndLinkFrontdeskSessionToken(resolvedLockerId);
+          if (reissued?.token) {
+            try {
+              await lockerApiRequest('/api/public/session/release', {
+                method: 'POST',
+                body: { token: reissued.token },
+                isPublic: true,
+              });
+              releasedLocker = true;
+            } catch {
+              // continue
+            }
+          }
+        }
+        if (!releasedLocker) {
+          for (const attempt of [
+            { path: '/api/frontdesk/release', body: { locker_id: resolvedLockerId } },
+            { path: '/api/frontdesk/unassign', body: { locker_id: resolvedLockerId } },
+            { path: `/api/lockers/${resolvedLockerId}/unassign`, body: undefined },
+          ]) {
+            try {
+              await lockerApiRequest(attempt.path, {
+                method: 'POST',
+                ...(attempt.body ? { body: attempt.body } : {}),
+              });
+              releasedLocker = true;
+              break;
+            } catch {
+              // continue
+            }
+          }
+        }
+      }
+    }
+
+    let unregisteredHardwareUser = false;
+    if (resolvedUserId && !frontdesk) {
+      try {
+        await lockerApiRequest(`/api/users/${resolvedUserId}`, {
+          method: 'PUT',
+          body: { rfid_tag: '' },
+        });
+        unregisteredHardwareUser = true;
+      } catch {
+        // ignore
+      }
+    }
+
+    if (resolvedLockerId) {
+      await safeMirrorLockerDoc(resolvedLockerId, {
+        status: 'Available',
+        hardwareStatus: 'available',
+        assignedTo: '',
+        assignedToName: '',
+        code: '',
+        sessionToken: '',
+        rfidTag: '',
+        rawRfidTag: '',
+        hardwareUserId: null,
+        expiresAt: null,
+        updatedAt: new Date().toISOString(),
+      });
+      await writeLockerAuditLog(
+        caller,
+        'UPDATE',
+        String(resolvedLockerId),
+        `Unassigned RFID card ${resolvedRfidTag || 'unknown'} from locker #${resolvedLockerId}`
+      );
+    }
+    clearMemberStatusCache(null);
+
+    const alreadyFree = !resolvedLockerId && !resolvedUserId && !mirrorMatch;
+    const message = alreadyFree
+      ? `RFID ${resolvedRfidTag || 'card'} is not currently assigned to any locker.`
+      : releasedLocker && unregisteredHardwareUser
+      ? `Released locker ${resolvedLockerName} and unregistered RFID ${resolvedRfidTag}.`
+      : releasedLocker
+      ? `Released locker ${resolvedLockerName} and cleared RFID ${resolvedRfidTag} from CRM.${frontdesk ? ' (Note: hardware server user tag requires Admin credentials to wipe permanently.)' : ''}`
+      : unregisteredHardwareUser
+      ? `Unregistered RFID ${resolvedRfidTag} from locker user #${resolvedUserId}.`
+      : `Cleared RFID ${resolvedRfidTag} from CRM (no active locker session remained on server).`;
+
+    res.json({
+      ok: true,
+      uid: resolvedRfidTag || null,
+      releasedLockerId: resolvedLockerId || null,
+      releasedLockerName: resolvedLockerName || null,
+      releasedLocker,
+      unregisteredHardwareUser,
+      alreadyFree,
+      serverMode: frontdesk ? 'frontdesk' : 'admin',
+      message,
+    });
+  } catch (err: any) {
+    console.error('[API] [InzanLockers] POST /rfid-unassign error:', err);
+    res.status(err.status || 500).json({ error: err.message || 'Failed to unassign RFID card' });
   }
 });
 
@@ -4759,6 +5080,7 @@ inzanLockerRouter.post('/:lockerId/assign', async (req: Request, res: Response) 
         assignedToName: displayName,
         code: pin || '',
         sessionToken,
+        ...(rfidTag ? { rfidTag: normalizeRfidTagServer(String(rfidTag)), rawRfidTag: String(rfidTag).trim() } : {}),
         expiresAt: resolvedExpiry,
         updatedAt: new Date().toISOString(),
       });
@@ -4982,6 +5304,13 @@ inzanLockerRouter.post('/:lockerId/unassign', async (req: Request, res: Response
       data = resUnassign.data;
     }
 
+    if (!frontdesk && req.body?.clearRfid && req.body?.userId) {
+      await lockerApiRequest(`/api/users/${Number(req.body.userId)}`, {
+        method: 'PUT',
+        body: { rfid_tag: '' },
+      }).catch(() => {});
+    }
+
     try {
       await safeMirrorLockerDoc(lockerId, {
         status: 'Available',
@@ -4990,6 +5319,8 @@ inzanLockerRouter.post('/:lockerId/unassign', async (req: Request, res: Response
         assignedToName: '',
         code: '',
         sessionToken: '',
+        rfidTag: '',
+        rawRfidTag: '',
         hardwareUserId: null,
         expiresAt: null,
         updatedAt: new Date().toISOString(),

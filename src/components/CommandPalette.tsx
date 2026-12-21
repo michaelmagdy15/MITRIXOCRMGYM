@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useAppContext } from '../context';
-import { matchMemberAccountInfo } from '../utils/memberSearch';
+import { matchMemberAccountInfo, getClientSearchBadge } from '../utils/memberSearch';
 import { rankPackagesForSearch } from '../utils/packageSearch';
 import { getTenantId } from '../firebase';
 import { searchMembersLocalBroad } from '../services/localDb';
@@ -472,6 +472,7 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
                 const idx = indexByKey.get(`client_${client.id}`) ?? -1;
                 const isSelected = selectedIndex === idx;
                 const code = client.memberId || (client as any).leadId || (client as any).accountNumber || 'N/A';
+                const badge = getClientSearchBadge(client);
                 return (
                   <button
                     key={client.id}
@@ -495,13 +496,17 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
                         <div className="flex items-center gap-2 flex-wrap">
                           <p className="text-xs font-bold truncate">{client.name}</p>
                           <Badge className={`text-[9px] font-normal leading-none ${
-                            client.status === 'Active'
+                            badge.kind === 'active'
                               ? 'bg-green-500/10 text-green-500 border-green-500/20'
-                              : client.status === 'Lead'
-                              ? 'bg-sky-500/10 text-sky-500 border-sky-500/20'
+                              : badge.kind === 'fresh_lead'
+                              ? 'bg-sky-500/15 text-sky-500 border-sky-500/30'
+                              : badge.kind === 'lead'
+                              ? 'bg-indigo-500/10 text-indigo-500 border-indigo-500/20'
+                              : badge.kind === 'blacklisted' || badge.kind === 'expired'
+                              ? 'bg-rose-500/10 text-rose-500 border-rose-500/20'
                               : 'bg-amber-500/10 text-amber-500 border-amber-500/20'
                           }`}>
-                            #{code} • {client.status}
+                            #{code} • {badge.label}
                           </Badge>
                           <Badge variant="outline" className="text-[9px] px-1.5 py-0 h-4">
                             {matchReason}: {matchedValue}

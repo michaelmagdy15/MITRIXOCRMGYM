@@ -10,6 +10,7 @@ import { addDays, differenceInCalendarDays, parseISO, isValid, format } from 'da
 import { ClientPackage, User } from '../types';
 import { safeFormatDate, safeIsoDate } from '../utils/dateUtils';
 import { isSalesManagerUser, isGeneralManagerOrCEO } from '../utils/permissions';
+import { isWrongEntryPackage } from '../utils/memberLifecycle';
 
 /** Roles allowed to override package validity dates (Inzan date-lock policy). */
 export const canOverridePackageDates = (user: User | null | undefined): boolean =>
@@ -17,7 +18,7 @@ export const canOverridePackageDates = (user: User | null | undefined): boolean 
 
 /** Derives the top-level client fields that mirror the active package. */
 export const buildPackageUpdates = (newPkgs: ClientPackage[]): Record<string, unknown> => {
-  const activePkg = newPkgs.find(p => p.status === 'Active');
+  const activePkg = newPkgs.find(p => !isWrongEntryPackage(p) && p.status === 'Active');
   const updates: Record<string, unknown> = {
     packages: newPkgs,
     sessionsRemaining: activePkg ? (activePkg.sessionsRemaining !== undefined ? activePkg.sessionsRemaining : 0) : 0,

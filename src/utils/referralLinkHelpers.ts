@@ -155,10 +155,20 @@ export function resolveReferrerClient(
   }
 
   const raw = client as any;
-  const explicitId = String(raw.referredByClientId || raw.invitedByClientId || '').trim();
-  const refField = String(client.referredBy || '').trim();
-  const refMemberId = getCleanId(raw.referredByMemberId || '');
-  const refName = String(client.referredByName || '').trim();
+  const explicitId = String(
+    raw.referredByClientId ||
+      raw.invitedByClientId ||
+      raw.invitedById ||
+      raw.hostMemberId ||
+      raw.inviterClientId ||
+      raw.inviterId ||
+      ''
+  ).trim();
+  const refField = String(client.referredBy || raw.invitedBy || '').trim();
+  const refMemberId = getCleanId(raw.referredByMemberId || raw.invitedByMemberId || '');
+  const refName = String(
+    client.referredByName || raw.invitedByName || raw.hostName || raw.inviterName || ''
+  ).trim();
 
   if (!explicitId && !refField && !refMemberId && !refName) {
     return { referrerClientId: null, referrerClient: null, referrerLabel: null, referrerMemberId: null };
@@ -238,6 +248,37 @@ export function resolveReferrerClient(
     referrerLabel: fallbackLabel || null,
     referrerMemberId: refMemberId || null,
   };
+}
+
+export function getAttributionSourceKind(
+  client: any,
+  explicitSource?: string
+): 'referral' | 'invitation' | null {
+  const candidates = [
+    explicitSource,
+    client?.source,
+    client?.comeFromType,
+    client?.comeFrom,
+    client?.come_from,
+    client?.advertisingSource,
+    client?.leadSource,
+  ]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  for (const val of candidates) {
+    if (val.includes('invitation') || val.includes('invite')) return 'invitation';
+  }
+  for (const val of candidates) {
+    if (val.includes('referral') || val.includes('referred')) return 'referral';
+  }
+  if (client?.invitedByClientId || client?.invitedByName || client?.hostMemberId || client?.hostName) {
+    return 'invitation';
+  }
+  if (client?.referredByClientId || client?.referredByName || client?.referredBy) {
+    return 'referral';
+  }
+  return null;
 }
 
 const referralCache = new WeakMap<

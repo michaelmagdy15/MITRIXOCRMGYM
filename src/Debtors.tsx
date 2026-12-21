@@ -17,6 +17,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Search, DollarSign, Download, User, Calendar, Phone, MapPin, CreditCard, ArrowUpDown, Plus, Calculator } from 'lucide-react';
+import { BlacklistQuickButton } from './components/BlacklistActionTools';
 import {
   splitInstallmentsEvenly,
   addInstallmentRowAndResplit,
@@ -585,6 +586,7 @@ export default function Debtors() {
                                 #{client.memberId}
                               </Badge>
                             )}
+                            {client && <BlacklistQuickButton client={client} compact />}
                           </div>
                           {client?.phone ? (
                             <button

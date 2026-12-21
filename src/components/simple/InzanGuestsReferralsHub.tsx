@@ -25,6 +25,8 @@ import { buildReferralRelationships } from '../../utils/referralLinkHelpers';
 import { getEgyptPhoneVariants, normalizeEgyptPhone } from '../../utils/phoneUtils';
 import { safeFormatDate } from '../../utils/dateUtils';
 import { openWhatsAppChat } from '../../utils/whatsappTemplates';
+import { BlacklistQuickButton } from '../BlacklistActionTools';
+import { SourceWithReferrerLink } from '../SourceWithReferrerLink';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -836,10 +838,14 @@ export function InzanGuestsReferralsHub({ onSelectClientProfile }: InzanGuestsRe
                         <p className="text-xs text-muted-foreground mt-1">
                           Phone: <span className="font-mono text-foreground">{lead.phone || '—'}</span>
                         </p>
-                        <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                          Source: {(lead as any).advertisingSource || lead.source || 'Walk-In'}
-                          {lead.referredByName ? ` · Host: ${lead.referredByName}` : ''}
-                        </p>
+                        <div className="text-[11px] text-muted-foreground mt-0.5 flex items-center flex-wrap gap-1.5">
+                          <span>Source:</span>
+                          <SourceWithReferrerLink
+                            client={lead}
+                            sourceOverride={(lead as any).advertisingSource || lead.source || 'Walk-In'}
+                            compact
+                          />
+                        </div>
                       </div>
                       <Badge variant="secondary" className="font-mono text-[10px] shrink-0">
                         {(lead as any).leadId || 'LEAD'}
@@ -851,6 +857,7 @@ export function InzanGuestsReferralsHub({ onSelectClientProfile }: InzanGuestsRe
                         {lead.createdAt ? safeFormatDate(lead.createdAt, 'dd MMM yyyy', '') : '—'}
                       </span>
                       <div className="flex items-center gap-1.5">
+                        <BlacklistQuickButton client={lead} compact />
                         {lead.phone && (
                           <Button
                             type="button"

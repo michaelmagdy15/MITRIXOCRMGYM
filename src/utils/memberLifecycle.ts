@@ -91,7 +91,17 @@ function isPrimaryHierarchy(pkg: Partial<ClientPackage>): boolean {
   return true;
 }
 
+export function isWrongEntryPackage(pkg: Partial<ClientPackage> | null | undefined): boolean {
+  if (!pkg) return false;
+  if ((pkg as any).isWrongEntry === true) return true;
+  const st = String(pkg.status || '').trim().toLowerCase();
+  if (st === 'wrong entry' || st === 'wrongentry' || st === 'wrong_entry') return true;
+  const subType = String(pkg.subscriptionType || '').trim().toLowerCase();
+  return subType === 'wrongentry' || subType === 'wrong entry' || subType === 'wrong_entry';
+}
+
 function isPackageCancelledOrVoid(pkg: Partial<ClientPackage>): boolean {
+  if (isWrongEntryPackage(pkg)) return true;
   const st = String(pkg.status || '').trim().toLowerCase();
   return st === 'cancelled' || st === 'void' || st === 'refunded' || st === 'deleted';
 }

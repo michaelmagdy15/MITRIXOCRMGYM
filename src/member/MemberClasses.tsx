@@ -20,6 +20,8 @@ import { useSettings } from '../contexts/SettingsContext';
 import StrikeWeeklyScheduleView from '../components/StrikeWeeklyScheduleView';
 import { isBookingCutoffExceeded, getBookingCutoffMinutes, formatCutoffBadgeText } from '../utils/bookingCutoff';
 import CalendarSyncButton from '../components/CalendarSyncButton';
+import { canClientBookSgfClass, getClientSgfEnrollments, isSgfClassSchedule, isSgfOnlyClient } from '../utils/sgfScope';
+import { safeFormatDate } from '../utils/dateUtils';
 
 export default function MemberClasses({ client, onSwitchToStore }: { client: Client | null; onSwitchToStore?: (packageId?: string) => void }) {
   const { branding, bookingWindow, branches } = useSettings();
@@ -265,10 +267,14 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
     return { start, end };
   };
 
+  const sgfOnlyClient = useMemo(() => isSgfOnlyClient(client), [client]);
+  const sgfEnrollments = useMemo(() => (sgfOnlyClient ? getClientSgfEnrollments(client) : []), [sgfOnlyClient, client]);
+
   // Filter classes for selected date, client tier/category, and branch
   const filteredClasses = useMemo(() => {
+    const scopedPool = sgfOnlyClient ? classes.filter((c) => isSgfClassSchedule(c)) : classes;
     if (categoryFilter === 'booked') {
-      const booked = classes.filter(c => isClassBookedByClient(c));
+      const booked = scopedPool.filter(c => isClassBookedByClient(c));
       booked.sort((a, b) => {
         const da = getClassDateStr(a) || '';
         const db = getClassDateStr(b) || '';
@@ -278,7 +284,7 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
       return booked;
     }
 
-    return classes.filter(c => {
+    return scopedPool.filter(c => {
       try {
         const dateStr = getClassDateStr(c);
         if (!dateStr) return false;
@@ -589,6 +595,32 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
             </span>
           </div>
 
+          {/* SGF-Only Enrollment Banner */}
+          {sgfOnlyClient && (
+            <div className="mb-3 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <Badge className="bg-amber-500 text-black font-black uppercase text-[10px]">
+                  SGF Academy Access Only
+                </Badge>
+                <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-300">
+                  Single-class enrollment
+                </span>
+              </div>
+              {sgfEnrollments.length > 0 ? (
+                sgfEnrollments.map((en) => (
+                  <div key={`${en.programKey}_${en.paidDate}`} className="text-xs text-foreground flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold">{en.programName}</span>
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      Paid: {en.paidDate ? safeFormatDate(en.paidDate, 'dd MMM yyyy') : '—'} · Expires: {en.expiryDate ? safeFormatDate(en.expiryDate, 'dd MMM yyyy') : '—'}
+                    </span>
+                  </div>
+                ))
+              ) : (
+                <p className="text-xs text-muted-foreground">No active SGF class enrollment found.</p>
+              )}
+            </div>
+          )}
+
           {/* ─── Class Cards ─── */}
           <AnimatePresence mode="popLayout" initial={false}>
             <motion.div
@@ -653,6 +685,9 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
                 ) : false;
                 const isFull = (gymClass.attendees || []).length >= gymClass.capacity;
                 const spotsLeft = Math.max(0, gymClass.capacity - (gymClass.attendees || []).length);
+                const sgfAccess = isSgfClassSchedule(gymClass)
+                  ? canClientBookSgfClass(client, gymClass)
+                  : { allowed: true, allowedPrograms: [] as string[] };
 
                 return (
                   <Card key={gymClass.id} className={`border rounded-2xl shadow-xs transition-all ${
@@ -815,6 +850,16 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
                             disabled={true}
                           >
                             Booking Closed
+                          </Button>
+                        ) : !sgfAccess.allowed ? (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-8 text-[11px] font-semibold rounded-xl px-3 opacity-70 cursor-not-allowed text-amber-500 border border-amber-500/30 bg-amber-500/10"
+                            disabled={true}
+                            title={sgfAccess.reason}
+                          >
+                            {sgfAccess.allowedPrograms.length > 0 ? `${sgfAccess.allowedPrograms[0]} Only` : 'Locked (SGF)'}
                           </Button>
                         ) : (
                           <Button

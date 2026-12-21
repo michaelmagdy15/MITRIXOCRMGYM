@@ -2224,9 +2224,16 @@ export function isStudioManagerUser(user: User | null | undefined): boolean {
  */
 export function isSgfAcademyOwnerUser(user: User | null | undefined): boolean {
   if (!user) return false;
+  const id = (user.id || '').trim().toLowerCase();
+  const email = (user.email || '').trim().toLowerCase();
   const title = (user.jobTitle || '').trim().toLowerCase();
   const name = (user.name || '').trim().toLowerCase();
+  const role = String(user.role || '').trim().toLowerCase();
   if (
+    role === 'sgf_owner' ||
+    id === 'redgits-rep-ezzat-heidar' ||
+    email === 'ezzat-heidar@inzanathletics.com' ||
+    /\bezzat\s+(?:heidar|haidar)\b/i.test(name) ||
     title.includes('sgf') ||
     title.includes('mma academy') ||
     title.includes('academy owner') ||

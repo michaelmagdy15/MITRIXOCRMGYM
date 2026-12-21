@@ -382,14 +382,14 @@ function buildClientTextSearchPredicate(
     params.push(`%${tok}%`);
     const pIdx = `$${params.length}`;
     tokenConds.push(
-      `(name ILIKE ${pIdx} OR normalized_phone ILIKE ${pIdx} OR phone ILIKE ${pIdx} OR member_id ILIKE ${pIdx} OR barcode ILIKE ${pIdx} OR card_id ILIKE ${pIdx} OR redgits_id ILIKE ${pIdx} OR lead_id ILIKE ${pIdx} OR doc_id ILIKE ${pIdx} OR email_lower ILIKE ${pIdx})`
+      `(name ILIKE ${pIdx} OR normalized_phone ILIKE ${pIdx} OR phone ILIKE ${pIdx} OR COALESCE(data->>'mobile', '') ILIKE ${pIdx} OR COALESCE(data->>'whatsapp', '') ILIKE ${pIdx} OR COALESCE(data->>'accountNumber', '') ILIKE ${pIdx} OR member_id ILIKE ${pIdx} OR barcode ILIKE ${pIdx} OR card_id ILIKE ${pIdx} OR redgits_id ILIKE ${pIdx} OR lead_id ILIKE ${pIdx} OR doc_id ILIKE ${pIdx} OR email_lower ILIKE ${pIdx})`
     );
   }
 
   if (parsed.isNumericLike && parsed.coreDigits.length >= 3) {
     params.push(`%${parsed.coreDigits}%`);
     const cIdx = `$${params.length}`;
-    const coreExpr = `(normalized_phone ILIKE ${cIdx} OR phone ILIKE ${cIdx} OR member_id ILIKE ${cIdx} OR barcode ILIKE ${cIdx} OR card_id ILIKE ${cIdx} OR redgits_id ILIKE ${cIdx} OR doc_id ILIKE ${cIdx})`;
+    const coreExpr = `(normalized_phone ILIKE ${cIdx} OR phone ILIKE ${cIdx} OR COALESCE(data->>'mobile', '') ILIKE ${cIdx} OR COALESCE(data->>'whatsapp', '') ILIKE ${cIdx} OR COALESCE(data->>'accountNumber', '') ILIKE ${cIdx} OR member_id ILIKE ${cIdx} OR lead_id ILIKE ${cIdx} OR barcode ILIKE ${cIdx} OR card_id ILIKE ${cIdx} OR redgits_id ILIKE ${cIdx} OR doc_id ILIKE ${cIdx})`;
     if (tokenConds.length > 1) {
       return `(${coreExpr} OR (${tokenConds.join(' AND ')}))`;
     }
@@ -431,8 +431,8 @@ export async function pgSearchClients(
       }>(
         `SELECT doc_id, data, created_at, updated_at
          FROM clients
-         WHERE tenant_id = $1 AND ${searchPred}
-         ORDER BY is_deleted ASC, (merged_into IS NOT NULL) ASC, updated_at DESC
+         WHERE tenant_id = $1 AND NOT is_deleted AND status_lower <> 'merged' AND merged_into IS NULL AND ${searchPred}
+         ORDER BY updated_at DESC
          LIMIT 160`,
         params
       );
@@ -458,6 +458,49 @@ export async function pgSearchClients(
         .map((item) => (options.includeFull ? item.doc : projectSlimClientDoc(item.doc)));
 
       return { docs, total: scored.length, source: 'postgres' };
+    },
+    { poolFactory: options.poolFactory }
+  );
+}
+
+export async function pgGetRecentLeads(
+  env: PostgresEnvBindings,
+  tenantId: string,
+  options: {
+    limit?: number;
+    poolFactory?: PgPoolFactory;
+  } = {}
+): Promise<{ docs: StoredDoc[]; total: number; source: 'postgres' }> {
+  const limit = Math.max(1, Math.min(25, Math.floor(options.limit ?? 10)));
+  return withTenantTx(
+    env,
+    tenantId,
+    async (tx, safeTenant) => {
+      const res = await tx.query<{
+        doc_id: string;
+        data: unknown;
+        created_at: string | number;
+        updated_at: string | number;
+      }>(
+        `SELECT doc_id, data, created_at, updated_at
+         FROM clients
+         WHERE tenant_id = $1
+           AND NOT is_deleted
+           AND status_lower = 'lead'
+           AND merged_into IS NULL
+         ORDER BY COALESCE(NULLIF(created_at_iso, ''), TO_CHAR(TO_TIMESTAMP(created_at / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) DESC, created_at DESC
+         LIMIT $2`,
+        [safeTenant, limit]
+      );
+      const docs = res.rows.map((r) =>
+        projectSlimClientDoc({
+          id: r.doc_id,
+          data: parseJsonbObj(r.data),
+          createdAt: Number(r.created_at),
+          updatedAt: Number(r.updated_at),
+        })
+      );
+      return { docs, total: docs.length, source: 'postgres' };
     },
     { poolFactory: options.poolFactory }
   );

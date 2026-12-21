@@ -58,7 +58,12 @@ export function computeMemberBenefitsSummary(
   now: Date = new Date()
 ): MemberBenefitsSummary {
   const clientPackages: ClientPackage[] = Array.isArray(client.packages) ? client.packages : [];
-  const activeClientPackages = clientPackages.filter((cp) => cp.status === 'Active' || cp.status === 'Hold');
+  const activeClientPackages = clientPackages.filter(
+    (cp) =>
+      !(cp as any).isWrongEntry &&
+      String(cp.subscriptionType || '').toLowerCase() !== 'wrongentry' &&
+      (cp.status === 'Active' || cp.status === 'Hold')
+  );
 
   const findCataloguePkg = (name?: string): Package | undefined => {
     if (!name) return undefined;

@@ -197,7 +197,7 @@ export function scoreClientDocMatch(
   }
 
   if (scope === 'all') {
-    const phoneVals = [normVal(d.phone), normVal(d.normalized_phone)].filter(Boolean);
+    const phoneVals = [normVal(d.phone), normVal(d.normalized_phone), normVal(d.mobile), normVal(d.whatsapp), normVal(d.parentPhone)].filter(Boolean);
     for (const p of phoneVals) {
       const pDigits = p.replace(/\D/g, '');
       if (isNumericLike && digitsOnly) {
@@ -277,7 +277,7 @@ export function extractClientFtsFields(
   data: Record<string, unknown>
 ): ClientFtsFields {
   const d = data || {};
-  const rawPhones = [normVal(d.phone), normVal(d.normalized_phone)].filter(Boolean);
+  const rawPhones = [normVal(d.phone), normVal(d.normalized_phone), normVal(d.mobile), normVal(d.whatsapp), normVal(d.parentPhone)].filter(Boolean);
   const phoneTokens = new Set<string>();
   for (const p of rawPhones) {
     phoneTokens.add(p);

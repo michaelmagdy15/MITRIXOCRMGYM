@@ -81,6 +81,8 @@ import {
 } from './lib/d1FirestoreAdapter';
 import { BLACKLIST_REP_ID, BLACKLIST_REP_NAME, isClientBlacklisted } from './utils/blacklist';
 import { BlacklistRestoreButton } from './components/sales/BlacklistRestoreControls';
+import { BlacklistQuickButton, BulkBlacklistButton } from './components/BlacklistActionTools';
+import { SourceWithReferrerLink } from './components/SourceWithReferrerLink';
 import { downloadFile } from './utils/download';
 import { resolvePaymentCategory } from './utils/paymentCategories';
 import { matchesPhoneSearch, normalizeEgyptPhone } from './utils/phoneUtils';
@@ -4076,41 +4078,46 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                     )}
                   </div>
                   <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const shouldMaskPhone =
-                          currentUser?.role === 'rep' &&
-                          !isFrontDeskUser(currentUser) &&
-                          !isSalesManagerUser(currentUser) &&
-                          !can('members.view_contact_info') &&
-                          client.assignedTo !== currentUser.id;
-                        if (shouldMaskPhone) return;
-                        openClickToCallModal({
-                          clientId: client.id,
-                          memberId: client.memberId,
-                          name: client.name,
-                          phone: client.phone,
-                          backupPhone: client.backupPhone,
-                          status: client.status,
-                          branch: client.branch,
-                          packageType: client.packageType,
-                          source: client.source,
-                        });
-                      }}
-                      className="inline-flex items-center text-blue-600 dark:text-blue-400 font-semibold hover:underline cursor-pointer"
-                      title="Click to Call"
-                    >
-                      <Phone className="h-3 w-3 mr-1" />
-                      {currentUser?.role === 'rep' &&
-                      !isFrontDeskUser(currentUser) &&
-                      !isSalesManagerUser(currentUser) &&
-                      !can('members.view_contact_info') &&
-                      client.assignedTo !== currentUser.id
-                        ? '**********'
-                        : client.phone}
-                    </button>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const shouldMaskPhone =
+                            currentUser?.role === 'rep' &&
+                            !isFrontDeskUser(currentUser) &&
+                            !isSalesManagerUser(currentUser) &&
+                            !can('members.view_contact_info') &&
+                            client.assignedTo !== currentUser.id;
+                          if (shouldMaskPhone) return;
+                          openClickToCallModal({
+                            clientId: client.id,
+                            memberId: client.memberId,
+                            name: client.name,
+                            phone: client.phone,
+                            backupPhone: client.backupPhone,
+                            status: client.status,
+                            branch: client.branch,
+                            packageType: client.packageType,
+                            source: client.source,
+                          });
+                        }}
+                        className="inline-flex items-center text-blue-600 dark:text-blue-400 font-semibold hover:underline cursor-pointer"
+                        title="Click to Call"
+                      >
+                        <Phone className="h-3 w-3 mr-1" />
+                        {currentUser?.role === 'rep' &&
+                        !isFrontDeskUser(currentUser) &&
+                        !isSalesManagerUser(currentUser) &&
+                        !can('members.view_contact_info') &&
+                        client.assignedTo !== currentUser.id
+                          ? '**********'
+                          : client.phone}
+                      </button>
+                      {(client.source || (client as any).comeFromType || (client as any).referredByName || (client as any).invitedByName) && (
+                        <SourceWithReferrerLink client={client} allClients={clients} compact />
+                      )}
+                    </div>
                   </div>
                 </div>
               </TableCell>
@@ -4273,6 +4280,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                   }}>
                     <FileText className="h-4 w-4" />
                   </Button>
+                  <BlacklistQuickButton client={client} compact />
                   <Button
                     variant="outline"
                     size="sm"
@@ -5433,6 +5441,11 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                   <Button variant="outline" size="sm" className="bg-background text-primary border-primary/20 hover:bg-primary/5" onClick={() => setIsBulkPackageDialogOpen(true)}>
                     <RefreshCw className="h-4 w-4 mr-2" /> Change Package
                   </Button>
+                  <BulkBlacklistButton
+                    selectedIds={selectedClientIds}
+                    selectedClients={clients.filter((c) => selectedClientIds.includes(c.id))}
+                    onCompleted={() => setSelectedClientIds([])}
+                  />
                   {canDeleteRecords && (
                     <Button variant="destructive" size="sm" onClick={handleBulkDelete}>
                       <Trash2 className="h-4 w-4 mr-2" /> {t('common.delete_selected')}

@@ -16,6 +16,8 @@ export interface MasterClassDefinition {
   updatedAt?: string;
   createdBy?: string;
   createdByName?: string;
+  academyScope?: 'sgf' | 'inzan';
+  sgfProgramKey?: string;
 }
 
 export interface ClassSchedule {
@@ -58,6 +60,8 @@ export interface ClassSchedule {
   instructorNoShowMarkedAt?: string;
   instructorNoShowMarkedBy?: string;
   instructorNoShowReason?: string;
+  academyScope?: 'sgf' | 'inzan';
+  sgfProgramKey?: string;
 }
 
 export type BookingStatus = 'booked' | 'waitlisted' | 'waitlist' | 'cancelled' | 'no-show' | 'attended';

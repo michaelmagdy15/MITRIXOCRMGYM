@@ -265,9 +265,16 @@ export const getMemberCategory = (client: any): MemberCategory => {
 
   // Check packages array (Strike Gym stores active packages here)
   if (Array.isArray(client.packages) && client.packages.length > 0) {
+    const validPkgs = client.packages.filter(
+      (p: any) =>
+        p &&
+        p.isWrongEntry !== true &&
+        String(p.status || '').toLowerCase() !== 'wrong entry' &&
+        String(p.subscriptionType || '').toLowerCase() !== 'wrongentry'
+    );
     const activeFirst = [
-      ...client.packages.filter((p: any) => String(p?.status || '').toLowerCase() === 'active'),
-      ...client.packages.filter((p: any) => String(p?.status || '').toLowerCase() !== 'active'),
+      ...validPkgs.filter((p: any) => String(p?.status || '').toLowerCase() === 'active'),
+      ...validPkgs.filter((p: any) => String(p?.status || '').toLowerCase() !== 'active'),
     ];
     for (const pkg of activeFirst) {
       const inferred = inferCategoryFromPackageName(String(pkg?.packageName || pkg?.name || ''));

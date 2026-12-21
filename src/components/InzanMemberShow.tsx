@@ -32,6 +32,7 @@ import {
   normalizeBasePackageName,
   resolvePackageUpgradeNote,
 } from '../utils/inzanNote2Helpers';
+import { isWrongEntryPackage } from '../utils/memberLifecycle';
 import { mergeMemberTimelineEntries } from '../utils/memberTimeline';
 import { Textarea } from '@/components/ui/textarea';
 import { auth, db, getTenantId } from '../firebase';
@@ -49,7 +50,9 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { addAuditLog } from '../services/auditService';
 import { resolveCoachAssignmentInfo, notifyCoachClientAssigned } from '../services/transactionService';
 import { canReassignMemberSalesRep, isSalesManagerUser, isGeneralManagerOrCEO, isFitnessManagerUser } from '../utils/permissions';
-import { Trash2, CalendarClock, TrendingUp, Key, ExternalLink } from 'lucide-react';
+import { Trash2, CalendarClock, TrendingUp, Key, ExternalLink, RotateCcw, AlertOctagon } from 'lucide-react';
+import { BlacklistQuickButton } from './BlacklistActionTools';
+import { SourceWithReferrerLink } from './SourceWithReferrerLink';
 import { MemberGuestInvitationsTab } from './member/MemberGuestInvitationsTab';
 import { createMemberReferralWithProfile } from '../services/guestReferralService';
 import { resolveReferralTargetClient, resolveReferrerClient, getReferralsByReferrerId } from '../utils/referralLinkHelpers';
@@ -273,12 +276,13 @@ export function InzanMemberShow({
   const canAdjustDates = canOverridePackageDates(currentUser);
   const canDeleteMemberPackage = ['crm_admin', 'super_admin', 'admin'].includes((currentUser?.role || '').toLowerCase());
   const [adjustPkgId, setAdjustPkgId] = useState<string | null>(null);
-  const [deletePkgTarget, setDeletePkgTarget] = useState<{
+  const [wrongEntryTarget, setWrongEntryTarget] = useState<{
     id?: string;
     packageName: string;
     startDate?: string;
     isLegacyOnly?: boolean;
   } | null>(null);
+  const [wrongEntryReason, setWrongEntryReason] = useState<string>('Wrong entry');
   const isLeadAccount = (client.status || '').toLowerCase().trim() === 'lead';
   const resolvedTypeOfClient = React.useMemo(() => {
     const explicit = String(client.typeOfClient || '').trim();
@@ -2013,6 +2017,8 @@ export function InzanMemberShow({
               </select>
             </div>
 
+            <BlacklistQuickButton client={client} size="sm" className="h-9 px-3 rounded-xl" />
+
             <Button
               variant="outline"
               size="sm"
@@ -3431,7 +3437,8 @@ export function InzanMemberShow({
                   View Primary &amp; Secondary packages, who created them &amp; when, upgrade/renew, transfer, and edit within 24h.
                 </p>
               </div>
-              <div className="flex gap-2">
+              <div className="flex items-center gap-2">
+                <BlacklistQuickButton client={client} size="xs" className="h-8" />
                 <Button
                   onClick={handleAddPackageClick}
                   className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs h-8 gap-1"
@@ -3501,11 +3508,12 @@ export function InzanMemberShow({
                       /^\d{4}-\d{2}-\d{2}$/.test(pkgStartDay) &&
                       pkgStartDay > todayDay;
                     const isQueued = (pkg as any).status === 'Queued' || Boolean((pkg as any).isQueuedRenewal) || isFutureActiveRenewal;
-                    const isFrozenPkg = pkg.status === 'Hold' || (pkg as any).status === 'Frozen' || Boolean((pkg as any).isOnHold);
-                    const isExpired = isPackageExpired(pkg);
+                    const isWrongEntry = isWrongEntryPackage(pkg);
+                    const isFrozenPkg = !isWrongEntry && (pkg.status === 'Hold' || (pkg as any).status === 'Frozen' || Boolean((pkg as any).isOnHold));
+                    const isExpired = !isWrongEntry && isPackageExpired(pkg);
                     const upgradeInfo = resolvePackageUpgradeNote(pkg, clientPayments);
-                    const isUpgradedPkg = upgradeInfo.isUpgraded && (isExpired || String(pkg.status || '').toLowerCase() === 'expired');
-                    const isActive = !isExpired && !isFrozenPkg && (pkg.status === 'Active' || isQueued);
+                    const isUpgradedPkg = !isWrongEntry && upgradeInfo.isUpgraded && (isExpired || String(pkg.status || '').toLowerCase() === 'expired');
+                    const isActive = !isWrongEntry && !isExpired && !isFrozenPkg && (pkg.status === 'Active' || isQueued);
                     const isEditingThisPkg = editingPkgId === pkg.id;
                     const isTransferringThisPkg = transferPkgId === pkg.id;
                     const pkgDaysLeft = getDaysRemainingToRenew(pkg.endDate, pkg.startDate, pkg.packageName);
@@ -3536,48 +3544,59 @@ export function InzanMemberShow({
                       <div
                         key={pkg.id || idx}
                         className={`p-6 rounded-xl border-l-4 border space-y-4 shadow-sm ${
-                          isUpgradedPkg
-                            ? 'bg-violet-500/10 border-l-violet-500 border-violet-500/45'
-                            : isExpired
-                              ? 'bg-rose-500/10 border-l-rose-600 border-rose-500/45'
-                              : isFrozenPkg
-                                ? 'bg-amber-500/10 border-l-amber-500 border-amber-500/40'
-                                : isActive
-                                  ? isSecondary
-                                    ? 'bg-indigo-500/5 border-l-indigo-500 border-border'
-                                    : 'bg-muted/10 border-l-emerald-500 border-border'
-                                  : 'bg-muted/5 border-l-zinc-500 border-border/70 opacity-90'
+                          isWrongEntry
+                            ? 'bg-amber-500/[0.08] border-l-amber-500 border-amber-500/50 opacity-85'
+                            : isUpgradedPkg
+                              ? 'bg-violet-500/10 border-l-violet-500 border-violet-500/45'
+                              : isExpired
+                                ? 'bg-rose-500/10 border-l-rose-600 border-rose-500/45'
+                                : isFrozenPkg
+                                  ? 'bg-amber-500/10 border-l-amber-500 border-amber-500/40'
+                                  : isActive
+                                    ? isSecondary
+                                      ? 'bg-indigo-500/5 border-l-indigo-500 border-border'
+                                      : 'bg-muted/10 border-l-emerald-500 border-border'
+                                    : 'bg-muted/5 border-l-zinc-500 border-border/70 opacity-90'
                         }`}
                       >
                         {/* Package Header + Primary/Secondary Badge + 24h Lock Status */}
                         <div className="flex flex-wrap justify-between items-start gap-3">
                           <div>
                             <div className="flex flex-wrap items-center gap-2">
+                              {isWrongEntry && (
+                                <Badge className="bg-amber-500 text-black font-black uppercase tracking-wider text-[10px] shadow-xs">
+                                  <AlertOctagon className="h-3 w-3 mr-1" /> Wrong Entry
+                                </Badge>
+                              )}
                               <Badge className={`text-[10px] font-bold uppercase ${
-                                isUpgradedPkg
-                                  ? 'bg-violet-700/85 text-white'
-                                  : isExpired
-                                    ? 'bg-rose-700/85 text-white'
-                                    : isSecondary
-                                      ? 'bg-indigo-600 text-white'
-                                      : 'bg-emerald-600 text-white'
+                                isWrongEntry
+                                  ? 'bg-zinc-600 text-white line-through'
+                                  : isUpgradedPkg
+                                    ? 'bg-violet-700/85 text-white'
+                                    : isExpired
+                                      ? 'bg-rose-700/85 text-white'
+                                      : isSecondary
+                                        ? 'bg-indigo-600 text-white'
+                                        : 'bg-emerald-600 text-white'
                               }`}>
                                 {isSecondary ? 'Secondary Package (PT / Add-On)' : 'Primary Package (Membership)'}
                               </Badge>
                               <span className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase ${
-                                isUpgradedPkg
-                                  ? 'bg-violet-600 text-white shadow-xs'
-                                  : isExpired
-                                    ? 'bg-rose-600 text-white shadow-xs'
-                                    : isFrozenPkg
-                                      ? 'text-amber-700 dark:text-amber-300 bg-amber-500/20 border border-amber-500/35'
-                                      : isQueued
-                                        ? 'text-sky-600 bg-sky-500/15 border border-sky-500/30'
-                                        : isActive
-                                          ? 'text-emerald-500 bg-emerald-500/10'
-                                          : 'text-muted-foreground bg-muted'
+                                isWrongEntry
+                                  ? 'bg-rose-500/20 text-rose-500 border border-rose-500/40'
+                                  : isUpgradedPkg
+                                    ? 'bg-violet-600 text-white shadow-xs'
+                                    : isExpired
+                                      ? 'bg-rose-600 text-white shadow-xs'
+                                      : isFrozenPkg
+                                        ? 'text-amber-700 dark:text-amber-300 bg-amber-500/20 border border-amber-500/35'
+                                        : isQueued
+                                          ? 'text-sky-600 bg-sky-500/15 border border-sky-500/30'
+                                          : isActive
+                                            ? 'text-emerald-500 bg-emerald-500/10'
+                                            : 'text-muted-foreground bg-muted'
                               }`}>
-                                {isUpgradedPkg ? 'Upgraded' : isExpired ? 'Expired' : isQueued ? 'Early Renewal / Queued' : pkg.status}
+                                {isWrongEntry ? 'Excluded / Struck Through' : isUpgradedPkg ? 'Upgraded' : isExpired ? 'Expired' : isQueued ? 'Early Renewal / Queued' : pkg.status}
                               </span>
                               {Number((pkg as any).stackCount || 1) > 1 && (
                                 <Badge variant="outline" className="text-[10px] bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-500/40 font-extrabold">
@@ -3597,7 +3616,24 @@ export function InzanMemberShow({
                                 </Badge>
                               )}
                             </div>
-                            <h4 className={`text-lg font-bold mt-2 ${isUpgradedPkg ? 'text-violet-600 dark:text-violet-300' : isExpired ? 'text-rose-600 dark:text-rose-300' : 'text-foreground'}`}>{pkg.packageName}</h4>
+                            <h4 className={`text-lg font-bold mt-2 ${
+                              isWrongEntry
+                                ? 'line-through decoration-2 decoration-rose-500 text-amber-700 dark:text-amber-300'
+                                : isUpgradedPkg
+                                ? 'text-violet-600 dark:text-violet-300'
+                                : isExpired
+                                ? 'text-rose-600 dark:text-rose-300'
+                                : 'text-foreground'
+                            }`}>
+                              {pkg.packageName}
+                            </h4>
+                            {isWrongEntry && (
+                              <p className="mt-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-500/15 border border-amber-500/35 rounded-md px-2.5 py-1 inline-block">
+                                Marked Wrong Entry by {(pkg as any).wrongEntryBy || 'Staff'}
+                                {(pkg as any).wrongEntryAt ? ` · ${formatCairoDateTime((pkg as any).wrongEntryAt)}` : ''}
+                                {(pkg as any).wrongEntryReason ? ` — ${(pkg as any).wrongEntryReason}` : ''}
+                              </p>
+                            )}
                             {isUpgradedPkg && (
                               <div className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-md bg-violet-500/15 border border-violet-500/35 text-[11px] font-bold text-violet-700 dark:text-violet-300">
                                 <span>↗ {upgradeInfo.note || 'Upgraded'}</span>
@@ -3616,35 +3652,39 @@ export function InzanMemberShow({
                           </div>
                           <div className="text-right">
                             <span className={`text-xl sm:text-2xl font-black ${
-                              isUpgradedPkg
-                                ? 'text-violet-500'
-                                : isExpired
-                                  ? 'text-rose-500'
-                                  : isSecondary
-                                    ? 'text-indigo-500'
-                                    : isQueued
-                                      ? 'text-sky-500'
-                                      : isFrozenPkg
-                                        ? 'text-amber-500'
-                                        : 'text-emerald-500'
+                              isWrongEntry
+                                ? 'line-through decoration-2 decoration-rose-500 text-amber-500'
+                                : isUpgradedPkg
+                                  ? 'text-violet-500'
+                                  : isExpired
+                                    ? 'text-rose-500'
+                                    : isSecondary
+                                      ? 'text-indigo-500'
+                                      : isQueued
+                                        ? 'text-sky-500'
+                                        : isFrozenPkg
+                                          ? 'text-amber-500'
+                                          : 'text-emerald-500'
                             }`}>
-                              {isUpgradedPkg
-                                ? 'Upgraded'
-                                : isExpired
-                                  ? 'Expired'
-                                  : isSecondary
-                                    ? `${pkg.sessionsRemaining ?? 0} / ${(pkg as any).totalSessions ?? pkg.sessionsTotal ?? pkg.sessionsRemaining ?? 0} Sessions`
-                                    : isQueued
-                                      ? `${pkgDaysLeft} Days (Starts ${safeFormatDate(pkg.startDate, 'dd MMM yyyy')})`
-                                      : isActive
-                                        ? `${pkgDaysLeft} Days to Renew`
-                                        : 'Expired'}
+                              {isWrongEntry
+                                ? 'Wrong Entry'
+                                : isUpgradedPkg
+                                  ? 'Upgraded'
+                                  : isExpired
+                                    ? 'Expired'
+                                    : isSecondary
+                                      ? `${pkg.sessionsRemaining ?? 0} / ${(pkg as any).totalSessions ?? pkg.sessionsTotal ?? pkg.sessionsRemaining ?? 0} Sessions`
+                                      : isQueued
+                                        ? `${pkgDaysLeft} Days (Starts ${safeFormatDate(pkg.startDate, 'dd MMM yyyy')})`
+                                        : isActive
+                                          ? `${pkgDaysLeft} Days to Renew`
+                                          : 'Expired'}
                             </span>
                           </div>
                         </div>
 
                         {/* Dates & Creation Audit Trail */}
-                        <div className="grid grid-cols-2 md:grid-cols-6 gap-4 pt-3 border-t border-border text-xs">
+                        <div className={`grid grid-cols-2 md:grid-cols-6 gap-4 pt-3 border-t border-border text-xs ${isWrongEntry ? 'line-through decoration-rose-500/70' : ''}`}>
                           <div>
                             <span className="text-muted-foreground block font-medium">Start Date:</span>
                             <span className="font-bold text-foreground">{safeFormatDate(pkg.startDate, 'dd MMM yyyy')}</span>
@@ -3970,23 +4010,57 @@ export function InzanMemberShow({
                               <CalendarClock className="h-3.5 w-3.5 mr-1" /> Admin Date Override
                             </Button>
                           )}
-                          {canDeleteMemberPackage && (
+                          {!isWrongEntry ? (
                             <Button
                               size="sm"
-                              variant="ghost"
-                              className="text-xs h-7 text-rose-600 hover:text-rose-700 hover:bg-rose-500/10"
-                              onClick={() =>
-                                setDeletePkgTarget({
+                              variant="outline"
+                              className="text-xs h-7 border-amber-500/45 text-amber-600 dark:text-amber-400 hover:bg-amber-500/15 font-bold"
+                              onClick={() => {
+                                setWrongEntryReason('Wrong entry');
+                                setWrongEntryTarget({
                                   id: pkg.id,
                                   packageName: pkg.packageName || 'this package',
                                   startDate: pkg.startDate,
                                   isLegacyOnly: !client.packages || client.packages.length === 0,
-                                })
-                              }
+                                });
+                              }}
+                              title="Keep visible with strike-through and exclude from active membership (never deletes)"
                             >
-                              <Trash2 className="h-3.5 w-3.5 mr-1" /> Delete
+                              <AlertOctagon className="h-3.5 w-3.5 mr-1" /> Wrong Entry
                             </Button>
-                          )}
+                          ) : canDeleteMemberPackage ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="text-xs h-7 border-emerald-500/45 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/15 font-bold"
+                              onClick={async () => {
+                                try {
+                                  const existingPkgs = client.packages || [];
+                                  const updated = existingPkgs.map((p) => {
+                                    if (p.id !== pkg.id) return p;
+                                    const restoredStatus = (p as any).previousStatus || 'Active';
+                                    return {
+                                      ...p,
+                                      status: restoredStatus,
+                                      isWrongEntry: false,
+                                      subscriptionType: p.subscriptionType === 'wrongentry' ? 'new' : p.subscriptionType,
+                                      wrongEntryAt: undefined,
+                                      wrongEntryBy: undefined,
+                                      wrongEntryReason: undefined,
+                                    };
+                                  });
+                                  await onUpdateClient(client.id, buildPackageUpdates(updated as any) as Partial<Client>);
+                                  await addAuditLog('UPDATE', 'PACKAGE_RECORD', client.id, `Restored Wrong Entry package "${pkg.packageName}" for ${client.name}`, currentUser?.name);
+                                  toast.success('Package restored from Wrong Entry.');
+                                } catch (err) {
+                                  console.error('[InzanMemberShow] Failed to undo wrong entry:', err);
+                                  toast.error('Failed to restore package.');
+                                }
+                              }}
+                            >
+                              <RotateCcw className="h-3.5 w-3.5 mr-1" /> Undo Wrong Entry
+                            </Button>
+                          ) : null}
                         </div>
                       </div>
                     );
@@ -4781,13 +4855,13 @@ export function InzanMemberShow({
                 <span className="text-muted-foreground">Emergency Contact:</span>
                 <span className="font-bold text-foreground">{client.emergencyContactName || '—'}</span>
               </div>
-              <div className="flex justify-between border-b border-border pb-2">
+              <div className="flex justify-between items-center border-b border-border pb-2 gap-2">
                 <span className="text-muted-foreground">Advertising Source:</span>
-                <span className="font-bold text-foreground">{client.advertisingSource || '—'}</span>
+                <SourceWithReferrerLink client={client} allClients={ctxAllClients} sourceOverride={client.advertisingSource || undefined} />
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between items-center gap-2">
                 <span className="text-muted-foreground">Lead Source:</span>
-                <span className="font-bold text-foreground">{client.source || '—'}</span>
+                <SourceWithReferrerLink client={client} allClients={ctxAllClients} sourceOverride={client.source || undefined} />
               </div>
             </div>
           </div>
@@ -5136,47 +5210,65 @@ export function InzanMemberShow({
       />
 
       <ConfirmDialog
-        isOpen={!!deletePkgTarget}
-        onOpenChange={(open) => { if (!open) setDeletePkgTarget(null); }}
-        title="Delete Package"
-        description={`Are you sure you want to permanently delete "${deletePkgTarget?.packageName || 'this package'}" from ${client.name}? This action cannot be undone.`}
-        variant="destructive"
-        confirmText="Yes, Delete"
+        isOpen={!!wrongEntryTarget}
+        onOpenChange={(open) => { if (!open) setWrongEntryTarget(null); }}
+        title="Mark Package as Wrong Entry"
+        description={`"${wrongEntryTarget?.packageName || 'this package'}" will NOT be deleted. It stays visible on ${client.name}'s profile with a strike-through line and a highlighted WRONG ENTRY badge, and is excluded from active membership and expiry calculations.`}
+        variant="default"
+        confirmText="Mark as Wrong Entry"
         onConfirm={async () => {
-          if (!deletePkgTarget) return;
+          if (!wrongEntryTarget) return;
+          const nowIso = new Date().toISOString();
+          const actorName = currentUser?.name || currentUser?.email || 'Staff';
+          const reason = wrongEntryReason.trim() || 'Wrong entry';
           try {
-            if (deletePkgTarget.isLegacyOnly) {
-              await onUpdateClient(client.id, {
-                packages: [],
-                packageType: '',
-                membershipExpiry: '',
-                status: 'Expired',
-              } as Partial<Client>);
+            if (wrongEntryTarget.isLegacyOnly) {
+              const legacyWrongPkg = {
+                id: wrongEntryTarget.id || `wrong_${Date.now()}`,
+                packageName: wrongEntryTarget.packageName,
+                startDate: wrongEntryTarget.startDate || (client as any).joinDate || client.startDate || '',
+                endDate: (client as any).expiryDate || client.membershipExpiry || '',
+                status: 'Wrong Entry' as const,
+                isWrongEntry: true,
+                subscriptionType: 'wrongentry' as const,
+                previousStatus: client.status || 'Active',
+                wrongEntryAt: nowIso,
+                wrongEntryBy: actorName,
+                wrongEntryReason: reason,
+              };
+              await onUpdateClient(client.id, buildPackageUpdates([legacyWrongPkg as any]) as Partial<Client>);
             } else {
               const existingPkgs = client.packages || [];
-              const hasIdMatch = Boolean(deletePkgTarget.id && existingPkgs.some(p => p.id === deletePkgTarget.id));
-              let removedFallback = false;
-              const updated = existingPkgs.filter((p) => {
-                if (hasIdMatch) return p.id !== deletePkgTarget.id;
-                if (
-                  !removedFallback &&
-                  p.packageName === deletePkgTarget.packageName &&
-                  String(p.startDate || '') === String(deletePkgTarget.startDate || '')
-                ) {
-                  removedFallback = true;
-                  return false;
-                }
-                return true;
+              const hasIdMatch = Boolean(wrongEntryTarget.id && existingPkgs.some(p => p.id === wrongEntryTarget.id));
+              let updatedFallback = false;
+              const updated = existingPkgs.map((p) => {
+                const isMatch = hasIdMatch
+                  ? p.id === wrongEntryTarget.id
+                  : !updatedFallback &&
+                    p.packageName === wrongEntryTarget.packageName &&
+                    String(p.startDate || '') === String(wrongEntryTarget.startDate || '');
+                if (!isMatch) return p;
+                updatedFallback = true;
+                return {
+                  ...p,
+                  previousStatus: p.status,
+                  status: 'Wrong Entry' as const,
+                  isWrongEntry: true,
+                  subscriptionType: 'wrongentry' as const,
+                  wrongEntryAt: nowIso,
+                  wrongEntryBy: actorName,
+                  wrongEntryReason: reason,
+                };
               });
-              await onUpdateClient(client.id, buildPackageUpdates(updated) as Partial<Client>);
+              await onUpdateClient(client.id, buildPackageUpdates(updated as any) as Partial<Client>);
             }
-            await addAuditLog('DELETE', 'PACKAGE_RECORD', client.id, `Deleted package "${deletePkgTarget.packageName}" from ${client.name}`, currentUser?.name);
-            toast.success('Package deleted.');
+            await addAuditLog('UPDATE', 'PACKAGE_RECORD', client.id, `Marked package "${wrongEntryTarget.packageName}" as Wrong Entry on ${client.name} (${reason})`, actorName);
+            toast.success('Package marked as Wrong Entry (kept visible with strike-through).');
           } catch (err) {
-            console.error('[InzanMemberShow] Failed to delete package:', err);
-            toast.error('Failed to delete package.');
+            console.error('[InzanMemberShow] Failed to mark package as wrong entry:', err);
+            toast.error('Failed to mark package as Wrong Entry.');
           } finally {
-            setDeletePkgTarget(null);
+            setWrongEntryTarget(null);
           }
         }}
       />
