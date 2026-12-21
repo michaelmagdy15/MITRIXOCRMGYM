@@ -33,7 +33,12 @@ import {
 } from 'recharts';
 import { db, getTenantId } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
+import { useSettings } from '../contexts/SettingsContext';
 import { useAppData } from '../context';
+import { Switch } from '@/components/ui/switch';
+import { Label } from '@/components/ui/label';
+import { toast } from 'sonner';
+import { isValidMetaPixelId, sendMetaPixelTestEvent } from '../services/metaPixelService';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -57,7 +62,7 @@ import {
 
 type TelemetryTab = 'radar' | 'media' | 'staff' | 'features' | 'perf' | 'logs';
 type TimeRange = 'live' | 'today' | '7d';
-type RadarFilter = 'all' | 'online' | 'member' | 'staff' | 'coach' | 'mobile' | 'desktop';
+type RadarFilter = 'all' | 'online' | 'visitor' | 'member' | 'staff' | 'coach' | 'mobile' | 'desktop';
 type LogFilter = 'all' | 'audit' | 'click' | 'screen' | 'issues';
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
@@ -143,6 +148,7 @@ interface LiveTelemetryDashboardProps {
 
 export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ tenant }) => {
   const { currentUser } = useAuth();
+  const { storefrontConfig, updateStorefrontConfig } = useSettings();
   const { allClients = [], payments = [] } = useAppData();
   const resolvedTenant = tenant || getTenantId();
   const allowed = canAccessLiveTelemetry(currentUser?.email, resolvedTenant);
@@ -168,6 +174,67 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
   const [logSearch, setLogSearch] = useState('');
   const [selectedSession, setSelectedSession] = useState<LiveTelemetrySession | null>(null);
   const [campaignSpend, setCampaignSpend] = useState<Record<string, string>>({});
+  const [pixelIdDraft, setPixelIdDraft] = useState<string>('');
+  const [pixelEnabledDraft, setPixelEnabledDraft] = useState<boolean>(false);
+  const [pixelTestCodeDraft, setPixelTestCodeDraft] = useState<string>('');
+  const [whatsappLeadDraft, setWhatsappLeadDraft] = useState<string>('');
+  const [savingPixel, setSavingPixel] = useState<boolean>(false);
+
+  useEffect(() => {
+    const mkt = storefrontConfig?.marketing;
+    setPixelIdDraft(mkt?.metaPixelId || '');
+    setPixelEnabledDraft(Boolean(mkt?.metaPixelEnabled));
+    setPixelTestCodeDraft(mkt?.metaTestEventCode || '');
+    setWhatsappLeadDraft(mkt?.whatsappLeadNumber || '');
+  }, [
+    storefrontConfig?.marketing?.metaPixelId,
+    storefrontConfig?.marketing?.metaPixelEnabled,
+    storefrontConfig?.marketing?.metaTestEventCode,
+    storefrontConfig?.marketing?.whatsappLeadNumber,
+  ]);
+
+  const handleSaveMetaPixel = async () => {
+    const cleanId = pixelIdDraft.trim();
+    if (pixelEnabledDraft && !isValidMetaPixelId(cleanId)) {
+      toast.error('Please enter a valid numeric Meta Pixel ID (8–20 digits).');
+      return;
+    }
+    setSavingPixel(true);
+    try {
+      await updateStorefrontConfig({
+        marketing: {
+          ...storefrontConfig?.marketing,
+          metaPixelId: cleanId,
+          metaPixelEnabled: pixelEnabledDraft,
+          metaTestEventCode: pixelTestCodeDraft.trim(),
+          whatsappLeadNumber: whatsappLeadDraft.trim(),
+        },
+      });
+      toast.success(
+        pixelEnabledDraft
+          ? `Meta Pixel ${cleanId} saved and active on your storefront.`
+          : 'Meta Pixel settings saved (tracking paused).'
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to save Meta Pixel settings.');
+    } finally {
+      setSavingPixel(false);
+    }
+  };
+
+  const handleSendPixelTest = () => {
+    const cleanId = pixelIdDraft.trim();
+    if (!isValidMetaPixelId(cleanId)) {
+      toast.error('Enter a valid numeric Meta Pixel ID (8–20 digits) first.');
+      return;
+    }
+    const res = sendMetaPixelTestEvent(cleanId, pixelTestCodeDraft.trim() || undefined);
+    if (res.sent) {
+      toast.success(`Test Lead event sent (ID: ${res.eventId}). Check Meta Events Manager → Test Events.`);
+    } else {
+      toast.error('Could not dispatch test event.');
+    }
+  };
 
   const fetchTelemetry = useCallback(async () => {
     if (!allowed) return;
@@ -326,6 +393,7 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
     const q = search.trim().toLowerCase();
     return snapshot.allSessionsSorted.filter((s) => {
       if (radarFilter === 'online' && lastUpdatedAt - (s.lastSeenAt || 0) > 120_000) return false;
+      if (radarFilter === 'visitor' && s.audience !== 'visitor') return false;
       if (radarFilter === 'member' && s.audience !== 'member') return false;
       if (radarFilter === 'staff' && s.audience !== 'staff') return false;
       if (radarFilter === 'coach' && s.audience !== 'coach') return false;
@@ -523,7 +591,7 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
             </div>
             <div className="text-2xl font-black tabular-nums">{snapshot.activeToday}</div>
             <div className="text-[11px] text-muted-foreground">
-              {snapshot.byAudience.member}M · {snapshot.byAudience.staff}S · {snapshot.byAudience.coach}C
+              {snapshot.byAudience.visitor || 0}V · {snapshot.byAudience.member}M · {snapshot.byAudience.staff}S · {snapshot.byAudience.coach}C
             </div>
           </CardContent>
         </Card>
@@ -646,6 +714,7 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
                 [
                   { id: 'all', label: 'All' },
                   { id: 'online', label: 'Online Now' },
+                  { id: 'visitor', label: 'Visitors' },
                   { id: 'member', label: 'Members' },
                   { id: 'staff', label: 'Staff' },
                   { id: 'coach', label: 'Coaches' },
@@ -744,7 +813,85 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
       {/* TAB 2: MEDIA BUYING & ADS INTELLIGENCE */}
       {activeTab === 'media' && (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Meta Pixel & Lead Tracking Live Setup */}
+          <Card className={pixelEnabledDraft && isValidMetaPixelId(pixelIdDraft) ? 'border-emerald-500/35 bg-emerald-500/5' : 'border-amber-500/35 bg-amber-500/5'}>
+            <CardHeader className="pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-sm flex items-center gap-2">
+                    <Megaphone className="h-4 w-4 text-emerald-400" />
+                    Meta Pixel &amp; Lead Generation Tracking
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Paste your Meta Pixel ID to track PageView, ViewContent, AddToCart, InitiateCheckout, Lead &amp; Purchase automatically across the storefront.
+                  </CardDescription>
+                </div>
+                <Badge
+                  variant="outline"
+                  className={
+                    storefrontConfig?.marketing?.metaPixelEnabled && isValidMetaPixelId(storefrontConfig?.marketing?.metaPixelId)
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400 text-[10px] font-bold'
+                      : 'border-amber-500/40 bg-amber-500/15 text-amber-400 text-[10px] font-bold'
+                  }
+                >
+                  {storefrontConfig?.marketing?.metaPixelEnabled && isValidMetaPixelId(storefrontConfig?.marketing?.metaPixelId)
+                    ? `Active · Pixel ${storefrontConfig.marketing.metaPixelId}`
+                    : 'Not Connected'}
+                </Badge>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+                <div className="space-y-1">
+                  <Label htmlFor="telemetry-pixel-id" className="text-[11px] font-bold">Meta Pixel ID (numeric)</Label>
+                  <Input
+                    id="telemetry-pixel-id"
+                    value={pixelIdDraft}
+                    onChange={(e) => setPixelIdDraft(e.target.value)}
+                    placeholder="e.g. 123456789012345"
+                    className="h-9 text-xs bg-background font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="telemetry-test-code" className="text-[11px] font-bold">Test Event Code (optional)</Label>
+                  <Input
+                    id="telemetry-test-code"
+                    value={pixelTestCodeDraft}
+                    onChange={(e) => setPixelTestCodeDraft(e.target.value)}
+                    placeholder="e.g. TEST12345"
+                    className="h-9 text-xs bg-background font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="telemetry-wa-lead" className="text-[11px] font-bold">WhatsApp Lead Number (optional)</Label>
+                  <Input
+                    id="telemetry-wa-lead"
+                    value={whatsappLeadDraft}
+                    onChange={(e) => setWhatsappLeadDraft(e.target.value)}
+                    placeholder="e.g. 201001234567"
+                    className="h-9 text-xs bg-background font-mono"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 h-9 px-3 rounded-lg border bg-background">
+                  <span className="text-xs font-semibold">Enable Pixel</span>
+                  <Switch checked={pixelEnabledDraft} onCheckedChange={setPixelEnabledDraft} />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="button" size="sm" disabled={savingPixel} onClick={handleSaveMetaPixel} className="h-8 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white">
+                  {savingPixel ? 'Saving…' : 'Save & Activate Pixel'}
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={handleSendPixelTest} className="h-8 text-xs font-bold">
+                  Send Test Event
+                </Button>
+                <span className="text-[11px] text-muted-foreground">
+                  Events auto-fired: <strong>PageView</strong>, <strong>ViewContent</strong>, <strong>AddToCart</strong>, <strong>InitiateCheckout</strong>, <strong>Lead</strong>, <strong>CompleteRegistration</strong>, <strong>Purchase</strong>
+                </span>
+              </div>
+            </CardContent>
+          </Card>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             <Card>
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm flex items-center gap-2">
@@ -804,6 +951,42 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
                     </div>
                   </div>
                 ))}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-rose-400" />
+                  Where Visitors Stop (Drop-Off Screens)
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Exact last screen seen for public visitors and members before leaving
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2 pt-2">
+                {snapshot.mediaBuying.exitScreens.length === 0 ? (
+                  <div className="text-xs text-muted-foreground py-6 text-center">
+                    No visitor exit screens recorded yet.
+                  </div>
+                ) : (
+                  snapshot.mediaBuying.exitScreens.map((row) => (
+                    <div key={row.label} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <span className="font-mono text-[11px] text-foreground truncate">{row.label}</span>
+                        <span className="tabular-nums text-muted-foreground whitespace-nowrap">
+                          <strong className="text-foreground">{row.count}</strong> · {row.pct}%
+                        </span>
+                      </div>
+                      <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-rose-500/80 transition-all"
+                          style={{ width: `${Math.max(4, row.pct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))
+                )}
               </CardContent>
             </Card>
           </div>
@@ -1121,6 +1304,42 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
                 )}
               </CardContent>
             </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-rose-400" />
+                  Where Visitors Stop (Drop-Off Screens)
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Exact last screen seen for public visitors and members before leaving
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2 pt-2">
+                {snapshot.mediaBuying.exitScreens.length === 0 ? (
+                  <div className="text-xs text-muted-foreground py-6 text-center">
+                    No visitor exit screens recorded yet.
+                  </div>
+                ) : (
+                  snapshot.mediaBuying.exitScreens.map((row) => (
+                    <div key={row.label} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <span className="font-mono text-[11px] text-foreground truncate">{row.label}</span>
+                        <span className="tabular-nums text-muted-foreground whitespace-nowrap">
+                          <strong className="text-foreground">{row.count}</strong> · {row.pct}%
+                        </span>
+                      </div>
+                      <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-rose-500/80 transition-all"
+                          style={{ width: `${Math.max(4, row.pct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))
+                )}
+              </CardContent>
+            </Card>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -1160,6 +1379,42 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
                     <span>{row.label}</span><span className="font-bold">×{row.count}</span>
                   </Badge>
                 ))}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-rose-400" />
+                  Where Visitors Stop (Drop-Off Screens)
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Exact last screen seen for public visitors and members before leaving
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2 pt-2">
+                {snapshot.mediaBuying.exitScreens.length === 0 ? (
+                  <div className="text-xs text-muted-foreground py-6 text-center">
+                    No visitor exit screens recorded yet.
+                  </div>
+                ) : (
+                  snapshot.mediaBuying.exitScreens.map((row) => (
+                    <div key={row.label} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <span className="font-mono text-[11px] text-foreground truncate">{row.label}</span>
+                        <span className="tabular-nums text-muted-foreground whitespace-nowrap">
+                          <strong className="text-foreground">{row.count}</strong> · {row.pct}%
+                        </span>
+                      </div>
+                      <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-rose-500/80 transition-all"
+                          style={{ width: `${Math.max(4, row.pct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))
+                )}
               </CardContent>
             </Card>
           </div>
@@ -1229,6 +1484,42 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
                 )}
               </CardContent>
             </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-rose-400" />
+                  Where Visitors Stop (Drop-Off Screens)
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Exact last screen seen for public visitors and members before leaving
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2 pt-2">
+                {snapshot.mediaBuying.exitScreens.length === 0 ? (
+                  <div className="text-xs text-muted-foreground py-6 text-center">
+                    No visitor exit screens recorded yet.
+                  </div>
+                ) : (
+                  snapshot.mediaBuying.exitScreens.map((row) => (
+                    <div key={row.label} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <span className="font-mono text-[11px] text-foreground truncate">{row.label}</span>
+                        <span className="tabular-nums text-muted-foreground whitespace-nowrap">
+                          <strong className="text-foreground">{row.count}</strong> · {row.pct}%
+                        </span>
+                      </div>
+                      <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-rose-500/80 transition-all"
+                          style={{ width: `${Math.max(4, row.pct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))
+                )}
+              </CardContent>
+            </Card>
           </div>
         </div>
       )}
@@ -1294,6 +1585,42 @@ export const LiveTelemetryDashboard: React.FC<LiveTelemetryDashboardProps> = ({ 
                     <Badge key={vp.label} variant="secondary" className="text-[10px] font-mono">{vp.label} ({vp.count})</Badge>
                   ))}
                 </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-rose-400" />
+                  Where Visitors Stop (Drop-Off Screens)
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Exact last screen seen for public visitors and members before leaving
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2 pt-2">
+                {snapshot.mediaBuying.exitScreens.length === 0 ? (
+                  <div className="text-xs text-muted-foreground py-6 text-center">
+                    No visitor exit screens recorded yet.
+                  </div>
+                ) : (
+                  snapshot.mediaBuying.exitScreens.map((row) => (
+                    <div key={row.label} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <span className="font-mono text-[11px] text-foreground truncate">{row.label}</span>
+                        <span className="tabular-nums text-muted-foreground whitespace-nowrap">
+                          <strong className="text-foreground">{row.count}</strong> · {row.pct}%
+                        </span>
+                      </div>
+                      <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-rose-500/80 transition-all"
+                          style={{ width: `${Math.max(4, row.pct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))
+                )}
               </CardContent>
             </Card>
           </div>

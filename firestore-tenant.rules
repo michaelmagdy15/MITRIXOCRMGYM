@@ -778,7 +778,8 @@ service cloud.firestore {
 
     match /pendingAccounts/{docId} {
       allow create: if true;
-      allow read, update, delete: if isTenantAdmin();
+      allow read, update: if isTenantStaff();
+      allow delete: if isTenantAdmin();
     }
 
     match /passwordResetRequests/{docId} {
@@ -949,9 +950,13 @@ service cloud.firestore {
       allow update, delete: if isTenantAdmin();
     }
 
-    // LIVE TELEMETRY & SURVEILLANCE (Strike: strictly Michael & Magd Gallab read-only)
+    // LIVE TELEMETRY & SURVEILLANCE (Strike: strictly Michael & Magd Gallab read-only; anonymous visitor writes strictly scoped)
     match /live_telemetry_sessions/{sessionId} {
-      allow create, update: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow create, update: if (isAuthenticated() && request.resource.data.userId == request.auth.uid)
+        || (request.auth == null
+          && request.resource.data.audience == 'visitor'
+          && request.resource.data.userId is string
+          && request.resource.data.userId.matches('^visitor_[a-zA-Z0-9_-]{8,40}$'));
       allow read: if isAuthenticated()
         && request.auth.token.email != null
         && request.auth.token.email.lower() in ['michaelmitry13@gmail.com', 'magd.gallab@gmail.com'];
@@ -959,7 +964,13 @@ service cloud.firestore {
     }
 
     match /live_telemetry_events/{eventId} {
-      allow create, update: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow create, update: if (isAuthenticated() && request.resource.data.userId == request.auth.uid)
+        || (request.auth == null
+          && request.resource.data.audience == 'visitor'
+          && request.resource.data.userId is string
+          && request.resource.data.userId.matches('^visitor_[a-zA-Z0-9_-]{8,40}$')
+          && request.resource.data.events is list
+          && request.resource.data.events.size() <= 40);
       allow read: if isAuthenticated()
         && request.auth.token.email != null
         && request.auth.token.email.lower() in ['michaelmitry13@gmail.com', 'magd.gallab@gmail.com'];

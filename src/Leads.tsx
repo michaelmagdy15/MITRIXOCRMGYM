@@ -179,12 +179,12 @@ function Leads() {
     }
   }, [prefilledLeadData, setPrefilledLeadData]);
 
-  // Auto-ingest QR / Entrance Kiosk guest registrations straight into CRM Leads (zero manual bottleneck)
+  // Auto-ingest storefront & QR guest registrations straight into CRM Leads (both Strike & INZAN)
   const ingestedGuestIdsRef = useRef<Set<string>>(new Set());
   const clientsForGuestDedupRef = useRef(clients);
   clientsForGuestDedupRef.current = clients;
   useEffect(() => {
-    if (!isInzan || !currentUser || currentUser.role === 'client') return;
+    if (!currentUser || currentUser.role === 'client') return;
     const q = query(collection(db, 'pendingAccounts'), limit(60));
     const unsub = onSnapshot(
       q,
@@ -204,14 +204,24 @@ function Leads() {
               clientsForGuestDedupRef.current.some((c) => String(c.phone || '').replace(/\D/g, '').slice(-10) === digits);
 
             if (!alreadyInClients) {
+              const attr = guest.acquisitionAttribution || null;
+              const campaignTag = attr?.utmCampaign ? ` · Campaign: ${attr.utmCampaign}` : '';
+              const channelTag = attr?.channel ? ` (${attr.channel})` : '';
+              const interestTag = guest.interest ? ` · Program: ${guest.interest}` : '';
+              const branchTag = guest.branch ? ` · Branch: ${guest.branch}` : '';
+              const summaryNote = guest.notes || `Storefront Trial/Callback${interestTag}${branchTag}${campaignTag}${channelTag}`;
               await addClientWithId({
                 id: '',
                 name: guest.name || 'Guest Visitor',
                 phone: guest.phone || '',
                 email: guest.email || '',
-                source: (guest.leadSource as LeadSource) || 'Walk-in',
+                branch: guest.branch || undefined,
+                interest: guest.interest || undefined,
+                source: (guest.leadSource as LeadSource) || 'Website',
+                acquisitionAttribution: attr,
+                notes: summaryNote,
                 status: 'Lead',
-                stage: 'Trial/Visit',
+                stage: guest.stage || 'New',
                 isGuestRegistration: true,
                 createdAt: guest.createdAt || nowIso,
                 updatedAt: nowIso,
@@ -222,14 +232,14 @@ function Leads() {
               promotedAt: nowIso,
             });
           } catch (err) {
-            console.warn('[Leads] QR Guest auto-ingest deferred:', err);
+            console.warn('[Leads] Guest auto-ingest deferred:', err);
           }
         });
       },
       () => {}
     );
     return () => unsub();
-  }, [isInzan, currentUser?.id, currentUser?.role]);
+  }, [currentUser?.id, currentUser?.role]);
 
   const [isConvertDialogOpen, setIsConvertDialogOpen] = useState(false);
   const [leadToConvert, setLeadToConvert] = useState<Client | null>(null);

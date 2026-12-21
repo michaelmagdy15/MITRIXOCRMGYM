@@ -1555,6 +1555,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const normalizedPhone = normalizeEgyptPhone(profileData.phone || '') || String(profileData.phone || '').trim();
       const cleanEmail = email.trim().toLowerCase();
       const clientRef = doc(collection(db, 'clients'));
+      const { getStoredAcquisitionAttribution, mapAttributionToLeadSource } = await import('../services/liveTelemetryService');
+      const attr = getStoredAcquisitionAttribution();
       const newClient = {
         id: clientRef.id,
         name: profileData.name.trim(),
@@ -1563,6 +1565,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         email: cleanEmail,
         authEmail: cleanEmail,
         status: 'Lead',
+        source: mapAttributionToLeadSource(attr),
+        acquisitionAttribution: attr || null,
         onboardingPending: true,
         stage: 'New',
         memberId: newMemberId,

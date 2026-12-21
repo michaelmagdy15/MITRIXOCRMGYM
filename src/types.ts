@@ -1318,6 +1318,13 @@ export interface BranchLocation {
   cutoffMinutes?: number;
 }
 
+export interface StorefrontMarketingConfig {
+  metaPixelId?: string;
+  metaPixelEnabled?: boolean;
+  metaTestEventCode?: string;
+  whatsappLeadNumber?: string;
+}
+
 export interface StorefrontConfig {
   heroSlides: HeroSlide[];
   sections: StorefrontSection[];
@@ -1340,6 +1347,7 @@ export interface StorefrontConfig {
   ctaText: string;
   ctaTextMember: string;
   branchLocations?: BranchLocation[];
+  marketing?: StorefrontMarketingConfig;
 }
 
 export * from './types/corporate';

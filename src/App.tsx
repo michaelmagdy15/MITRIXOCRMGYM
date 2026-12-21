@@ -56,6 +56,7 @@ import { isD1AdapterActive, searchClientsFastD1, fetchRecentLeadsFastD1 } from '
 import { initGlobalErrorTelemetry } from './services/errorTelemetry';
 import {
   canAccessLiveTelemetry,
+  getOrCreateVisitorId,
   initLiveTelemetry,
   resolveTelemetryAudience,
   stopLiveTelemetry,
@@ -1182,10 +1183,19 @@ function AppContent() {
     } catch {}
   }, [currentUser?.id]);
 
-  // Live Telemetry: tracks Members, Coaches, and Staff (Mobile App + PC) silently.
+  // Live Telemetry: tracks Anonymous Storefront Visitors, Members, Coaches, and Staff (Mobile App + PC) silently.
   React.useEffect(() => {
     if (!currentUser?.id) {
-      stopLiveTelemetry();
+      const pathLow = (typeof window !== 'undefined' ? window.location.pathname : '/').toLowerCase();
+      const isAuthScreen = pathLow.includes('login') || pathLow.includes('signin');
+      initLiveTelemetry({
+        userId: getOrCreateVisitorId(),
+        userName: 'Public Visitor',
+        email: '',
+        role: 'visitor',
+        audience: 'visitor',
+        currentScreen: isAuthScreen ? 'auth:login' : 'storefront:landing',
+      });
       return;
     }
     const audience = resolveTelemetryAudience(currentUser.role);

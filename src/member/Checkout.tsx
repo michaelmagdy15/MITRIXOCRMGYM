@@ -16,6 +16,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useLanguage } from '../contexts/LanguageContext';
+import { trackMetaPixelEvent } from '../services/metaPixelService';
+import {
+  getOrCreateVisitorId,
+  getStoredAcquisitionAttribution,
+  trackTelemetryFunnelStep,
+} from '../services/liveTelemetryService';
 
 export default function Checkout({ open, onOpenChange }: { open: boolean, onOpenChange: (open: boolean) => void }) {
   const { t } = useLanguage();
@@ -57,6 +63,8 @@ export default function Checkout({ open, onOpenChange }: { open: boolean, onOpen
   // Auto-set the initial step when modal opens
   useEffect(() => {
     if (open) {
+      trackMetaPixelEvent('InitiateCheckout', { value: totalPrice, currency: 'EGP', num_items: items.length, content_ids: items.map((i) => i.pkg.id) });
+      trackTelemetryFunnelStep('started_checkout', `${items.length} item(s)`);
       if (currentUser) {
         setStep('details');
       } else {
@@ -124,6 +132,9 @@ export default function Checkout({ open, onOpenChange }: { open: boolean, onOpen
       if (createdId) {
         setClientDocId(createdId);
       }
+      trackMetaPixelEvent('CompleteRegistration', { content_name: 'Storefront Registration' }, `reg_${createdId || Date.now()}`);
+      trackMetaPixelEvent('Lead', { content_name: 'Account Registration' }, `lead_reg_${createdId || Date.now()}`);
+      trackTelemetryFunnelStep('lead_captured', 'Checkout Registration');
       // Success: Auto-logged in, will advance to 'details' step
     } catch (err: any) {
       setError(err.message || 'Failed to register account.');
@@ -188,11 +199,15 @@ export default function Checkout({ open, onOpenChange }: { open: boolean, onOpen
 
       // Also create a structured booking request in the `bookingRequests` collection
       const buyerEmail = email || regEmail || currentUser?.email || '';
-      await addDoc(collection(db, 'bookingRequests'), {
+      const attr = getStoredAcquisitionAttribution();
+      const visitorId = getOrCreateVisitorId();
+      const reqRef = await addDoc(collection(db, 'bookingRequests'), {
         clientName: name,
         clientPhone: phone,
         clientEmail: buyerEmail,
         clientId,
+        visitorId,
+        acquisitionAttribution: attr || null,
         items: items.map(i => ({
           packageId: i.pkg.id,
           packageName: i.pkg.name,
@@ -212,6 +227,8 @@ export default function Checkout({ open, onOpenChange }: { open: boolean, onOpen
         status: 'Pending',
         createdAt: new Date().toISOString()
       });
+      trackMetaPixelEvent('Purchase', { value: totalPrice, currency: 'EGP', content_ids: items.map((i) => i.pkg.id), num_items: items.length }, `order_${reqRef.id}`);
+      trackTelemetryFunnelStep('order_submitted', `${totalPrice} EGP`);
 
       // Trigger push notification to admins
       try {

@@ -10,10 +10,20 @@ import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useTheme } from '../contexts/ThemeContext';
-import { Calendar, MapPin, Clock, Bell, LogIn, LogOut, ShieldAlert, Dumbbell, Map, MessageSquare, ChevronRight, X, Tag, RefreshCcw, ArrowUpRight, Info, ShoppingCart, Building2, Star, Gift, Megaphone, UserPlus, Users, User, LayoutDashboard, Sun, Moon, Sparkles, Search, Filter, SlidersHorizontal, RotateCcw } from 'lucide-react';
+import { Calendar, MapPin, Clock, Bell, LogIn, LogOut, ShieldAlert, Dumbbell, Map, MessageSquare, ChevronRight, X, Tag, RefreshCcw, ArrowUpRight, Info, ShoppingCart, Building2, Star, Gift, Megaphone, UserPlus, Users, User, LayoutDashboard, Sun, Moon, Sparkles, Search, Filter, SlidersHorizontal, RotateCcw, Phone, CheckCircle2, MessageCircle } from 'lucide-react';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { Label } from '@/components/ui/label';
 import { Client, Package, StorefrontConfig } from '../types';
 import { getTenantId, db } from '../firebase';
-import { collection, query, where, onSnapshot } from 'firebase/firestore';
+import { addDoc, collection, query, where, onSnapshot } from 'firebase/firestore';
+import { trackMetaPixelEvent } from '../services/metaPixelService';
+import {
+  getOrCreateVisitorId,
+  getStoredAcquisitionAttribution,
+  initLiveTelemetry,
+  mapAttributionToLeadSource,
+  trackTelemetryFunnelStep,
+} from '../services/liveTelemetryService';
 import { format, addDays, parseISO, isToday, isSameDay, startOfDay } from 'date-fns';
 
 const STRIKE_STORAGE_IMG = {
@@ -244,6 +254,119 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
   }, []);
 
   const [selectedPackage, setSelectedPackage] = useState<Package | null>(null);
+
+  // Frictionless "Book a Trial / Request Callback" phone lead capture state
+  const [trialOpen, setTrialOpen] = useState(false);
+  const [trialName, setTrialName] = useState('');
+  const [trialPhone, setTrialPhone] = useState('');
+  const [trialBranch, setTrialBranch] = useState('');
+  const [trialInterest, setTrialInterest] = useState('Adults Boxing');
+  const [trialSubmitting, setTrialSubmitting] = useState(false);
+  const [trialSubmitted, setTrialSubmitted] = useState(false);
+  const [trialError, setTrialError] = useState('');
+
+  // Track storefront tab views & package detail views in Live Telemetry + Meta Pixel
+  useEffect(() => {
+    const scr = `storefront:${activeTab}`;
+    if (!currentUser?.id) {
+      initLiveTelemetry({
+        userId: getOrCreateVisitorId(),
+        userName: 'Public Visitor',
+        email: '',
+        role: 'visitor',
+        audience: 'visitor',
+        currentScreen: scr,
+      });
+    }
+    trackMetaPixelEvent('PageView');
+  }, [activeTab, currentUser?.id]);
+
+  useEffect(() => {
+    if (!selectedPackage) return;
+    trackMetaPixelEvent('ViewContent', {
+      content_name: selectedPackage.name,
+      content_ids: [selectedPackage.id],
+      content_type: 'product',
+      value: selectedPackage.price,
+      currency: 'EGP',
+    });
+    trackTelemetryFunnelStep('viewed_package', selectedPackage.name);
+  }, [selectedPackage]);
+
+  const handleTrackedAddToCart = (pkg: Package) => {
+    addToCart(pkg as any);
+    trackMetaPixelEvent('AddToCart', {
+      content_name: pkg.name,
+      content_ids: [pkg.id],
+      content_type: 'product',
+      value: pkg.price,
+      currency: 'EGP',
+    });
+    trackTelemetryFunnelStep('added_to_cart', pkg.name);
+  };
+
+  const openTrialLeadModal = (defaultInterest?: string) => {
+    setTrialError('');
+    setTrialSubmitted(false);
+    if (defaultInterest) setTrialInterest(defaultInterest);
+    if (!trialBranch && branches.length > 0) setTrialBranch(String(branches[0]));
+    setTrialOpen(true);
+  };
+
+  const handleTrialLeadSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = trialName.trim();
+    const cleanPhone = trialPhone.trim();
+    if (!cleanName || cleanPhone.replace(/\D/g, '').length < 8) {
+      setTrialError('Please enter your name and a valid phone number.');
+      return;
+    }
+    setTrialSubmitting(true);
+    setTrialError('');
+    try {
+      const attr = getStoredAcquisitionAttribution();
+      const visitorId = getOrCreateVisitorId();
+      const leadSource = mapAttributionToLeadSource(attr);
+      const branchLabel = trialBranch || (branches[0] ? String(branches[0]) : '');
+      const campaignPart = attr?.utmCampaign ? ` · Campaign: ${attr.utmCampaign}` : '';
+      const contentPart = attr?.utmContent ? ` · Ad: ${attr.utmContent}` : '';
+      const channelPart = attr?.channel ? ` (${attr.channel})` : '';
+      const docRef = await addDoc(collection(db, 'pendingAccounts'), {
+        kind: 'guest_lead',
+        status: 'pending',
+        name: cleanName,
+        phone: cleanPhone,
+        branch: branchLabel,
+        interest: trialInterest,
+        leadSource,
+        stage: 'New',
+        visitorId,
+        acquisitionAttribution: attr || null,
+        notes: `Storefront Trial/Callback · Program: ${trialInterest}${branchLabel ? ` · Branch: ${branchLabel}` : ''}${campaignPart}${contentPart}${channelPart}`,
+        createdAt: new Date().toISOString(),
+      });
+      trackMetaPixelEvent(
+        'Lead',
+        { content_name: trialInterest, content_category: branchLabel || 'General' },
+        `lead_${docRef.id}`
+      );
+      trackTelemetryFunnelStep('lead_captured', trialInterest);
+      setTrialSubmitted(true);
+    } catch (err: any) {
+      setTrialError(err?.message || 'Could not submit your request. Please try again.');
+    } finally {
+      setTrialSubmitting(false);
+    }
+  };
+
+  const whatsappLeadHref = useMemo(() => {
+    const raw = String(storefrontConfig?.marketing?.whatsappLeadNumber || '').replace(/\D/g, '');
+    if (!raw) return null;
+    const msg = encodeURIComponent(
+      `Hi ${branding.companyName || 'Strike'}, my name is ${trialName || 'a visitor'} and I want to ask about ${trialInterest}${trialBranch ? ` at ${trialBranch}` : ''}.`
+    );
+    return `https://wa.me/${raw}?text=${msg}`;
+  }, [storefrontConfig?.marketing?.whatsappLeadNumber, branding.companyName, trialName, trialInterest, trialBranch]);
   
   // Slide index state for slideshow
   const [slideIndex, setSlideIndex] = useState(0);
@@ -2275,9 +2398,21 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
                 <p className="text-[10px] text-muted-foreground font-semibold mb-1">Total Price</p>
                  <p className="text-2xl font-black text-primary">{selectedPackage.price.toLocaleString()} <span className="text-sm">{t('payments.currency_le')}</span></p>
               </div>
+              <Button
+                type="button"
+                variant="outline"
+                className="h-12 px-4 rounded-xl text-xs font-bold gap-1.5 border-emerald-500/40 text-emerald-500 hover:bg-emerald-500/10"
+                onClick={() => {
+                  const interest = selectedPackage.name;
+                  setSelectedPackage(null);
+                  openTrialLeadModal(interest);
+                }}
+              >
+                <Phone className="h-3.5 w-3.5" /> Call Me
+              </Button>
               <Button 
                 className="h-12 px-6 rounded-xl text-sm font-bold gap-2 sf-interactive"
-                onClick={() => { addToCart(selectedPackage as any); setSelectedPackage(null); }}
+                onClick={() => { handleTrackedAddToCart(selectedPackage as any); setSelectedPackage(null); }}
               >
                 <ShoppingCart className="h-4 w-4" /> Add to Cart
               </Button>
@@ -2285,6 +2420,118 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
           </div>
         </div>
       )}
+
+      {/* ── FRICTIONLESS TRIAL / CALLBACK LEAD CAPTURE MODAL ── */}
+      <Dialog open={trialOpen} onOpenChange={setTrialOpen}>
+        <DialogContent className="w-[95vw] sm:max-w-md rounded-2xl p-6 bg-card border">
+          <DialogHeader>
+            <DialogTitle className="text-base font-black uppercase tracking-tight flex items-center gap-2">
+              <Phone className="h-4 w-4 text-emerald-500" />
+              Book a Trial / Request Callback
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Leave your number and our {branding.companyName || 'Strike'} team will contact you right away.
+            </DialogDescription>
+          </DialogHeader>
+
+          {trialSubmitted ? (
+            <div className="py-5 text-center space-y-3">
+              <div className="mx-auto h-12 w-12 rounded-full bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
+                <CheckCircle2 className="h-6 w-6 text-emerald-500" />
+              </div>
+              <div className="space-y-1">
+                <h4 className="font-bold text-sm text-foreground">We got your number!</h4>
+                <p className="text-xs text-muted-foreground">
+                  Our team will call you shortly about <strong>{trialInterest}</strong>{trialBranch ? ` at ${trialBranch}` : ''}.
+                </p>
+              </div>
+              <div className="flex flex-col gap-2 pt-2">
+                {whatsappLeadHref && (
+                  <a
+                    href={whatsappLeadHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center gap-2 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+                  >
+                    <MessageCircle className="h-4 w-4" />
+                    Chat on WhatsApp Now
+                  </a>
+                )}
+                <Button type="button" variant="outline" className="h-10 rounded-xl text-xs font-bold" onClick={() => setTrialOpen(false)}>
+                  Back to {branding.companyName || 'Strike'}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleTrialLeadSubmit} className="space-y-3 pt-1">
+              {trialError && (
+                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-400 font-semibold">
+                  {trialError}
+                </div>
+              )}
+              <div className="space-y-1">
+                <Label htmlFor="trial-lead-name" className="text-xs font-bold">Full Name *</Label>
+                <Input
+                  id="trial-lead-name"
+                  value={trialName}
+                  onChange={(e) => setTrialName(e.target.value)}
+                  placeholder="Your full name"
+                  required
+                  className="h-10 text-xs bg-background rounded-xl"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="trial-lead-phone" className="text-xs font-bold">Phone / WhatsApp *</Label>
+                <Input
+                  id="trial-lead-phone"
+                  type="tel"
+                  value={trialPhone}
+                  onChange={(e) => setTrialPhone(e.target.value)}
+                  placeholder="01xxxxxxxxx"
+                  required
+                  className="h-10 text-xs bg-background rounded-xl"
+                />
+              </div>
+              {branches.length > 0 && (
+                <div className="space-y-1">
+                  <Label className="text-xs font-bold">Preferred Branch</Label>
+                  <Select value={trialBranch} onValueChange={(v) => setTrialBranch(v || '')}>
+                    <SelectTrigger className="h-10 text-xs bg-background rounded-xl">
+                      <SelectValue placeholder="Choose branch" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {branches.map((b) => (
+                        <SelectItem key={String(b)} value={String(b)}>{String(b)}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+              <div className="space-y-1">
+                <Label className="text-xs font-bold">Interested In</Label>
+                <Select value={trialInterest} onValueChange={(v) => setTrialInterest(v || 'Adults Boxing')}>
+                  <SelectTrigger className="h-10 text-xs bg-background rounded-xl">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="Adults Boxing">Adults Boxing</SelectItem>
+                    <SelectItem value="Kids & Juniors">Kids &amp; Juniors</SelectItem>
+                    <SelectItem value="Personal Training (PT)">Personal Training (PT)</SelectItem>
+                    <SelectItem value="Free Trial / Info">Free Trial / Info</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <Button
+                type="submit"
+                disabled={trialSubmitting}
+                className="w-full h-11 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-500 text-white"
+              >
+                {trialSubmitting ? 'Submitting...' : 'Request Free Trial Call'}
+              </Button>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* ── BOTTOM ACTION BAR (DESKTOP) ── */}
       {!isMobile && (
@@ -2308,14 +2555,24 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
               </Button>
             </div>
           ) : (
-            <Button 
-              variant="outline" 
-              className="w-[90vw] max-w-sm rounded-full shadow-xl bg-background/90 backdrop-blur-md border-border/50 text-xs font-bold h-12 sf-interactive"
-              onClick={() => onSwitchToCRM()}
-            >
-              <LogIn className="h-4 w-4 mr-2" />
-              Member / Staff Login
-            </Button>
+            <div className="flex gap-2 w-[90vw] max-w-md">
+              <Button
+                type="button"
+                className="flex-1 rounded-full shadow-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black h-12 sf-interactive"
+                onClick={() => openTrialLeadModal()}
+              >
+                <Phone className="h-4 w-4 mr-2" />
+                Book a Trial / Call
+              </Button>
+              <Button 
+                variant="outline" 
+                className="flex-1 rounded-full shadow-xl bg-background/90 backdrop-blur-md border-border/50 text-xs font-bold h-12 sf-interactive"
+                onClick={() => onSwitchToCRM()}
+              >
+                <LogIn className="h-4 w-4 mr-2" />
+                Member Login
+              </Button>
+            </div>
           )}
         </div>
       )}
@@ -2324,6 +2581,14 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
       {isMobile && (
         <nav className="fixed bottom-0 left-0 right-0 bg-card/95 border-t z-50 flex justify-around pt-1.5 pb-[max(0.5rem,var(--safe-bottom))] shadow-lg backdrop-blur-xl">
           {[
+            ...(!isLoggedIn
+              ? [{
+                  id: 'trial',
+                  label: 'Book Trial',
+                  icon: <Phone className="h-5 w-5 text-emerald-500" />,
+                  action: () => openTrialLeadModal(),
+                }]
+              : []),
             { 
               id: 'signin', 
               label: isLoggedIn ? 'My Portal' : 'Sign In', 

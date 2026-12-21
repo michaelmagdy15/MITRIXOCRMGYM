@@ -31,7 +31,7 @@ export function getLiveTelemetryOwnerLabel(tenant?: string | null): string {
   return 'Owners Only';
 }
 
-export type TelemetryAudience = 'member' | 'coach' | 'staff';
+export type TelemetryAudience = 'visitor' | 'member' | 'coach' | 'staff';
 export type TelemetryDeviceType = 'mobile' | 'tablet' | 'desktop';
 export type TelemetryEventType =
   | 'screen_view'
@@ -230,6 +230,8 @@ export interface MediaBuyingSnapshot {
   channels: TelemetryCountRow[];
   campaigns: CampaignAttributionRow[];
   funnel: FunnelStepRow[];
+  /** Top screens where visitors/members stopped their session ("Where Visitors Stop"). */
+  exitScreens: TelemetryCountRow[];
   /** 7 rows (Sun..Sat) x 24 columns (0..23 Africa/Cairo) */
   peakHoursHeatmap: number[][];
   maxHeatmapCell: number;
@@ -404,7 +406,55 @@ const MAX_BATCH_EVENTS = 25;
 const RAGE_CLICK_WINDOW_MS = 2000;
 const RAGE_CLICK_THRESHOLD = 3;
 const ATTRIBUTION_STORAGE_KEY = 'mitrixo_telemetry_attribution_v1';
+const VISITOR_ID_STORAGE_KEY = 'mitrixo_visitor_id_v1';
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+
+export function getOrCreateVisitorId(): string {
+  const generate = () => {
+    const rand =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '').slice(0, 20)
+        : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+    return `visitor_${rand}`;
+  };
+  if (typeof window === 'undefined') return generate();
+  try {
+    const existing = window.localStorage.getItem(VISITOR_ID_STORAGE_KEY);
+    if (existing && /^visitor_[a-zA-Z0-9_-]{8,40}$/.test(existing)) {
+      return existing;
+    }
+    const fresh = generate();
+    window.localStorage.setItem(VISITOR_ID_STORAGE_KEY, fresh);
+    return fresh;
+  } catch {
+    return generate();
+  }
+}
+
+export function getStoredAcquisitionAttribution(): AcquisitionAttribution | undefined {
+  if (currentAttribution) return currentAttribution;
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const captured = captureAcquisitionAttribution();
+    currentAttribution = captured;
+    return captured;
+  } catch {
+    return undefined;
+  }
+}
+
+export function mapAttributionToLeadSource(
+  attr?: AcquisitionAttribution | null
+): 'Instagram' | 'Facebook' | 'TikTok' | 'Google' | 'Website' {
+  if (!attr) return 'Website';
+  const src = String(attr.utmSource || '').toLowerCase();
+  const ref = String(attr.referrer || '').toLowerCase();
+  if (src.includes('instagram') || src === 'ig' || ref.includes('instagram.com')) return 'Instagram';
+  if (attr.fbclid || src.includes('facebook') || src === 'fb' || src === 'meta' || ref.includes('facebook.com')) return 'Facebook';
+  if (attr.ttclid || src.includes('tiktok') || src === 'tt' || ref.includes('tiktok.com')) return 'TikTok';
+  if (attr.gclid || src.includes('google') || src.includes('youtube') || ref.includes('google.')) return 'Google';
+  return 'Website';
+}
 
 export function canAccessLiveTelemetry(email?: string | null, tenant: string = 'inzan'): boolean {
   const normalized = String(email || '').trim().toLowerCase();
@@ -416,6 +466,7 @@ export function canAccessLiveTelemetry(email?: string | null, tenant: string = '
 
 export function resolveTelemetryAudience(role?: string | null): TelemetryAudience {
   const r = String(role || '').trim().toLowerCase();
+  if (r === 'visitor' || r === 'guest') return 'visitor';
   if (r === 'client' || r === 'member') return 'member';
   if (r === 'coach' || r === 'fitness_manager' || r === 'studio_manager' || r === 'trainer') {
     return 'coach';
@@ -602,12 +653,24 @@ function parseTimestampMs(raw?: string | number | null): number {
 
 function isPackageScreen(screen: string): boolean {
   const s = screen.toLowerCase();
-  return s.includes('package') || s.includes('store') || s.includes('rate') || s.includes('quote');
+  return (
+    s.includes('package') ||
+    s.includes('storefront:book') ||
+    s.includes('storefront:schedule') ||
+    s.includes('store') ||
+    s.includes('rate') ||
+    s.includes('quote')
+  );
 }
 
 function isPaymentScreen(screen: string): boolean {
   const s = screen.toLowerCase();
-  return s.includes('payment') || s.includes('checkout') || s.includes('accounting');
+  return s.includes('payment') || s.includes('accounting') || s.includes('order_submitted');
+}
+
+function isCheckoutScreen(screen: string): boolean {
+  const s = screen.toLowerCase();
+  return s.includes('checkout') || s.includes('cart');
 }
 
 export function aggregateTelemetrySnapshot(
@@ -640,15 +703,28 @@ export function aggregateTelemetrySnapshot(
   let mobileCount = 0;
   let tabletCount = 0;
   let desktopCount = 0;
-  const byAudience: Record<TelemetryAudience, number> = { member: 0, coach: 0, staff: 0 };
+  const byAudience: Record<TelemetryAudience, number> = { visitor: 0, member: 0, coach: 0, staff: 0 };
 
   for (const s of latestByUser.values()) {
     if (s.deviceType === 'mobile') mobileCount += 1;
     else if (s.deviceType === 'tablet') tabletCount += 1;
     else desktopCount += 1;
     const aud: TelemetryAudience =
-      s.audience === 'member' || s.audience === 'coach' ? s.audience : 'staff';
+      s.audience === 'visitor' || s.audience === 'member' || s.audience === 'coach'
+        ? s.audience
+        : 'staff';
     byAudience[aud] += 1;
+  }
+
+  // Exit screens ("Where Visitors Stop"): prioritize visitors & members, fall back to all sessions if none
+  const exitCounts = new Map<string, number>();
+  const exitPool = Array.from(latestByUser.values()).filter(
+    (s) => s.audience === 'visitor' || s.audience === 'member'
+  );
+  const effectiveExitPool = exitPool.length > 0 ? exitPool : Array.from(latestByUser.values());
+  for (const s of effectiveExitPool) {
+    const scr = String(s.currentScreen || '').trim();
+    if (scr) exitCounts.set(scr, (exitCounts.get(scr) || 0) + 1);
   }
 
   // Shared-account / multi-device anomaly detection (staff/coach active on 2+ devices within 15 min)
@@ -657,7 +733,11 @@ export function aggregateTelemetrySnapshot(
     { userName: string; role: string; devices: Set<string>; lastSeenAt: number }
   >();
   for (const s of sorted) {
-    if (s.audience === 'member' || nowMs - (s.lastSeenAt || 0) > SHARED_ACCOUNT_WINDOW_MS) {
+    if (
+      s.audience === 'member' ||
+      s.audience === 'visitor' ||
+      nowMs - (s.lastSeenAt || 0) > SHARED_ACCOUNT_WINDOW_MS
+    ) {
       continue;
     }
     const devKey = `${s.deviceType} · ${s.os} · ${s.browser}`;
@@ -738,8 +818,9 @@ export function aggregateTelemetrySnapshot(
   const peakHoursHeatmap: number[][] = Array.from({ length: 7 }, () => Array(24).fill(0));
   const funnelOpenUsers = new Set<string>();
   const funnelPackageUsers = new Set<string>();
-  const funnelPaymentUsers = new Set<string>();
+  const funnelCheckoutUsers = new Set<string>();
   const funnelLeadUsers = new Set<string>();
+  const funnelPaymentUsers = new Set<string>();
 
   let attributedSessions = 0;
   let clickIdCount = 0;
@@ -782,6 +863,9 @@ export function aggregateTelemetrySnapshot(
       if (isPackageScreen(s.currentScreen || '')) {
         funnelPackageUsers.add(s.userId);
         cRow.packageUsers.add(s.userId);
+      }
+      if (isCheckoutScreen(s.currentScreen || '')) {
+        funnelCheckoutUsers.add(s.userId);
       }
       if (isPaymentScreen(s.currentScreen || '')) {
         funnelPaymentUsers.add(s.userId);
@@ -841,6 +925,7 @@ export function aggregateTelemetrySnapshot(
             if (!screensByUser.has(batch.userId)) screensByUser.set(batch.userId, new Set());
             screensByUser.get(batch.userId)!.add(scr);
             if (isPackageScreen(scr)) funnelPackageUsers.add(batch.userId);
+            if (isCheckoutScreen(scr)) funnelCheckoutUsers.add(batch.userId);
             if (isPaymentScreen(scr)) funnelPaymentUsers.add(batch.userId);
             if (scr.toLowerCase().includes('lead')) funnelLeadUsers.add(batch.userId);
           }
@@ -910,6 +995,22 @@ export function aggregateTelemetrySnapshot(
           channel: bChannel,
         });
       } else if (ev.type === 'funnel_step') {
+        const lblLow = String(ev.label || '').toLowerCase();
+        if (batch.userId) {
+          funnelOpenUsers.add(batch.userId);
+          if (lblLow.includes('viewed_package') || lblLow.includes('viewed package')) {
+            funnelPackageUsers.add(batch.userId);
+          }
+          if (lblLow.includes('added_to_cart') || lblLow.includes('started_checkout') || lblLow.includes('cart') || lblLow.includes('checkout')) {
+            funnelCheckoutUsers.add(batch.userId);
+          }
+          if (lblLow.includes('lead_captured') || lblLow.includes('lead')) {
+            funnelLeadUsers.add(batch.userId);
+          }
+          if (lblLow.includes('order_submitted') || lblLow.includes('purchase') || lblLow.includes('payment')) {
+            funnelPaymentUsers.add(batch.userId);
+          }
+        }
         unifiedLogs.push({
           id: `ev-${batch.id || batch.sessionId}-${i}`,
           kind: 'funnel',
@@ -1088,12 +1189,13 @@ export function aggregateTelemetrySnapshot(
     }))
     .sort((a, b) => b.sessions - a.sessions);
 
-  // Build Conversion Funnel
+  // Build 5-Step Conversion Funnel (Ad/Visitor -> Packages -> Checkout/Cart -> Lead Phone -> Order/Payment)
   const rawFunnel = [
-    { step: 'Opened App / CRM', count: funnelOpenUsers.size },
-    { step: 'Viewed Packages / Store', count: funnelPackageUsers.size },
-    { step: 'Visited Leads / Checkout', count: funnelLeadUsers.size },
-    { step: 'Reached Payments', count: funnelPaymentUsers.size },
+    { step: 'Visitors / App Opened', count: funnelOpenUsers.size },
+    { step: 'Viewed Packages / Schedule', count: funnelPackageUsers.size },
+    { step: 'Started Checkout / Cart', count: funnelCheckoutUsers.size },
+    { step: 'Phone / Lead Captured', count: funnelLeadUsers.size },
+    { step: 'Order / Payment', count: funnelPaymentUsers.size },
   ];
   const topCount = Math.max(1, rawFunnel[0].count);
   const funnel: FunnelStepRow[] = rawFunnel.map((row, idx) => {
@@ -1304,6 +1406,7 @@ export function aggregateTelemetrySnapshot(
       channels: toCountRows(channelCounts, false, 8),
       campaigns,
       funnel,
+      exitScreens: toCountRows(exitCounts, false, 8),
       peakHoursHeatmap,
       maxHeatmapCell,
       topWindows: flatWindows.slice(0, 4),
@@ -1938,6 +2041,24 @@ export function initLiveTelemetry(ctx: TelemetryUserContext): void {
 
 export function updateLiveTelemetryContext(ctx: TelemetryUserContext): void {
   initLiveTelemetry(ctx);
+}
+
+export function trackTelemetryFunnelStep(
+  step: 'viewed_package' | 'added_to_cart' | 'started_checkout' | 'lead_captured' | 'order_submitted',
+  label?: string
+): void {
+  if (!activeContext) return;
+  const now = Date.now();
+  const displayLabel = label ? `${step}: ${String(label).slice(0, 60)}` : step;
+  enqueueEvent({
+    type: 'funnel_step',
+    label: displayLabel,
+    screen: activeContext.currentScreen || 'storefront',
+    ts: now,
+  });
+  if (step === 'lead_captured' || step === 'order_submitted') {
+    void flushEvents();
+  }
 }
 
 export function stopLiveTelemetry(): void {

@@ -4,6 +4,8 @@ import path from 'node:path';
 import {
   canAccessLiveTelemetry,
   getLiveTelemetryOwnerLabel,
+  getOrCreateVisitorId,
+  mapAttributionToLeadSource,
   parseAttributionFromUrl,
   aggregateTelemetrySnapshot,
   buildGoogleOfflineConversionsCsv,
@@ -62,6 +64,14 @@ assert.equal(ttAttr.hasClickId, true);
 const directAttr = parseAttributionFromUrl('', '/', '', 1000);
 assert.equal(directAttr.channel, 'Direct / App');
 assert.equal(directAttr.hasClickId, false);
+
+// 3b. Visitor ID format & attribution -> CRM leadSource mapping
+assert.match(getOrCreateVisitorId(), /^visitor_[a-zA-Z0-9_-]{8,40}$/);
+assert.equal(mapAttributionToLeadSource(metaAttr), 'Instagram');
+assert.equal(mapAttributionToLeadSource(googleAttr), 'Google');
+assert.equal(mapAttributionToLeadSource(ttAttr), 'TikTok');
+assert.equal(mapAttributionToLeadSource(directAttr), 'Website');
+assert.equal(resolveTelemetryAudience('visitor'), 'visitor');
 
 // 4. Full enterprise aggregation (media buying, shared-account anomalies, rage clicks, audit merge)
 const nowMs = Date.UTC(2026, 11, 20, 19, 0, 0);
@@ -249,7 +259,11 @@ assert.equal(snap.mediaBuying.clickIdCount, 1);
 assert.equal(snap.mediaBuying.totalAttributedSessions, 1);
 assert.equal(snap.mediaBuying.campaigns.some((c) => c.campaign === 'ramadan_annual'), true);
 assert.equal(snap.mediaBuying.channels.some((c) => c.label === 'Meta / IG Ads'), true);
+assert.equal(snap.mediaBuying.funnel.length, 5);
+assert.equal(snap.mediaBuying.funnel[0].step, 'Visitors / App Opened');
 assert.equal(snap.mediaBuying.funnel[0].count, 3);
+assert.ok(Array.isArray(snap.mediaBuying.exitScreens));
+assert.equal(snap.mediaBuying.exitScreens[0].label, 'packages');
 assert.equal(snap.mediaBuying.peakHoursHeatmap.length, 7);
 assert.ok(snap.mediaBuying.maxHeatmapCell > 0);
 

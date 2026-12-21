@@ -9,6 +9,7 @@ import {
 } from '../utils/salesPolicyEngine';
 import { auth, db, getTenantId } from '../firebase';
 import { addAuditLog } from '../services/auditService';
+import { disableMetaPixel, initMetaPixel, isValidMetaPixelId } from '../services/metaPixelService';
 import { sanitizeLegacyStrikeStorageUrl } from '../utils/firestoreQuota';
 import { collection, doc, setDoc, onSnapshot, query, where, documentId } from 'firebase/firestore';
 
@@ -491,6 +492,22 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode; isAuthentic
     setStorefrontConfig(prev => ({ ...prev, ...updates }));
     await addAuditLog('UPDATE', 'SYSTEM', 'storefront', `Updated storefront configuration`);
   }, []);
+
+  // Auto-initialize or disable Meta Pixel whenever tenant storefront marketing config updates
+  useEffect(() => {
+    const mkt = storefrontConfig?.marketing;
+    if (mkt?.metaPixelEnabled && isValidMetaPixelId(mkt.metaPixelId)) {
+      initMetaPixel(String(mkt.metaPixelId).trim(), {
+        testEventCode: mkt.metaTestEventCode,
+      });
+    } else {
+      disableMetaPixel();
+    }
+  }, [
+    storefrontConfig?.marketing?.metaPixelEnabled,
+    storefrontConfig?.marketing?.metaPixelId,
+    storefrontConfig?.marketing?.metaTestEventCode,
+  ]);
 
   const updateBookingWindow = useCallback(async (updates: Partial<BookingWindowConfig>) => {
     await updateSetting('bookingWindow', updates);

@@ -821,6 +821,65 @@ export default function AdminStorefrontManager() {
               </div>
             </CardContent>
           </Card>
+
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-bold">Meta Pixel &amp; Lead Capture</CardTitle>
+              <CardDescription className="text-xs">
+                Connect your Facebook/Instagram Pixel ID and optional WhatsApp number for post-form lead handoff.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="p-4 pt-2 space-y-4">
+              <div className="flex items-center justify-between py-1 border-b">
+                <span className="text-xs font-semibold">Enable Meta Pixel Tracking</span>
+                <Switch
+                  checked={Boolean(config.marketing?.metaPixelEnabled)}
+                  onCheckedChange={(v) => setConfig(prev => ({
+                    ...prev,
+                    marketing: { ...prev.marketing, metaPixelEnabled: v }
+                  }))}
+                />
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Meta Pixel ID</Label>
+                  <Input
+                    value={config.marketing?.metaPixelId || ''}
+                    onChange={e => setConfig(prev => ({
+                      ...prev,
+                      marketing: { ...prev.marketing, metaPixelId: e.target.value }
+                    }))}
+                    placeholder="e.g. 123456789012345"
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Test Event Code (Optional)</Label>
+                  <Input
+                    value={config.marketing?.metaTestEventCode || ''}
+                    onChange={e => setConfig(prev => ({
+                      ...prev,
+                      marketing: { ...prev.marketing, metaTestEventCode: e.target.value }
+                    }))}
+                    placeholder="e.g. TEST12345"
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">WhatsApp Lead Number</Label>
+                  <Input
+                    value={config.marketing?.whatsappLeadNumber || ''}
+                    onChange={e => setConfig(prev => ({
+                      ...prev,
+                      marketing: { ...prev.marketing, whatsappLeadNumber: e.target.value }
+                    }))}
+                    placeholder="e.g. 201001234567"
+                    className="font-mono text-xs"
+                  />
+                </div>
+              </div>
+            </CardContent>
+          </Card>
         </TabsContent>
 
         {/* ═══════════════════ LOCATIONS ═══════════════════ */}
