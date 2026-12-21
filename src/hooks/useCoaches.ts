@@ -7,7 +7,8 @@ import { cleanData } from '../utils';
 import { addAuditLog } from '../services/auditService';
 import { useAuth } from '../contexts/AuthContext';
 import { isActualCoachRecord, normalizeCoachRecord } from '../utils/coachFilters';
-import { findMatchingExistingCoachUser } from '../utils/coachDirectory';
+import { findMatchingExistingCoachUser, isSyntheticCoachPlaceholderEmail } from '../utils/coachDirectory';
+import { buildCanonicalCoachEmail, computeNextCoachId } from '../utils/coachProvisioning';
 
 export const useCoaches = () => {
   const { currentUser, effectiveRole } = useAuth();
@@ -38,17 +39,20 @@ export const useCoaches = () => {
 
   const generateCoachId = async (): Promise<string> => {
     const counterRef = doc(db, 'counters', 'coaches');
+    const existingIds = coaches.map(c => c.coachId);
     try {
-      const nextId = await runTransaction(db, async (transaction) => {
+      const nextCoachId = await runTransaction(db, async (transaction) => {
         const counterDoc = await transaction.get(counterRef);
         let currentId = 0;
         if (counterDoc.exists()) {
           currentId = counterDoc.data().lastId || 0;
         }
-        transaction.set(counterRef, { lastId: currentId + 1 }, { merge: true });
-        return currentId + 1;
+        const computed = computeNextCoachId(existingIds, currentId);
+        const parsedNum = parseInt(computed.split('-')[1] || '1', 10) || (currentId + 1);
+        transaction.set(counterRef, { lastId: parsedNum }, { merge: true });
+        return computed;
       });
-      return `COACH-${String(nextId).padStart(3, '0')}`;
+      return nextCoachId;
     } catch (error) {
       console.error('Error generating coach ID:', error);
       throw new Error('Failed to generate coach ID. Please try again.');
@@ -62,9 +66,10 @@ export const useCoaches = () => {
     email?: string;
     isFitnessManager: boolean;
   }): Promise<{ uid: string; email: string; coachId: string }> => {
+    let existingUsers: User[] = [];
     try {
       const usersSnap = await getDocs(collection(db, 'users'));
-      const existingUsers = usersSnap.docs.map(d => ({ ...d.data(), id: d.id } as User));
+      existingUsers = usersSnap.docs.map(d => ({ ...d.data(), id: d.id } as User));
       const matchedExisting = findMatchingExistingCoachUser(existingUsers, params.coachName, params.email);
       if (matchedExisting) {
         return {
@@ -77,13 +82,26 @@ export const useCoaches = () => {
       console.warn('[useCoaches] Existing user lookup before portal creation failed:', lookupErr);
     }
 
-    const coachNum = params.coachId.split('-')[1] || '001';
-    const firstName = (params.coachName || '').split(' ')[0]?.replace(/[^a-zA-Z0-9]/g, '') || 'coach';
+    const existingEmails = existingUsers.map(u => u.email);
+    const existingCoachIds = [...coaches.map(c => c.coachId), ...existingUsers.map(u => u.coachId)];
+    const candidateClean = String(params.coachId || '').trim().toUpperCase();
+    const collidesWithExisting =
+      !candidateClean ||
+      existingUsers.some(u => String(u.coachId || '').trim().toUpperCase() === candidateClean);
+    const resolvedCoachId = collidesWithExisting
+      ? computeNextCoachId(existingCoachIds)
+      : params.coachId;
+
     const tenantPrefix = getTenantId() || 'mitrixogymcrm';
-    const cleanExplicitEmail = String(params.email || '').trim();
+    const isInzan = tenantPrefix.toLowerCase() === 'inzanathletics';
+    const rawExplicitEmail = String(params.email || '').trim();
+    const cleanExplicitEmail =
+      rawExplicitEmail && !(isInzan && isSyntheticCoachPlaceholderEmail(rawExplicitEmail))
+        ? rawExplicitEmail
+        : '';
     const email =
       cleanExplicitEmail ||
-      `${tenantPrefix}-coach-${firstName.toLowerCase()}-${coachNum}@mitrixogymcrm-coach.local`;
+      buildCanonicalCoachEmail(params.coachName, resolvedCoachId, tenantPrefix, existingEmails);
     const uid = await createFirebaseUser(email, '12345678');
 
     const newUser: User = {
@@ -91,7 +109,8 @@ export const useCoaches = () => {
       name: params.coachName,
       email,
       role: params.isFitnessManager ? 'fitness_manager' : 'coach',
-      coachId: params.coachId,
+      coachId: resolvedCoachId,
+      status: 'working',
       mustChangePassword: true,
       phone: params.phone || '',
       isFitnessManager: params.isFitnessManager,
@@ -100,20 +119,21 @@ export const useCoaches = () => {
     };
 
     await setDoc(doc(db, 'users', uid), newUser);
-    return { uid, email, coachId: params.coachId };
+    return { uid, email, coachId: resolvedCoachId };
   };
 
-  const addCoach = async (coach: Omit<Coach, 'id'>) => {
+  const addCoach = async (coach: Omit<Coach, 'id'>): Promise<{ id: string; userId?: string; coachId?: string; email?: string } | void> => {
     try {
       const docId = doc(collection(db, 'coaches')).id;
       const finalCoach: any = { ...coach };
 
       await setDoc(doc(db, 'coaches', docId), cleanData(finalCoach));
 
+      let portal: { uid: string; email: string; coachId: string } | undefined;
       if (coach.active) {
         try {
           const coachId = coach.coachId || await generateCoachId();
-          const portal = await resolveOrCreateCoachPortalUser({
+          portal = await resolveOrCreateCoachPortalUser({
             coachName: coach.name,
             coachId,
             phone: coach.phone,
@@ -127,6 +147,10 @@ export const useCoaches = () => {
       }
 
       await addAuditLog('CREATE', 'COACH', docId, `Created coach: ${coach.name}`);
+      return {
+        id: docId,
+        ...(portal ? { userId: portal.uid, coachId: portal.coachId, email: portal.email } : {}),
+      };
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, 'coaches', true);
     }
@@ -197,11 +221,16 @@ export const useCoaches = () => {
 
       const coachId = coach.coachId || await generateCoachId();
       const isFitnessManager = Boolean(coach.isFitnessManager);
+      const isInzan = (getTenantId() || '').toLowerCase() === 'inzanathletics';
+      const usableEmail =
+        coach.email && !(isInzan && isSyntheticCoachPlaceholderEmail(coach.email))
+          ? coach.email
+          : undefined;
       const portal = await resolveOrCreateCoachPortalUser({
         coachName: coach.name,
         coachId,
         phone: coach.phone,
-        email: coach.email,
+        email: usableEmail,
         isFitnessManager,
       });
 
@@ -211,6 +240,7 @@ export const useCoaches = () => {
         email: portal.email,
         role: isFitnessManager ? 'fitness_manager' : 'coach',
         coachId: portal.coachId,
+        status: 'working',
         mustChangePassword: true,
         phone: coach.phone || '',
         isFitnessManager,

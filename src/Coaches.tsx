@@ -1250,6 +1250,8 @@ export default function Coaches() {
           onOpenChange={setIsBulkAssignOpen}
           coaches={coaches}
           users={users}
+          addCoach={addCoach}
+          createPortalAccountForCoach={createPortalAccountForCoach}
         />
       )}
     </div>

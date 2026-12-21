@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -9,11 +9,18 @@ import {
   Play,
   ShieldCheck,
   Upload,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { auth } from '../firebase';
+import { auth, getTenantId } from '../firebase';
 import { Coach } from '../types';
+import {
+  detectMissingCoachAccounts,
+  isPlaceholderCoachUserId,
+  rebindAssignmentsToCoach,
+  type MissingCoachAccount,
+} from '../utils/coachProvisioning';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -46,7 +53,9 @@ interface BulkCoachAssignmentModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   coaches: Coach[];
-  users: Array<{ id: string; name?: string; email?: string; role?: string; coachId?: string }>;
+  users: Array<{ id: string; name?: string; email?: string; role?: string; coachId?: string; status?: string }>;
+  addCoach?: (coach: Omit<Coach, 'id'>) => Promise<{ id: string; userId?: string; coachId?: string; email?: string } | void>;
+  createPortalAccountForCoach?: (coach: Coach) => Promise<{ success: boolean; user?: any; error?: string }>;
 }
 
 const COACH_ALIAS_MAP: Record<string, string> = {
@@ -144,6 +153,8 @@ export const BulkCoachAssignmentModal: React.FC<BulkCoachAssignmentModalProps> =
   onOpenChange,
   coaches,
   users,
+  addCoach,
+  createPortalAccountForCoach,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [loadedFiles, setLoadedFiles] = useState<string[]>([]);
@@ -154,6 +165,47 @@ export const BulkCoachAssignmentModal: React.FC<BulkCoachAssignmentModalProps> =
   const [result, setResult] = useState<BulkAssignResponse | null>(null);
   const [verifyResult, setVerifyResult] = useState<BulkAssignResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [creatingCoachKey, setCreatingCoachKey] = useState<string | null>(null);
+  const [createdCredentials, setCreatedCredentials] = useState<
+    Array<{ coachName: string; email: string; coachId: string; uid: string; password: string }>
+  >([]);
+
+  const tenantId = getTenantId() || 'inzanathletics';
+
+  const missingCoaches = useMemo(
+    () => detectMissingCoachAccounts(assignments, coaches, users, tenantId),
+    [assignments, coaches, users, tenantId]
+  );
+
+  // Re-resolve placeholder coach IDs automatically when live coaches/users update
+  useEffect(() => {
+    if (!open || assignments.length === 0) return;
+    setAssignments((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        if (!isPlaceholderCoachUserId(item.coachUserId)) return item;
+        const resolved = resolveCoachFromDirectory(item.coachName, coaches, users);
+        if (
+          resolved.coachUserId &&
+          !isPlaceholderCoachUserId(resolved.coachUserId) &&
+          (resolved.coachUserId !== item.coachUserId ||
+            resolved.coachDocId !== (item.coachDocId || '') ||
+            resolved.coachCustomId !== (item.coachCustomId || ''))
+        ) {
+          changed = true;
+          return {
+            ...item,
+            coachName: resolved.coachName,
+            coachUserId: resolved.coachUserId,
+            coachDocId: resolved.coachDocId,
+            coachCustomId: resolved.coachCustomId,
+          };
+        }
+        return item;
+      });
+      return changed ? next : prev;
+    });
+  }, [open, coaches, users, assignments.length]);
 
   const uniqueCoachesLoaded = useMemo(() => {
     const map = new Map<string, number>();
@@ -170,7 +222,153 @@ export const BulkCoachAssignmentModal: React.FC<BulkCoachAssignmentModalProps> =
     setVerifyResult(null);
     setErrorMsg('');
     setMode('idle');
+    setCreatedCredentials([]);
     if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const provisionOneMissingCoach = async (
+    target: MissingCoachAccount
+  ): Promise<{ coachName: string; email: string; coachId: string; uid: string; password: string } | null> => {
+    if (target.reason === 'no_coach_record') {
+      if (!addCoach) {
+        throw new Error('Coach creation handler is not wired in this view.');
+      }
+      const created = await addCoach({
+        name: target.coachName,
+        email: target.suggestedEmail,
+        active: true,
+        isFitnessManager: false,
+      });
+      if (!created?.id) {
+        throw new Error(`Failed to create coach record for ${target.coachName}.`);
+      }
+      if (!created.userId) {
+        throw new Error(
+          `Created coach record for ${target.coachName}, but portal login creation failed. Click "Create Portal Account" on their row in Coaches.`
+        );
+      }
+      const resolvedEmail = created.email || target.suggestedEmail;
+      const resolvedCoachId = created.coachId || '';
+      setAssignments((prev) =>
+        rebindAssignmentsToCoach(prev, target.coachName, {
+          coachName: target.coachName,
+          coachUserId: created.userId!,
+          coachDocId: created.id,
+          coachCustomId: resolvedCoachId,
+        })
+      );
+      return {
+        coachName: target.coachName,
+        email: resolvedEmail,
+        coachId: resolvedCoachId,
+        uid: created.userId,
+        password: '12345678',
+      };
+    }
+
+    if (!createPortalAccountForCoach || !target.existingCoachDoc) {
+      throw new Error(`Portal creation handler is not available for ${target.coachName}.`);
+    }
+    const res = await createPortalAccountForCoach({
+      ...target.existingCoachDoc,
+      email: target.existingCoachDoc.email || target.suggestedEmail,
+    });
+    if (!res.success || !res.user?.id) {
+      throw new Error(res.error || `Failed to create portal account for ${target.coachName}.`);
+    }
+    const resolvedEmail = res.user.email || target.suggestedEmail;
+    const resolvedCoachId = res.user.coachId || target.existingCoachDoc.coachId || '';
+    setAssignments((prev) =>
+      rebindAssignmentsToCoach(prev, target.coachName, {
+        coachName: target.coachName,
+        coachUserId: res.user.id,
+        coachDocId: target.existingCoachDoc!.id,
+        coachCustomId: resolvedCoachId,
+      })
+    );
+    return {
+      coachName: target.coachName,
+      email: resolvedEmail,
+      coachId: resolvedCoachId,
+      uid: res.user.id,
+      password: '12345678',
+    };
+  };
+
+  const handleCreateMissingCoach = async (target: MissingCoachAccount) => {
+    setCreatingCoachKey(target.coachName);
+    setErrorMsg('');
+    try {
+      const creds = await provisionOneMissingCoach(target);
+      if (creds) {
+        setCreatedCredentials((prev) => [
+          ...prev.filter((c) => c.coachName.toLowerCase() !== creds.coachName.toLowerCase()),
+          creds,
+        ]);
+        setResult(null);
+        setVerifyResult(null);
+        toast.success(`Created portal account for ${creds.coachName} (${creds.email}) and linked ${target.memberCount} member(s).`);
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || `Failed to create coach account for ${target.coachName}.`);
+      toast.error(err?.message || `Failed to create coach account for ${target.coachName}.`);
+    } finally {
+      setCreatingCoachKey(null);
+    }
+  };
+
+  const handleCreateAllMissingCoaches = async () => {
+    if (missingCoaches.length === 0) return;
+    setCreatingCoachKey('__all__');
+    setErrorMsg('');
+    const newlyCreated: Array<{ coachName: string; email: string; coachId: string; uid: string; password: string }> = [];
+    const errors: string[] = [];
+    try {
+      for (const target of missingCoaches) {
+        try {
+          const creds = await provisionOneMissingCoach(target);
+          if (creds) newlyCreated.push(creds);
+        } catch (err: any) {
+          errors.push(`${target.coachName}: ${err?.message || String(err)}`);
+        }
+      }
+      if (newlyCreated.length > 0) {
+        setCreatedCredentials((prev) => {
+          const next = [...prev];
+          for (const c of newlyCreated) {
+            const idx = next.findIndex((x) => x.coachName.toLowerCase() === c.coachName.toLowerCase());
+            if (idx >= 0) next[idx] = c;
+            else next.push(c);
+          }
+          return next;
+        });
+        setResult(null);
+        setVerifyResult(null);
+        toast.success(`Created & linked ${newlyCreated.length} coach portal account(s). Click Apply & Verify Now to commit.`);
+      }
+      if (errors.length > 0) {
+        setErrorMsg(errors.join(' | '));
+        toast.error(`Some accounts failed: ${errors.join(' | ')}`);
+      }
+    } finally {
+      setCreatingCoachKey(null);
+    }
+  };
+
+  const handleCopyCredentials = async () => {
+    if (createdCredentials.length === 0) return;
+    const text = createdCredentials
+      .map(
+        (c) =>
+          `${c.coachName} | Email: ${c.email} | Coach ID: ${c.coachId || 'N/A'} | Default Password: ${c.password} (must change on first login)`
+      )
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(`Copied credentials for ${createdCredentials.length} coach(es).`);
+    } catch {
+      toast.error('Could not copy credentials to clipboard.');
+    }
   };
 
   const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -202,11 +400,12 @@ export const BulkCoachAssignmentModal: React.FC<BulkCoachAssignmentModalProps> =
             const name = String(item?.name || '').trim();
             const coachNameRaw = String(item?.coachName || '').trim();
             if (!name || !coachNameRaw) continue;
+            const rawCoachUserId = String(item?.coachUserId || '').trim();
             const resolved =
-              item.coachUserId && String(item.coachUserId).trim()
+              rawCoachUserId && !isPlaceholderCoachUserId(rawCoachUserId)
                 ? {
                     coachName: coachNameRaw,
-                    coachUserId: String(item.coachUserId).trim(),
+                    coachUserId: rawCoachUserId,
                     coachDocId: String(item.coachDocId || '').trim(),
                     coachCustomId: String(item.coachCustomId || '').trim(),
                   }
@@ -238,6 +437,7 @@ export const BulkCoachAssignmentModal: React.FC<BulkCoachAssignmentModalProps> =
 
         for (const sheetName of preferredSheets) {
           const ws = wb.Sheets[sheetName];
+          if (!ws) continue;
           const rows = XLSX.utils.sheet_to_json<any[]>(ws, { header: 1, defval: '' });
           let headerIdx = -1;
           let colName = -1;
@@ -437,6 +637,107 @@ export const BulkCoachAssignmentModal: React.FC<BulkCoachAssignmentModalProps> =
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-400 font-semibold flex items-start gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
               <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {missingCoaches.length > 0 && (
+            <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <p className="text-xs font-black uppercase tracking-wide text-amber-400 flex items-center gap-1.5">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    Missing Coach Portal Account(s) Detected ({missingCoaches.length})
+                  </p>
+                  <p className="text-[11px] text-amber-200/80">
+                    Create their real Coach Portal login(s) now so assigned members link straight to their active UID before applying.
+                  </p>
+                </div>
+                {(addCoach || createPortalAccountForCoach) && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={creatingCoachKey !== null || running}
+                    onClick={handleCreateAllMissingCoaches}
+                    className="h-8 text-[11px] font-black bg-amber-500 hover:bg-amber-400 text-black shrink-0"
+                  >
+                    {creatingCoachKey === '__all__' ? (
+                      <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                    ) : (
+                      <UserPlus className="h-3.5 w-3.5 mr-1.5" />
+                    )}
+                    Create All Missing Coach Accounts &amp; Link
+                  </Button>
+                )}
+              </div>
+
+              <div className="divide-y divide-amber-500/20 rounded-xl border border-amber-500/25 bg-background/40 overflow-hidden">
+                {missingCoaches.map((mc) => (
+                  <div
+                    key={mc.coachName}
+                    className="px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span className="font-bold text-foreground">{mc.coachName}</span>
+                      <Badge variant="outline" className="text-[10px] font-bold border-amber-500/40 text-amber-400">
+                        {mc.reason === 'no_coach_record' ? 'No coach profile' : 'No portal login'}
+                      </Badge>
+                      <span className="text-[11px] text-muted-foreground">
+                        {mc.memberCount} member(s) · <span className="font-mono">{mc.suggestedEmail}</span>
+                      </span>
+                    </div>
+                    {(mc.reason === 'no_coach_record' ? addCoach : createPortalAccountForCoach) && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={creatingCoachKey !== null || running}
+                        onClick={() => handleCreateMissingCoach(mc)}
+                        className="h-7 text-[11px] font-bold border-amber-500/40 text-amber-400 hover:bg-amber-500/15 shrink-0"
+                      >
+                        {creatingCoachKey === mc.coachName ? (
+                          <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                        ) : (
+                          <UserPlus className="h-3 w-3 mr-1" />
+                        )}
+                        Create Account
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {createdCredentials.length > 0 && (
+            <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-black uppercase tracking-wide text-emerald-400 flex items-center gap-1.5">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  Created Coach Portal Credentials ({createdCredentials.length})
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleCopyCredentials}
+                  className="h-7 text-[10px] font-bold border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/15"
+                >
+                  <Copy className="h-3 w-3 mr-1" /> Copy Credentials
+                </Button>
+              </div>
+              <div className="divide-y divide-emerald-500/20 rounded-xl border border-emerald-500/25 bg-background/40 overflow-hidden text-xs">
+                {createdCredentials.map((cred) => (
+                  <div key={cred.uid} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-foreground">
+                      {cred.coachName}{' '}
+                      {cred.coachId ? <span className="font-mono text-emerald-400">({cred.coachId})</span> : null}
+                    </span>
+                    <span className="text-[11px] font-mono text-muted-foreground">
+                      {cred.email} · Password: <strong className="text-foreground">{cred.password}</strong> (must change on login)
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

@@ -138,7 +138,7 @@ export interface AppContextType {
   togglePackageHold: (id: string, holdState: boolean) => Promise<void>;
   deletePackage: (id: string, reason?: string) => Promise<void>;
   restorePackage: (id: string) => Promise<void>;
-  addCoach: (coach: Omit<Coach, 'id'>) => Promise<void>;
+  addCoach: (coach: Omit<Coach, 'id'>) => Promise<{ id: string; userId?: string; coachId?: string; email?: string } | void>;
   updateCoach: (id: string, updates: Partial<Coach>) => Promise<void>;
   deleteCoach: (id: string) => Promise<void>;
   createPortalAccountForCoach: (coach: Coach) => Promise<{ success: boolean; user?: User; error?: string }>;
