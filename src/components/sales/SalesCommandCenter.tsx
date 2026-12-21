@@ -1131,34 +1131,37 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
     }
   };
 
+  const ensureLeadHistoryLoaded = async (leadId: string) => {
+    if (historyCache[leadId]) return;
+    setHistoryCache((prev) => ({
+      ...prev,
+      [leadId]: { comments: [], interactions: [], loading: true },
+    }));
+    try {
+      const details = await fetchClientDetails(leadId);
+      setHistoryCache((prev) => ({
+        ...prev,
+        [leadId]: {
+          comments: details.comments || [],
+          interactions: details.interactions || [],
+          loading: false,
+        },
+      }));
+    } catch {
+      setHistoryCache((prev) => ({
+        ...prev,
+        [leadId]: { comments: [], interactions: [], loading: false },
+      }));
+    }
+  };
+
   const handleToggleHistory = async (leadId: string) => {
     if (expandedHistoryId === leadId) {
       setExpandedHistoryId(null);
       return;
     }
     setExpandedHistoryId(leadId);
-    if (!historyCache[leadId]) {
-      setHistoryCache((prev) => ({
-        ...prev,
-        [leadId]: { comments: [], interactions: [], loading: true },
-      }));
-      try {
-        const details = await fetchClientDetails(leadId);
-        setHistoryCache((prev) => ({
-          ...prev,
-          [leadId]: {
-            comments: details.comments || [],
-            interactions: details.interactions || [],
-            loading: false,
-          },
-        }));
-      } catch {
-        setHistoryCache((prev) => ({
-          ...prev,
-          [leadId]: { comments: [], interactions: [], loading: false },
-        }));
-      }
-    }
+    await ensureLeadHistoryLoaded(leadId);
   };
 
   const handleQuickOutcome = async (
@@ -1401,6 +1404,39 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
       }
     };
 
+    const appendHistoryCacheEntry = (outcome: string, type: 'Note' | 'Call') => {
+      setHistoryCache((prev) => {
+        const existing = prev[lead.id];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [lead.id]: {
+            ...existing,
+            comments: [
+              {
+                id: `local-c-${Date.now()}`,
+                text: builtLog.text,
+                author: repName,
+                date: nowIso,
+              },
+              ...(existing.comments || []),
+            ],
+            interactions: [
+              {
+                id: `local-i-${Date.now()}`,
+                type,
+                outcome,
+                notes: builtLog.text,
+                author: repName,
+                date: nowIso,
+              },
+              ...(existing.interactions || []),
+            ],
+          },
+        };
+      });
+    };
+
     if (targetStage === 'New') {
       try {
         await addInteraction(lead.id, {
@@ -1423,6 +1459,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
           lastCallBy: repName,
           lastNote: builtLog.text,
         } as any);
+        appendHistoryCacheEntry('Reopened', 'Note');
         await recordAuditLog();
         toast.success(
           builtLog.noteSkipped
@@ -1436,7 +1473,21 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
       return;
     }
 
-    if (targetStage === 'Follow Up') {
+    if (targetStage === 'Call Back') {
+      await handleQuickOutcome(
+        lead,
+        {
+          stage: 'Call Back',
+          category: 'Call Back',
+          outcome: 'Call Back',
+          defaultNote: 'Scheduled Call Back (Kanban)',
+          followUpDays: 1,
+        },
+        builtLog.text,
+        options?.followUpDate
+      );
+      appendHistoryCacheEntry('Call Back', 'Call');
+    } else if (targetStage === 'Follow Up') {
       await handleQuickOutcome(
         lead,
         {
@@ -1448,6 +1499,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
         builtLog.text,
         options?.followUpDate
       );
+      appendHistoryCacheEntry('Interested', 'Call');
     } else if (targetStage === 'Trial') {
       await handleQuickOutcome(
         lead,
@@ -1460,6 +1512,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
         builtLog.text,
         options?.followUpDate
       );
+      appendHistoryCacheEntry('Scheduled Trial', 'Call');
     } else if (targetStage === 'No Answer') {
       await handleQuickOutcome(
         lead,
@@ -1472,6 +1525,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
         builtLog.text,
         options?.followUpDate
       );
+      appendHistoryCacheEntry('Not Answered', 'Call');
     } else {
       await handleQuickOutcome(
         lead,
@@ -1485,6 +1539,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
         builtLog.text,
         options?.followUpDate
       );
+      appendHistoryCacheEntry('Rejected', 'Call');
     }
 
     await recordAuditLog();
@@ -2715,6 +2770,8 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
           salesPolicy={salesPolicy}
           tasks={salesTasks}
           notes={salesNotes}
+          historyCache={historyCache}
+          onLoadLeadHistory={ensureLeadHistoryLoaded}
           onOpenWorkspace={(lead) => setWorkspaceLead(lead)}
           onOpenMemberProfile={onOpenMemberProfile}
           onOpenCopilot={(lead) => setCopilotLead(lead)}

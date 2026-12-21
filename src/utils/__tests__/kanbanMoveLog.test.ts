@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   buildKanbanMoveAuditEntry,
   buildKanbanMoveLogText,
+  collectLeadKanbanHistory,
+  formatKanbanHistoryTimestamp,
   KANBAN_QUICK_NOTE_CHIPS,
   KANBAN_STAGE_LABELS,
 } from '../kanbanMoveLog';
@@ -90,11 +92,45 @@ describe('kanbanMoveLog', () => {
     expect(noted.memberId).toBeNull();
   });
 
-  it('provides labels and quick chips for all 5 non-converted stages', () => {
-    const stages = ['New', 'Follow Up', 'Trial', 'No Answer', 'Out of Selection'] as const;
+  it('provides labels and quick chips for all 6 non-converted stages including Call Back', () => {
+    const stages = ['New', 'Call Back', 'Follow Up', 'Trial', 'No Answer', 'Out of Selection'] as const;
     for (const s of stages) {
       expect(KANBAN_STAGE_LABELS[s].length).toBeGreaterThan(0);
       expect(KANBAN_QUICK_NOTE_CHIPS[s].length).toBeGreaterThanOrEqual(3);
     }
+  });
+
+  it('merges, deduplicates, classifies, and orders Kanban notes and logs newest-first (pinned first)', () => {
+    const lead: any = {
+      id: 'L1',
+      lastNote: '[Kanban: Fresh / New → Call Back] Call back after 6pm',
+      lastCallBy: 'Adel',
+      lastContactDate: '2026-12-21T14:00:00.000Z',
+      comments: [
+        { id: 'c1', text: '[Kanban: Fresh / New → Call Back] Call back after 6pm', author: 'Adel', date: '2026-12-21T14:00:00.000Z' },
+        { id: 'c2', text: 'Prefers evening classes', author: 'Sara', date: '2026-12-20T10:00:00.000Z' },
+      ],
+      interactions: [
+        { id: 'i1', type: 'Call', outcome: 'Call Back', notes: 'Rang once, asked to call back', author: 'Adel', date: '2026-12-21T13:00:00.000Z' },
+      ],
+    };
+    const salesNotes = [
+      { id: 'sn1', leadId: 'L1', content: 'VIP referral from Karim', authorName: 'Manager', isPinned: true, createdAt: '2026-12-19T08:00:00.000Z' },
+    ];
+    const items = collectLeadKanbanHistory(lead, salesNotes);
+    expect(items).toHaveLength(4);
+    expect(items[0].kind).toBe('pinned');
+    expect(items[0].text).toBe('VIP referral from Karim');
+    expect(items[1].kind).toBe('move');
+    expect(items[1].text).toBe('[Kanban: Fresh / New → Call Back] Call back after 6pm');
+    expect(items[2].kind).toBe('call');
+    expect(items[3].kind).toBe('note');
+  });
+
+  it('formats absolute timestamps for same-year and prior-year entries', () => {
+    const now = new Date('2026-12-21T15:00:00.000Z');
+    expect(formatKanbanHistoryTimestamp('2026-12-21T14:15:00.000Z', now)).toMatch(/Dec 21/);
+    expect(formatKanbanHistoryTimestamp('2025-11-05T10:00:00.000Z', now)).toContain('2025');
+    expect(formatKanbanHistoryTimestamp(undefined, now)).toBe('');
   });
 });

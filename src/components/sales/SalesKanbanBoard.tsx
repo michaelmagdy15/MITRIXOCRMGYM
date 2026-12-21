@@ -16,16 +16,21 @@ import {
   SkipForward,
   Loader2,
   X,
+  History,
+  ChevronDown,
+  ChevronUp,
+  Clock,
 } from 'lucide-react';
 import type { Client } from '../../types';
 import type { SalesPinnedNote, SalesTask } from '../../utils/frappeSalesSuite';
 import {
+  collectLeadKanbanHistory,
+  formatKanbanHistoryTimestamp,
   KANBAN_QUICK_NOTE_CHIPS,
   type KanbanMoveNoteOptions,
   type KanbanTargetStage,
 } from '../../utils/kanbanMoveLog';
 import {
-  getLatestLeadNote,
   isConvertedLead,
   isOutOfSelectionLead,
 } from '../../utils/salesPipelineBuckets';
@@ -39,6 +44,7 @@ import { Button } from '@/components/ui/button';
 
 export type KanbanColumnId =
   | 'fresh'
+  | 'callback'
   | 'following'
   | 'trial'
   | 'no_answer'
@@ -64,6 +70,8 @@ interface SalesKanbanBoardProps {
   salesPolicy?: SalesPolicySettings;
   tasks?: SalesTask[];
   notes?: SalesPinnedNote[];
+  historyCache?: Record<string, { comments: any[]; interactions: any[]; loading: boolean }>;
+  onLoadLeadHistory?: (leadId: string) => void;
   onOpenCopilot?: (lead: Client) => void;
   onOpenTour?: (lead: Client) => void;
   onOpenWorkspace?: (lead: Client) => void;
@@ -87,6 +95,16 @@ const COLUMNS: Array<{
     topStripClass: 'bg-emerald-500',
     accentBorder: 'border-emerald-500/40',
     badgeClass: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+    nextLabel: 'Follow Up',
+    nextStage: 'Follow Up',
+  },
+  {
+    id: 'callback',
+    title: 'Call Back',
+    stagePct: '30%',
+    topStripClass: 'bg-amber-500',
+    accentBorder: 'border-amber-500/40',
+    badgeClass: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
     nextLabel: 'Follow Up',
     nextStage: 'Follow Up',
   },
@@ -168,6 +186,14 @@ function classifyKanbanColumn(lead: Client): KanbanColumnId {
   }
 
   if (
+    /call.?back/.test(stageLow) ||
+    /call.?back/.test(catLow) ||
+    /call.?back/.test(lastOutcome)
+  ) {
+    return 'callback';
+  }
+
+  if (
     ['contacted', 'follow up', 'follow-up', 'interested', 'negotiation'].includes(stageLow) ||
     lastOutcome === 'interested'
   ) {
@@ -189,6 +215,8 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
   salesPolicy,
   tasks = [],
   notes = [],
+  historyCache,
+  onLoadLeadHistory,
   onOpenCopilot,
   onOpenTour,
   onOpenWorkspace,
@@ -196,12 +224,14 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
 }) => {
   const [columnLimits, setColumnLimits] = useState<Record<KanbanColumnId, number>>({
     fresh: 20,
+    callback: 20,
     following: 20,
     trial: 20,
     no_answer: 20,
     converted: 20,
     out_of_selection: 20,
   });
+  const [expandedHistoryLeadIds, setExpandedHistoryLeadIds] = useState<Record<string, boolean>>({});
   const [draggingLeadId, setDraggingLeadId] = useState<string | null>(null);
   const [draggingFromCol, setDraggingFromCol] = useState<KanbanColumnId | null>(null);
   const [dragOverCol, setDragOverCol] = useState<KanbanColumnId | null>(null);
@@ -227,6 +257,7 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
   const grouped = useMemo(() => {
     const map: Record<KanbanColumnId, Client[]> = {
       fresh: [],
+      callback: [],
       following: [],
       trial: [],
       no_answer: [],
@@ -252,8 +283,9 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
 
   const mapColumnToTargetStage = (
     colId: KanbanColumnId
-  ): 'New' | 'Follow Up' | 'Trial' | 'No Answer' | 'Out of Selection' | null => {
+  ): KanbanTargetStage | null => {
     if (colId === 'fresh') return 'New';
+    if (colId === 'callback') return 'Call Back';
     if (colId === 'following') return 'Follow Up';
     if (colId === 'trial') return 'Trial';
     if (colId === 'no_answer') return 'No Answer';
@@ -283,6 +315,7 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
 
   const mapTargetStageToColumn = (stage: KanbanTargetStage): KanbanColumnId => {
     if (stage === 'New') return 'fresh';
+    if (stage === 'Call Back') return 'callback';
     if (stage === 'Follow Up') return 'following';
     if (stage === 'Trial') return 'trial';
     if (stage === 'No Answer') return 'no_answer';
@@ -327,7 +360,9 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
     const tomorrowIso = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
     setMoveNoteDraft('');
     setMoveFollowUpDraft(
-      targetStage === 'Follow Up' || targetStage === 'Trial' ? tomorrowIso : ''
+      targetStage === 'Call Back' || targetStage === 'Follow Up' || targetStage === 'Trial'
+        ? tomorrowIso
+        : ''
     );
     setPendingMove({
       lead,
@@ -394,6 +429,7 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
   const openPipelineTotalLe = useMemo(() => {
     const openCount =
       grouped.fresh.length +
+      grouped.callback.length +
       grouped.following.length +
       grouped.trial.length +
       grouped.no_answer.length;
@@ -506,12 +542,19 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
                   </div>
                 ) : (
                   visible.map((lead) => {
-                    const note = getLatestLeadNote(lead);
                     const score = scoreLeadCloseProbability(lead);
                     const isBusy = busyLeadId === lead.id;
                     const isDraggable = !isBusy && col.id !== 'converted';
                     const isDragging = draggingLeadId === lead.id;
                     const isJustDropped = justDroppedId === lead.id;
+                    const cachedEntry = historyCache?.[lead.id];
+                    const leadSalesNotes = notes.filter((n) => n.leadId === lead.id);
+                    const historyItems = collectLeadKanbanHistory(lead, leadSalesNotes, cachedEntry);
+                    const isHistoryExpanded = Boolean(expandedHistoryLeadIds[lead.id]);
+                    const visibleHistory = isHistoryExpanded ? historyItems : historyItems.slice(0, 2);
+                    const followUpDateStr = String(
+                      (lead as any).nextFollowUpDate || (lead as any).nextReminderDate || ''
+                    ).trim();
 
                     return (
                       <Card
@@ -607,9 +650,17 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
                             const openTaskCount = tasks.filter(
                               (t) => t.leadId === lead.id && t.status !== 'done'
                             ).length;
-                            const pinnedNote = notes.find((n) => n.leadId === lead.id && n.isPinned);
                             return (
-                              <>
+                              <div className="flex flex-wrap items-center gap-1">
+                                {followUpDateStr && (
+                                  <Badge
+                                    variant="outline"
+                                    className="text-[9px] px-1.5 py-0 border-amber-500/40 text-amber-300 inline-flex items-center gap-1 font-mono"
+                                  >
+                                    <Clock className="h-2.5 w-2.5" />
+                                    {col.id === 'callback' ? 'Call back' : 'Follow-up'}: {followUpDateStr.slice(0, 10)}
+                                  </Badge>
+                                )}
                                 {openTaskCount > 0 && (
                                   <Badge
                                     variant="outline"
@@ -619,24 +670,114 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
                                     {openTaskCount} task{openTaskCount > 1 ? 's' : ''}
                                   </Badge>
                                 )}
-                                {pinnedNote && (
-                                  <div className="rounded bg-amber-500/10 border border-amber-500/25 px-1.5 py-1 text-[10px] text-amber-200 flex items-start gap-1">
-                                    <Pin className="h-2.5 w-2.5 shrink-0 mt-0.5 text-amber-400" />
-                                    <span className="line-clamp-1">{pinnedNote.content}</span>
-                                  </div>
-                                )}
-                              </>
+                              </div>
                             );
                           })()}
 
-                          {note?.text && (
-                            <p
-                              className="text-[10px] text-muted-foreground line-clamp-2 leading-snug"
-                              dir={lang === 'ar' ? 'auto' : 'ltr'}
-                            >
-                              {note.text}
-                            </p>
-                          )}
+                          {/* Inline Notes & Latest History of Notes / Logs */}
+                          <div className="rounded-lg border border-border/60 bg-muted/25 p-2 space-y-1.5">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="inline-flex items-center gap-1 text-[9px] font-bold uppercase tracking-wider text-muted-foreground">
+                                <History className="h-2.5 w-2.5" />
+                                Notes &amp; Logs{historyItems.length > 0 ? ` (${historyItems.length})` : ''}
+                              </span>
+                              <button
+                                type="button"
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const nextExpanded = !isHistoryExpanded;
+                                  setExpandedHistoryLeadIds((prev) => ({
+                                    ...prev,
+                                    [lead.id]: nextExpanded,
+                                  }));
+                                  if (nextExpanded) {
+                                    onLoadLeadHistory?.(lead.id);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[9px] font-semibold text-emerald-400 hover:bg-emerald-500/10 transition-colors"
+                              >
+                                {isHistoryExpanded ? (
+                                  <>
+                                    Hide <ChevronUp className="h-2.5 w-2.5" />
+                                  </>
+                                ) : (
+                                  <>
+                                    {historyItems.length > 2 ? `View all (${historyItems.length})` : 'History'}{' '}
+                                    <ChevronDown className="h-2.5 w-2.5" />
+                                  </>
+                                )}
+                              </button>
+                            </div>
+
+                            {isHistoryExpanded && cachedEntry?.loading && (
+                              <div className="flex items-center gap-1.5 py-1 text-[10px] text-muted-foreground">
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                                Loading full history…
+                              </div>
+                            )}
+
+                            {visibleHistory.length === 0 && !cachedEntry?.loading ? (
+                              <p className="text-[10px] italic text-muted-foreground">
+                                No notes or logs recorded yet.
+                              </p>
+                            ) : (
+                              <div className={isHistoryExpanded ? 'space-y-1.5 max-h-48 overflow-y-auto pr-0.5' : 'space-y-1.5'}>
+                                {visibleHistory.map((item) => {
+                                  const tsLabel = formatKanbanHistoryTimestamp(item.dateIso);
+                                  const kindClass =
+                                    item.kind === 'pinned'
+                                      ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                                      : item.kind === 'move'
+                                      ? 'border-purple-500/40 bg-purple-500/15 text-purple-300'
+                                      : item.kind === 'call'
+                                      ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
+                                      : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300';
+                                  const kindLabel =
+                                    item.kind === 'pinned'
+                                      ? 'Pinned'
+                                      : item.kind === 'move'
+                                      ? 'Move'
+                                      : item.kind === 'call'
+                                      ? 'Call'
+                                      : 'Note';
+                                  return (
+                                    <div
+                                      key={item.id}
+                                      className="rounded border border-border/50 bg-background/70 px-1.5 py-1 space-y-0.5"
+                                    >
+                                      <div className="flex flex-wrap items-center justify-between gap-1">
+                                        <span className={`inline-flex items-center gap-0.5 rounded border px-1 py-0 text-[8px] font-bold uppercase ${kindClass}`}>
+                                          {item.kind === 'pinned' && <Pin className="h-2 w-2" />}
+                                          {kindLabel}
+                                        </span>
+                                        {(tsLabel || item.author) && (
+                                          <span className="text-[8px] text-muted-foreground font-mono truncate max-w-[165px]">
+                                            {tsLabel}
+                                            {tsLabel && item.author ? ' · ' : ''}
+                                            {item.author ? `by ${item.author}` : ''}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p
+                                        className={`text-[10px] leading-snug text-foreground/90 break-words ${
+                                          isHistoryExpanded ? '' : 'line-clamp-2'
+                                        }`}
+                                        dir={lang === 'ar' ? 'auto' : 'auto'}
+                                      >
+                                        {item.text}
+                                      </p>
+                                      {isHistoryExpanded && item.outcome && (
+                                        <div className="text-[8px] text-muted-foreground">
+                                          Outcome: <span className="font-semibold text-foreground/80">{item.outcome}</span>
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
 
                           <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-border/40">
                             <div className="flex items-center gap-1">
@@ -683,6 +824,7 @@ export const SalesKanbanBoard: React.FC<SalesKanbanBoardProps> = ({
                             >
                               <option value="">Move to…</option>
                               <option value="New">Fresh / New</option>
+                              <option value="Call Back">Call Back</option>
                               <option value="Follow Up">Follow Up</option>
                               <option value="Trial">Trial / Tour</option>
                               <option value="No Answer">No Answer</option>
