@@ -485,10 +485,71 @@ interface StaffProfile {
   name?: string;
   role: string;
   coachId?: string;
+  jobTitle?: string;
+  department?: string;
   permissionTemplateId?: string;
   isStaff: boolean;
   isAdmin: boolean;
   isArchived?: boolean;
+}
+
+function isWorkerStrictlyScopedSalesRep(profile: StaffProfile | null | undefined): boolean {
+  if (!profile || !profile.isStaff) return false;
+  if (profile.isAdmin) return false;
+  const role = (profile.role || '').toLowerCase();
+  if (['super_admin', 'crm_admin', 'admin', 'manager', 'sales_manager', 'fitness_manager', 'studio_manager', 'sgf_owner', 'kitchen', 'coach'].includes(role)) {
+    return false;
+  }
+  const title = (profile.jobTitle || '').toLowerCase();
+  const dept = (profile.department || '').toLowerCase();
+  const tpl = (profile.permissionTemplateId || '').toLowerCase();
+  if (
+    title.includes('sales manager') ||
+    title.includes('assistant sales manager') ||
+    title.includes('head of sales') ||
+    title.includes('director of sales') ||
+    title.includes('general manager') ||
+    title.includes('ceo') ||
+    title.includes('owner') ||
+    tpl === 'sys-sales-manager' ||
+    tpl === 'sys-assistant-sales-manager' ||
+    tpl === 'sys-sales-team-leader' ||
+    tpl === 'sys-general-manager' ||
+    tpl === 'sys-super-admin' ||
+    tpl === 'sys-ceo' ||
+    tpl === 'sys-owner'
+  ) {
+    return false;
+  }
+  if (
+    title.includes('front desk') ||
+    title.includes('reception') ||
+    title.includes('experience') ||
+    tpl.includes('front-desk') ||
+    tpl.includes('receptionist') ||
+    dept === 'experience' ||
+    title.includes('accountant') ||
+    title.includes('financial') ||
+    dept === 'finance' ||
+    title.includes('fitness manager') ||
+    title.includes('studio manager') ||
+    title.includes('sgf') ||
+    title.includes('nutrition') ||
+    title.includes('dietitian')
+  ) {
+    return false;
+  }
+  return (
+    role === 'rep' ||
+    role === 'sales' ||
+    role === 'sales_rep' ||
+    dept === 'sales' ||
+    tpl === 'sys-sales-rep' ||
+    tpl === 'sys-sales-representative' ||
+    tpl === 'sys-senior-sales' ||
+    title.includes('sales') ||
+    title.includes('client relationship')
+  );
 }
 
 const STAFF_PROFILE_CACHE_TTL_MS = 300_000;
@@ -1025,11 +1086,13 @@ async function resolveUserContext(
                     json_extract(data, '$.coachId') AS coachId,
                     json_extract(data, '$.email') AS email,
                     json_extract(data, '$.name') AS name,
+                    json_extract(data, '$.jobTitle') AS jobTitle,
+                    json_extract(data, '$.department') AS department,
                     json_extract(data, '$.permissionTemplateId') AS permissionTemplateId
              FROM fs_docs WHERE col_path = 'users' AND doc_id = ? LIMIT 1`
           )
             .bind(user.uid)
-            .first<{ role?: unknown; disabled?: unknown; status?: unknown; archivedAt?: unknown; coachId?: unknown; email?: unknown; name?: unknown; permissionTemplateId?: unknown }>();
+            .first<{ role?: unknown; disabled?: unknown; status?: unknown; archivedAt?: unknown; coachId?: unknown; email?: unknown; name?: unknown; jobTitle?: unknown; department?: unknown; permissionTemplateId?: unknown }>();
           if (!row) return null;
           return {
             role: row.role,
@@ -1039,6 +1102,8 @@ async function resolveUserContext(
             coachId: row.coachId,
             email: row.email,
             name: row.name,
+            jobTitle: row.jobTitle,
+            department: row.department,
             permissionTemplateId: row.permissionTemplateId,
           } as Record<string, unknown>;
         },
@@ -1077,11 +1142,13 @@ async function resolveUserContext(
                     json_extract(data, '$.coachId') AS coachId,
                     json_extract(data, '$.email') AS email,
                     json_extract(data, '$.name') AS name,
+                    json_extract(data, '$.jobTitle') AS jobTitle,
+                    json_extract(data, '$.department') AS department,
                     json_extract(data, '$.permissionTemplateId') AS permissionTemplateId
              FROM fs_docs WHERE col_path = 'users' AND lower(json_extract(data, '$.email')) = lower(?) LIMIT 1`
           )
             .bind(user.email)
-            .first<{ role?: unknown; disabled?: unknown; status?: unknown; archivedAt?: unknown; coachId?: unknown; email?: unknown; name?: unknown; permissionTemplateId?: unknown }>();
+            .first<{ role?: unknown; disabled?: unknown; status?: unknown; archivedAt?: unknown; coachId?: unknown; email?: unknown; name?: unknown; jobTitle?: unknown; department?: unknown; permissionTemplateId?: unknown }>();
           if (!emailRow) return null;
           return {
             role: emailRow.role,
@@ -1092,6 +1159,8 @@ async function resolveUserContext(
             coachId: emailRow.coachId,
             email: emailRow.email,
             name: emailRow.name,
+            jobTitle: emailRow.jobTitle,
+            department: emailRow.department,
             permissionTemplateId: emailRow.permissionTemplateId,
           } as Record<string, unknown>;
         },
@@ -1131,6 +1200,14 @@ async function resolveUserContext(
     typeof userData?.permissionTemplateId === 'string'
       ? userData.permissionTemplateId.trim().toLowerCase()
       : undefined;
+  const jobTitle =
+    typeof userData?.jobTitle === 'string' && userData.jobTitle.trim()
+      ? userData.jobTitle.trim()
+      : undefined;
+  const department =
+    typeof userData?.department === 'string' && userData.department.trim()
+      ? userData.department.trim()
+      : undefined;
 
   const profile: StaffProfile = {
     uid: user.uid,
@@ -1138,6 +1215,8 @@ async function resolveUserContext(
     name: profileName,
     role,
     coachId,
+    jobTitle,
+    department,
     permissionTemplateId,
     isStaff,
     isAdmin,
@@ -3553,7 +3632,11 @@ export default {
         const pageSize = Number.isFinite(pageSizeRaw) ? Math.min(Math.max(pageSizeRaw, 10), 100) : 25;
         const rawQ = (url.searchParams.get('q') || '').trim();
         const branchParam = (url.searchParams.get('branch') || '').trim();
-        const salesRepParam = (url.searchParams.get('salesRep') || '').trim().toLowerCase();
+        const isScopedRep = isWorkerStrictlyScopedSalesRep(profile);
+        const requestedSalesRepParam = (url.searchParams.get('salesRep') || '').trim().toLowerCase();
+        const salesRepParam = isScopedRep
+          ? String(profile?.name || profile?.uid || profile?.email || '').trim().toLowerCase()
+          : requestedSalesRepParam;
         const categoryParam = (url.searchParams.get('category') || '').trim().toLowerCase();
         const genderParam = (url.searchParams.get('gender') || '').trim().toLowerCase();
         const coachParam = (url.searchParams.get('coach') || '').trim().toLowerCase();
@@ -3589,8 +3672,10 @@ export default {
           if (d.isDeleted || d.mergedInto || String(d.status || '').toLowerCase() === 'merged') return false;
           if (hasBranchFilter && String(d.branch || '').trim() !== branchParam) return false;
           if (hasSalesFilter) {
-            const rep = String(d.salesName || d.salesRep || d.assignedTo || '').trim().toLowerCase();
-            if (rep !== salesRepParam) return false;
+            const sn = String(d.salesName || '').trim().toLowerCase();
+            const sr = String(d.salesRep || '').trim().toLowerCase();
+            const at = String(d.assignedTo || '').trim().toLowerCase();
+            if (sn !== salesRepParam && sr !== salesRepParam && at !== salesRepParam) return false;
           }
           if (hasCategoryFilter && String(d.category || '').trim().toLowerCase() !== categoryParam) return false;
           if (hasGenderFilter && String(d.gender || '').trim().toLowerCase() !== genderParam) return false;
@@ -5227,7 +5312,10 @@ export default {
         const statusParam = (url.searchParams.get('status') || '').trim().toLowerCase();
         const packageTypeParam = (url.searchParams.get('packageType') || '').trim();
         const coachParam = (url.searchParams.get('coach') || '').trim().toLowerCase();
-        const salesRepParam = (url.searchParams.get('salesRep') || '').trim().toLowerCase();
+        const isScopedRepPay = isWorkerStrictlyScopedSalesRep(profile);
+        const salesRepParam = isScopedRepPay
+          ? String(profile?.name || profile?.uid || profile?.email || '').trim().toLowerCase()
+          : (url.searchParams.get('salesRep') || '').trim().toLowerCase();
         const onlyHeld = url.searchParams.get('onlyHeld') === '1';
         const qParam = normalizeClientSearchQuery(url.searchParams.get('q') || '').normalized;
 
@@ -5289,8 +5377,8 @@ export default {
           pBinds.push(coachParam);
         }
         if (salesRepParam && salesRepParam !== 'all') {
-          pClauses.push('p.sales_name_lower = ?');
-          pBinds.push(salesRepParam);
+          pClauses.push('(p.sales_name_lower = ? OR LOWER(COALESCE(p.sales_rep_id, \'\')) = ?)');
+          pBinds.push(salesRepParam, salesRepParam);
         }
         if (onlyHeld) {
           pClauses.push('p.is_on_hold = 1');

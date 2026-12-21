@@ -117,7 +117,13 @@ import { resolveCoachAssignmentInfo, notifyCoachClientAssigned } from './service
 import { openClickToCallModal } from './services/clickToCallService';
 import { creditPoints } from './services/pointsService';
 import { ClientAuditLogs } from './components/ClientAuditLogs';
-import { canReassignMemberSalesRep, isFrontDeskUser, isSalesManagerUser } from './utils/permissions';
+import {
+  canReassignMemberSalesRep,
+  isFrontDeskUser,
+  isSalesManagerUser,
+  isStrictlyScopedSalesRep,
+  isClientOwnedBySalesRep,
+} from './utils/permissions';
 import { validateMembershipEligibility, validateFreezeDurationLimits, isAcademyOrExemptPackage } from './utils/membershipRules';
 import { validateNormalFreezeRequest, isSecondaryPackageLike } from './utils/inzanNote2Helpers';
 import { isTenantInzan } from './utils/inzanOrg';
@@ -193,7 +199,8 @@ export interface ClientsProps {
 
 function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: ClientsProps = {}) {
   const { t } = useLanguage();
-  const { currentUser, users, coaches, payments, clients, allClients, addClient, updateClient, deleteClient, deleteMultipleClients, addComment, addInteraction, canViewGlobalDashboard, canDeleteRecords, recalculateAllPackages, isManagerOrSama, branches, branding, processPaymentTransaction, fetchClientDetails, createClientAccount, resetClientPortalPassword, features, attendances, loadingClients, fetchExpiredMembers, loadingExpired, expiredLoaded, can, packages, setClientLookupQuery } = useAppData();
+  const { currentUser, previewRole, users, coaches, payments, clients, allClients, addClient, updateClient, deleteClient, deleteMultipleClients, addComment, addInteraction, canViewGlobalDashboard, canDeleteRecords, recalculateAllPackages, isManagerOrSama, branches, branding, processPaymentTransaction, fetchClientDetails, createClientAccount, resetClientPortalPassword, features, attendances, loadingClients, fetchExpiredMembers, loadingExpired, expiredLoaded, can, packages, setClientLookupQuery } = useAppData();
+  const isStrictSalesRep = isStrictlyScopedSalesRep(currentUser, previewRole);
   const { activeClientId } = useAppSelection();
   const { setActiveClientId } = useAppNavigationActions();
   const { searchQuery, setSearchQuery, searchScope, setSearchScope, clearHeaderSearch } = useHeaderSearch();
@@ -2964,6 +2971,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
         category: deferredFilterCategory !== 'All' ? deferredFilterCategory : undefined,
         gender: deferredFilterGender !== 'All' ? deferredFilterGender : undefined,
         coach: deferredFilterCoach !== 'All' ? deferredFilterCoach : undefined,
+        salesRep: isStrictSalesRep && currentUser ? (currentUser.name || currentUser.id) : undefined,
       },
       controller?.signal
     )
@@ -3126,7 +3134,10 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
         const isLeadDoc = m.status === 'Lead' || !mId;
         const lId = isLeadDoc ? ((m as any).leadId || '').toString().toLowerCase().trim() : '';
         bCode = (m.barcode || '').toString().toLowerCase().trim();
-        secBarcodes = Array.isArray(m.secondaryBarcodes) ? m.secondaryBarcodes.map(b => String(b).toLowerCase().trim()) : [];
+        secBarcodes = [
+          ...(Array.isArray(m.secondaryBarcodes) ? m.secondaryBarcodes.map(b => String(b).toLowerCase().trim()) : []),
+          ...(Array.isArray((m as any).mergedMemberIds) ? (m as any).mergedMemberIds.map((b: unknown) => String(b).toLowerCase().trim()) : []),
+        ].filter(Boolean);
         const pkgBarcodes = Array.isArray(m.packages) ? m.packages.map(p => String(p.barcode || '').toLowerCase().trim()).filter(Boolean) : [];
         allIds = [mId, accNum, redId, lId, bCode, ...secBarcodes, ...pkgBarcodes].filter(Boolean);
       }
@@ -3251,7 +3262,10 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
             searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + nameRes.score);
             return true;
           }
-          if (m.mergedClientIds && m.mergedClientIds.some(mid => mid.toLowerCase().includes(term))) {
+          if (
+            (m.mergedClientIds && m.mergedClientIds.some(mid => String(mid).toLowerCase().includes(term))) ||
+            (Array.isArray((m as any).mergedMemberIds) && (m as any).mergedMemberIds.some((mid: unknown) => String(mid).toLowerCase().includes(term)))
+          ) {
             searchScoreMap.set(m.id, (searchScoreMap.get(m.id) || 0) + 90);
             return true;
           }
@@ -3275,9 +3289,10 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
       filtered = filtered.filter(m => m.branch === deferredFilterBranch);
     }
 
-    // Assigned Rep filter (managers/admins only)
-    // Checks both assignedTo (userId) AND salesName (legacy name string from import)
-    if (deferredFilterRep !== 'all') {
+    // Strict sales rep isolation: sales reps ONLY ever see their own assigned members
+    if (isStrictSalesRep && currentUser) {
+      filtered = filtered.filter((m) => isClientOwnedBySalesRep(m, currentUser));
+    } else if (deferredFilterRep !== 'all') {
       if (deferredFilterRep === 'unassigned') {
         const knownRepCanonicalNames = new Set(
           users.map(u => (u.name ? toCanonical(u.name).toLowerCase() : '')).filter(Boolean)
@@ -3440,6 +3455,8 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
     effectivePartialMatch,
     deferredFilterBranch,
     deferredFilterRep,
+    isStrictSalesRep,
+    currentUser,
     userByIdMap,
     deferredFilterDiscount,
     deferredFilterGender,

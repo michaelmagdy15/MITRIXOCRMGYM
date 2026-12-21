@@ -30,6 +30,14 @@ import {
 import type { SalesPolicySettings } from '../../utils/salesPolicyEngine';
 import { buildMemberProfileHref, handleSpaAnchorClick } from '../../utils/memberLink';
 import { RetentionRadarPanel } from './RetentionRadarPanel';
+import { SalesSmartFiltersBar } from './SalesSmartFiltersBar';
+import {
+  EMPTY_SALES_SMART_FILTERS,
+  extractUniqueSourcesAndBranches,
+  hasActiveExpiryFilter,
+  matchesSalesSmartFilters,
+  type SalesSmartFilterState,
+} from '../../utils/salesSmartFilters';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -62,11 +70,36 @@ export const SalesMemberTrackerPanel: React.FC<SalesMemberTrackerPanelProps> = (
   const [activeTab, setActiveTab] = useState<MemberLifecycleTab>('expiring_14d');
   const [search, setSearch] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(40);
+  const [smartFilters, setSmartFilters] = useState<SalesSmartFilterState>(EMPTY_SALES_SMART_FILTERS);
+  const [showFilters, setShowFilters] = useState(false);
 
   const portfolio = useMemo(
     () => computeSalesMemberPortfolio(allClients, payments, attendances, repUser),
     [allClients, payments, attendances, repUser]
   );
+
+  const filterMeta = useMemo(
+    () => extractUniqueSourcesAndBranches(allClients || []),
+    [allClients]
+  );
+
+  const expiryWindowRows = useMemo(() => {
+    if (!hasActiveExpiryFilter(smartFilters)) return [];
+    const seen = new Set<string>();
+    const combined: MemberPortfolioRow[] = [];
+    for (const r of [
+      ...portfolio.active,
+      ...portfolio.expiringSoon,
+      ...portfolio.recentlyExpired,
+      ...portfolio.frozen,
+    ]) {
+      if (r.client?.id && !seen.has(r.client.id)) {
+        seen.add(r.client.id);
+        combined.push(r);
+      }
+    }
+    return combined;
+  }, [portfolio, smartFilters]);
 
   const tabItems: Array<{
     id: MemberLifecycleTab;
@@ -123,13 +156,15 @@ export const SalesMemberTrackerPanel: React.FC<SalesMemberTrackerPanelProps> = (
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return activeTabDef.rows;
-    return activeTabDef.rows.filter((r) => {
+    const base = hasActiveExpiryFilter(smartFilters) ? expiryWindowRows : activeTabDef.rows;
+    return base.filter((r) => {
+      if (!matchesSalesSmartFilters(r.client, smartFilters)) return false;
+      if (!q) return true;
       const c = r.client;
-      const hay = `${c.name || ''} ${c.memberId || ''} ${c.barcode || ''} ${c.phone || ''} ${c.packageType || ''}`.toLowerCase();
+      const hay = `${c.name || ''} ${c.memberId || ''} ${c.barcode || ''} ${c.phone || ''} ${c.packageType || ''} ${c.source || ''}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [activeTabDef.rows, search]);
+  }, [activeTabDef.rows, expiryWindowRows, search, smartFilters]);
 
   const handleSendWhatsApp = (row: MemberPortfolioRow) => {
     const c = row.client;
@@ -335,6 +370,25 @@ export const SalesMemberTrackerPanel: React.FC<SalesMemberTrackerPanelProps> = (
           </button>
         </div>
       </div>
+
+      {/* Smart Filters Bar (same controls as Today's Calls + Expiration Month/Range Picker) */}
+      <SalesSmartFiltersBar
+        filters={smartFilters}
+        onChange={(next) => {
+          setSmartFilters(next);
+          if (hasActiveExpiryFilter(next) && trackerMode === 'radar') {
+            setTrackerMode('table');
+          }
+          setVisibleLimit(40);
+        }}
+        sources={filterMeta.sources}
+        branches={filterMeta.branches}
+        statuses={filterMeta.statuses}
+        showExpiryFilter={true}
+        collapsible={true}
+        open={showFilters}
+        onToggleOpen={() => setShowFilters((v) => !v)}
+      />
 
       {trackerMode === 'radar' ? (
         <RetentionRadarPanel

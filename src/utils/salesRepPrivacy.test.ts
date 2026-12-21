@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import type { User } from '../types';
-import { canViewAllSalesRepNumbers, isOwnedByAnotherSalesRep } from './permissions';
+import {
+  canViewAllSalesRepNumbers,
+  isClientOwnedBySalesRep,
+  isOwnedByAnotherSalesRep,
+  isStrictlyScopedSalesRep,
+} from './permissions';
 
 const repStandard = {
   id: 'rep-1',
@@ -87,5 +92,51 @@ assert.equal(isOwnedByAnotherSalesRep({ assignedTo: 'Unassigned', salesName: 'Un
 assert.equal(isOwnedByAnotherSalesRep({ assignedTo: 'rep-1', salesName: 'Marwan Emad' }, repStandard), false);
 assert.equal(isOwnedByAnotherSalesRep({ assignedTo: '', salesName: 'marwan emad' }, repStandard), false);
 assert.equal(isOwnedByAnotherSalesRep({ assignedTo: 'rep-2', salesName: 'Ramo' }, repStandard), true);
+
+// 4. Strictly-scoped sales rep isolation checks (protects Front Desk, Managers, Admins, Coaches)
+const adelRep = {
+  id: 'redgits-rep-abdelrhman-adel',
+  name: 'Abdelrhman Adel',
+  email: 'a.adel@inzan.com',
+  role: 'rep',
+  department: 'Sales',
+  jobTitle: 'Client Relationship Manager',
+  permissionTemplateId: 'sys-sales-representative',
+} as User;
+
+const frontDeskUser = {
+  id: 'fd-1',
+  name: 'Judy Mohamed',
+  email: 'judy-mohamed@inzanathletics.com',
+  role: 'rep',
+  department: 'Experience',
+  jobTitle: 'Front Desk',
+  permissionTemplateId: 'sys-front-desk-receptionist',
+} as User;
+
+const coachUser = {
+  id: 'coach-1',
+  name: 'Ahmed Tarek',
+  email: 'ahmed.tarek@inzan.com',
+  role: 'coach',
+  department: 'Fitness',
+} as User;
+
+assert.equal(isStrictlyScopedSalesRep(repStandard), true);
+assert.equal(isStrictlyScopedSalesRep(adelRep), true);
+assert.equal(isStrictlyScopedSalesRep(gmUser, 'rep'), true);
+assert.equal(isStrictlyScopedSalesRep(salesManagerByTitle), false);
+assert.equal(isStrictlyScopedSalesRep(assistantSalesManager), false);
+assert.equal(isStrictlyScopedSalesRep(gmUser), false);
+assert.equal(isStrictlyScopedSalesRep(superAdmin), false);
+assert.equal(isStrictlyScopedSalesRep(frontDeskUser), false);
+assert.equal(isStrictlyScopedSalesRep(coachUser), false);
+
+// 5. Ownership match across ID, name, email, and canonical sales aliases
+assert.equal(isClientOwnedBySalesRep({ assignedTo: 'redgits-rep-abdelrhman-adel' }, adelRep), true);
+assert.equal(isClientOwnedBySalesRep({ salesName: 'A.adel' }, adelRep), true);
+assert.equal(isClientOwnedBySalesRep({ salesName: '3abkar' }, adelRep), true);
+assert.equal(isClientOwnedBySalesRep({ assignedTo: 'Q2N9d0sTAzRz0jpko5cXicHuH6A2', salesName: 'Abdelrahman Simary' }, adelRep), false);
+assert.equal(isClientOwnedBySalesRep({ assignedTo: '', salesName: '' }, adelRep), false);
 
 console.log('salesRepPrivacy.test.ts passed all assertions');

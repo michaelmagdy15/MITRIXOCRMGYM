@@ -235,6 +235,14 @@ function runValidationSuite() {
     assert.strictEqual(validateEgyptianPhone('').valid, false);
     assert.strictEqual(validateEgyptianPhone('not-a-number').valid, false);
     assert.strictEqual(validateEgyptianPhone('12345').valid, false);
+    assert.strictEqual(validateEgyptianPhone('01011111111').valid, false);
+    assert.strictEqual(validateEgyptianPhone('01000000000').valid, false);
+    assert.strictEqual(validateEgyptianPhone('01099999999').valid, false);
+    assert.strictEqual(validateEgyptianPhone('+1415555').valid, false);
+    assert.strictEqual(validateEgyptianPhone('+96650123').valid, false);
+    assert.strictEqual(validateEgyptianPhone('+97150123456789').valid, false);
+    assert.strictEqual(validateEgyptianPhone('+15555555555').valid, false);
+    assert.strictEqual(validateEgyptianPhone('+966501234567').valid, true);
   });
 
   // ==========================================

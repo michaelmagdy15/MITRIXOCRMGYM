@@ -84,6 +84,11 @@ export function getMemberIdEntries(client: any): MemberIdEntry[] {
       push('Merged ID', mid);
     }
   }
+  if (Array.isArray((client as any).mergedMemberIds)) {
+    for (const mid of (client as any).mergedMemberIds) {
+      push('Merged ID', mid);
+    }
+  }
 
   return entries;
 }

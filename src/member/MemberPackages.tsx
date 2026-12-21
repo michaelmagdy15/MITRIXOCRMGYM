@@ -21,8 +21,6 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
   onSwitchToStore?: () => void;
   onBookSession?: (pkg?: any) => void;
 }) {
-  if (!client) return null;
-
   const { branding } = useAppContext();
   const isInzan = React.useMemo(() => {
     const tid = getTenantId().toLowerCase();
@@ -54,6 +52,8 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
       setLoadingPending(false);
     });
   }, [client?.id]);
+
+  if (!client) return null;
 
   const packages = client.packages || [];
 

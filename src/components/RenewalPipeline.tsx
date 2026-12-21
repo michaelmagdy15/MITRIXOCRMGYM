@@ -13,12 +13,21 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { format, parseISO, isBefore, addDays, differenceInDays, startOfDay } from 'date-fns';
 import { Client, Payment, PaymentMethodType, PaymentTenderLeg } from '../types';
 import { resolveUserDisplay } from '../utils/resolveUserDisplay';
+import { isStrictlyScopedSalesRep, isClientOwnedBySalesRep } from '../utils/permissions';
 import { AlertTriangle, Clock, Phone, DollarSign, User, Calendar, RotateCcw } from 'lucide-react';
 import { computeMemberGlobalStatus } from '../utils/memberLifecycle';
 import { SplitTenderBuilder } from './SplitTenderBuilder';
 import CascadingPackageSelector from './CascadingPackageSelector';
 import { buildPaymentTenderPayload } from '../utils/paymentTenders';
 import { splitInstallmentsEvenly } from '../utils/installmentSplitter';
+import { SalesSmartFiltersBar } from './sales/SalesSmartFiltersBar';
+import {
+  EMPTY_SALES_SMART_FILTERS,
+  extractUniqueSourcesAndBranches,
+  hasActiveExpiryFilter,
+  matchesSalesSmartFilters,
+  type SalesSmartFilterState,
+} from '../utils/salesSmartFilters';
 
 export default function RenewalPipeline() {
   const {
@@ -53,6 +62,8 @@ export default function RenewalPipeline() {
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
   
   // Payment form states
+  const [smartFilters, setSmartFilters] = useState<SalesSmartFilterState>(EMPTY_SALES_SMART_FILTERS);
+  const [showSmartFilters, setShowSmartFilters] = useState(false);
   const [amount, setAmount] = useState('');
   const [paidAmount, setPaidAmount] = useState('');
   const [method, setMethod] = useState<Payment['method']>('Cash');
@@ -92,16 +103,28 @@ export default function RenewalPipeline() {
     }
   };
 
-  const { expired, urgent, upcoming } = useMemo(() => {
+  const filterMeta = useMemo(
+    () => extractUniqueSourcesAndBranches(clients || []),
+    [clients]
+  );
+
+  const { expired, urgent, upcoming, expiryWindow } = useMemo(() => {
     const today = startOfDay(new Date());
     const expArr: Client[] = [];
     const urgArr: Client[] = [];
     const upcArr: Client[] = [];
+    const winArr: Client[] = [];
+    const winActive = hasActiveExpiryFilter(smartFilters);
 
     for (const c of clients) {
+      if (isStrictlyScopedSalesRep(currentUser) && !isClientOwnedBySalesRep(c, currentUser)) continue;
+      if (!matchesSalesSmartFilters(c, smartFilters)) continue;
       const s = (c.status || '').toLowerCase().trim();
       if (s === 'merged' || (c as any).mergedInto) continue;
       const lifecycle = computeMemberGlobalStatus(c); if (lifecycle.globalStatus === 'GUEST' || lifecycle.globalStatus === 'HOLD') continue;
+      if (winActive) {
+        winArr.push(c);
+      }
       const expiry = safeParseISO(lifecycle.latestPackageEndDate || c.membershipExpiry);
       if (!expiry) {
         if (c.status === 'Expired') expArr.push(c);
@@ -116,8 +139,9 @@ export default function RenewalPipeline() {
       }
     }
 
-    return { expired: expArr, urgent: urgArr, upcoming: upcArr };
-  }, [clients]);
+    winArr.sort((a, b) => String(a.membershipExpiry || '').localeCompare(String(b.membershipExpiry || '')));
+    return { expired: expArr, urgent: urgArr, upcoming: upcArr, expiryWindow: winArr };
+  }, [clients, currentUser, smartFilters]);
 
   const handleMarkContacted = async (client: Client) => {
     await addComment(client.id, "Contacted regarding renewal", currentUser?.name || 'System');
@@ -422,9 +446,32 @@ export default function RenewalPipeline() {
         <p className="text-muted-foreground">Manage upcoming and expired memberships to prevent churn.</p>
       </div>
 
-      {renderPipelineTable("Already Expired", expired, AlertTriangle, "from-rose-500 to-red-600")}
-      {renderPipelineTable("Expiring Soon (1-7 Days)", urgent, Clock, "from-orange-400 to-amber-600")}
-      {renderPipelineTable("Upcoming (8-30 Days)", upcoming, Calendar, "from-blue-500 to-indigo-600")}
+      <SalesSmartFiltersBar
+        filters={smartFilters}
+        onChange={setSmartFilters}
+        sources={filterMeta.sources}
+        branches={filterMeta.branches}
+        statuses={filterMeta.statuses}
+        showExpiryFilter={true}
+        collapsible={true}
+        open={showSmartFilters}
+        onToggleOpen={() => setShowSmartFilters((v) => !v)}
+      />
+
+      {hasActiveExpiryFilter(smartFilters) ? (
+        renderPipelineTable(
+          `Expiring in Selected Window (${smartFilters.expiryMonth || `${smartFilters.expiryFrom || 'Start'} → ${smartFilters.expiryTo || 'End'}`})`,
+          expiryWindow,
+          Calendar,
+          "from-amber-500 to-orange-600"
+        )
+      ) : (
+        <>
+          {renderPipelineTable("Already Expired", expired, AlertTriangle, "from-rose-500 to-red-600")}
+          {renderPipelineTable("Expiring Soon (1-7 Days)", urgent, Clock, "from-orange-400 to-amber-600")}
+          {renderPipelineTable("Upcoming (8-30 Days)", upcoming, Calendar, "from-blue-500 to-indigo-600")}
+        </>
+      )}
 
       {/* Record Renewal Payment Dialog (Full Parity: Quick Filters + Cost/Paid/Unpaid + + More Split Payments) */}
       <Dialog open={paymentDialogOpen} onOpenChange={setPaymentDialogOpen}>

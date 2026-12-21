@@ -2905,10 +2905,10 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
 
       {workspaceTab === 'members' && (
         <SalesMemberTrackerPanel
-          allClients={clientPool}
-          payments={payments}
+          allClients={canSeeAllSalesNumbers ? clientPool : unifiedPipelinePool}
+          payments={scopedRevenuePayments}
           attendances={attendances || []}
-          repUser={activeRepUser}
+          repUser={canSeeAllSalesNumbers ? activeRepUser : currentUser}
           repName={currentUser?.name || 'INZAN Team'}
           lang={waLang}
           salesPolicy={salesPolicy}
@@ -2922,7 +2922,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
 
       {workspaceTab === 'blacklist' && (
         <SalesHubBlacklistPanel
-          clients={clientPool}
+          clients={canSeeAllSalesNumbers ? clientPool : unifiedPipelinePool}
           currentUser={currentUser}
           canBlacklist={canBlacklist}
           updateClient={updateClient}

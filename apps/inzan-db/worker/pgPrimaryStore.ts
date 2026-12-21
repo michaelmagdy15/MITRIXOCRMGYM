@@ -382,14 +382,14 @@ function buildClientTextSearchPredicate(
     params.push(`%${tok}%`);
     const pIdx = `$${params.length}`;
     tokenConds.push(
-      `(name ILIKE ${pIdx} OR normalized_phone ILIKE ${pIdx} OR phone ILIKE ${pIdx} OR COALESCE(data->>'mobile', '') ILIKE ${pIdx} OR COALESCE(data->>'whatsapp', '') ILIKE ${pIdx} OR COALESCE(data->>'accountNumber', '') ILIKE ${pIdx} OR member_id ILIKE ${pIdx} OR barcode ILIKE ${pIdx} OR card_id ILIKE ${pIdx} OR redgits_id ILIKE ${pIdx} OR lead_id ILIKE ${pIdx} OR doc_id ILIKE ${pIdx} OR email_lower ILIKE ${pIdx})`
+      `(name ILIKE ${pIdx} OR normalized_phone ILIKE ${pIdx} OR phone ILIKE ${pIdx} OR COALESCE(data->>'mobile', '') ILIKE ${pIdx} OR COALESCE(data->>'whatsapp', '') ILIKE ${pIdx} OR COALESCE(data->>'accountNumber', '') ILIKE ${pIdx} OR member_id ILIKE ${pIdx} OR barcode ILIKE ${pIdx} OR card_id ILIKE ${pIdx} OR redgits_id ILIKE ${pIdx} OR lead_id ILIKE ${pIdx} OR doc_id ILIKE ${pIdx} OR email_lower ILIKE ${pIdx} OR COALESCE(data->>'secondaryBarcodes', '') ILIKE ${pIdx} OR COALESCE(data->>'mergedMemberIds', '') ILIKE ${pIdx})`
     );
   }
 
   if (parsed.isNumericLike && parsed.coreDigits.length >= 3) {
     params.push(`%${parsed.coreDigits}%`);
     const cIdx = `$${params.length}`;
-    const coreExpr = `(normalized_phone ILIKE ${cIdx} OR phone ILIKE ${cIdx} OR COALESCE(data->>'mobile', '') ILIKE ${cIdx} OR COALESCE(data->>'whatsapp', '') ILIKE ${cIdx} OR COALESCE(data->>'accountNumber', '') ILIKE ${cIdx} OR member_id ILIKE ${cIdx} OR lead_id ILIKE ${cIdx} OR barcode ILIKE ${cIdx} OR card_id ILIKE ${cIdx} OR redgits_id ILIKE ${cIdx} OR doc_id ILIKE ${cIdx})`;
+    const coreExpr = `(normalized_phone ILIKE ${cIdx} OR phone ILIKE ${cIdx} OR COALESCE(data->>'mobile', '') ILIKE ${cIdx} OR COALESCE(data->>'whatsapp', '') ILIKE ${cIdx} OR COALESCE(data->>'accountNumber', '') ILIKE ${cIdx} OR member_id ILIKE ${cIdx} OR lead_id ILIKE ${cIdx} OR barcode ILIKE ${cIdx} OR card_id ILIKE ${cIdx} OR redgits_id ILIKE ${cIdx} OR doc_id ILIKE ${cIdx} OR COALESCE(data->>'secondaryBarcodes', '') ILIKE ${cIdx} OR COALESCE(data->>'mergedMemberIds', '') ILIKE ${cIdx})`;
     if (tokenConds.length > 1) {
       return `(${coreExpr} OR (${tokenConds.join(' AND ')}))`;
     }
@@ -1177,7 +1177,7 @@ export async function pgGetPaymentsPage(
       }
       if (salesRep && salesRep !== 'all') {
         params.push(salesRep);
-        clauses.push(`sales_name_lower = $${params.length}`);
+        clauses.push(`(sales_name_lower = $${params.length} OR LOWER(COALESCE(sales_rep_id, '')) = $${params.length})`);
       }
       if (options.onlyHeld) {
         clauses.push('is_on_hold = TRUE');

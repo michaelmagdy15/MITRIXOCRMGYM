@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PhoneInput } from '../../components/ui/PhoneInput';
+import { validateEgyptianPhone } from '../../utils/validationRules';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
@@ -131,6 +132,14 @@ export const MemberAccountLinkCard: React.FC<MemberAccountLinkCardProps> = ({ on
     if (!newName.trim()) {
       setSearchError('Please enter your full name.');
       return;
+    }
+    const candidatePhone = newPhone.trim() || currentUser?.phone || '';
+    if (candidatePhone) {
+      const phoneCheck = validateEgyptianPhone(candidatePhone);
+      if (!phoneCheck.valid) {
+        setSearchError(phoneCheck.error || 'Please enter a valid mobile number.');
+        return;
+      }
     }
     if (!currentUser?.id && !auth.currentUser?.uid) return;
 

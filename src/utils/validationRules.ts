@@ -2,6 +2,7 @@
  * Comprehensive validation rules and utilities for Egyptian National IDs and universal input fields.
  */
 import { convertArabicNumerals } from './phoneUtils';
+import { COUNTRY_CODES, parsePhoneNumber, validatePhoneForCountry } from './countryCodes';
 import type { Client } from '../types';
 
 export interface NationalIdValidationResult {
@@ -191,24 +192,38 @@ export function validateEgyptianPhone(phone: string): PhoneValidationResult {
   // - 20 prefix: 2010xxxxxxxx, etc.
   // - Accidental duplicate 0 after country code: +20010xxxxxxxx, 0020010xxxxxxxx
   if (/^01[0125]\d{8}$/.test(cleaned)) {
+    const egCheck = validatePhoneForCountry(COUNTRY_CODES[0]!, cleaned.slice(1));
+    if (!egCheck.valid) return { valid: false, error: egCheck.error };
     return { valid: true, normalized: `+20${cleaned.slice(1)}` };
   }
   if (/^1[0125]\d{8}$/.test(cleaned)) {
+    const egCheck = validatePhoneForCountry(COUNTRY_CODES[0]!, cleaned);
+    if (!egCheck.valid) return { valid: false, error: egCheck.error };
     return { valid: true, normalized: `+20${cleaned}` };
   }
   if (/^\+201[0125]\d{8}$/.test(cleaned)) {
+    const egCheck = validatePhoneForCountry(COUNTRY_CODES[0]!, cleaned.slice(3));
+    if (!egCheck.valid) return { valid: false, error: egCheck.error };
     return { valid: true, normalized: cleaned };
   }
   if (/^00201[0125]\d{8}$/.test(cleaned)) {
+    const egCheck = validatePhoneForCountry(COUNTRY_CODES[0]!, cleaned.slice(4));
+    if (!egCheck.valid) return { valid: false, error: egCheck.error };
     return { valid: true, normalized: `+${cleaned.slice(2)}` };
   }
   if (/^201[0125]\d{8}$/.test(cleaned)) {
+    const egCheck = validatePhoneForCountry(COUNTRY_CODES[0]!, cleaned.slice(2));
+    if (!egCheck.valid) return { valid: false, error: egCheck.error };
     return { valid: true, normalized: `+${cleaned}` };
   }
   if (/^\+2001[0125]\d{8}$/.test(cleaned)) {
+    const egCheck = validatePhoneForCountry(COUNTRY_CODES[0]!, cleaned.slice(4));
+    if (!egCheck.valid) return { valid: false, error: egCheck.error };
     return { valid: true, normalized: `+20${cleaned.slice(5)}` };
   }
   if (/^002001[0125]\d{8}$/.test(cleaned)) {
+    const egCheck = validatePhoneForCountry(COUNTRY_CODES[0]!, cleaned.slice(5));
+    if (!egCheck.valid) return { valid: false, error: egCheck.error };
     return { valid: true, normalized: `+20${cleaned.slice(6)}` };
   }
 
@@ -231,8 +246,13 @@ export function validateEgyptianPhone(phone: string): PhoneValidationResult {
     intlCandidate = `+${intlCandidate.slice(2)}`;
   }
 
-  if (/^\+[1-9]\d{6,14}$/.test(intlCandidate)) {
-    return { valid: true, normalized: intlCandidate };
+  if (/^\+[1-9]\d{4,14}$/.test(intlCandidate)) {
+    const parsed = parsePhoneNumber(intlCandidate, 'US');
+    const cCheck = validatePhoneForCountry(parsed.country, parsed.nationalNumber);
+    if (!cCheck.valid) {
+      return { valid: false, error: cCheck.error };
+    }
+    return { valid: true, normalized: cCheck.normalized || intlCandidate };
   }
 
   return {

@@ -2195,6 +2195,110 @@ export function isOwnedByAnotherSalesRep(
 }
 
 /**
+ * Returns true if the signed-in (or previewed) user is a regular Sales Rep who MUST
+ * only see their own assigned leads, members, renewals, and payments.
+ * Excludes Sales Managers, Assistant Sales Managers, Head of Sales, GM/CEO/Admins,
+ * Front Desk/Reception, Finance, Fitness/Studio Managers, SGF Owner, Nutritionists,
+ * Kitchen staff, and Coaches.
+ */
+export function isStrictlyScopedSalesRep(
+  user: User | null | undefined,
+  previewRole?: string | null
+): boolean {
+  const preview = String(previewRole || '').trim().toLowerCase();
+  if (preview) {
+    return preview === 'rep';
+  }
+  if (!user) return false;
+  if (canViewAllSalesRepNumbers(user)) return false;
+  if (
+    isFrontDeskUser(user) ||
+    isFinanceOrAccountantUser(user) ||
+    isFitnessManagerUser(user) ||
+    isStudioManagerUser(user) ||
+    isSgfAcademyOwnerUser(user) ||
+    isNutritionistUser(user) ||
+    isKitchenUser(user)
+  ) {
+    return false;
+  }
+  const roleStr = String(user.role || '').trim().toLowerCase();
+  if (roleStr === 'coach') return false;
+  if (roleStr === 'rep' || roleStr === 'sales' || roleStr === 'sales_rep') return true;
+  const title = (user.jobTitle || '').trim().toLowerCase();
+  const dept = (user.department || '').trim().toLowerCase();
+  const tplId = (user.permissionTemplateId || '').trim().toLowerCase();
+  if (dept === 'sales') return true;
+  if (
+    tplId === 'sys-sales-rep' ||
+    tplId === 'sys-sales-representative' ||
+    tplId === 'sys-senior-sales'
+  ) {
+    return true;
+  }
+  if (title.includes('sales') || title.includes('client relationship')) return true;
+  return false;
+}
+
+const REP_CANONICAL_ALIASES: Readonly<Record<string, string>> = {
+  'a.adel': 'abdelrhman adel',
+  'a adel': 'abdelrhman adel',
+  'abdelrahman adel': 'abdelrhman adel',
+  'abdelrhman adel': 'abdelrhman adel',
+  '3abkar': 'abdelrhman adel',
+  'akar': 'abdelrhman adel',
+  'simary': 'abdelrahman simary',
+  'a.simary': 'abdelrahman simary',
+  'abdelrahman simary': 'abdelrahman simary',
+  'kristen': 'kristen jacob',
+  'kristen jacob': 'kristen jacob',
+  'sherif': 'sherif ramadan',
+  'sherif ramadan': 'sherif ramadan',
+  'marwan': 'marwan emad',
+  'marwan emad': 'marwan emad',
+  'medo': 'ahmed abdelsalam',
+  'a.abdelsalam': 'ahmed abdelsalam',
+  'ahmed abdelsalam': 'ahmed abdelsalam',
+  'hazem': 'hazem tarek',
+  'h.hawas': 'hazem tarek',
+  'hazem tarek': 'hazem tarek',
+};
+
+function normRepToken(raw: unknown): string {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  return REP_CANONICAL_ALIASES[s] || s;
+}
+
+/**
+ * Returns true if a lead/member record is owned by the given sales rep user
+ * (matching ID, email, name, or known sales alias across assignedTo/salesRep/salesName).
+ */
+export function isClientOwnedBySalesRep(
+  client: { assignedTo?: string; salesName?: string; salesRep?: string } | null | undefined,
+  user: User | null | undefined
+): boolean {
+  if (!client || !user) return false;
+  const myId = String(user.id || '').trim().toLowerCase();
+  const myName = normRepToken(user.name);
+  const myEmail = String(user.email || '').trim().toLowerCase();
+  if (!myId && !myName && !myEmail) return false;
+
+  const assignedRaw = String(client.assignedTo || '').trim().toLowerCase();
+  const salesRepRaw = String(client.salesRep || '').trim().toLowerCase();
+  const salesNameRaw = String(client.salesName || '').trim().toLowerCase();
+
+  if (myId && (assignedRaw === myId || salesRepRaw === myId || salesNameRaw === myId)) return true;
+  if (myEmail && (assignedRaw === myEmail || salesRepRaw === myEmail || salesNameRaw === myEmail)) return true;
+  if (myName) {
+    if (normRepToken(assignedRaw) === myName) return true;
+    if (normRepToken(salesRepRaw) === myName) return true;
+    if (normRepToken(salesNameRaw) === myName) return true;
+  }
+  return false;
+}
+
+/**
  * Checks if user is a Fitness Manager.
  */
 export function isFitnessManagerUser(user: User | null | undefined): boolean {

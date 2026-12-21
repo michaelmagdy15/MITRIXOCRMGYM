@@ -36,10 +36,15 @@ import { resolveUserDisplay } from './utils/resolveUserDisplay';
 import { addClient as addClientWithId } from './services/clientService';
 import { WhatsAppDialog } from './components/WhatsAppDialog';
 import { SalesCommandCenter } from './components/sales/SalesCommandCenter';
+import {
+  isStrictlyScopedSalesRep,
+  isClientOwnedBySalesRep,
+} from './utils/permissions';
 import { TransferPortfolioDialog } from './components/sales/TransferPortfolioDialog';
 import { MessageCircle } from 'lucide-react';
 import { downloadFile } from './utils/download';
 import { PhoneInput } from './components/ui/PhoneInput';
+import { validateEgyptianPhone } from './utils/validationRules';
 import { addAuditLog } from './services/auditService';
 import { openClickToCallModal } from './services/clickToCallService';
 import { checkPhoneSimilarityForCandidate, maskEgyptianPhone } from './utils/phoneSimilarity';
@@ -416,8 +421,7 @@ function Leads() {
   };
 
   const allLeads = useMemo(() => {
-    const isRestrictedRep = currentUser?.role === 'rep' && !canAssignLeads && currentUser?.can_view_global_dashboard !== true;
-    const userNameLower = (currentUser?.name || '').trim().toLowerCase();
+    const isRestrictedRep = isStrictlyScopedSalesRep(currentUser, previewRole);
     const byId = new Map<string, Client>();
     for (const c of [...clients, ...historicalLeadsExtra, ...remoteLeadMatches]) {
       if (c?.id && c.status === 'Lead' && !(c as any).isDeleted && !(c as any).mergedInto) {
@@ -427,17 +431,11 @@ function Leads() {
     return Array.from(byId.values()).filter(c => {
       if (c.status !== 'Lead') return false;
       if (isRestrictedRep) {
-        if (c.assignedTo === currentUser.id || c.salesRep === currentUser.id) return true;
-        if (userNameLower) {
-          if ((c.salesName || '').trim().toLowerCase() === userNameLower) return true;
-          if ((c.salesRep || '').trim().toLowerCase() === userNameLower) return true;
-          if ((c.assignedTo || '').trim().toLowerCase() === userNameLower) return true;
-        }
-        return false;
+        return isClientOwnedBySalesRep(c, currentUser);
       }
       return true;
     });
-  }, [clients, historicalLeadsExtra, remoteLeadMatches, currentUser?.role, currentUser?.id, currentUser?.name, currentUser?.can_view_global_dashboard, canAssignLeads]);
+  }, [clients, historicalLeadsExtra, remoteLeadMatches, currentUser, previewRole]);
 
   const calculateLeadScore = (lead: Client) => {
     let score = 0;
@@ -960,14 +958,15 @@ function Leads() {
       alert('Please enter a valid lead name (at least 2 characters).');
       return;
     }
-    if (!newLeadPhone || newLeadPhone.trim().length < 7) {
-      alert('Please enter a valid phone number.');
+    const phoneCheck = validateEgyptianPhone(newLeadPhone);
+    if (!phoneCheck.valid) {
+      alert(phoneCheck.error || 'Please enter a valid phone number.');
       return;
     }
     const newLead: Client = {
       id: Math.random().toString(36).substr(2, 9),
       name: newLeadName.trim(),
-      phone: newLeadPhone.trim(),
+      phone: phoneCheck.normalized || newLeadPhone.trim(),
       status: 'Lead',
       source: newLeadSource,
       gender: newLeadGender,

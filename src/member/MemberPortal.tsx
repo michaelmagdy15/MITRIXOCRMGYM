@@ -761,6 +761,44 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
     }
   }, [isPendingOnboarding, isSgfOnly, activeTab]);
 
+  // Live Coach <-> Member PT Session auto-takeover listener (workoutLogs/live_{clientId})
+  useEffect(() => {
+    if (!activeClient?.id) {
+      setLiveWorkoutDoc(null);
+      setLiveWorkoutOpen(false);
+      return;
+    }
+    const ref = doc(db, 'workoutLogs', getLiveWorkoutDocId(activeClient.id));
+    const unsub = onSnapshot(
+      ref,
+      (snap) => {
+        if (!snap.exists()) {
+          setLiveWorkoutDoc(null);
+          return;
+        }
+        const data = snap.data() as LiveWorkoutSessionDoc;
+        if (data?.kind !== 'live_floor_session' || data.status !== 'active') {
+          setLiveWorkoutDoc(null);
+          setLiveWorkoutOpen(false);
+          return;
+        }
+        const startedMs = Date.parse(data.startedAt || '');
+        const isFresh = Number.isFinite(startedMs) && Date.now() - startedMs < 4 * 60 * 60 * 1000;
+        if (!isFresh) {
+          setLiveWorkoutDoc(null);
+          return;
+        }
+        setLiveWorkoutDoc(data);
+        if (autoOpenedLiveStartedAtRef.current !== data.startedAt) {
+          autoOpenedLiveStartedAtRef.current = data.startedAt;
+          setLiveWorkoutOpen(true);
+        }
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [activeClient?.id]);
+
   if (isGuest) {
     return (
       <React.Suspense fallback={<MemberScreenSkeleton />}>
@@ -808,44 +846,6 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
     }),
   };
 
-
-  // Live Coach <-> Member PT Session auto-takeover listener (workoutLogs/live_{clientId})
-  useEffect(() => {
-    if (!activeClient?.id) {
-      setLiveWorkoutDoc(null);
-      setLiveWorkoutOpen(false);
-      return;
-    }
-    const ref = doc(db, 'workoutLogs', getLiveWorkoutDocId(activeClient.id));
-    const unsub = onSnapshot(
-      ref,
-      (snap) => {
-        if (!snap.exists()) {
-          setLiveWorkoutDoc(null);
-          return;
-        }
-        const data = snap.data() as LiveWorkoutSessionDoc;
-        if (data?.kind !== 'live_floor_session' || data.status !== 'active') {
-          setLiveWorkoutDoc(null);
-          setLiveWorkoutOpen(false);
-          return;
-        }
-        const startedMs = Date.parse(data.startedAt || '');
-        const isFresh = Number.isFinite(startedMs) && Date.now() - startedMs < 4 * 60 * 60 * 1000;
-        if (!isFresh) {
-          setLiveWorkoutDoc(null);
-          return;
-        }
-        setLiveWorkoutDoc(data);
-        if (autoOpenedLiveStartedAtRef.current !== data.startedAt) {
-          autoOpenedLiveStartedAtRef.current = data.startedAt;
-          setLiveWorkoutOpen(true);
-        }
-      },
-      () => {}
-    );
-    return () => unsub();
-  }, [activeClient?.id]);
 
   return (
     <MotionConfig reducedMotion="user">

@@ -45,6 +45,8 @@ import {
   isFinanceOrAccountantUser,
   isGeneralManagerOrCEO,
   isPaymentEditableByStaff,
+  isStrictlyScopedSalesRep,
+  filterPaymentsToUser,
   getRevenueScopeForUser,
   isPaymentInRevenueScope,
 } from './utils/permissions';
@@ -73,6 +75,7 @@ import {
   generateEgyptianEtaTaxCsv,
 } from './utils/egyptianPayments';
 import { ShiftHandoverDialog } from './components/ShiftHandoverDialog';
+import { SalesPaymentSheetPanel } from './components/sales/SalesPaymentSheetPanel';
 
 function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } = {}) {
   const { t, language, isRtl } = useLanguage();
@@ -225,6 +228,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
   const [pendingSalesName, setPendingSalesName] = useState<string>('');
   const [reassignPaymentTarget, setReassignPaymentTarget] = useState<{ isEdit: boolean; oldName: string; newName: string; paymentId?: string } | null>(null);
   const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
+  const [showPaymentSheet, setShowPaymentSheet] = useState(false);
   const [editPaymentDate, setEditPaymentDate] = useState('');
   const [editAmount, setEditAmount] = useState('');
   const [editOriginalGross, setEditOriginalGross] = useState('');
@@ -1950,7 +1954,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
 
       // Sales reps only see payments attributed to them.
       // Matches by sales_rep_id, canonical salesName, recordedBy, or assigned client.
-      if (isRep && currentUser) {
+      if ((isRep || isStrictlyScopedSalesRep(currentUser)) && currentUser) {
         const repCanonical = currentUser.name ? toCanonical(currentUser.name).toLowerCase() : '';
         const paySalesCanonical = payment.salesName ? toCanonical(payment.salesName).toLowerCase() : '';
         const clientSalesCanonical = client?.salesName ? toCanonical(client.salesName).toLowerCase() : '';
@@ -2084,6 +2088,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
         q: deferredSearchTerm || undefined,
         branch: deferredFilterBranch !== 'All' ? deferredFilterBranch : undefined,
         method: deferredFilterMethod !== 'All' ? deferredFilterMethod : undefined,
+        salesRep: (isRep || isStrictlyScopedSalesRep(currentUser)) && currentUser ? (currentUser.name || currentUser.id) : undefined,
       },
       controller?.signal
     )
@@ -3502,6 +3507,16 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
+            variant={showPaymentSheet ? 'default' : 'outline'}
+            onClick={() => setShowPaymentSheet((v) => !v)}
+            className="gap-1.5 font-bold border-emerald-500/40"
+            title="Toggle Daily & Monthly Sales Payment Sheet (Cash/Visa/Instapay, Source/Gender/Age, VAT & Commission)"
+          >
+            <Receipt className="h-4 w-4" />
+            {showPaymentSheet ? 'Back to Ledger' : 'Sales Payment Sheet'}
+          </Button>
+          <Button
+            type="button"
             variant="outline"
             onClick={() => {
               const { csv } = generateEgyptianEtaTaxCsv(filteredPayments, clients);
@@ -3590,6 +3605,28 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
         </div>
       </div>
 
+      {showPaymentSheet ? (
+        <SalesPaymentSheetPanel
+          payments={
+            (isRep || isStrictlyScopedSalesRep(currentUser)) && currentUser
+              ? filterPaymentsToUser(payments, currentUser)
+              : payments
+          }
+          clients={allClients || clients}
+          users={users}
+          branches={branches}
+          currentUser={currentUser}
+          currencySymbol={branding?.currencySymbol || 'LE'}
+          onReassignPaymentRep={async (paymentId, newRep) => {
+            await updatePayment(paymentId, {
+              sales_rep_id: newRep.id,
+              salesName: newRep.name,
+              salesRep: newRep.id,
+            } as Partial<Payment>);
+          }}
+        />
+      ) : (
+      <>
       {(() => {
         const activeAdvCount = [
           filterPackage !== 'All',
@@ -5510,6 +5547,8 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
           )}
         </div>
       </div>
+      </>
+      )}
       </div>
 
       {/* Reassign Sales Attribution Confirmation Dialog */}

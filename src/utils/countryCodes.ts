@@ -5,21 +5,24 @@ export interface CountryCode {
   flag: string;
   priority?: number;
   sample?: string;
+  minLength?: number;
+  maxLength?: number;
+  mobileRegex?: string;
 }
 
 export const COUNTRY_CODES: CountryCode[] = [
   // Primary regional gym markets
-  { name: 'Egypt', code: 'EG', dialCode: '+20', flag: '🇪🇬', priority: 1, sample: '10 1234 5678' },
-  { name: 'Saudi Arabia', code: 'SA', dialCode: '+966', flag: '🇸🇦', priority: 2, sample: '50 123 4567' },
-  { name: 'United Arab Emirates', code: 'AE', dialCode: '+971', flag: '🇦🇪', priority: 3, sample: '50 123 4567' },
-  { name: 'Kuwait', code: 'KW', dialCode: '+965', flag: '🇰🇼', priority: 4, sample: '5123 4567' },
-  { name: 'Qatar', code: 'QA', dialCode: '+974', flag: '🇶🇦', priority: 5, sample: '3312 3456' },
-  { name: 'Bahrain', code: 'BH', dialCode: '+973', flag: '🇧🇭', priority: 6, sample: '3612 3456' },
-  { name: 'Oman', code: 'OM', dialCode: '+968', flag: '🇴🇲', priority: 7, sample: '9123 4567' },
-  { name: 'Jordan', code: 'JO', dialCode: '+962', flag: '🇯🇴', priority: 8, sample: '7 9123 4567' },
-  { name: 'Lebanon', code: 'LB', dialCode: '+961', flag: '🇱🇧', priority: 9, sample: '70 123 456' },
-  { name: 'United States', code: 'US', dialCode: '+1', flag: '🇺🇸', priority: 10, sample: '(555) 123-4567' },
-  { name: 'United Kingdom', code: 'GB', dialCode: '+44', flag: '🇬🇧', priority: 11, sample: '7911 123456' },
+  { name: 'Egypt', code: 'EG', dialCode: '+20', flag: '🇪🇬', priority: 1, sample: '10 1234 5678', minLength: 10, maxLength: 10, mobileRegex: '^1[0125]\\d{8}$' },
+  { name: 'Saudi Arabia', code: 'SA', dialCode: '+966', flag: '🇸🇦', priority: 2, sample: '50 123 4567', minLength: 9, maxLength: 9, mobileRegex: '^5\\d{8}$' },
+  { name: 'United Arab Emirates', code: 'AE', dialCode: '+971', flag: '🇦🇪', priority: 3, sample: '50 123 4567', minLength: 9, maxLength: 9, mobileRegex: '^5\\d{8}$' },
+  { name: 'Kuwait', code: 'KW', dialCode: '+965', flag: '🇰🇼', priority: 4, sample: '5123 4567', minLength: 8, maxLength: 8, mobileRegex: '^[569]\\d{7}$' },
+  { name: 'Qatar', code: 'QA', dialCode: '+974', flag: '🇶🇦', priority: 5, sample: '3312 3456', minLength: 8, maxLength: 8, mobileRegex: '^[3567]\\d{7}$' },
+  { name: 'Bahrain', code: 'BH', dialCode: '+973', flag: '🇧🇭', priority: 6, sample: '3612 3456', minLength: 8, maxLength: 8, mobileRegex: '^[36]\\d{7}$' },
+  { name: 'Oman', code: 'OM', dialCode: '+968', flag: '🇴🇲', priority: 7, sample: '9123 4567', minLength: 8, maxLength: 8, mobileRegex: '^[79]\\d{7}$' },
+  { name: 'Jordan', code: 'JO', dialCode: '+962', flag: '🇯🇴', priority: 8, sample: '7 9123 4567', minLength: 9, maxLength: 9, mobileRegex: '^7[789]\\d{7}$' },
+  { name: 'Lebanon', code: 'LB', dialCode: '+961', flag: '🇱🇧', priority: 9, sample: '70 123 456', minLength: 7, maxLength: 8, mobileRegex: '^(?:3\\d{6}|7[01689]\\d{6}|81\\d{6})$' },
+  { name: 'United States', code: 'US', dialCode: '+1', flag: '🇺🇸', priority: 10, sample: '(555) 123-4567', minLength: 10, maxLength: 10, mobileRegex: '^[2-9]\\d{9}$' },
+  { name: 'United Kingdom', code: 'GB', dialCode: '+44', flag: '🇬🇧', priority: 11, sample: '7911 123456', minLength: 10, maxLength: 10, mobileRegex: '^7\\d{9}$' },
 
   // Worldwide countries alphabetical
   { name: 'Algeria', code: 'DZ', dialCode: '+213', flag: '🇩🇿' },
@@ -140,4 +143,88 @@ export function formatToE164(country: CountryCode, nationalNumber: string): stri
   }
 
   return `${country.dialCode}${clean}`;
+}
+
+export interface CountryPhoneValidationResult {
+  valid: boolean;
+  error?: string;
+  normalized?: string;
+}
+
+const OBVIOUS_FAKE_SEQUENCES = new Set([
+  '0123456789',
+  '9876543210',
+  '123456789',
+  '12345678',
+]);
+
+/**
+ * Strictly validates a national phone number against its selected country rules:
+ * - Exact length (minLength / maxLength)
+ * - Operator/area mobile regex where defined
+ * - Rejects obvious fake/placeholder numbers (all same digits, repeated 8-digit tails, simple sequences)
+ */
+export function validatePhoneForCountry(
+  country: CountryCode,
+  nationalNumber: string
+): CountryPhoneValidationResult {
+  const digits = String(nationalNumber || '')
+    .replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d).toString())
+    .replace(/\D/g, '');
+
+  let nat = digits;
+  if (
+    nat.startsWith('0') &&
+    (country.code === 'EG' || country.code === 'SA' || country.code === 'GB' || country.code === 'AE' || country.code === 'JO')
+  ) {
+    nat = nat.replace(/^0+/, '');
+  }
+
+  if (!nat) {
+    return { valid: false, error: 'Phone number is required.' };
+  }
+
+  const minLen = country.minLength ?? 7;
+  const maxLen = country.maxLength ?? 15;
+
+  if (nat.length < minLen || nat.length > maxLen) {
+    const expected = minLen === maxLen ? `${minLen} digits` : `${minLen}–${maxLen} digits`;
+    return {
+      valid: false,
+      error: `${country.name} numbers must be ${expected} (excluding ${country.dialCode}). Entered: ${nat.length}.`,
+    };
+  }
+
+  if (country.mobileRegex && !new RegExp(country.mobileRegex).test(nat)) {
+    if (country.code === 'EG') {
+      return {
+        valid: false,
+        error: 'Invalid Egyptian mobile. Must start with 010, 011, 012, or 015 (11 digits local).',
+      };
+    }
+    return {
+      valid: false,
+      error: `Invalid ${country.name} phone format${country.sample ? ` (e.g. ${country.sample})` : ''}.`,
+    };
+  }
+
+  // Reject all-identical digits (e.g. 555555555, 0000000000) or repeated 8-digit suffix (e.g. 1011111111)
+  if (/^(\d)\1+$/.test(nat) || /(\d)\1{6,}$/.test(nat)) {
+    return {
+      valid: false,
+      error: 'Phone number appears to be fake (too many repeated digits).',
+    };
+  }
+
+  if (OBVIOUS_FAKE_SEQUENCES.has(nat)) {
+    return {
+      valid: false,
+      error: 'Phone number appears to be a sequential placeholder.',
+    };
+  }
+
+  return {
+    valid: true,
+    normalized: `${country.dialCode}${nat}`,
+  };
 }

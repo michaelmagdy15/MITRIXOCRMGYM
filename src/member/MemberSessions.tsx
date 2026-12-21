@@ -269,6 +269,20 @@ export default function MemberSessions({ client, onSwitchToStore }: { client: Cl
     return { enabled: true, dayKey, slots };
   }, [selectedCoachId, bookingDate, coachSchedule, sessionType]);
 
+  const activePackageBounds = useMemo(() => {
+    const activePkgs = Array.isArray(client?.packages)
+      ? client.packages.filter((p: any) => p?.status === 'Active')
+      : [];
+    const ptPkg = activePkgs.find((p: any) =>
+      /pt|private|trainer/i.test(`${p?.category || ''} ${p?.packageName || ''}`)
+    );
+    const targetPkg = ptPkg || activePkgs[0];
+    return {
+      startDate: targetPkg?.startDate || client?.startDate || null,
+      endDate: targetPkg?.endDate || client?.membershipExpiry || null,
+    };
+  }, [client?.packages, client?.startDate, client?.membershipExpiry]);
+
   if (!client) return null;
 
   const upcomingSessions = sessions.filter(s => s.status === 'Scheduled' && isAfter(parseISO(s.date), new Date()));
@@ -305,20 +319,6 @@ export default function MemberSessions({ client, onSwitchToStore }: { client: Cl
       : 0);
   const freePtUsed = (client as any).freePtSessionsUsed ?? 0;
   const freePtRemaining = Math.max(0, freePtTotal - freePtUsed);
-
-  const activePackageBounds = useMemo(() => {
-    const activePkgs = Array.isArray(client.packages)
-      ? client.packages.filter((p: any) => p?.status === 'Active')
-      : [];
-    const ptPkg = activePkgs.find((p: any) =>
-      /pt|private|trainer/i.test(`${p?.category || ''} ${p?.packageName || ''}`)
-    );
-    const targetPkg = ptPkg || activePkgs[0];
-    return {
-      startDate: targetPkg?.startDate || client.startDate || null,
-      endDate: targetPkg?.endDate || client.membershipExpiry || null,
-    };
-  }, [client.packages, client.startDate, client.membershipExpiry]);
 
   const handleRequestBooking = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -36,6 +36,7 @@ import {
   type InzanAccountPrefix,
 } from '../../utils/inzanPricingEngine';
 import { normalizeEgyptPhone } from '../../utils/phoneUtils';
+import { validateEgyptianPhone } from '../../utils/validationRules';
 import { resolvePaymentCategory } from '../../utils/paymentCategories';
 import { rankClientsForPicker } from '../../utils/memberSearch';
 import {
@@ -448,6 +449,10 @@ function SimpleSaleWizardModalInner({
       if (!targetClient) {
         if (!newName.trim() || !newPhone.trim()) {
           throw new Error('Enter member name and phone number');
+        }
+        const phoneCheck = validateEgyptianPhone(newPhone);
+        if (!phoneCheck.valid) {
+          throw new Error(phoneCheck.error || 'Enter a valid phone number');
         }
         const packageIsPrimaryMembership = isInzanTenant ? isPrimaryGymMembershipPackage(selectedPackage) : false;
         const effectivePrefix = isInzanTenant

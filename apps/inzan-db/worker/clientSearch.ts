@@ -153,6 +153,12 @@ export function scoreClientDocMatch(
       else nonLegacySec.push(s);
     }
   }
+  if (Array.isArray(d.mergedMemberIds)) {
+    for (const m of d.mergedMemberIds) {
+      const s = normVal(m);
+      if (s && !nonLegacySec.includes(s)) nonLegacySec.push(s);
+    }
+  }
 
   const idTiers: Array<{ values: string[]; exact: number; starts: number; includes: number; coreSub: number }> = [
     { values: [mIdVal], exact: 1200, starts: 760, includes: 540, coreSub: 480 },
@@ -317,6 +323,16 @@ export function extractClientFtsFields(
     for (const b of d.secondaryBarcodes) {
       const s = normVal(b);
       if (s) identifierSet.add(s);
+    }
+  }
+  if (Array.isArray(d.mergedMemberIds)) {
+    for (const m of d.mergedMemberIds) {
+      const s = normVal(m);
+      if (s) {
+        identifierSet.add(s);
+        const compact = s.replace(/\D/g, '');
+        if (compact) identifierSet.add(compact);
+      }
     }
   }
 

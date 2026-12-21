@@ -1,11 +1,20 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { ChevronDown, Search, Check, Phone } from 'lucide-react';
-import { COUNTRY_CODES, CountryCode, DEFAULT_COUNTRY, parsePhoneNumber, formatToE164 } from '../../utils/countryCodes';
+import { ChevronDown, Search, Check, AlertCircle } from 'lucide-react';
+import {
+  COUNTRY_CODES,
+  CountryCode,
+  DEFAULT_COUNTRY,
+  parsePhoneNumber,
+  formatToE164,
+  validatePhoneForCountry,
+} from '../../utils/countryCodes';
+import { convertArabicNumerals } from '../../utils/phoneUtils';
 import { cn } from '@/lib/utils';
 
 export interface PhoneInputProps {
   value?: string;
-  onChange: (fullE164Phone: string, meta?: { country: CountryCode; nationalNumber: string }) => void;
+  onChange: (fullE164Phone: string, meta?: { country: CountryCode; nationalNumber: string; isValid: boolean; error?: string }) => void;
+  onValidityChange?: (isValid: boolean, error?: string) => void;
   defaultCountryCode?: string;
   placeholder?: string;
   className?: string;
@@ -16,11 +25,13 @@ export interface PhoneInputProps {
   id?: string;
   autoFocus?: boolean;
   size?: 'default' | 'lg';
+  showValidation?: boolean;
 }
 
 export const PhoneInput: React.FC<PhoneInputProps> = ({
   value = '',
   onChange,
+  onValidityChange,
   defaultCountryCode = 'EG',
   placeholder,
   className,
@@ -30,7 +41,8 @@ export const PhoneInput: React.FC<PhoneInputProps> = ({
   required = false,
   id,
   autoFocus = false,
-  size = 'default'
+  size = 'default',
+  showValidation = true,
 }) => {
   // Parse initial value
   const initial = useMemo(() => parsePhoneNumber(value, defaultCountryCode), [value, defaultCountryCode]);
@@ -39,6 +51,7 @@ export const PhoneInput: React.FC<PhoneInputProps> = ({
   const [nationalNumber, setNationalNumber] = useState<string>(initial.nationalNumber);
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [touched, setTouched] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -58,6 +71,22 @@ export const PhoneInput: React.FC<PhoneInputProps> = ({
       setNationalNumber(parsed.nationalNumber);
     }
   }, [value]);
+
+  const validation = useMemo(() => {
+    if (!nationalNumber) {
+      return required
+        ? { valid: false, error: 'Phone number is required.' }
+        : { valid: true as const, error: undefined };
+    }
+    return validatePhoneForCountry(selectedCountry, nationalNumber);
+  }, [selectedCountry, nationalNumber, required]);
+
+  useEffect(() => {
+    onValidityChange?.(validation.valid, validation.error);
+  }, [validation.valid, validation.error, onValidityChange]);
+
+  const showInvalid = showValidation && !validation.valid && (Boolean(nationalNumber) || touched);
+  const showValid = showValidation && validation.valid && Boolean(nationalNumber);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -97,24 +126,33 @@ export const PhoneInput: React.FC<PhoneInputProps> = ({
     setIsOpen(false);
     setSearchQuery('');
 
-    // Emit updated phone with new country code
-    const fullPhone = formatToE164(country, nationalNumber);
-    onChange(fullPhone, { country, nationalNumber });
+    // Trim excess digits if new country has shorter max length
+    const trimmed = country.maxLength ? nationalNumber.slice(0, country.maxLength) : nationalNumber;
+    if (trimmed !== nationalNumber) {
+      setNationalNumber(trimmed);
+    }
+
+    const v = trimmed ? validatePhoneForCountry(country, trimmed) : { valid: !required, error: required ? 'Phone number is required.' : undefined };
+    const fullPhone = formatToE164(country, trimmed);
+    onChange(fullPhone, { country, nationalNumber: trimmed, isValid: v.valid, error: v.error });
 
     // Focus back on number input
     setTimeout(() => numberInputRef.current?.focus(), 50);
   };
 
   const handleNumberChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    let raw = e.target.value;
+    let raw = convertArabicNumerals(e.target.value);
 
     // Detect if user pasted a full international string starting with + or 00
     if (raw.startsWith('+') || raw.startsWith('00')) {
       const parsed = parsePhoneNumber(raw, selectedCountry.code);
+      const maxLen = parsed.country.maxLength;
+      const clipped = maxLen ? parsed.nationalNumber.slice(0, maxLen) : parsed.nationalNumber;
       setSelectedCountry(parsed.country);
-      setNationalNumber(parsed.nationalNumber);
-      const fullPhone = formatToE164(parsed.country, parsed.nationalNumber);
-      onChange(fullPhone, { country: parsed.country, nationalNumber: parsed.nationalNumber });
+      setNationalNumber(clipped);
+      const v = clipped ? validatePhoneForCountry(parsed.country, clipped) : { valid: !required, error: required ? 'Phone number is required.' : undefined };
+      const fullPhone = formatToE164(parsed.country, clipped);
+      onChange(fullPhone, { country: parsed.country, nationalNumber: clipped, isValid: v.valid, error: v.error });
       return;
     }
 
@@ -122,20 +160,26 @@ export const PhoneInput: React.FC<PhoneInputProps> = ({
     let digits = raw.replace(/\D/g, '');
 
     // Auto-strip leading local trunk zero (e.g. typing 010 -> 10 when Egypt +20 is selected)
-    if (digits.startsWith('0') && (selectedCountry.code === 'EG' || selectedCountry.code === 'SA' || selectedCountry.code === 'GB' || selectedCountry.code === 'AE')) {
+    if (digits.startsWith('0') && (selectedCountry.code === 'EG' || selectedCountry.code === 'SA' || selectedCountry.code === 'GB' || selectedCountry.code === 'AE' || selectedCountry.code === 'JO')) {
       digits = digits.replace(/^0+/, '');
+    }
+
+    if (selectedCountry.maxLength && digits.length > selectedCountry.maxLength) {
+      digits = digits.slice(0, selectedCountry.maxLength);
     }
 
     setNationalNumber(digits);
 
+    const v = digits ? validatePhoneForCountry(selectedCountry, digits) : { valid: !required, error: required ? 'Phone number is required.' : undefined };
     const fullPhone = formatToE164(selectedCountry, digits);
-    onChange(fullPhone, { country: selectedCountry, nationalNumber: digits });
+    onChange(fullPhone, { country: selectedCountry, nationalNumber: digits, isValid: v.valid, error: v.error });
   };
 
   const isLarge = size === 'lg';
 
   return (
-    <div ref={containerRef} className={cn("relative flex w-full items-center", className)}>
+    <div className={cn('w-full space-y-1', className)}>
+    <div ref={containerRef} className="relative flex w-full items-center">
       {/* Country Selector Trigger */}
       <button
         type="button"
@@ -144,6 +188,8 @@ export const PhoneInput: React.FC<PhoneInputProps> = ({
         className={cn(
           "flex items-center gap-1.5 rounded-l-xl border border-r-0 border-input bg-muted/30 px-3 transition-colors hover:bg-muted/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring shrink-0 select-none",
           isLarge ? "h-14 text-base px-4 rounded-l-2xl" : "h-10 text-sm",
+          showInvalid && "border-rose-500/80 bg-rose-500/5",
+          showValid && "border-emerald-500/70",
           disabled && "cursor-not-allowed opacity-50",
           buttonClassName
         )}
@@ -169,14 +215,25 @@ export const PhoneInput: React.FC<PhoneInputProps> = ({
         autoFocus={autoFocus}
         value={nationalNumber}
         onChange={handleNumberChange}
+        onBlur={() => setTouched(true)}
+        aria-invalid={showInvalid}
         placeholder={placeholder || (selectedCountry.sample ? `e.g. ${selectedCountry.sample}` : 'Phone number')}
         className={cn(
-          "w-full rounded-r-xl border border-input bg-background/50 px-3.5 text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary transition-all font-mono",
-          isLarge ? "h-14 text-base px-5 rounded-r-2xl" : "h-10 text-sm",
+          "w-full rounded-r-xl border border-input bg-background/50 px-3.5 pr-9 text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary transition-all font-mono",
+          isLarge ? "h-14 text-base px-5 pr-10 rounded-r-2xl" : "h-10 text-sm",
+          showInvalid && "border-rose-500 focus:border-rose-500 focus:ring-rose-500/40 bg-rose-500/5",
+          showValid && "border-emerald-500/70 focus:border-emerald-500 focus:ring-emerald-500/30",
           disabled && "cursor-not-allowed opacity-50 bg-muted/20",
           inputClassName
         )}
       />
+
+      {showInvalid && (
+        <AlertCircle className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-rose-500 pointer-events-none" />
+      )}
+      {showValid && (
+        <Check className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-emerald-500 pointer-events-none" />
+      )}
 
       {/* Searchable Country Popover */}
       {isOpen && (
@@ -265,6 +322,12 @@ export const PhoneInput: React.FC<PhoneInputProps> = ({
           </div>
         </div>
       )}
+    </div>
+    {showInvalid && validation.error && (
+      <p className="text-[11px] font-semibold text-rose-500 flex items-center gap-1 px-0.5" role="alert">
+        {validation.error}
+      </p>
+    )}
     </div>
   );
 };
