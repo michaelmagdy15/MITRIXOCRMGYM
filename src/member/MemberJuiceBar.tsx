@@ -40,11 +40,16 @@ import {
 } from '../services/pointsService';
 import {
   EARTHS_KITCHEN_CATEGORIES,
+  OAT_BAR_BUILDER_OPTIONS,
   EarthsKitchenCategory,
+  type EarthsKitchenTag,
 } from '../data/earthsKitchenMenu';
 import {
+  computeCartMacros,
+  getSmartKitchenRecommendations,
   mergeEarthsKitchenMenu,
   type EarthsKitchenMenuConfig,
+  type KitchenGoalMode,
 } from '../utils/earthsKitchenConfig';
 
 const STATUS_STYLES: Record<string, { badge: string; text: string }> = {
@@ -73,6 +78,18 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
   const [loading, setLoading] = useState(true);
   const [isCartExpanded, setIsCartExpanded] = useState(true);
   const [menuConfig, setMenuConfig] = useState<EarthsKitchenMenuConfig | null>(null);
+  const [goalMode, setGoalMode] = useState<KitchenGoalMode>('auto');
+  const [macroFilter, setMacroFilter] = useState<'all' | EarthsKitchenTag>('all');
+  const [selectedChoicesByItem, setSelectedChoicesByItem] = useState<Record<string, string>>({});
+  const [orderNotes, setOrderNotes] = useState('');
+  const [showOatBuilder, setShowOatBuilder] = useState(false);
+  const [oatBase, setOatBase] = useState<string>(OAT_BAR_BUILDER_OPTIONS.base[0]);
+  const [oatYogurt, setOatYogurt] = useState<string>(OAT_BAR_BUILDER_OPTIONS.yogurt[0]);
+  const [oatFruits, setOatFruits] = useState<string[]>(['Banana', 'Strawberry']);
+  const [oatCrispy, setOatCrispy] = useState<string>(OAT_BAR_BUILDER_OPTIONS.crispy[0]);
+  const [oatSauce, setOatSauce] = useState<string>(OAT_BAR_BUILDER_OPTIONS.sauce[0]);
+  const [oatSeeds, setOatSeeds] = useState<string>(OAT_BAR_BUILDER_OPTIONS.seeds[0]);
+  const [oatSummaryLabel, setOatSummaryLabel] = useState<string>('');
 
   useEffect(() => {
     const unsubMenu = onSnapshot(
@@ -91,10 +108,36 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
     return unsubMenu;
   }, []);
 
-  const { items: liveMenu, addons: liveAddons } = useMemo(
+  const { items: liveMenu, addons: liveAddons, oatBarAddons: liveOatBarAddons } = useMemo(
     () => mergeEarthsKitchenMenu(menuConfig),
     [menuConfig]
   );
+
+  const smartRecs = useMemo(
+    () =>
+      getSmartKitchenRecommendations(liveMenu, {
+        goal: goalMode,
+        latestInBody: client?.latestInBody || null,
+      }),
+    [liveMenu, goalMode, client?.latestInBody]
+  );
+
+  const favoriteReorderItems = useMemo(() => {
+    if (orders.length === 0) return [];
+    const freq = new Map<string, number>();
+    for (const o of orders) {
+      for (const it of o.items || []) {
+        const baseName = String(it.name || '').split(' (+')[0].split(' [')[0].trim().toLowerCase();
+        if (!baseName) continue;
+        freq.set(baseName, (freq.get(baseName) || 0) + (Number(it.quantity) || 1));
+      }
+    }
+    return [...freq.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([name]) => liveMenu.find((m) => !m.isOutOfStock && m.name.toLowerCase() === name))
+      .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      .slice(0, 3);
+  }, [orders, liveMenu]);
 
   useEffect(() => {
     if (!client?.id) return;
@@ -159,28 +202,37 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
   const clearCart = () => {
     setCart({});
     setSelectedAddonsByItem({});
+    setSelectedChoicesByItem({});
+    setOrderNotes('');
+    setOatSummaryLabel('');
   };
 
   const cartItemsList = useMemo(() => {
     return Object.entries(cart)
       .map(([itemId, qty]) => {
         const item = liveMenu.find((m) => m.id === itemId);
+        const addonPool = item?.addonGroup === 'oat_bar' ? liveOatBarAddons : liveAddons;
         const addonIds = selectedAddonsByItem[itemId] || [];
         const addons = addonIds
-          .map((aid) => liveAddons.find((a) => a.id === aid))
+          .map((aid) => addonPool.find((a) => a.id === aid))
           .filter((a): a is NonNullable<typeof a> => Boolean(a));
         const addonsTotalPerUnit = addons.reduce((acc, a) => acc + a.price, 0);
         const unitPrice = (item?.price || 0) + addonsTotalPerUnit;
+        const chosenOption = item?.choices ? selectedChoicesByItem[itemId] || item.choices.options[0] : undefined;
         return {
           item,
           qty,
           addons,
           unitPrice,
           subtotal: unitPrice * qty,
+          chosenOption,
+          customLabel: item?.isOatBarBuilder ? oatSummaryLabel : undefined,
         };
       })
       .filter((x) => x.item !== undefined);
-  }, [cart, selectedAddonsByItem, liveMenu, liveAddons]);
+  }, [cart, selectedAddonsByItem, selectedChoicesByItem, liveMenu, liveAddons, liveOatBarAddons, oatSummaryLabel]);
+
+  const cartMacros = useMemo(() => computeCartMacros(cartItemsList), [cartItemsList]);
 
   const cartTotal = cartItemsList.reduce((sum, item) => sum + item.subtotal, 0);
   const cartTotalUnits = cartItemsList.reduce((sum, item) => sum + item.qty, 0);
@@ -198,10 +250,18 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
     return [activeCategory];
   }, [activeCategory]);
 
+  const itemMatchesSmartFilter = (m: (typeof liveMenu)[number]) => {
+    if (macroFilter === 'all') return true;
+    if (macroFilter === 'high_protein') return (m.macros?.protein || 0) >= 30 || Boolean(m.tags?.includes('high_protein'));
+    if (macroFilter === 'low_cal') return (m.macros?.calories !== undefined && m.macros.calories <= 250) || Boolean(m.tags?.includes('low_cal'));
+    return Boolean(m.tags?.includes(macroFilter));
+  };
+
   const matchingMenuCount = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return liveMenu.filter((m) => {
       if (activeCategory !== 'All' && m.category !== activeCategory) return false;
+      if (!itemMatchesSmartFilter(m)) return false;
       if (!q) return true;
       return (
         m.name.toLowerCase().includes(q) ||
@@ -209,14 +269,14 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
         m.category.toLowerCase().includes(q)
       );
     }).length;
-  }, [activeCategory, searchTerm, liveMenu]);
+  }, [activeCategory, searchTerm, liveMenu, macroFilter]);
 
   const activeOrdersCount = useMemo(
     () => orders.filter((o) => o.status === 'Pending' || o.status === 'Preparing' || o.status === 'Ready').length,
     [orders]
   );
 
-  const hasActiveFilters = Boolean(searchTerm.trim()) || activeCategory !== 'All';
+  const hasActiveFilters = Boolean(searchTerm.trim()) || activeCategory !== 'All' || macroFilter !== 'all';
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -265,9 +325,11 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
       }
 
       const itemsToSubmit = cartItemsList.map((ci) => {
+        const optionTag = ci.chosenOption ? ` [${ci.chosenOption}]` : '';
+        const customTag = ci.customLabel ? ` [${ci.customLabel}]` : '';
         const addonLabel = ci.addons.length > 0 ? ` (+ ${ci.addons.map((a) => a.name).join(', ')})` : '';
         return {
-          name: `${ci.item!.name}${addonLabel}`,
+          name: `${ci.item!.name}${optionTag}${customTag}${addonLabel}`,
           quantity: ci.qty,
           price: ci.unitPrice,
           ...(ci.addons.length > 0 ? { addons: ci.addons.map((a) => ({ name: a.name, price: a.price })) } : {}),
@@ -282,6 +344,8 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
         clientPhotoUrl: client.photoURL || '',
         items: itemsToSubmit,
         totalAmount: cartTotal,
+        ...(orderNotes.trim() ? { notes: orderNotes.trim() } : {}),
+        totalMacros: cartMacros,
         paymentMethod:
           paymentMethod === 'wallet_cash'
             ? 'Wallet Balance'
@@ -449,6 +513,102 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
       {/* MENU VIEW */}
       {activeView === 'menu' && (
         <div className="space-y-4">
+          {/* Smart Picks For You (Visbody-Aware Recommendations) */}
+          {smartRecs.items.length > 0 && !hasActiveFilters && (
+            <Card className="rounded-2xl border-emerald-500/30 bg-gradient-to-br from-emerald-500/10 via-card to-card shadow-xs">
+              <CardContent className="p-3.5 sm:p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <Sparkles className="h-4 w-4 text-emerald-500" />
+                      <h3 className="text-xs sm:text-sm font-black uppercase tracking-wider text-foreground">
+                        Smart Picks For You
+                      </h3>
+                      {smartRecs.matchedFromVisbody && (
+                        <Badge variant="outline" className="text-[10px] border-cyan-500/40 bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 font-bold">
+                          Matched to your Visbody-M60 scan
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">{smartRecs.reason}</p>
+                  </div>
+                  <div className="flex items-center gap-1 bg-muted/60 p-1 rounded-xl border border-border/60 overflow-x-auto no-scrollbar">
+                    {([
+                      { id: 'auto', label: 'For Me' },
+                      { id: 'lean_cut', label: 'Lean Cut' },
+                      { id: 'muscle_gain', label: 'Gainz' },
+                      { id: 'pre_workout', label: 'Pre-Workout' },
+                      { id: 'recovery', label: 'Recovery' },
+                    ] as const).map((g) => (
+                      <button
+                        key={g.id}
+                        type="button"
+                        data-compact="true"
+                        onClick={() => setGoalMode(g.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold whitespace-nowrap transition-all ${
+                          goalMode === g.id ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        {g.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  {smartRecs.items.map((rec) => (
+                    <div key={rec.id} className="rounded-xl border border-border bg-background/80 p-2.5 flex flex-col justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-extrabold text-foreground leading-tight">{rec.name}</div>
+                        <div className="text-[10px] text-muted-foreground mt-0.5 font-mono">
+                          {rec.macros?.protein ? `${rec.macros.protein}g P` : ''}
+                          {rec.macros?.protein && rec.macros?.calories ? ' · ' : ''}
+                          {rec.macros?.calories ? `${rec.macros.calories} cal` : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-mono font-black text-primary">{rec.price} LE</span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          data-compact="true"
+                          className="h-7 px-2.5 text-[10px] font-bold rounded-lg"
+                          onClick={() => {
+                            if (rec.isOatBarBuilder) setShowOatBuilder(true);
+                            else updateCartQty(rec.id, 1);
+                          }}
+                        >
+                          <Plus className="h-3 w-3 mr-0.5" /> Add
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* 1-Tap Reorder Your Favorites */}
+          {favoriteReorderItems.length > 0 && !hasActiveFilters && (
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar px-0.5">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-muted-foreground whitespace-nowrap shrink-0">
+                Reorder Favorites:
+              </span>
+              {favoriteReorderItems.map((fav) => (
+                <button
+                  key={fav.id}
+                  type="button"
+                  data-compact="true"
+                  onClick={() => updateCartQty(fav.id, 1)}
+                  className="shrink-0 h-8 px-3 rounded-full border border-primary/30 bg-primary/5 hover:bg-primary/15 text-xs font-bold text-foreground flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Plus className="h-3 w-3 text-primary" />
+                  <span>{fav.name}</span>
+                  <span className="font-mono text-[10px] text-primary">{fav.price} LE</span>
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Search + Non-Overlapping Scrollable Category Pills */}
           <div className="rounded-2xl border bg-card p-3.5 sm:p-4 space-y-3 shadow-xs">
             <div className="relative">
@@ -456,20 +616,44 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
               <Input
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Search shakes, coffee, matcha, protein, collagen..."
+                placeholder="Search shakes, oat bar, matcha, cold foam, sugar-free desserts..."
                 className="pl-9 pr-9 h-10 rounded-xl text-sm"
               />
               {searchTerm && (
                 <button
                   type="button"
-                  data-compact="true"
                   onClick={() => setSearchTerm('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 h-6 w-6 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted"
-                  aria-label="Clear search"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-4 w-4" />
                 </button>
               )}
+            </div>
+
+            {/* Smart Macro Filter Chips */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {([
+                { id: 'all', label: 'All Macros' },
+                { id: 'high_protein', label: '30g+ Protein' },
+                { id: 'low_cal', label: 'Under 250 Cal' },
+                { id: 'sugar_free', label: 'Sugar-Free' },
+                { id: 'caffeine', label: 'Caffeine Boost' },
+                { id: 'collagen_gut', label: 'Collagen & Gut' },
+              ] as const).map((mf) => (
+                <button
+                  key={mf.id}
+                  type="button"
+                  data-compact="true"
+                  onClick={() => setMacroFilter(mf.id)}
+                  className={`shrink-0 h-7 px-2.5 rounded-full text-[11px] font-bold border whitespace-nowrap transition-colors ${
+                    macroFilter === mf.id
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-muted/40 text-muted-foreground border-border hover:text-foreground'
+                  }`}
+                >
+                  {mf.label}
+                </button>
+              ))}
             </div>
 
             <div className="flex items-center gap-2 overflow-x-auto snap-x snap-mandatory touch-pan-x no-scrollbar scroll-touch py-0.5">
@@ -590,6 +774,7 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
               {visibleCategories.map((cat) => {
                 const itemsInCat = liveMenu.filter((m) => {
                   if (m.category !== cat) return false;
+                  if (!itemMatchesSmartFilter(m)) return false;
                   if (!searchTerm.trim()) return true;
                   const q = searchTerm.toLowerCase();
                   return (
@@ -702,22 +887,54 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
                                       variant="outline"
                                       data-compact="true"
                                       className="h-9 px-3.5 rounded-xl text-xs font-bold border-primary/40 hover:bg-primary hover:text-primary-foreground shrink-0 whitespace-nowrap"
-                                      onClick={() => updateCartQty(item.id, 1)}
+                                      onClick={() => {
+                                        if (item.isOatBarBuilder) setShowOatBuilder(true);
+                                        else updateCartQty(item.id, 1);
+                                      }}
                                     >
-                                      <Plus className="h-3.5 w-3.5 mr-1" /> Add
+                                      <Plus className="h-3.5 w-3.5 mr-1" /> {item.isOatBarBuilder ? 'Customize' : 'Add'}
                                     </Button>
                                   )}
                                 </div>
                               </div>
 
+                              {/* Item Choice Pills (e.g. Mini Pancakes topping or Pre-Workout flavour) */}
+                              {qtyInCart > 0 && item.choices && (
+                                <div className="pt-2.5 border-t border-border/60 space-y-1.5">
+                                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                                    Choose {item.choices.label}:
+                                  </span>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {item.choices.options.map((opt) => {
+                                      const activeOpt = (selectedChoicesByItem[item.id] || item.choices!.options[0]) === opt;
+                                      return (
+                                        <button
+                                          key={opt}
+                                          type="button"
+                                          data-compact="true"
+                                          onClick={() => setSelectedChoicesByItem((prev) => ({ ...prev, [item.id]: opt }))}
+                                          className={`shrink-0 h-7 px-3 rounded-full border text-[11px] font-bold whitespace-nowrap ${
+                                            activeOpt
+                                              ? 'bg-emerald-600 text-white border-emerald-600'
+                                              : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                                          }`}
+                                        >
+                                          {opt}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+
                               {/* Add-ons selector when item is in cart and supports add-ons */}
                               {qtyInCart > 0 && item.supportsAddons && (
                                 <div className="pt-2.5 border-t border-border/60 space-y-2">
                                   <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
-                                    <Sparkles className="h-3 w-3 text-primary" /> Customize Add-ons:
+                                    <Sparkles className="h-3 w-3 text-primary" /> {item.addonGroup === 'oat_bar' ? 'Oat Bar Add-ons:' : 'Customize Add-ons:'}
                                   </span>
                                   <div className="flex flex-wrap gap-1.5">
-                                    {liveAddons.map((addon) => {
+                                    {(item.addonGroup === 'oat_bar' ? liveOatBarAddons : liveAddons).map((addon) => {
                                       const isSelected = itemAddons.includes(addon.id);
                                       return (
                                         <button
@@ -806,7 +1023,35 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
                     ))}
                   </div>
 
+                  {/* Live Cart Macro Summary Bar */}
+                  {cartMacros.calories > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-[11px] font-bold">
+                      <span className="text-emerald-700 dark:text-emerald-300 flex items-center gap-1">
+                        <Flame className="h-3.5 w-3.5" />
+                        Order Total Macros:
+                      </span>
+                      <span className="font-mono text-foreground">
+                        {cartMacros.calories} cal · {cartMacros.protein}g P · {cartMacros.carbs}g C · {cartMacros.fat}g F
+                        {client.latestInBody?.bmr
+                          ? ` (${Math.round((cartMacros.calories / client.latestInBody.bmr) * 100)}% BMR)`
+                          : ''}
+                      </span>
+                    </div>
+                  )}
+
                   <form onSubmit={handlePlaceOrder} className="space-y-3.5">
+                    <div className="space-y-1">
+                      <Label htmlFor="orderNotes" className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">
+                        Special Instructions (Optional)
+                      </Label>
+                      <Input
+                        id="orderNotes"
+                        value={orderNotes}
+                        onChange={(e) => setOrderNotes(e.target.value)}
+                        placeholder="e.g. No honey, extra ice, almond milk..."
+                        className="h-9 text-xs rounded-xl"
+                      />
+                    </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
                       <div className="space-y-1">
                         <Label htmlFor="pickupTime" className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">
@@ -903,6 +1148,123 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
                 </CardContent>
               )}
             </Card>
+          )}
+
+          {/* Official Menu Nutrition Note */}
+          <p className="text-[11px] text-center text-muted-foreground italic pt-2">
+            Nutritional information based on full fat milk with no alterations.
+          </p>
+
+          {/* Interactive Oat Bar Jar Builder Modal */}
+          {showOatBuilder && (
+            <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+              <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-lg max-h-[88vh] overflow-y-auto p-5 space-y-4">
+                <div className="flex items-center justify-between border-b border-border pb-3">
+                  <div>
+                    <h3 className="text-base font-black text-foreground">Build Your Oat / Chia Jar</h3>
+                    <p className="text-xs text-muted-foreground">Pick your base, yogurt, up to 2 fruits, crispy, sauce &amp; seeds.</p>
+                  </div>
+                  <button type="button" onClick={() => setShowOatBuilder(false)} className="text-muted-foreground hover:text-foreground">
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+
+                {([
+                  { label: '1. Base', options: OAT_BAR_BUILDER_OPTIONS.base, value: oatBase, setter: setOatBase },
+                  { label: '2. Yogurt Topping', options: OAT_BAR_BUILDER_OPTIONS.yogurt, value: oatYogurt, setter: setOatYogurt },
+                ]).map((grp) => (
+                  <div key={grp.label} className="space-y-1.5">
+                    <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground">{grp.label}</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {grp.options.map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => grp.setter(opt)}
+                          className={`px-3 py-1.5 rounded-full text-xs font-bold border ${
+                            grp.value === opt ? 'bg-primary text-primary-foreground border-primary' : 'bg-background text-muted-foreground border-border'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+
+                <div className="space-y-1.5">
+                  <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                    3. Fruit Topping (Pick up to 2 — {oatFruits.length}/2)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {OAT_BAR_BUILDER_OPTIONS.fruits.map((fruit) => {
+                      const active = oatFruits.includes(fruit);
+                      return (
+                        <button
+                          key={fruit}
+                          type="button"
+                          onClick={() => {
+                            if (active) setOatFruits((f) => f.filter((x) => x !== fruit));
+                            else if (oatFruits.length < 2) setOatFruits((f) => [...f, fruit]);
+                            else toast.info('Maximum 2 fruits included (add Extra Fruit below if needed).');
+                          }}
+                          className={`px-3 py-1.5 rounded-full text-xs font-bold border ${
+                            active ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-background text-muted-foreground border-border'
+                          }`}
+                        >
+                          {fruit}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {([
+                  { label: '4. Crispy Topping', options: OAT_BAR_BUILDER_OPTIONS.crispy, value: oatCrispy, setter: setOatCrispy },
+                  { label: '5. Sauce Topping', options: OAT_BAR_BUILDER_OPTIONS.sauce, value: oatSauce, setter: setOatSauce },
+                  { label: '6. Seed Topping', options: OAT_BAR_BUILDER_OPTIONS.seeds, value: oatSeeds, setter: setOatSeeds },
+                ]).map((grp) => (
+                  <div key={grp.label} className="space-y-1.5">
+                    <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground">{grp.label}</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {grp.options.map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => grp.setter(opt)}
+                          className={`px-3 py-1.5 rounded-full text-xs font-bold border ${
+                            grp.value === opt ? 'bg-primary text-primary-foreground border-primary' : 'bg-background text-muted-foreground border-border'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+
+                <Button
+                  type="button"
+                  className="w-full h-11 font-bold rounded-xl"
+                  onClick={() => {
+                    const parts = [
+                      oatBase,
+                      oatYogurt !== 'No Yogurt' ? oatYogurt : '',
+                      oatFruits.length ? oatFruits.join(' + ') : '',
+                      oatCrispy !== 'None' ? oatCrispy : '',
+                      oatSauce !== 'None' ? oatSauce : '',
+                      oatSeeds !== 'None' ? oatSeeds : '',
+                    ].filter(Boolean);
+                    setOatSummaryLabel(parts.join(', '));
+                    updateCartQty('ek-custom-oat-jar', 1);
+                    setShowOatBuilder(false);
+                    toast.success('Custom Oat / Chia Jar added to cart!');
+                  }}
+                >
+                  Add Custom Jar to Cart
+                </Button>
+              </div>
+            </div>
           )}
         </div>
       )}
@@ -1007,6 +1369,123 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
                 </Button>
               </CardContent>
             </Card>
+          )}
+
+          {/* Official Menu Nutrition Note */}
+          <p className="text-[11px] text-center text-muted-foreground italic pt-2">
+            Nutritional information based on full fat milk with no alterations.
+          </p>
+
+          {/* Interactive Oat Bar Jar Builder Modal */}
+          {showOatBuilder && (
+            <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+              <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-lg max-h-[88vh] overflow-y-auto p-5 space-y-4">
+                <div className="flex items-center justify-between border-b border-border pb-3">
+                  <div>
+                    <h3 className="text-base font-black text-foreground">Build Your Oat / Chia Jar</h3>
+                    <p className="text-xs text-muted-foreground">Pick your base, yogurt, up to 2 fruits, crispy, sauce &amp; seeds.</p>
+                  </div>
+                  <button type="button" onClick={() => setShowOatBuilder(false)} className="text-muted-foreground hover:text-foreground">
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+
+                {([
+                  { label: '1. Base', options: OAT_BAR_BUILDER_OPTIONS.base, value: oatBase, setter: setOatBase },
+                  { label: '2. Yogurt Topping', options: OAT_BAR_BUILDER_OPTIONS.yogurt, value: oatYogurt, setter: setOatYogurt },
+                ]).map((grp) => (
+                  <div key={grp.label} className="space-y-1.5">
+                    <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground">{grp.label}</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {grp.options.map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => grp.setter(opt)}
+                          className={`px-3 py-1.5 rounded-full text-xs font-bold border ${
+                            grp.value === opt ? 'bg-primary text-primary-foreground border-primary' : 'bg-background text-muted-foreground border-border'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+
+                <div className="space-y-1.5">
+                  <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                    3. Fruit Topping (Pick up to 2 — {oatFruits.length}/2)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {OAT_BAR_BUILDER_OPTIONS.fruits.map((fruit) => {
+                      const active = oatFruits.includes(fruit);
+                      return (
+                        <button
+                          key={fruit}
+                          type="button"
+                          onClick={() => {
+                            if (active) setOatFruits((f) => f.filter((x) => x !== fruit));
+                            else if (oatFruits.length < 2) setOatFruits((f) => [...f, fruit]);
+                            else toast.info('Maximum 2 fruits included (add Extra Fruit below if needed).');
+                          }}
+                          className={`px-3 py-1.5 rounded-full text-xs font-bold border ${
+                            active ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-background text-muted-foreground border-border'
+                          }`}
+                        >
+                          {fruit}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {([
+                  { label: '4. Crispy Topping', options: OAT_BAR_BUILDER_OPTIONS.crispy, value: oatCrispy, setter: setOatCrispy },
+                  { label: '5. Sauce Topping', options: OAT_BAR_BUILDER_OPTIONS.sauce, value: oatSauce, setter: setOatSauce },
+                  { label: '6. Seed Topping', options: OAT_BAR_BUILDER_OPTIONS.seeds, value: oatSeeds, setter: setOatSeeds },
+                ]).map((grp) => (
+                  <div key={grp.label} className="space-y-1.5">
+                    <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground">{grp.label}</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {grp.options.map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => grp.setter(opt)}
+                          className={`px-3 py-1.5 rounded-full text-xs font-bold border ${
+                            grp.value === opt ? 'bg-primary text-primary-foreground border-primary' : 'bg-background text-muted-foreground border-border'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+
+                <Button
+                  type="button"
+                  className="w-full h-11 font-bold rounded-xl"
+                  onClick={() => {
+                    const parts = [
+                      oatBase,
+                      oatYogurt !== 'No Yogurt' ? oatYogurt : '',
+                      oatFruits.length ? oatFruits.join(' + ') : '',
+                      oatCrispy !== 'None' ? oatCrispy : '',
+                      oatSauce !== 'None' ? oatSauce : '',
+                      oatSeeds !== 'None' ? oatSeeds : '',
+                    ].filter(Boolean);
+                    setOatSummaryLabel(parts.join(', '));
+                    updateCartQty('ek-custom-oat-jar', 1);
+                    setShowOatBuilder(false);
+                    toast.success('Custom Oat / Chia Jar added to cart!');
+                  }}
+                >
+                  Add Custom Jar to Cart
+                </Button>
+              </div>
+            </div>
           )}
         </div>
       )}

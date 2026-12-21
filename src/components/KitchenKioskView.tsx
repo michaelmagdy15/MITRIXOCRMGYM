@@ -891,6 +891,12 @@ export function KitchenKioskView({ onLogout, isEmbedded = false }: KitchenKioskV
                           </div>
                         ))}
                       </div>
+                      {(order as any).notes && (
+                        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 mb-3 text-xs text-amber-200 font-semibold">
+                          <span className="uppercase text-[10px] font-black text-amber-400 mr-1.5">Note:</span>
+                          {String((order as any).notes)}
+                        </div>
+                      )}
                     </div>
 
                     <div className="space-y-2 pt-2 border-t border-white/10">
