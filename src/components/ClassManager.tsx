@@ -16,7 +16,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { collection, getDocs, doc, updateDoc, setDoc, arrayUnion, arrayRemove, query, where, increment } from 'firebase/firestore';
 import { isTenantInzan, getScopedManagementHubCapabilities } from '../utils/inzanOrg';
 import { isSgfAcademyOwnerUser, isPaymentInRevenueScope } from '../utils/permissions';
-import { isSgfOnlyInstructor } from '../utils/sgfScope';
+import { isSgfClassSchedule, isSgfOnlyInstructor } from '../utils/sgfScope';
 import { addAuditLog } from '../services/auditService';
 import { db, auth } from '../firebase';
 import { User, Client } from '../types';
@@ -226,8 +226,11 @@ export const ClassManager: React.FC = () => {
   const [lastPromotedWhatsApp, setLastPromotedWhatsApp] = useState<{ memberName: string; url: string } | null>(null);
 
   const activeMasterClasses = useMemo(
-    () => (masterClasses || []).filter(mc => mc.status === 'Active'),
-    [masterClasses]
+    () =>
+      (masterClasses || []).filter(
+        (mc) => mc.status === 'Active' && (!isSgfOwner || isSgfClassSchedule(mc as any))
+      ),
+    [masterClasses, isSgfOwner]
   );
 
   useEffect(() => {
@@ -264,7 +267,7 @@ export const ClassManager: React.FC = () => {
       }
     };
     fetchCoaches();
-  }, []);
+  }, [isSgfOwner, currentUser?.id]);
 
   // Synchronize latest rosterClass and targetClass when classes change in real-time
   useEffect(() => {
@@ -1147,7 +1150,7 @@ export const ClassManager: React.FC = () => {
 
   const filteredClasses = useMemo(() => {
     return sortedClasses.filter(cls => {
-      if (isSgfOwner && !/sgf|mma|martial|bjj|jiu|muay|kickbox|grappling|fighter|combat/i.test(`${cls.name || ''} ${cls.category || ''} ${cls.description || ''}`)) return false;
+      if (isSgfOwner && !isSgfClassSchedule(cls)) return false;
       // 0. Specific Exact Date filter
       if (selectedSpecificDate) {
         const dStr = cls.date || (cls.startTime ? cls.startTime.substring(0, 10) : '');

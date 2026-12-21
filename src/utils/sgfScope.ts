@@ -8,10 +8,10 @@ import { isWrongEntryPackage } from './memberLifecycle';
 export type SgfDateRange = 'today' | 'week' | 'month' | 'quarter' | 'year' | 'all';
 
 const SGF_POSITIVE_REGEX =
-  /\b(sgf|mma|kickboxing|boxing|jiu[\s-]?jitsu|bjj|muay\s*thai|gymnastics?|calisthenics|ballet|pilates|flexibility|afro\s*danc(?:e|ing)|peachy|inversion|jumprope|jump\s*rope|jumprobe|combat|martial\s*arts?)\b/i;
+  /\b(sgf|mma|kick[\s-]?boxing|boxing|jiu[\s-]?jitsu|bjj|muay\s*thai|grappling|wrestling|fighter|combat|martial\s*arts?)\b/i;
 
 const SGF_EXCLUSION_REGEX =
-  /\b(physio|physiotherapy|cure\s*clinic|chiro|nutrition|diet|inbody|visbody|kitchen|smoothie|shake|coffee|pt\s*only|personal\s*training)\b/i;
+  /\b(physio|physiotherapy|cure\s*clinic|chiro|nutrition|diet|inbody|visbody|kitchen|smoothie|shake|coffee|pt\s*only|personal\s*training|pilates|ballet|gymnastics?|calisthenics|flexibility|afro\s*danc(?:e|ing)|peachy|inversion|jump\s*rope|jumprope|jumprobe|yoga|spinning|zumba|bootcamp|crossfit|hyrox|hiit|functional|mobility|stretch)\b/i;
 
 export function isSgfAcademyPackageName(name?: string, category?: string): boolean {
   const catLower = String(category || '').trim().toLowerCase();
@@ -39,6 +39,7 @@ export function isSgfOnlyInstructor(person: Partial<User & Coach> | null | undef
 export function isSgfClassSchedule(cls: Partial<ClassSchedule> | null | undefined): boolean {
   if (!cls) return false;
   if (cls.academyScope === 'sgf') return true;
+  if (cls.academyScope && cls.academyScope !== 'sgf') return false;
   return isSgfAcademyPackageName(cls.name, cls.category);
 }
 
@@ -357,6 +358,7 @@ export function computeSgfOwnerMetrics(
 
   for (const inst of instructors) {
     if (!inst?.id) continue;
+    if (!isSgfOnlyInstructor(inst)) continue;
     const isWorking =
       String((inst as any).status || 'working').toLowerCase() !== 'nonworking' &&
       (inst as any).active !== false &&
@@ -382,11 +384,11 @@ export function computeSgfOwnerMetrics(
         if (entry.instructorName.toLowerCase() === cleanName.toLowerCase()) return entry;
       }
     }
-    const key = cleanId || (cleanName ? `name_${cleanName.toLowerCase()}` : 'unassigned');
-    if (!instructorMap.has(key)) {
-      instructorMap.set(key, {
-        instructorId: key,
-        instructorName: cleanName || 'Unassigned / Academy Pool',
+    const poolKey = 'unassigned';
+    if (!instructorMap.has(poolKey)) {
+      instructorMap.set(poolKey, {
+        instructorId: poolKey,
+        instructorName: 'Unassigned / SGF Academy Pool',
         email: '',
         isWorking: true,
         revenue: 0,
@@ -395,7 +397,7 @@ export function computeSgfOwnerMetrics(
         athletes: [],
       });
     }
-    return instructorMap.get(key)!;
+    return instructorMap.get(poolKey)!;
   };
 
   for (let offset = 11; offset >= 0; offset -= 1) {
@@ -470,7 +472,7 @@ export function computeSgfOwnerMetrics(
 
     const instBucket = resolveInstructorBucket(
       (p as any).coachId || (p as any).trainerId || client?.assignedCoachId,
-      (p as any).coachName || (p as any).trainerName || client?.assignedCoachName || (p as any).salesName
+      (p as any).coachName || (p as any).trainerName || client?.assignedCoachName
     );
     instBucket.revenue += collected;
     instBucket.paymentCount += 1;

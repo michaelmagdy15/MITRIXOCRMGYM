@@ -1676,6 +1676,7 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                                   setApprovingResetId(null);
                                 }
                               }}
+                              title="Resets password to temporary 12345678 (works for fake/internal emails) and forces change on next login"
                             >
                               {approvingResetId === req.id ? (
                                 <Loader2 className="mr-1 h-3 w-3 animate-spin" />
@@ -1684,7 +1685,7 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                               ) : (
                                 <CheckCircle2 className="mr-1 h-3 w-3" />
                               )}
-                              {approvedResetId === req.id ? 'Sent!' : 'Approve & Send Email'}
+                              {approvedResetId === req.id ? 'Reset!' : 'Approve & Reset (12345678)'}
                             </Button>
                             <Button
                               size="sm"

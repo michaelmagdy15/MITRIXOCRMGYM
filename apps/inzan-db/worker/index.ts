@@ -7995,7 +7995,7 @@ export default {
           const existingIds = new Set(
             existingBodyDocs.filter((d) => Number(d.data?.weight) > 0).map((d) => d.id)
           );
-          const pending = scanListRes.list.filter((s) => !existingIds.has(`visbody_${s.id}`)).slice(0, 12);
+          const pending = scanListRes.list.filter((s) => !existingIds.has(`visbody_${s.id}`)).slice(0, 40);
           if (pending.length > 0 && primaryCron === 'postgres') {
             const clientDocs = (await pgQueryCollection(env, 'inzanathletics', { query: { colPath: 'clients', limit: 15000 } }).catch(() => ({ docs: [] as StoredDoc[] }))).docs;
             const clients: MatchableClientRow[] = clientDocs
@@ -8061,6 +8061,19 @@ export default {
             }
             if (ops.length > 0) {
               await pgApplyMutations(env, 'inzanathletics', ops, nowMs).catch(() => {});
+              // Mirror synced bodyRecords best-effort into D1 so D1 stays in sync with Hyperdrive Postgres
+              const bodyStmts = ops
+                .filter((op) => op.type === 'set' && op.col === 'bodyRecords')
+                .map((op) =>
+                  env.DB.prepare(
+                    `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?)
+                     ON CONFLICT(col_path, doc_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
+                  ).bind('bodyRecords', op.id, JSON.stringify((op as { data: Record<string, unknown> }).data), nowMs, nowMs)
+                );
+              for (let i = 0; i < bodyStmts.length; i += 40) {
+                await env.DB.batch(bodyStmts.slice(i, i + 40)).catch(() => {});
+              }
             }
           }
         }

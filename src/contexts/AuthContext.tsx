@@ -1231,21 +1231,59 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const approvePasswordResetRequest = async (id: string, email: string) => {
-    const isSyntheticEmail = email.toLowerCase().endsWith('.local');
+    const emailClean = email.trim().toLowerCase();
+    let targetUserDoc: any = null;
+    try {
+      const qExact = query(collection(db, 'users'), where('email', '==', email.trim()));
+      const snapExact = await getDocs(qExact);
+      if (!snapExact.empty) {
+        targetUserDoc = snapExact.docs[0];
+      } else {
+        const allUsersSnap = await getDocs(collection(db, 'users'));
+        targetUserDoc =
+          allUsersSnap.docs.find((d) => String(d.data()?.email || '').trim().toLowerCase() === emailClean) ||
+          null;
+      }
+    } catch {
+      // continue to fallback
+    }
 
-    if (!isSyntheticEmail) {
-      // Real email — Firebase sends a reset link directly
-      await sendPasswordReset(email);
+    let serverResetSucceeded = false;
+    if (targetUserDoc && auth.currentUser) {
+      try {
+        const token = await auth.currentUser.getIdToken();
+        const res = await fetch('/api/tenant/reset-user-password', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ targetUserId: targetUserDoc.id }),
+        });
+        if (res.ok) {
+          serverResetSucceeded = true;
+        }
+      } catch (err) {
+        console.warn('[Auth] Admin password reset endpoint unavailable, falling back to email:', err);
+      }
+    }
+
+    if (!serverResetSucceeded) {
+      const isSyntheticEmail = emailClean.endsWith('.local') || emailClean.endsWith('@inzan.com');
+      if (isSyntheticEmail) {
+        throw new Error(
+          'This account uses an internal/fake email address, so a reset link cannot be emailed. Use the Admin "Force Reset (12345678)" button when the backend reset API is online.'
+        );
+      }
+      await sendPasswordReset(email.trim());
     }
 
     // Mark mustChangePassword so the force-change dialog appears on next login
-    try {
-      const q = query(collection(db, 'users'), where('email', '==', email));
-      const snap = await getDocs(q);
-      if (!snap.empty) {
-        await updateDoc(snap.docs[0]!.ref, { mustChangePassword: true });
-      }
-    } catch { /* silent — the reset email was still sent */ }
+    if (targetUserDoc) {
+      try {
+        await updateDoc(targetUserDoc.ref, { mustChangePassword: true });
+      } catch { /* silent */ }
+    }
 
     await deleteDoc(doc(db, 'passwordResetRequests', id));
   };
