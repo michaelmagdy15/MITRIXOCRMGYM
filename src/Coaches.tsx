@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, Dialog
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Coach } from './types';
-import { Plus, Edit, Trash2, Calendar, Phone, DollarSign, Users, Shield, Save, Briefcase, Mail, RotateCcw, Sparkles, Copy, CheckCircle2, Search, X } from 'lucide-react';
+import { Plus, Edit, Trash2, Calendar, Phone, DollarSign, Users, Shield, Save, Briefcase, Mail, RotateCcw, Sparkles, Copy, CheckCircle2, Search, X, Upload } from 'lucide-react';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -20,6 +20,7 @@ import { format, parseISO } from 'date-fns';
 import PayoutCalculator from './components/PayoutCalculator';
 import { FitnessAssessmentQueue } from './components/FitnessAssessmentQueue';
 import { GymPayrollHub } from './components/GymPayrollHub';
+import { BulkCoachAssignmentModal } from './components/BulkCoachAssignmentModal';
 import {
   CoachRosterSchedulerModal,
   CoachRosterSchedulerPanel,
@@ -58,6 +59,7 @@ export default function Coaches() {
   const [copiedCoachId, setCopiedCoachId] = useState<string | null>(null);
   const [rosterCoachModal, setRosterCoachModal] = useState<CoachTargetRef | null>(null);
   const [rosterInitialTab, setRosterInitialTab] = useState<'assign' | 'schedule'>('assign');
+  const [isBulkAssignOpen, setIsBulkAssignOpen] = useState(false);
 
   const handleCreatePortalAccount = async () => {
     if (!managingCoach) return;
@@ -370,10 +372,16 @@ export default function Coaches() {
         <>
           <div className="flex flex-wrap justify-between items-center gap-3">
             <h2 className="text-xl sm:text-2xl font-bold tracking-tight">Coach Management</h2>
-        <Dialog open={isAddOpen} onOpenChange={(open) => { setIsAddOpen(open); if (!open) resetForm(); }}>
-          <DialogTrigger render={<Button />}>
-            <Plus className="mr-2 h-4 w-4" /> Add Coach
-          </DialogTrigger>
+            <div className="flex flex-wrap items-center gap-2">
+              {isInzan && (
+                <Button variant="outline" onClick={() => setIsBulkAssignOpen(true)}>
+                  <Upload className="mr-2 h-4 w-4" /> Bulk Assign Sheet
+                </Button>
+              )}
+              <Dialog open={isAddOpen} onOpenChange={(open) => { setIsAddOpen(open); if (!open) resetForm(); }}>
+                <DialogTrigger render={<Button />}>
+                  <Plus className="mr-2 h-4 w-4" /> Add Coach
+                </DialogTrigger>
           <DialogContent className="w-[95vw] sm:max-w-xl md:max-w-2xl max-h-[90vh] overflow-y-auto rounded-3xl p-6 md:p-8">
             <DialogHeader>
               <DialogTitle className="text-xl md:text-2xl font-bold">Add New Coach</DialogTitle>
@@ -423,6 +431,7 @@ export default function Coaches() {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+            </div>
       </div>
 
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1234,6 +1243,15 @@ export default function Coaches() {
         initialTab={rosterInitialTab}
         currentUserName={currentUser?.name || 'Admin'}
       />
+
+      {isInzan && (
+        <BulkCoachAssignmentModal
+          open={isBulkAssignOpen}
+          onOpenChange={setIsBulkAssignOpen}
+          coaches={coaches}
+          users={users}
+        />
+      )}
     </div>
   );
 }
