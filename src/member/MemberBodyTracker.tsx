@@ -48,9 +48,11 @@ import { openWhatsAppUrl } from '../utils/whatsappTemplates';
 export default function MemberBodyTracker({
   client,
   clubName = 'STRIKE',
+  onBookInBody,
 }: {
   client: Client | null;
   clubName?: string;
+  onBookInBody?: () => void;
 }) {
   const isInzan = getTenantId() === 'inzanathletics' || clubName.toLowerCase().includes('inzan');
   const [records, setRecords] = useState<InBodyScanRecord[]>([]);
@@ -399,6 +401,17 @@ export default function MemberBodyTracker({
                 <MessageCircle className="h-3.5 w-3.5 shrink-0" />
                 WhatsApp Report
               </a>
+            )}
+            {onBookInBody && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={onBookInBody}
+                className="min-h-[38px] px-3 text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-zinc-950 whitespace-nowrap"
+              >
+                <Calendar className="h-3.5 w-3.5 mr-1.5" />
+                Book InBody
+              </Button>
             )}
             <Button
               size="sm"

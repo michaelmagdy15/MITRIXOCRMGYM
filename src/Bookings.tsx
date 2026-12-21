@@ -48,7 +48,8 @@ import {
   AlertCircle,
   Filter,
   RefreshCw,
-  Sparkles
+  Sparkles,
+  Scale
 } from 'lucide-react';
 import { processPaymentTransaction } from './services/transactionService';
 import { updatePTSessionStatus } from './services/ptSessionService';
@@ -61,6 +62,15 @@ import { calculatePricing, formatCurrencyAmount } from './utils/pricing';
 import PricingDiscountControls, { PricingControlsState, DEFAULT_PRICING_STATE } from './components/PricingDiscountControls';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { format, isToday, isTomorrow, isThisWeek, parseISO } from 'date-fns';
+import {
+  INBODY_SLOT_DURATION_MINUTES,
+  InBodyBookingRecord,
+  InBodyBookingStatus,
+  formatInBodyTimeRange,
+  formatInBodyTimeSlot,
+  isInBodyBookingDoc,
+  normalizeInBodyStatus,
+} from './utils/inbodyBooking';
 
 interface BookingItem {
   packageId: string;
@@ -112,8 +122,8 @@ export default function Bookings() {
   const { currentUser, users, packages, branches, clients, setActiveTab, setActiveClientId, can } = useAppContext();
   const isInzan = isTenantInzan() || getTenantId().toLowerCase().includes('inzan');
 
-  // Active Hub Tab: 'classes' | 'pt' | 'store'
-  const [hubTab, setHubTab] = useState<'classes' | 'pt' | 'store'>('classes');
+  // Active Hub Tab: 'classes' | 'pt' | 'inbody' | 'store'
+  const [hubTab, setHubTab] = useState<'classes' | 'pt' | 'inbody' | 'store'>('classes');
 
   // =========================================================================
   // 1. GROUP CLASS BOOKINGS STATE (from 'classBookings' collection)
@@ -225,6 +235,62 @@ export default function Bookings() {
 
     return () => unsub();
   }, []);
+
+  // =========================================================================
+  // 2B. INBODY / VISBODY SCAN BOOKINGS STATE (from 'bookings' collection)
+  // =========================================================================
+  const [inbodyBookings, setInbodyBookings] = useState<InBodyBookingRecord[]>([]);
+  const [loadingInBody, setLoadingInBody] = useState(true);
+  const [inbodySearchQuery, setInbodySearchQuery] = useState('');
+  const [inbodyStatusFilter, setInbodyStatusFilter] = useState<'all' | InBodyBookingStatus>('all');
+  const [inbodyDateFilter, setInbodyDateFilter] = useState<'all' | 'today' | 'tomorrow' | 'week' | 'upcoming' | 'past'>('all');
+  const [inbodySpecificDate, setInbodySpecificDate] = useState<string>('');
+  const [inbodyBranchFilter, setInbodyBranchFilter] = useState<string>('all');
+  const [processingInBodyId, setProcessingInBodyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const q = query(collection(db, 'bookings'), limit(300));
+    const unsub = onSnapshot(q, (snap) => {
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter(isInBodyBookingDoc)
+        .map((row) => ({
+          ...row,
+          status: normalizeInBodyStatus(row.status),
+        })) as InBodyBookingRecord[];
+      list.sort((a, b) => {
+        const ka = `${a.date || ''}T${a.timeSlot || '00:00'}`;
+        const kb = `${b.date || ''}T${b.timeSlot || '00:00'}`;
+        return kb.localeCompare(ka);
+      });
+      setInbodyBookings(list);
+      setLoadingInBody(false);
+    }, (err) => {
+      console.error('Error listening to InBody bookings:', err);
+      setLoadingInBody(false);
+    });
+    return () => unsub();
+  }, []);
+
+  const handleUpdateInBodyStatus = async (booking: InBodyBookingRecord, nextStatus: InBodyBookingStatus) => {
+    setProcessingInBodyId(booking.id);
+    try {
+      const nowIso = new Date().toISOString();
+      await updateDoc(doc(db, 'bookings', booking.id), {
+        status: nextStatus,
+        updatedAt: nowIso,
+        ...(nextStatus === 'completed' ? { completedAt: nowIso } : {}),
+        ...(nextStatus === 'cancelled' ? { cancelledAt: nowIso } : {}),
+        ...(nextStatus === 'booked' ? { cancelledAt: null, completedAt: null } : {}),
+      });
+      toast.success(`InBody booking for ${booking.memberName || 'member'} marked as ${nextStatus}.`);
+    } catch (err: any) {
+      console.error('Error updating InBody booking status:', err);
+      toast.error(err?.message || 'Failed to update InBody booking status.');
+    } finally {
+      setProcessingInBodyId(null);
+    }
+  };
 
   // =========================================================================
   // 3. STOREFRONT PURCHASE REQUESTS STATE (from 'booking_requests' collection)
@@ -953,6 +1019,42 @@ export default function Bookings() {
     });
   }, [ptSessions, ptStatusFilter, ptDateFilter, ptSearchQuery]);
 
+  // 2B. Filtered InBody Bookings
+  const filteredInBodyBookings = useMemo(() => {
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
+    return inbodyBookings.filter((b) => {
+      if (inbodyStatusFilter !== 'all' && b.status !== inbodyStatusFilter) return false;
+      if (inbodyBranchFilter !== 'all' && String(b.branch || '').toLowerCase() !== inbodyBranchFilter.toLowerCase()) {
+        return false;
+      }
+      if (inbodySpecificDate && b.date !== inbodySpecificDate) return false;
+      if (inbodyDateFilter !== 'all' && b.date) {
+        try {
+          const parsed = parseISO(b.date);
+          if (inbodyDateFilter === 'today' && !isToday(parsed)) return false;
+          if (inbodyDateFilter === 'tomorrow' && !isTomorrow(parsed)) return false;
+          if (inbodyDateFilter === 'week' && !isThisWeek(parsed, { weekStartsOn: 0 })) return false;
+          if (inbodyDateFilter === 'upcoming' && b.date < todayStr) return false;
+          if (inbodyDateFilter === 'past' && b.date >= todayStr) return false;
+        } catch {
+          // keep if date parsing fails
+        }
+      }
+      if (inbodySearchQuery.trim()) {
+        const q = inbodySearchQuery.toLowerCase().trim();
+        const matchesName = String(b.memberName || '').toLowerCase().includes(q);
+        const matchesPhone = String(b.memberPhone || '').includes(q);
+        const matchesId = String(b.memberId || b.clientId || '').toLowerCase().includes(q);
+        const matchesBranch = String(b.branch || '').toLowerCase().includes(q);
+        const matchesNotes = String(b.notes || '').toLowerCase().includes(q);
+        if (!matchesName && !matchesPhone && !matchesId && !matchesBranch && !matchesNotes) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [inbodyBookings, inbodyStatusFilter, inbodyBranchFilter, inbodyDateFilter, inbodySpecificDate, inbodySearchQuery]);
+
   // 3. Filtered Store Requests
   const filteredRequests = useMemo(() => {
     return requests.filter(r => {
@@ -977,6 +1079,8 @@ export default function Bookings() {
     return d === format(new Date(), 'yyyy-MM-dd');
   }).length;
   const activePtSessionsCount = ptSessions.filter(s => s.status === 'Scheduled').length;
+  const activeInBodyCount = inbodyBookings.filter(b => b.status === 'booked').length;
+  const todayInBodyCount = inbodyBookings.filter(b => b.date === format(new Date(), 'yyyy-MM-dd') && b.status !== 'cancelled').length;
 
   return (
     <div className="space-y-6">
@@ -1025,6 +1129,24 @@ export default function Bookings() {
             {activePtSessionsCount > 0 && (
               <Badge variant="secondary" className="px-1.5 py-0 text-[10px] h-4 bg-indigo-500/10 text-indigo-400 font-bold">
                 {activePtSessionsCount}
+              </Badge>
+            )}
+          </button>
+
+          <button
+            data-pill="true"
+            onClick={() => setHubTab('inbody')}
+            className={`flex-[1_0_auto] sm:flex-none whitespace-nowrap flex items-center justify-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+              hubTab === 'inbody' 
+                ? 'bg-background text-foreground shadow-sm' 
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Scale className="h-3.5 w-3.5 shrink-0 text-cyan-500" />
+            InBody / Visbody
+            {activeInBodyCount > 0 && (
+              <Badge variant="secondary" className="px-1.5 py-0 text-[10px] h-4 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 font-bold">
+                {activeInBodyCount}
               </Badge>
             )}
           </button>
@@ -1598,6 +1720,342 @@ export default function Bookings() {
                                       <X className="h-3 w-3" />
                                     </Button>
                                   </>
+                                )}
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* TAB 2B: INBODY / VISBODY SCAN BOOKINGS */}
+      {/* ===================================================================== */}
+      {hubTab === 'inbody' && (
+        <div className="space-y-4">
+          {/* Quick Metrics Cards */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <Card className="bg-card/50 border shadow-xs">
+              <CardContent className="p-3.5">
+                <p className="text-[11px] font-bold text-muted-foreground uppercase">Today's Scans</p>
+                <div className="flex items-baseline justify-between mt-1">
+                  <span className="text-xl font-black text-foreground">{todayInBodyCount}</span>
+                  <Badge variant="outline" className="text-[10px] text-cyan-500 border-cyan-500/30 font-mono">Today</Badge>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card className="bg-card/50 border shadow-xs">
+              <CardContent className="p-3.5">
+                <p className="text-[11px] font-bold text-muted-foreground uppercase">Upcoming Booked</p>
+                <div className="flex items-baseline justify-between mt-1">
+                  <span className="text-xl font-black text-cyan-500">{activeInBodyCount}</span>
+                  <Badge variant="outline" className="text-[10px] text-cyan-500 border-cyan-500/30">20-min Slots</Badge>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card className="bg-card/50 border shadow-xs">
+              <CardContent className="p-3.5">
+                <p className="text-[11px] font-bold text-muted-foreground uppercase">Completed</p>
+                <div className="flex items-baseline justify-between mt-1">
+                  <span className="text-xl font-black text-emerald-500">
+                    {inbodyBookings.filter(b => b.status === 'completed').length}
+                  </span>
+                  <CheckCircle className="h-4 w-4 text-emerald-500" />
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card className="bg-card/50 border shadow-xs">
+              <CardContent className="p-3.5">
+                <p className="text-[11px] font-bold text-muted-foreground uppercase">Cancelled / No-Show</p>
+                <div className="flex items-baseline justify-between mt-1">
+                  <span className="text-xl font-black text-rose-500">
+                    {inbodyBookings.filter(b => b.status === 'cancelled' || b.status === 'no-show').length}
+                  </span>
+                  <UserX className="h-4 w-4 text-rose-500" />
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Filter Bar */}
+          <Card className="border bg-card/40 shadow-xs">
+            <CardContent className="p-3.5 flex flex-wrap gap-3 items-center justify-between">
+              <div className="relative w-full sm:w-80">
+                <Search className="absolute start-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  placeholder="Search member, phone, ID, branch, notes..."
+                  className="ps-9 h-9 text-xs bg-background"
+                  value={inbodySearchQuery}
+                  onChange={(e) => setInbodySearchQuery(e.target.value)}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Select
+                  value={inbodyDateFilter}
+                  onValueChange={(v: any) => {
+                    setInbodyDateFilter(v);
+                    if (v !== 'all') setInbodySpecificDate('');
+                  }}
+                >
+                  <SelectTrigger className="h-9 text-xs w-[130px] bg-background">
+                    <SelectValue placeholder="All Dates" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Dates</SelectItem>
+                    <SelectItem value="today">Today</SelectItem>
+                    <SelectItem value="tomorrow">Tomorrow</SelectItem>
+                    <SelectItem value="week">This Week</SelectItem>
+                    <SelectItem value="upcoming">Upcoming</SelectItem>
+                    <SelectItem value="past">Past Scans</SelectItem>
+                  </SelectContent>
+                </Select>
+
+                <div className="flex items-center gap-1">
+                  <Input
+                    type="date"
+                    value={inbodySpecificDate}
+                    onChange={(e) => {
+                      setInbodySpecificDate(e.target.value);
+                      if (e.target.value) setInbodyDateFilter('all');
+                    }}
+                    className="h-9 text-xs w-[140px] bg-background"
+                    title="Filter by specific scan date"
+                  />
+                  {inbodySpecificDate && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setInbodySpecificDate('')}
+                      className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
+                      title="Clear specific date"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
+                </div>
+
+                {branches && branches.length > 0 && (
+                  <Select value={inbodyBranchFilter} onValueChange={(val) => { if (val) setInbodyBranchFilter(val); }}>
+                    <SelectTrigger className="h-9 text-xs w-[140px] bg-background">
+                      <SelectValue placeholder="All Branches" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Branches</SelectItem>
+                      {branches.map((b) => (
+                        <SelectItem key={b} value={b}>{b}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+
+                <div className="flex bg-muted p-0.5 rounded-lg border border-border/40 overflow-x-auto no-scrollbar max-w-full">
+                  {(['all', 'booked', 'completed', 'cancelled', 'no-show'] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setInbodyStatusFilter(tab)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold capitalize whitespace-nowrap transition-all ${
+                        inbodyStatusFilter === tab
+                          ? 'bg-background text-foreground shadow-xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {tab}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* InBody Bookings Table */}
+          <Card className="border bg-card/40">
+            <CardContent className="p-0">
+              {loadingInBody ? (
+                <div className="flex items-center justify-center py-16">
+                  <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-cyan-500" />
+                </div>
+              ) : filteredInBodyBookings.length === 0 ? (
+                <div className="py-16 text-center text-muted-foreground text-xs italic">
+                  No InBody / Visbody bookings match the current filter criteria.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="bg-muted/20">
+                        <TableHead className="uppercase font-bold text-[11px]">Member</TableHead>
+                        <TableHead className="uppercase font-bold text-[11px]">Branch &amp; Notes</TableHead>
+                        <TableHead className="uppercase font-bold text-[11px]">Scan Date &amp; Slot</TableHead>
+                        <TableHead className="uppercase font-bold text-[11px]">Booked At</TableHead>
+                        <TableHead className="uppercase font-bold text-[11px] w-[110px]">Status</TableHead>
+                        <TableHead className="text-right uppercase font-bold text-[11px] w-[220px]">Actions</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredInBodyBookings.map((b) => {
+                        const isProcessing = processingInBodyId === b.id;
+                        const clientInfo = clients.find(
+                          (c) => c.id === b.clientId || (b.memberId && c.memberId === b.memberId)
+                        );
+                        const displayName = b.memberName || clientInfo?.name || 'Member';
+                        const displayPhone = b.memberPhone || clientInfo?.phone || '';
+                        const displayId = b.memberId || clientInfo?.memberId || '';
+                        const timeRangeLabel = b.endTimeSlot
+                          ? `${formatInBodyTimeSlot(b.timeSlot)} – ${formatInBodyTimeSlot(b.endTimeSlot)}`
+                          : formatInBodyTimeRange(b.timeSlot, b.durationMinutes);
+                        const durationMins = b.durationMinutes || INBODY_SLOT_DURATION_MINUTES;
+
+                        return (
+                          <TableRow key={b.id} className="hover:bg-muted/30 transition-colors">
+                            <TableCell className="space-y-0.5">
+                              <div className="flex items-center gap-2">
+                                <div className="h-7 w-7 rounded-full bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 font-black text-xs flex items-center justify-center shrink-0">
+                                  {displayName.substring(0, 1).toUpperCase()}
+                                </div>
+                                <div>
+                                  {clientInfo ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setActiveTab('clients');
+                                        setActiveClientId(clientInfo.id);
+                                      }}
+                                      className="font-extrabold text-xs text-foreground flex items-center gap-1.5 hover:text-cyan-500 transition-colors text-left group"
+                                      title="View member profile in CRM"
+                                    >
+                                      <span className="underline decoration-dotted group-hover:decoration-solid">{displayName}</span>
+                                      {displayId && (
+                                        <span className="text-[10px] font-mono text-muted-foreground font-medium">#{String(displayId).replace(/^#/, '')}</span>
+                                      )}
+                                    </button>
+                                  ) : (
+                                    <span className="font-extrabold text-xs text-foreground">{displayName}</span>
+                                  )}
+                                  {displayPhone && (
+                                    <a
+                                      href={`tel:${displayPhone}`}
+                                      className="text-[11px] text-muted-foreground hover:text-primary transition-colors flex items-center gap-1"
+                                    >
+                                      <Phone className="h-3 w-3" /> {displayPhone}
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            </TableCell>
+
+                            <TableCell className="space-y-0.5">
+                              <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                                <MapPin className="h-3 w-3 text-cyan-500 shrink-0" />
+                                <span>{b.branch || 'Main Studio'}</span>
+                              </div>
+                              {b.notes && (
+                                <p className="text-[11px] text-muted-foreground max-w-[240px] truncate" title={b.notes}>
+                                  {b.notes}
+                                </p>
+                              )}
+                            </TableCell>
+
+                            <TableCell className="space-y-0.5">
+                              <p className="font-semibold text-xs text-foreground whitespace-nowrap">
+                                {(() => {
+                                  try {
+                                    return b.date ? format(parseISO(b.date), 'EEE, MMM d, yyyy') : '—';
+                                  } catch {
+                                    return b.date || '—';
+                                  }
+                                })()}
+                              </p>
+                              <p className="text-[11px] text-muted-foreground flex items-center gap-1 whitespace-nowrap tabular-nums">
+                                <Clock className="h-3 w-3 shrink-0" />
+                                <span>{timeRangeLabel}</span>
+                                <span className="text-[10px] font-mono text-cyan-600 dark:text-cyan-300">({durationMins}m)</span>
+                              </p>
+                            </TableCell>
+
+                            <TableCell className="font-mono text-[11px] text-muted-foreground whitespace-nowrap">
+                              {safeFormatBookingDate(b.bookedAt)}
+                            </TableCell>
+
+                            <TableCell>
+                              <Badge
+                                className={`text-[10px] font-black uppercase tracking-wider ${
+                                  b.status === 'completed'
+                                    ? 'bg-emerald-500/10 text-emerald-600 border border-emerald-500/20'
+                                    : b.status === 'booked'
+                                    ? 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 border border-cyan-500/25'
+                                    : b.status === 'cancelled'
+                                    ? 'bg-zinc-500/10 text-zinc-400 border border-zinc-500/20'
+                                    : 'bg-rose-500/10 text-rose-500 border border-rose-500/20'
+                                }`}
+                              >
+                                {b.status}
+                              </Badge>
+                            </TableCell>
+
+                            <TableCell className="text-right">
+                              <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
+                                {b.status === 'booked' && (
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={isProcessing}
+                                      onClick={() => handleUpdateInBodyStatus(b, 'completed')}
+                                      className="h-7 px-2 text-[11px] font-bold border-emerald-500/30 text-emerald-600 hover:bg-emerald-600 hover:text-white"
+                                      title="Mark scan completed"
+                                    >
+                                      <Check className="h-3 w-3 mr-0.5" /> Complete
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={isProcessing}
+                                      onClick={() => handleUpdateInBodyStatus(b, 'no-show')}
+                                      className="h-7 px-2 text-[11px] font-bold border-amber-500/30 text-amber-600 hover:bg-amber-600 hover:text-white"
+                                      title="Mark as No-Show (frees slot)"
+                                    >
+                                      No-Show
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      disabled={isProcessing}
+                                      onClick={() => handleUpdateInBodyStatus(b, 'cancelled')}
+                                      className="h-7 px-2 text-[11px] font-bold text-rose-500 hover:bg-rose-500/10 hover:text-rose-600"
+                                      title="Cancel scan booking (frees slot)"
+                                    >
+                                      <X className="h-3 w-3" />
+                                    </Button>
+                                  </>
+                                )}
+                                {(b.status === 'cancelled' || b.status === 'no-show') && (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={isProcessing}
+                                    onClick={() => handleUpdateInBodyStatus(b, 'booked')}
+                                    className="h-7 px-2 text-[11px] font-bold text-cyan-600 dark:text-cyan-300 hover:bg-cyan-500/10"
+                                    title="Reopen booking"
+                                  >
+                                    Reopen
+                                  </Button>
+                                )}
+                                {b.status === 'completed' && (
+                                  <span className="text-[11px] text-emerald-600 font-semibold flex items-center gap-1">
+                                    <CheckCircle className="h-3.5 w-3.5" /> Done
+                                  </span>
                                 )}
                               </div>
                             </TableCell>

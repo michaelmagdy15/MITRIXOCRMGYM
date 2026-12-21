@@ -8,7 +8,7 @@ import { useLanguage } from '../contexts/LanguageContext';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { QrCode, Lock, Globe, UserPlus, User, LogOut, Sun, Moon, Calendar, Users, History, TrendingUp, Package, ShoppingBag, Bell, Coins, AlertCircle, Activity, Dumbbell, Award, MoreHorizontal, Menu, X, ChevronLeft } from 'lucide-react';
+import { QrCode, Lock, Globe, UserPlus, User, LogOut, Sun, Moon, Calendar, Users, History, TrendingUp, Package, ShoppingBag, Bell, Coins, AlertCircle, Activity, Dumbbell, Award, MoreHorizontal, Menu, X, ChevronLeft, Scale } from 'lucide-react';
 import { InzanLogo } from '../components/InzanLogo';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { auth, db, getTenantId } from '../firebase';
@@ -48,6 +48,7 @@ const MemberWallet = React.lazy(() => import('./MemberWallet'));
 const MemberBadges = React.lazy(() => import('./MemberBadges'));
 const MemberRewards = React.lazy(() => import('./MemberRewards'));
 const MemberBodyTracker = React.lazy(() => import('./MemberBodyTracker'));
+const MemberInBodyBooking = React.lazy(() => import('./MemberInBodyBooking'));
 const ExerciseLibraryHub = React.lazy(() => import('../components/ExerciseLibraryHub'));
 const InzanGuestPortal = React.lazy(() => import('./InzanGuestPortal'));
 
@@ -207,7 +208,7 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
   }, [activeClient?.id, isInzan]);
 
   // Booking and Profile Sub-tabs state (default to group classes schedule, or PT if member has PT package)
-  const [bookingSubTab, setBookingSubTab] = useState<'pt' | 'group'>('group');
+  const [bookingSubTab, setBookingSubTab] = useState<'pt' | 'group' | 'inbody'>('group');
 
   useEffect(() => {
     if (activeClient) {
@@ -290,6 +291,9 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
     } else if (target === 'booking-group') {
       setActiveTab('booking');
       setBookingSubTab('group');
+    } else if (target === 'booking-inbody') {
+      setActiveTab('booking');
+      setBookingSubTab('inbody');
     } else if (target === 'profile') setActiveTab('profile');
     else if (target === 'profile-progress') {
       if (features.pointsSystem !== false) {
@@ -1061,31 +1065,31 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
               <React.Suspense fallback={<MemberScreenSkeleton />}>
                 {activeTab === 'booking' && (
                   <div className="space-y-4">
-                    {features.ptPackages !== false && (
-                      <div className="grid grid-cols-2 p-1 bg-muted/60 rounded-xl border border-border/60 gap-1">
-                        <button 
-                          type="button"
-                          data-pill="true"
-                          onClick={() => {
-                            triggerHaptic('light');
-                            setBookingSubTab('group');
-                          }} 
-                          className={`relative min-w-0 py-2 px-2 text-xs font-bold rounded-lg touch-manipulation select-none active:scale-[0.97] transition-colors duration-150 flex items-center justify-center gap-1.5 whitespace-nowrap ${
-                            bookingSubTab === 'group' 
-                              ? 'text-foreground' 
-                              : 'text-muted-foreground hover:text-foreground'
-                          }`}
-                        >
-                          {bookingSubTab === 'group' && (
-                            <motion.span
-                              layoutId="booking-subtab-pill"
-                              transition={{ type: 'spring', bounce: 0, duration: 0.32 }}
-                              className="absolute inset-0 rounded-lg bg-background shadow-xs"
-                            />
-                          )}
-                          <Dumbbell className="h-3.5 w-3.5 shrink-0 relative z-10" />
-                          <span className="relative z-10">Group Classes</span>
-                        </button>
+                    <div className={`grid ${features.ptPackages !== false ? 'grid-cols-3' : 'grid-cols-2'} p-1 bg-muted/60 rounded-xl border border-border/60 gap-1`}>
+                      <button 
+                        type="button"
+                        data-pill="true"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setBookingSubTab('group');
+                        }} 
+                        className={`relative min-w-0 py-2 px-1.5 text-[11px] sm:text-xs font-bold rounded-lg touch-manipulation select-none active:scale-[0.97] transition-colors duration-150 flex items-center justify-center gap-1 whitespace-nowrap ${
+                          bookingSubTab === 'group' 
+                            ? 'text-foreground' 
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        {bookingSubTab === 'group' && (
+                          <motion.span
+                            layoutId="booking-subtab-pill"
+                            transition={{ type: 'spring', bounce: 0, duration: 0.32 }}
+                            className="absolute inset-0 rounded-lg bg-background shadow-xs"
+                          />
+                        )}
+                        <Dumbbell className="h-3.5 w-3.5 shrink-0 relative z-10" />
+                        <span className="relative z-10">{language === 'ar' ? 'الحصص' : 'Classes'}</span>
+                      </button>
+                      {features.ptPackages !== false && (
                         <button 
                           type="button"
                           data-pill="true"
@@ -1093,7 +1097,7 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
                             triggerHaptic('light');
                             setBookingSubTab('pt');
                           }} 
-                          className={`relative min-w-0 py-2 px-2 text-xs font-bold rounded-lg touch-manipulation select-none active:scale-[0.97] transition-colors duration-150 flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                          className={`relative min-w-0 py-2 px-1.5 text-[11px] sm:text-xs font-bold rounded-lg touch-manipulation select-none active:scale-[0.97] transition-colors duration-150 flex items-center justify-center gap-1 whitespace-nowrap ${
                             bookingSubTab === 'pt' 
                               ? 'text-foreground' 
                               : 'text-muted-foreground hover:text-foreground'
@@ -1107,11 +1111,36 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
                             />
                           )}
                           <User className="h-3.5 w-3.5 shrink-0 relative z-10" />
-                          <span className="relative z-10">1-on-1 PT Sessions</span>
+                          <span className="relative z-10">{language === 'ar' ? 'PT خاص' : '1-on-1 PT'}</span>
                         </button>
-                      </div>
-                    )}
-                    {bookingSubTab === 'pt' && features.ptPackages !== false ? (
+                      )}
+                      <button 
+                        type="button"
+                        data-pill="true"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setBookingSubTab('inbody');
+                        }} 
+                        className={`relative min-w-0 py-2 px-1.5 text-[11px] sm:text-xs font-bold rounded-lg touch-manipulation select-none active:scale-[0.97] transition-colors duration-150 flex items-center justify-center gap-1 whitespace-nowrap ${
+                          bookingSubTab === 'inbody' 
+                            ? 'text-foreground' 
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        {bookingSubTab === 'inbody' && (
+                          <motion.span
+                            layoutId="booking-subtab-pill"
+                            transition={{ type: 'spring', bounce: 0, duration: 0.32 }}
+                            className="absolute inset-0 rounded-lg bg-background shadow-xs"
+                          />
+                        )}
+                        <Scale className="h-3.5 w-3.5 shrink-0 relative z-10 text-cyan-500" />
+                        <span className="relative z-10">{language === 'ar' ? 'InBody' : 'InBody'}</span>
+                      </button>
+                    </div>
+                    {bookingSubTab === 'inbody' ? (
+                      <MemberInBodyBooking client={activeClient} />
+                    ) : bookingSubTab === 'pt' && features.ptPackages !== false ? (
                       <MemberSessions client={activeClient} onSwitchToStore={onSwitchToStore} />
                     ) : (
                       <MemberClasses client={activeClient} onSwitchToStore={onSwitchToStore} />
@@ -1187,7 +1216,10 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
                     {profileSubTab === 'progress' && (
                       <div className="space-y-6">
                         <MemberProgress client={activeClient} />
-                        <MemberBodyTracker client={activeClient} />
+                        <MemberBodyTracker
+                          client={activeClient}
+                          onBookInBody={() => handleNavigate('booking-inbody')}
+                        />
                       </div>
                     )}
                     {profileSubTab === 'membership' && (
