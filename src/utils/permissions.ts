@@ -2271,6 +2271,10 @@ export function isKitchenUser(user: User | null | undefined): boolean {
   if (title === 'kitchen' || title.includes("earth's kitchen") || title.includes('earths kitchen')) {
     return true;
   }
+  const dept = (String((user as any).department || '')).trim().toLowerCase();
+  if (dept === 'kitchen' || dept.includes("earth's kitchen") || dept.includes('earths kitchen')) {
+    return true;
+  }
   return false;
 }
 

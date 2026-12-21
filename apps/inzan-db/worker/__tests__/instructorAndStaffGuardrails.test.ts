@@ -7,6 +7,9 @@ import {
   deriveRosterPaymentStatusWorker,
   computeSessionTotalsWorker,
   buildStaffHistorySummaryWorker,
+  KITCHEN_ONLY_FORBIDDEN_COLS,
+  KITCHEN_ALLOWED_WRITE_COLS,
+  isKitchenScopedPaymentData,
 } from '../instructorAndStaffGuardrails';
 
 describe('instructorAndStaffGuardrails', () => {
@@ -76,5 +79,27 @@ describe('instructorAndStaffGuardrails', () => {
     });
     expect(withHist.canDelete).toBe(false);
     expect(withHist.reasons.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('strictly isolates Earths Kitchen Admin to kitchen collections and kitchen payments', () => {
+    expect(KITCHEN_ONLY_FORBIDDEN_COLS.has('leads')).toBe(true);
+    expect(KITCHEN_ONLY_FORBIDDEN_COLS.has('debtors')).toBe(true);
+    expect(KITCHEN_ONLY_FORBIDDEN_COLS.has('payroll')).toBe(true);
+    expect(KITCHEN_ONLY_FORBIDDEN_COLS.has('privateConfig')).toBe(true);
+    expect(KITCHEN_ONLY_FORBIDDEN_COLS.has('bodyRecords')).toBe(true);
+    expect(KITCHEN_ONLY_FORBIDDEN_COLS.has('juiceBarOrders')).toBe(false);
+    expect(KITCHEN_ONLY_FORBIDDEN_COLS.has('payments')).toBe(false);
+
+    expect(KITCHEN_ALLOWED_WRITE_COLS.has('juiceBarOrders')).toBe(true);
+    expect(KITCHEN_ALLOWED_WRITE_COLS.has('payments')).toBe(true);
+    expect(KITCHEN_ALLOWED_WRITE_COLS.has('inventoryProducts')).toBe(true);
+    expect(KITCHEN_ALLOWED_WRITE_COLS.has('clients')).toBe(false);
+    expect(KITCHEN_ALLOWED_WRITE_COLS.has('packages')).toBe(false);
+
+    expect(isKitchenScopedPaymentData({ package_category_type: 'Juice Bar' })).toBe(true);
+    expect(isKitchenScopedPaymentData({ sales_rep_id: 'earths_kitchen_kiosk' })).toBe(true);
+    expect(isKitchenScopedPaymentData({ packageType: "Earth's Kitchen POS" })).toBe(true);
+    expect(isKitchenScopedPaymentData({ package_category_type: 'Membership', packageType: 'Annual' })).toBe(false);
+    expect(isKitchenScopedPaymentData({ package_category_type: 'PT', packageType: '12 Sessions' })).toBe(false);
   });
 });

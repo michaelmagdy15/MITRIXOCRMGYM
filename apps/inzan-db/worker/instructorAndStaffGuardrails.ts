@@ -234,3 +234,58 @@ export function buildStaffHistorySummaryWorker(
     reasons,
   };
 }
+
+// ── Strict Earth's Kitchen Admin Isolation Guardrails ──
+export const KITCHEN_ONLY_FORBIDDEN_COLS = new Set([
+  'leads',
+  'debtors',
+  'callCenterLog',
+  'salesTransfers',
+  'bodyRecords',
+  'nutritionAppointments',
+  'nutritionConsultations',
+  'payroll',
+  'expenses',
+  'staffHandovers',
+  'privateConfig',
+  'corporateDeals',
+  'classSchedules',
+  'classBookings',
+  'sessions',
+  'freezeRequests',
+  'pendingApprovals',
+  'liveTelemetry',
+  'liveTelemetrySessions',
+]);
+
+export const KITCHEN_ALLOWED_WRITE_COLS = new Set([
+  'juiceBarOrders',
+  'payments',
+  'inventoryProducts',
+  'inventoryMovements',
+  'notifications',
+  'pointsWallets',
+  'pointsTransactions',
+  'auditLogs',
+]);
+
+export function isKitchenScopedPaymentData(data: Record<string, unknown> | null | undefined): boolean {
+  if (!data) return false;
+  const cat = String(data.package_category_type || '').trim().toLowerCase();
+  if (cat === 'juice bar' || cat === 'kitchen' || cat === "earth's kitchen") return true;
+  if (String(data.sales_rep_id || '').trim() === 'earths_kitchen_kiosk') return true;
+  const pkg = String(data.packageType || '').trim().toLowerCase();
+  if (
+    pkg.includes('kitchen') ||
+    pkg.includes('juice bar') ||
+    pkg.includes('juicebar') ||
+    pkg.includes("earth's") ||
+    pkg.includes('smoothie') ||
+    pkg.includes('shake')
+  ) {
+    return true;
+  }
+  const repName = String(data.salesName || '').trim().toLowerCase();
+  if (repName.includes("earth's kitchen") || repName === 'kitchen') return true;
+  return false;
+}

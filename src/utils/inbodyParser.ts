@@ -1,5 +1,31 @@
 import { normalizeWhatsAppPhone } from './whatsappTemplates';
 
+export interface SegmentalBodyMetrics {
+  trunk?: number;
+  leftArm?: number;
+  rightArm?: number;
+  leftLeg?: number;
+  rightLeg?: number;
+}
+
+export interface ClientLatestInBodySummary {
+  scanId: string;
+  visbodyNumericId?: number;
+  visbodyScanId?: string;
+  date: string;
+  weight: number;
+  bodyFat?: number;
+  muscleMass?: number;
+  bmi?: number;
+  visceralFatLevel?: number;
+  bmr?: number;
+  inbodyScore?: number;
+  postureScore?: number;
+  metabolicAge?: number;
+  scanCount: number;
+  source?: 'visbody' | 'manual' | 'nutrition' | 'coach';
+}
+
 export interface InBodyScanRecord {
   id: string;
   memberId: string;
@@ -19,6 +45,44 @@ export interface InBodyScanRecord {
   sheetUrl?: string;
   notes?: string;
   recordedBy?: string;
+  // Extended Visbody-M60 & interlinked provenance fields (all optional / additive)
+  source?: 'visbody' | 'manual' | 'nutrition' | 'coach';
+  visbodyNumericId?: number;
+  visbodyScanId?: string;
+  visbodyUserId?: number;
+  visbodyStudentId?: number;
+  visbodyStudentName?: string;
+  visbodyStudentEmail?: string;
+  visbodyStudentMobile?: string;
+  linkStatus?: 'linked' | 'unmatched';
+  linkedBy?: string;
+  linkedAt?: string;
+  deviceName?: string;
+  deviceSn?: string;
+  heightCm?: number;
+  fatFreeMass?: number;
+  protein?: number;
+  minerals?: number;
+  intracellularWater?: number;
+  extracellularWater?: number;
+  ecwRatio?: number;
+  waistHipRatio?: number;
+  metabolicAge?: number;
+  postureScore?: number;
+  idealWeight?: number;
+  weightAdjustment?: number;
+  hips?: number;
+  neck?: number;
+  leftArm?: number;
+  rightArm?: number;
+  leftThigh?: number;
+  rightThigh?: number;
+  leftCalf?: number;
+  rightCalf?: number;
+  segmentalMuscle?: SegmentalBodyMetrics;
+  segmentalFat?: SegmentalBodyMetrics;
+  statusBadges?: Record<string, string>;
+  nutritionConsultationId?: string;
 }
 
 export interface ParsedInBodyFields {
@@ -231,10 +295,52 @@ export function buildWhatsAppInBodyReportUrl(params: {
     lines.push(`⚡ *Basal Metabolic Rate (BMR):* ${latest.bmr} kcal/day`);
   }
   if (latest.inbodyScore) {
-    lines.push(`🏆 *InBody Score:* ${latest.inbodyScore} / 100`);
+    lines.push(`🏆 *Body Composition Score:* ${latest.inbodyScore} / 100`);
+  }
+  if (latest.postureScore) {
+    lines.push(`🧍 *3D Posture Score:* ${latest.postureScore} / 100`);
+  }
+  if (latest.metabolicAge) {
+    lines.push(`🧬 *Metabolic Age:* ${latest.metabolicAge} yrs`);
+  }
+  if (latest.idealWeight) {
+    const adj = typeof latest.weightAdjustment === 'number'
+      ? ` (${latest.weightAdjustment > 0 ? '+' : ''}${latest.weightAdjustment} kg target)`
+      : '';
+    lines.push(`🎯 *Ideal Weight:* ${latest.idealWeight} kg${adj}`);
   }
 
   lines.push(``, `💡 *Coach Summary:* ${params.summary.coachingHeadline}`, ``, `Keep pushing! 🚀`);
 
   return `https://wa.me/${phone}?text=${encodeURIComponent(lines.join('\n'))}`;
+}
+
+/**
+ * Computes a compact denormalized latest InBody/Visbody summary for storing on Client docs.
+ */
+export function buildClientLatestInBodySummary(
+  records: InBodyScanRecord[]
+): ClientLatestInBodySummary | null {
+  const valid = records.filter((r) => r && Number.isFinite(Number(r.weight)) && Number(r.weight) > 0);
+  if (valid.length === 0) return null;
+  const sorted = [...valid].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const latest = sorted[0]!;
+  const summary: ClientLatestInBodySummary = {
+    scanId: latest.id,
+    date: latest.date || new Date().toISOString(),
+    weight: Number(latest.weight),
+    scanCount: sorted.length,
+  };
+  if (latest.visbodyNumericId !== undefined) summary.visbodyNumericId = latest.visbodyNumericId;
+  if (latest.visbodyScanId) summary.visbodyScanId = latest.visbodyScanId;
+  if (latest.bodyFat !== undefined) summary.bodyFat = Number(latest.bodyFat);
+  if (latest.muscleMass !== undefined) summary.muscleMass = Number(latest.muscleMass);
+  if (latest.bmi !== undefined) summary.bmi = Number(latest.bmi);
+  if (latest.visceralFatLevel !== undefined) summary.visceralFatLevel = Number(latest.visceralFatLevel);
+  if (latest.bmr !== undefined) summary.bmr = Number(latest.bmr);
+  if (latest.inbodyScore !== undefined) summary.inbodyScore = Number(latest.inbodyScore);
+  if (latest.postureScore !== undefined) summary.postureScore = Number(latest.postureScore);
+  if (latest.metabolicAge !== undefined) summary.metabolicAge = Number(latest.metabolicAge);
+  if (latest.source) summary.source = latest.source;
+  return summary;
 }

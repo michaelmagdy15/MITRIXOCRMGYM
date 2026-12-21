@@ -54,6 +54,9 @@ import {
   getInstructorDateRange,
   getSessionYmdCairo,
   INSTRUCTOR_ONLY_FORBIDDEN_COLS,
+  KITCHEN_ONLY_FORBIDDEN_COLS,
+  KITCHEN_ALLOWED_WRITE_COLS,
+  isKitchenScopedPaymentData,
   isInstructorOrCoach,
   isStaffAccountInactive,
   sessionOwnedByInstructor,
@@ -106,6 +109,19 @@ import {
   sendWebPushBatch,
   type WebPushPayload,
 } from './webPush';
+import {
+  computeLatestInBodySummaryForWorker,
+  fetchVisbodyReportLinks,
+  fetchVisbodyScanDataItems,
+  fetchVisbodyScanList,
+  fetchVisbodyUnboundReports,
+  getSuggestedClientsForScan,
+  mapVisbodyScanForWorker,
+  matchVisbodyUserToClients,
+  visbodyLogin,
+  type MatchableClientRow,
+  type VisbodyConfig,
+} from './visbodySync';
 
 async function syncClientFtsBestEffort(
   db: D1QueryExecutor,
@@ -436,6 +452,8 @@ export interface Env {
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
   VAPID_SUBJECT?: string;
+  VISBODY_EMAIL?: string;
+  VISBODY_PASSWORD?: string;
 }
 
 const circuitBreaker = new FailoverCircuitBreaker({
@@ -597,6 +615,7 @@ const PUBLIC_SETTINGS_DOCS = new Set([
   'policies',
   'app_version',
   'inzan_loyalty_rules',
+  'earths_kitchen_menu',
 ]);
 
 const PUBLIC_CATALOG_COLLECTIONS = new Set([
@@ -1094,6 +1113,9 @@ function canReadDoc(
   if (profile?.role === 'instructor' && INSTRUCTOR_ONLY_FORBIDDEN_COLS.has(c)) {
     return { allowed: false, status: 403, reason: 'Instructors can only access their own class sessions and rosters.' };
   }
+  if (profile?.role === 'kitchen' && KITCHEN_ONLY_FORBIDDEN_COLS.has(c)) {
+    return { allowed: false, status: 403, reason: "Earth's Kitchen accounts can only access kitchen orders, menu, inventory, and kitchen payments." };
+  }
   if (c === 'settings') {
     // Non-public settings (e.g. inzan_locker_config, secrets) require staff
     if (profile?.isStaff) return { allowed: true, status: 200 };
@@ -1142,6 +1164,15 @@ function canWriteDoc(
   }
   if (profile?.role === 'instructor' && (c === 'clients' || c === 'payments' || c === 'leads' || c === 'packages')) {
     return { allowed: false, status: 403, reason: 'Instructors cannot modify members, prices, or payments.' };
+  }
+  if (profile?.role === 'kitchen') {
+    if (op === 'delete' && (c === 'payments' || c === 'clients')) {
+      return { allowed: false, status: 403, reason: "Earth's Kitchen accounts cannot delete payment or member records." };
+    }
+    const isKitchenMenuSetting = c === 'settings' && id === 'earths_kitchen_menu';
+    if (!KITCHEN_ALLOWED_WRITE_COLS.has(c) && !isKitchenMenuSetting) {
+      return { allowed: false, status: 403, reason: "Earth's Kitchen accounts cannot modify gym CRM records." };
+    }
   }
 
   if (op === 'delete' && ADMIN_DELETE_COLLECTIONS.has(c)) {
@@ -2728,6 +2759,14 @@ export default {
             403
           );
         }
+        if (profile?.role === 'kitchen' && KITCHEN_ONLY_FORBIDDEN_COLS.has(col)) {
+          return jsonResponse(
+            request,
+            { error: "Earth's Kitchen accounts can only access kitchen orders, menu, inventory, and kitchen payments." },
+            403
+          );
+        }
+        const isKitchenPaymentsScopedQuery = profile?.role === 'kitchen' && col === 'payments';
         if (col === 'classSchedules' && profile && isInstructorOrCoach(profile.role)) {
           const allowedIds = [user!.uid, ...(profile.coachId ? [profile.coachId] : [])];
           body.filters = [
@@ -2739,7 +2778,8 @@ export default {
         if (primaryBackend === 'postgres' && !overlayIndex.cols[col]) {
           try {
             const isFullCacheable =
-              typeof body.sinceUpdatedAt !== 'number' || body.sinceUpdatedAt <= 0;
+              !isKitchenPaymentsScopedQuery &&
+              (typeof body.sinceUpdatedAt !== 'number' || body.sinceUpdatedAt <= 0);
             const cacheStorage =
               typeof caches !== 'undefined' && (caches as { default?: Cache }).default
                 ? (caches as { default: Cache }).default
@@ -2795,12 +2835,15 @@ export default {
               publicSettingsOnly: col === 'settings' && !profile?.isStaff,
               publicSettingsDocs: PUBLIC_SETTINGS_DOCS,
             });
+            const scopedPgDocs = isKitchenPaymentsScopedQuery
+              ? pgRes.docs.filter((d) => isKitchenScopedPaymentData(d.data))
+              : pgRes.docs;
             const payload = {
               col,
               version: pgRes.version,
               mode: pgRes.mode,
               maxUpdatedAt: pgRes.maxUpdatedAt,
-              docs: pgRes.docs,
+              docs: scopedPgDocs,
               ...(pgRes.activeIds ? { activeIds: pgRes.activeIds } : {}),
               source: 'postgres',
             };
@@ -3072,8 +3115,11 @@ export default {
         });
 
         const projectQueryDocs = (docs: StoredDoc[]): StoredDoc[] => {
-          if (!(col === 'clients' && body.slimList === true)) return docs;
-          return docs.map(projectSlimClientDoc);
+          const scoped = isKitchenPaymentsScopedQuery
+            ? docs.filter((d) => isKitchenScopedPaymentData(d.data))
+            : docs;
+          if (!(col === 'clients' && body.slimList === true)) return scoped;
+          return scoped.map(projectSlimClientDoc);
         };
 
         if (readRes.value.mode === 'delta' && !overlayIndex.cols[col]) {
@@ -3234,6 +3280,9 @@ export default {
 
       // 4b-1b. Latest registered leads endpoint for global search Enter shortcut (/v1/leads/recent)
       if (pathname === '/v1/leads/recent' && request.method === 'GET') {
+        if (profile?.role === 'kitchen') {
+          return jsonResponse(request, { error: "Earth's Kitchen accounts cannot access gym leads." }, 403);
+        }
         if (!user) {
           return jsonResponse(request, { error: 'Authentication required' }, 401);
         }
@@ -3313,6 +3362,9 @@ export default {
 
       // 4b-2. RedGITS-speed Server-Side Paginated Members Directory (/v1/clients/page — relational clients_idx)
       if (pathname === '/v1/clients/page' && request.method === 'GET') {
+        if (profile?.role === 'kitchen') {
+          return jsonResponse(request, { error: "Earth's Kitchen accounts cannot access the full member directory." }, 403);
+        }
         if (!user || !profile?.isStaff) {
           return jsonResponse(
             request,
@@ -4667,6 +4719,9 @@ export default {
           readDb.prepare(
             `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE col_path = 'callCenterLog' AND json_extract(data, '$.clientDocId') = ? ORDER BY updated_at DESC LIMIT 200`
           ).bind(clientId),
+          readDb.prepare(
+            `SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE col_path = 'bodyRecords' AND json_extract(data, '$.memberId') = ? ORDER BY updated_at DESC LIMIT 50`
+          ).bind(clientId),
         ]);
 
         const parseRows = (idx: number): StoredDoc[] => {
@@ -4710,12 +4765,16 @@ export default {
           comments: parseRows(1),
           interactions: parseRows(2),
           callCenterLogs: parseRows(3),
+          bodyRecords: parseRows(4),
           source: 'primary',
         });
       }
 
       // 4b-4. Server-Side Dashboard KPI Summary (/v1/dashboard/summary — relational clients_idx/payments_idx/attendance_idx)
       if (pathname === '/v1/dashboard/summary' && request.method === 'GET') {
+        if (profile?.role === 'kitchen') {
+          return jsonResponse(request, { error: "Earth's Kitchen accounts cannot access gym-wide dashboard metrics." }, 403);
+        }
         if (!user || !profile?.isStaff) {
           return jsonResponse(
             request,
@@ -4814,6 +4873,9 @@ export default {
 
       // 4b-4b. Full-Database Sales Hub Bucket Summary (/v1/sales/hub-summary — Edge-cached Postgres aggregate)
       if (pathname === '/v1/sales/hub-summary' && request.method === 'GET') {
+        if (profile?.role === 'kitchen') {
+          return jsonResponse(request, { error: "Earth's Kitchen accounts cannot access gym sales summaries." }, 403);
+        }
         if (!user || !profile?.isStaff) {
           return jsonResponse(
             request,
@@ -4974,6 +5036,9 @@ export default {
             { error: 'Staff authentication required' },
             !user ? 401 : 403
           );
+        }
+        if (profile?.role === 'kitchen') {
+          return jsonResponse(request, { error: "Earth's Kitchen accounts can only view kitchen payments inside the Kitchen Portal." }, 403);
         }
 
         const pageRaw = parseInt(url.searchParams.get('page') || '1', 10);
@@ -5138,6 +5203,9 @@ export default {
 
       // 4b-5b. Server-Side Paginated Debtors Ledger (/v1/debtors/page)
       if (pathname === '/v1/debtors/page' && request.method === 'GET') {
+        if (profile?.role === 'kitchen') {
+          return jsonResponse(request, { error: "Earth's Kitchen accounts cannot access gym debtors." }, 403);
+        }
         if (!user || !profile?.isStaff) {
           return jsonResponse(
             request,
@@ -5265,6 +5333,9 @@ export default {
 
       // 4b-5c. Server-Side SQL Reports Summary (/v1/reports/summary)
       if (pathname === '/v1/reports/summary' && request.method === 'GET') {
+        if (profile?.role === 'kitchen') {
+          return jsonResponse(request, { error: "Earth's Kitchen accounts cannot access gym-wide reports." }, 403);
+        }
         if (!user || !profile?.isStaff) {
           return jsonResponse(
             request,
@@ -6576,6 +6647,682 @@ export default {
         return jsonResponse(request, { ok: true, deletedId: targetUid, cleanedOrphans: delOps.length - 1 });
       }
 
+      // ─── 4e. Live Visbody-M60 / InBody Integration Endpoints ───
+      const loadVisbodyConfig = async (): Promise<VisbodyConfig | null> => {
+        const docItem = await loadSingleDocWorker('privateConfig', 'visbody_config');
+        const d = (docItem?.data || {}) as Partial<VisbodyConfig>;
+        const email = String(d.email || env.VISBODY_EMAIL || '').trim();
+        const password = String(d.password || env.VISBODY_PASSWORD || '');
+        if (!email || !password) return null;
+        return {
+          email,
+          password,
+          storeId: d.storeId ? Number(d.storeId) : undefined,
+          storeName: d.storeName ? String(d.storeName) : undefined,
+          deviceCount: d.deviceCount !== undefined ? Number(d.deviceCount) : undefined,
+          autoSyncEnabled: Boolean(d.autoSyncEnabled),
+          lastSyncedAt: d.lastSyncedAt ? String(d.lastSyncedAt) : undefined,
+          lastSyncSummary: (d.lastSyncSummary && typeof d.lastSyncSummary === 'object')
+            ? (d.lastSyncSummary as Record<string, unknown>)
+            : undefined,
+        };
+      };
+
+      const applyVisbodyOps = async (ops: SecondaryMutationOp[], nowMs: number) => {
+        if (ops.length === 0) return;
+        if (primaryBackend === 'postgres') {
+          for (let i = 0; i < ops.length; i += 200) {
+            await pgApplyMutations(env, activeTenantId, ops.slice(i, i + 200), nowMs);
+          }
+          scheduleD1BurnInMirror(
+            ops.map((op) =>
+              op.type === 'delete'
+                ? { type: 'delete' as const, col: op.col, id: op.id }
+                : { type: 'upsert' as const, col: op.col, id: op.id, data: op.data }
+            ),
+            nowMs
+          );
+        } else {
+          const cols = new Set<string>();
+          const stmts: D1PreparedStatement[] = [];
+          for (const op of ops) {
+            cols.add(op.col);
+            if (op.type === 'delete') {
+              stmts.push(
+                env.DB.prepare(`DELETE FROM fs_docs WHERE col_path = ? AND doc_id = ?`).bind(op.col, op.id)
+              );
+            } else {
+              const jsonData = JSON.stringify(op.data);
+              stmts.push(
+                env.DB.prepare(
+                  `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(col_path, doc_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
+                ).bind(op.col, op.id, jsonData, nowMs, nowMs)
+              );
+            }
+          }
+          for (const c of cols) {
+            stmts.push(buildBumpMetaStmt(env.DB, c, nowMs));
+          }
+          for (let i = 0; i < stmts.length; i += 40) {
+            await env.DB.batch(stmts.slice(i, i + 40));
+          }
+        }
+      };
+
+      const loadLightweightClientsForVisbody = async (): Promise<MatchableClientRow[]> => {
+        // Use fast direct column projection via D1 fs_docs (or pgQueryCollection fallback)
+        const rows: MatchableClientRow[] = [];
+        try {
+          if (primaryBackend === 'postgres') {
+            const pgRes = await pgQueryCollection(env, activeTenantId, {
+              query: { colPath: 'clients', limit: 15000 },
+            });
+            for (const c of pgRes.docs) {
+              const d = c.data || {};
+              if (d.isDeleted || String(d.status || '') === 'Merged') continue;
+              rows.push({
+                id: c.id,
+                name: d.name ? String(d.name) : undefined,
+                phone: d.phone ? String(d.phone) : undefined,
+                backupPhone: d.backupPhone ? String(d.backupPhone) : undefined,
+                email: d.email ? String(d.email) : undefined,
+                memberId: d.memberId ? String(d.memberId) : undefined,
+                status: d.status ? String(d.status) : undefined,
+                visbodyUserId: d.visbodyUserId ? Number(d.visbodyUserId) : undefined,
+                visbodyStudentId: d.visbodyStudentId ? Number(d.visbodyStudentId) : undefined,
+                data: d,
+              });
+            }
+            return rows;
+          }
+        } catch {
+          // Fall through to D1
+        }
+        const res = await readDb
+          .prepare(`SELECT doc_id, data FROM fs_docs WHERE col_path = 'clients'`)
+          .all<{ doc_id: string; data: string }>();
+        for (const r of res.results ?? []) {
+          try {
+            const d = JSON.parse(r.data) as Record<string, unknown>;
+            if (d.isDeleted || String(d.status || '') === 'Merged') continue;
+            rows.push({
+              id: r.doc_id,
+              name: d.name ? String(d.name) : undefined,
+              phone: d.phone ? String(d.phone) : undefined,
+              backupPhone: d.backupPhone ? String(d.backupPhone) : undefined,
+              email: d.email ? String(d.email) : undefined,
+              memberId: d.memberId ? String(d.memberId) : undefined,
+              status: d.status ? String(d.status) : undefined,
+              visbodyUserId: d.visbodyUserId ? Number(d.visbodyUserId) : undefined,
+              visbodyStudentId: d.visbodyStudentId ? Number(d.visbodyStudentId) : undefined,
+              data: d,
+            });
+          } catch {
+            // skip bad row
+          }
+        }
+        return rows;
+      };
+
+      // GET /v1/visbody/status (Staff+)
+      if (pathname === '/v1/visbody/status' && request.method === 'GET') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(request, { error: 'Staff authentication required' }, user ? 403 : 401);
+        }
+        const cfg = await loadVisbodyConfig();
+        const bodyDocs = await loadColDocsWorker('bodyRecords');
+        const visbodyDocs = bodyDocs.filter(
+          (d) => d.data?.source === 'visbody' || d.id.startsWith('visbody_')
+        );
+        const linkedCount = visbodyDocs.filter(
+          (d) => Boolean(String(d.data?.memberId || '').trim()) && d.data?.linkStatus !== 'unmatched'
+        ).length;
+        const unmatchedCount = visbodyDocs.length - linkedCount;
+
+        return jsonResponse(request, {
+          ok: true,
+          configured: Boolean(cfg),
+          email: cfg?.email || null,
+          storeId: cfg?.storeId || null,
+          storeName: cfg?.storeName || null,
+          deviceCount: cfg?.deviceCount ?? null,
+          autoSyncEnabled: Boolean(cfg?.autoSyncEnabled),
+          lastSyncedAt: cfg?.lastSyncedAt || null,
+          lastSyncSummary: cfg?.lastSyncSummary || null,
+          totalBodyRecords: bodyDocs.length,
+          totalVisbodyScans: visbodyDocs.length,
+          linkedCount,
+          unmatchedCount,
+        });
+      }
+
+      // POST /v1/visbody/config (Admin-only)
+      if (pathname === '/v1/visbody/config' && request.method === 'POST') {
+        if (!user || !profile?.isAdmin) {
+          return jsonResponse(request, { error: 'Admin permission required to configure Visbody' }, user ? 403 : 401);
+        }
+        const body = (await request.json().catch(() => ({}))) as {
+          email?: string;
+          password?: string;
+          autoSyncEnabled?: boolean;
+        };
+        const existingCfg = await loadVisbodyConfig();
+        const email = String(body.email || existingCfg?.email || '').trim();
+        const password = String(body.password || existingCfg?.password || '');
+        const autoSyncEnabled =
+          body.autoSyncEnabled !== undefined ? Boolean(body.autoSyncEnabled) : Boolean(existingCfg?.autoSyncEnabled ?? true);
+
+        if (!email || !password) {
+          return jsonResponse(request, { error: 'Visbody email and password are required.' }, 400);
+        }
+
+        // Verify credentials live immediately before saving
+        let loginRes;
+        try {
+          loginRes = await visbodyLogin({ email, password });
+        } catch (err: any) {
+          return jsonResponse(request, { error: err?.message || 'Visbody login verification failed.' }, 400);
+        }
+
+        const nowMs = Date.now();
+        const storedCfg: Record<string, unknown> = {
+          email,
+          password,
+          storeId: loginRes.storeId,
+          storeName: loginRes.storeName,
+          deviceCount: loginRes.deviceCount,
+          autoSyncEnabled,
+          updatedAt: new Date(nowMs).toISOString(),
+          updatedBy: profile.email || user.email || user.uid,
+          lastSyncedAt: existingCfg?.lastSyncedAt || null,
+          lastSyncSummary: existingCfg?.lastSyncSummary || null,
+        };
+        await applyVisbodyOps(
+          [{ type: 'set', col: 'privateConfig', id: 'visbody_config', data: storedCfg }],
+          nowMs
+        );
+
+        return jsonResponse(request, {
+          ok: true,
+          email,
+          storeId: loginRes.storeId,
+          storeName: loginRes.storeName,
+          deviceCount: loginRes.deviceCount,
+          autoSyncEnabled,
+        });
+      }
+
+      // POST /v1/visbody/sync (Staff+)
+      if (pathname === '/v1/visbody/sync' && request.method === 'POST') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(request, { error: 'Staff authentication required' }, user ? 403 : 401);
+        }
+        const cfg = await loadVisbodyConfig();
+        if (!cfg) {
+          return jsonResponse(request, { error: 'Visbody integration is not configured yet. Add credentials in Nutrition → Visbody Sync.' }, 400);
+        }
+        const body = (await request.json().catch(() => ({}))) as {
+          forceRefresh?: boolean;
+          limit?: number;
+        };
+        const forceRefresh = Boolean(body.forceRefresh);
+        const batchLimit = Math.max(1, Math.min(40, Number(body.limit) || 25));
+
+        const loginRes = await visbodyLogin(cfg, env.WRITE_OVERLAY);
+        const [scanListRes, unboundRes, existingBodyDocs, clients] = await Promise.all([
+          fetchVisbodyScanList(loginRes.accessToken, loginRes.storeId, 5),
+          fetchVisbodyUnboundReports(loginRes.accessToken, loginRes.storeId),
+          loadColDocsWorker('bodyRecords'),
+          loadLightweightClientsForVisbody(),
+        ]);
+
+        const existingById = new Map(existingBodyDocs.map((d) => [d.id, d.data || {}]));
+        const priorByUserId = new Map<number, string>();
+        const priorByStudentId = new Map<number, string>();
+        for (const docItem of existingBodyDocs) {
+          const d = docItem.data || {};
+          const mId = String(d.memberId || '').trim();
+          if (!mId || d.linkStatus === 'unmatched') continue;
+          if (d.visbodyUserId) priorByUserId.set(Number(d.visbodyUserId), mId);
+          if (d.visbodyStudentId) priorByStudentId.set(Number(d.visbodyStudentId), mId);
+        }
+
+        const scansToFetch: typeof scanListRes.list = [];
+        for (const s of scanListRes.list) {
+          const docId = `visbody_${s.id}`;
+          const existing = existingById.get(docId);
+          const alreadyHasMetrics = existing && Number(existing.weight) > 0;
+          if (forceRefresh || !alreadyHasMetrics) {
+            scansToFetch.push(s);
+          }
+        }
+
+        const slice = scansToFetch.slice(0, batchLimit);
+        const hasMore = scansToFetch.length > slice.length;
+        const nowIso = new Date().toISOString();
+        const nowMs = Date.now();
+        const writeOps: SecondaryMutationOp[] = [];
+        const touchedClientIds = new Set<string>();
+        const preview: Array<Record<string, unknown>> = [];
+        let newlySynced = 0;
+        let updated = 0;
+        let fetchErrors = 0;
+
+        // Fetch scan biometrics in chunks of 6 to stay fast and safe on Worker subrequests
+        for (let i = 0; i < slice.length; i += 6) {
+          const chunk = slice.slice(i, i + 6);
+          const results = await Promise.all(
+            chunk.map(async (scanMeta) => {
+              try {
+                const dataItems = await fetchVisbodyScanDataItems(loginRes.accessToken, scanMeta.scan_id);
+                return { scanMeta, dataItems, err: null };
+              } catch (err: any) {
+                return { scanMeta, dataItems: null, err };
+              }
+            })
+          );
+
+          for (const item of results) {
+            if (!item.dataItems) {
+              fetchErrors++;
+              continue;
+            }
+            const docId = `visbody_${item.scanMeta.id}`;
+            const existing = existingById.get(docId);
+            const existingMemberId = String(existing?.memberId || '').trim();
+            let resolvedMemberId = existingMemberId;
+            let resolvedStatus: 'linked' | 'unmatched' = existingMemberId && existing?.linkStatus !== 'unmatched' ? 'linked' : 'unmatched';
+            let linkedBy = existing?.linkedBy ? String(existing.linkedBy) : undefined;
+            let linkedAt = existing?.linkedAt ? String(existing.linkedAt) : undefined;
+
+            if (!resolvedMemberId) {
+              const match = matchVisbodyUserToClients(item.scanMeta, clients, {
+                byUserId: priorByUserId,
+                byStudentId: priorByStudentId,
+              });
+              if (match.matchedClient) {
+                resolvedMemberId = match.matchedClient.id;
+                resolvedStatus = 'linked';
+                linkedBy = `auto:${match.confidence}`;
+                linkedAt = nowIso;
+                if (item.scanMeta.user_id) priorByUserId.set(Number(item.scanMeta.user_id), resolvedMemberId);
+                if (item.scanMeta.student_id) priorByStudentId.set(Number(item.scanMeta.student_id), resolvedMemberId);
+              }
+            }
+
+            const mapped = mapVisbodyScanForWorker(item.scanMeta, item.dataItems, {
+              memberId: resolvedMemberId,
+              linkStatus: resolvedStatus,
+              linkedBy,
+              linkedAt,
+            });
+            writeOps.push({ type: 'set', col: 'bodyRecords', id: docId, data: mapped });
+            existingById.set(docId, mapped);
+            if (resolvedMemberId) touchedClientIds.add(resolvedMemberId);
+            if (existing) updated++;
+            else newlySynced++;
+            if (preview.length < 10) {
+              preview.push({
+                id: docId,
+                visbodyStudentName: mapped.visbodyStudentName,
+                date: mapped.date,
+                weight: mapped.weight,
+                bodyFat: mapped.bodyFat,
+                inbodyScore: mapped.inbodyScore,
+                memberId: resolvedMemberId || null,
+                linkStatus: resolvedStatus,
+              });
+            }
+          }
+        }
+
+        // Also try auto-linking previously unmatched scans when a matching client now exists
+        for (const docItem of existingBodyDocs) {
+          const d = docItem.data || {};
+          if (d.source !== 'visbody' && !docItem.id.startsWith('visbody_')) continue;
+          const mId = String(d.memberId || '').trim();
+          if (mId && d.linkStatus !== 'unmatched') continue;
+          const fakeMeta = {
+            id: Number(d.visbodyNumericId || 0),
+            scan_id: String(d.visbodyScanId || ''),
+            scan_time: String(d.date || ''),
+            user_id: d.visbodyUserId ? Number(d.visbodyUserId) : null,
+            student_id: d.visbodyStudentId ? Number(d.visbodyStudentId) : null,
+            student: {
+              name: d.visbodyStudentName ? String(d.visbodyStudentName) : null,
+              email: d.visbodyStudentEmail ? String(d.visbodyStudentEmail) : null,
+              mobile: d.visbodyStudentMobile ? String(d.visbodyStudentMobile) : null,
+            },
+          };
+          const match = matchVisbodyUserToClients(fakeMeta, clients, {
+            byUserId: priorByUserId,
+            byStudentId: priorByStudentId,
+          });
+          if (match.matchedClient) {
+            const nextDoc = {
+              ...d,
+              memberId: match.matchedClient.id,
+              linkStatus: 'linked',
+              linkedBy: `auto:${match.confidence}`,
+              linkedAt: nowIso,
+            };
+            writeOps.push({ type: 'set', col: 'bodyRecords', id: docItem.id, data: nextDoc });
+            existingById.set(docItem.id, nextDoc);
+            touchedClientIds.add(match.matchedClient.id);
+          }
+        }
+
+        // Recompute latestInBody summary & visbody IDs for touched clients
+        const clientById = new Map(clients.map((c) => [c.id, c]));
+        for (const cId of touchedClientIds) {
+          const clientRow = clientById.get(cId);
+          if (!clientRow) continue;
+          const memberRecords = Array.from(existingById.values()).filter(
+            (r) => String(r.memberId || '').trim() === cId && r.linkStatus !== 'unmatched'
+          );
+          const summary = computeLatestInBodySummaryForWorker(memberRecords);
+          const latestVisbody = memberRecords
+            .filter((r) => r.source === 'visbody' && (r.visbodyUserId || r.visbodyStudentId))
+            .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))[0];
+          const updatedClient = {
+            ...clientRow.data,
+            ...(summary ? { latestInBody: summary } : {}),
+            ...(latestVisbody?.visbodyUserId ? { visbodyUserId: Number(latestVisbody.visbodyUserId) } : {}),
+            ...(latestVisbody?.visbodyStudentId ? { visbodyStudentId: Number(latestVisbody.visbodyStudentId) } : {}),
+            visbodyLinkedAt: String(clientRow.data.visbodyLinkedAt || nowIso),
+          };
+          writeOps.push({ type: 'set', col: 'clients', id: cId, data: updatedClient });
+        }
+
+        const allVisbodyAfter = Array.from(existingById.entries())
+          .filter(([id, d]) => id.startsWith('visbody_') || d.source === 'visbody')
+          .map(([, d]) => d);
+        const linkedCount = allVisbodyAfter.filter(
+          (d) => Boolean(String(d.memberId || '').trim()) && d.linkStatus !== 'unmatched'
+        ).length;
+        const unmatchedCount = allVisbodyAfter.length - linkedCount;
+
+        const syncSummary = {
+          totalVisbodyScans: scanListRes.total || scanListRes.list.length,
+          storedVisbodyScans: allVisbodyAfter.length,
+          newlySynced,
+          updated,
+          linkedCount,
+          unmatchedCount,
+          unboundQueueCount: unboundRes.total,
+          touchedClients: touchedClientIds.size,
+          fetchErrors,
+          syncedAt: nowIso,
+          triggeredBy: profile.name || profile.email || user.uid,
+        };
+
+        const existingCfgDoc = await loadSingleDocWorker('privateConfig', 'visbody_config');
+        writeOps.push({
+          type: 'set',
+          col: 'privateConfig',
+          id: 'visbody_config',
+          data: {
+            ...(existingCfgDoc?.data || {}),
+            email: cfg.email,
+            password: cfg.password,
+            storeId: loginRes.storeId,
+            storeName: loginRes.storeName,
+            deviceCount: loginRes.deviceCount,
+            autoSyncEnabled: Boolean(cfg.autoSyncEnabled),
+            lastSyncedAt: nowIso,
+            lastSyncSummary: syncSummary,
+          },
+        });
+
+        await applyVisbodyOps(writeOps, nowMs);
+
+        return jsonResponse(request, {
+          ok: true,
+          ...syncSummary,
+          remainingToFetch: Math.max(0, scansToFetch.length - slice.length),
+          hasMore,
+          syncedRecordsPreview: preview,
+        });
+      }
+
+      // GET /v1/visbody/unmatched (Staff+)
+      if (pathname === '/v1/visbody/unmatched' && request.method === 'GET') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(request, { error: 'Staff authentication required' }, user ? 403 : 401);
+        }
+        const [bodyDocs, clients, cfg] = await Promise.all([
+          loadColDocsWorker('bodyRecords'),
+          loadLightweightClientsForVisbody(),
+          loadVisbodyConfig(),
+        ]);
+
+        const unmatched = bodyDocs
+          .filter((d) => {
+            const isVis = d.id.startsWith('visbody_') || d.data?.source === 'visbody';
+            const linked = Boolean(String(d.data?.memberId || '').trim()) && d.data?.linkStatus !== 'unmatched';
+            return isVis && !linked;
+          })
+          .sort((a, b) => String(b.data?.date || '').localeCompare(String(a.data?.date || '')))
+          .map((d) => {
+            const meta = {
+              student: {
+                name: d.data?.visbodyStudentName ? String(d.data.visbodyStudentName) : null,
+                email: d.data?.visbodyStudentEmail ? String(d.data.visbodyStudentEmail) : null,
+                mobile: d.data?.visbodyStudentMobile ? String(d.data.visbodyStudentMobile) : null,
+              },
+            };
+            return {
+              ...d.data,
+              id: d.id,
+              suggestedClients: getSuggestedClientsForScan(meta, clients, 5),
+            };
+          });
+
+        let unboundQueue: Array<Record<string, unknown>> = [];
+        if (cfg) {
+          try {
+            const loginRes = await visbodyLogin(cfg, env.WRITE_OVERLAY);
+            const uq = await fetchVisbodyUnboundReports(loginRes.accessToken, loginRes.storeId);
+            unboundQueue = uq.list.map((s) => ({
+              id: s.id,
+              scanId: s.scan_id,
+              scanTime: s.scan_time,
+              deviceName: s.device?.product_name || 'Visbody-M60',
+              deviceSn: s.device?.sn || null,
+            }));
+          } catch {
+            unboundQueue = [];
+          }
+        }
+
+        return jsonResponse(request, {
+          ok: true,
+          unmatched,
+          unboundQueue,
+        });
+      }
+
+      // POST /v1/visbody/link (Staff+)
+      if (pathname === '/v1/visbody/link' && request.method === 'POST') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(request, { error: 'Staff authentication required' }, user ? 403 : 401);
+        }
+        const body = (await request.json().catch(() => ({}))) as {
+          recordId?: string;
+          visbodyUserId?: number;
+          visbodyStudentId?: number;
+          clientId?: string;
+          linkAllForVisbodyUser?: boolean;
+        };
+        const clientId = String(body.clientId || '').trim();
+        if (!clientId) {
+          return jsonResponse(request, { error: 'clientId is required' }, 400);
+        }
+        const clientDoc = await loadSingleDocWorker('clients', clientId);
+        if (!clientDoc) {
+          return jsonResponse(request, { error: 'Target CRM member not found' }, 404);
+        }
+        const bodyDocs = await loadColDocsWorker('bodyRecords');
+        const linkAll = body.linkAllForVisbodyUser !== false;
+        const targetRec = body.recordId ? bodyDocs.find((d) => d.id === body.recordId) : null;
+        const vUserId = body.visbodyUserId ?? (targetRec?.data?.visbodyUserId ? Number(targetRec.data.visbodyUserId) : undefined);
+        const vStudentId = body.visbodyStudentId ?? (targetRec?.data?.visbodyStudentId ? Number(targetRec.data.visbodyStudentId) : undefined);
+
+        const toLink = bodyDocs.filter((d) => {
+          if (body.recordId && d.id === body.recordId) return true;
+          if (!linkAll) return false;
+          if (vUserId && Number(d.data?.visbodyUserId) === Number(vUserId)) return true;
+          if (vStudentId && Number(d.data?.visbodyStudentId) === Number(vStudentId)) return true;
+          return false;
+        });
+        if (toLink.length === 0) {
+          return jsonResponse(request, { error: 'No matching Visbody scan found to link' }, 404);
+        }
+
+        const nowIso = new Date().toISOString();
+        const nowMs = Date.now();
+        const writeOps: SecondaryMutationOp[] = [];
+        const updatedRecordMap = new Map(bodyDocs.map((d) => [d.id, d.data || {}]));
+
+        for (const rec of toLink) {
+          const next = {
+            ...rec.data,
+            memberId: clientId,
+            linkStatus: 'linked',
+            linkedBy: profile.name || profile.email || user.uid,
+            linkedAt: nowIso,
+          };
+          writeOps.push({ type: 'set', col: 'bodyRecords', id: rec.id, data: next });
+          updatedRecordMap.set(rec.id, next);
+        }
+
+        const memberRecords = Array.from(updatedRecordMap.values()).filter(
+          (r) => String(r.memberId || '').trim() === clientId && r.linkStatus !== 'unmatched'
+        );
+        const summary = computeLatestInBodySummaryForWorker(memberRecords);
+        writeOps.push({
+          type: 'set',
+          col: 'clients',
+          id: clientId,
+          data: {
+            ...clientDoc.data,
+            ...(vUserId ? { visbodyUserId: Number(vUserId) } : {}),
+            ...(vStudentId ? { visbodyStudentId: Number(vStudentId) } : {}),
+            visbodyLinkedAt: nowIso,
+            ...(summary ? { latestInBody: summary } : {}),
+          },
+        });
+        writeOps.push({
+          type: 'set',
+          col: 'auditLogs',
+          id: `visbody_link_${nowMs}_${Math.random().toString(36).slice(2, 7)}`,
+          data: {
+            action: 'VISBODY_SCAN_LINKED',
+            targetId: clientId,
+            targetName: clientDoc.data?.name || clientId,
+            performedBy: profile.name || profile.email || user.uid,
+            details: `Linked ${toLink.length} Visbody scan(s) (${toLink.map((x) => x.id).join(', ')})`,
+            timestamp: nowIso,
+          },
+        });
+
+        await applyVisbodyOps(writeOps, nowMs);
+        return jsonResponse(request, {
+          ok: true,
+          linkedCount: toLink.length,
+          clientId,
+          latestInBody: summary,
+        });
+      }
+
+      // POST /v1/visbody/unlink (Staff+)
+      if (pathname === '/v1/visbody/unlink' && request.method === 'POST') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(request, { error: 'Staff authentication required' }, user ? 403 : 401);
+        }
+        const body = (await request.json().catch(() => ({}))) as { recordId?: string };
+        const recordId = String(body.recordId || '').trim();
+        if (!recordId) {
+          return jsonResponse(request, { error: 'recordId is required' }, 400);
+        }
+        const recDoc = await loadSingleDocWorker('bodyRecords', recordId);
+        if (!recDoc) {
+          return jsonResponse(request, { error: 'Scan record not found' }, 404);
+        }
+        const prevMemberId = String(recDoc.data?.memberId || '').trim();
+        const nowMs = Date.now();
+        const writeOps: SecondaryMutationOp[] = [
+          {
+            type: 'set',
+            col: 'bodyRecords',
+            id: recordId,
+            data: {
+              ...recDoc.data,
+              memberId: '',
+              linkStatus: 'unmatched',
+              linkedBy: null,
+              linkedAt: null,
+            },
+          },
+        ];
+        if (prevMemberId) {
+          const [clientDoc, bodyDocs] = await Promise.all([
+            loadSingleDocWorker('clients', prevMemberId),
+            loadColDocsWorker('bodyRecords'),
+          ]);
+          if (clientDoc) {
+            const remaining = bodyDocs
+              .filter((d) => d.id !== recordId && String(d.data?.memberId || '').trim() === prevMemberId && d.data?.linkStatus !== 'unmatched')
+              .map((d) => d.data);
+            const summary = computeLatestInBodySummaryForWorker(remaining);
+            const nextClient = { ...clientDoc.data };
+            if (summary) nextClient.latestInBody = summary;
+            else delete nextClient.latestInBody;
+            writeOps.push({ type: 'set', col: 'clients', id: prevMemberId, data: nextClient });
+          }
+        }
+        await applyVisbodyOps(writeOps, nowMs);
+        return jsonResponse(request, { ok: true, recordId, unlinkedFrom: prevMemberId || null });
+      }
+
+      // GET /v1/visbody/scan/:numericId/links (Staff OR owning Member)
+      const visLinksMatch = pathname.match(/^\/v1\/visbody\/scan\/(\d+)\/links$/);
+      if (visLinksMatch && request.method === 'GET') {
+        if (!user) {
+          return jsonResponse(request, { error: 'Authentication required' }, 401);
+        }
+        const numericId = Number(visLinksMatch[1]);
+        if (!Number.isFinite(numericId) || numericId <= 0) {
+          return jsonResponse(request, { error: 'Invalid numeric scan ID' }, 400);
+        }
+        if (!profile?.isStaff) {
+          const recDoc = await loadSingleDocWorker('bodyRecords', `visbody_${numericId}`);
+          const ownerMemberId = String(recDoc?.data?.memberId || '').trim();
+          if (!ownerMemberId) {
+            return jsonResponse(request, { error: 'Forbidden' }, 403);
+          }
+          const ownerClient = await loadSingleDocWorker('clients', ownerMemberId);
+          const uEmail = String(user.email || '').trim().toLowerCase();
+          const cEmail = String(ownerClient?.data?.email || '').trim().toLowerCase();
+          const ownsDoc =
+            ownerMemberId === user.uid ||
+            ownerClient?.data?.authUid === user.uid ||
+            ownerClient?.data?.userId === user.uid ||
+            (Boolean(uEmail) && Boolean(cEmail) && uEmail === cEmail);
+          if (!ownsDoc) {
+            return jsonResponse(request, { error: 'You do not have permission to view this scan report.' }, 403);
+          }
+        }
+        const cfg = await loadVisbodyConfig();
+        if (!cfg) {
+          return jsonResponse(request, { error: 'Visbody integration is not configured.' }, 400);
+        }
+        const loginRes = await visbodyLogin(cfg, env.WRITE_OVERLAY);
+        const links = await fetchVisbodyReportLinks(loginRes.accessToken, numericId);
+        return jsonResponse(request, { ok: true, numericId, ...links });
+      }
+
       // 5. Atomic batch write endpoint (for writeBatch & runTransaction)
       if (pathname === '/v1/batch' && request.method === 'POST') {
         if (!user) {
@@ -7021,6 +7768,100 @@ export default {
         } catch (err) {
           console.warn('[cron] Nightly expiry sweep warning:', err);
         }
+      }
+
+      // 4. Incremental Visbody-M60 scan sync (only when configured & autoSyncEnabled)
+      try {
+        const primaryCron = resolvePrimaryBackend(env);
+        const cfgDoc =
+          primaryCron === 'postgres'
+            ? await pgGetDoc(env, 'inzanathletics', 'privateConfig', 'visbody_config').catch(() => null)
+            : await readD1Doc(env.DB, 'privateConfig', 'visbody_config').catch(() => null);
+        const cfgData = (cfgDoc?.data || {}) as Partial<VisbodyConfig>;
+        if (cfgData.autoSyncEnabled && cfgData.email && cfgData.password) {
+          const loginRes = await visbodyLogin(
+            { email: cfgData.email, password: cfgData.password },
+            env.WRITE_OVERLAY
+          );
+          const scanListRes = await fetchVisbodyScanList(loginRes.accessToken, loginRes.storeId, 2);
+          const existingBodyDocs =
+            primaryCron === 'postgres'
+              ? (await pgQueryCollection(env, 'inzanathletics', { query: { colPath: 'bodyRecords', limit: 2000 } }).catch(() => ({ docs: [] as StoredDoc[] }))).docs
+              : [];
+          const existingIds = new Set(
+            existingBodyDocs.filter((d) => Number(d.data?.weight) > 0).map((d) => d.id)
+          );
+          const pending = scanListRes.list.filter((s) => !existingIds.has(`visbody_${s.id}`)).slice(0, 12);
+          if (pending.length > 0 && primaryCron === 'postgres') {
+            const clientDocs = (await pgQueryCollection(env, 'inzanathletics', { query: { colPath: 'clients', limit: 15000 } }).catch(() => ({ docs: [] as StoredDoc[] }))).docs;
+            const clients: MatchableClientRow[] = clientDocs
+              .filter((c) => c.data && !c.data.isDeleted && String(c.data.status || '') !== 'Merged')
+              .map((c) => ({
+                id: c.id,
+                name: c.data.name ? String(c.data.name) : undefined,
+                phone: c.data.phone ? String(c.data.phone) : undefined,
+                backupPhone: c.data.backupPhone ? String(c.data.backupPhone) : undefined,
+                email: c.data.email ? String(c.data.email) : undefined,
+                memberId: c.data.memberId ? String(c.data.memberId) : undefined,
+                status: c.data.status ? String(c.data.status) : undefined,
+                visbodyUserId: c.data.visbodyUserId ? Number(c.data.visbodyUserId) : undefined,
+                visbodyStudentId: c.data.visbodyStudentId ? Number(c.data.visbodyStudentId) : undefined,
+                data: c.data,
+              }));
+            const byUserId = new Map<number, string>();
+            const byStudentId = new Map<number, string>();
+            for (const b of existingBodyDocs) {
+              const mId = String(b.data?.memberId || '').trim();
+              if (!mId || b.data?.linkStatus === 'unmatched') continue;
+              if (b.data?.visbodyUserId) byUserId.set(Number(b.data.visbodyUserId), mId);
+              if (b.data?.visbodyStudentId) byStudentId.set(Number(b.data.visbodyStudentId), mId);
+            }
+            const ops: SecondaryMutationOp[] = [];
+            const nowIso = new Date().toISOString();
+            const nowMs = Date.now();
+            const touched = new Map<string, MatchableClientRow>();
+            const allRecs = new Map<string, Record<string, unknown>>(
+              existingBodyDocs.map((d) => [d.id, d.data || {}])
+            );
+            for (const scanMeta of pending) {
+              try {
+                const items = await fetchVisbodyScanDataItems(loginRes.accessToken, scanMeta.scan_id);
+                const m = matchVisbodyUserToClients(scanMeta, clients, { byUserId, byStudentId });
+                const rec = mapVisbodyScanForWorker(scanMeta, items, {
+                  memberId: m.matchedClient?.id || '',
+                  linkStatus: m.matchedClient ? 'linked' : 'unmatched',
+                  linkedBy: m.matchedClient ? `auto:${m.confidence}` : undefined,
+                  linkedAt: m.matchedClient ? nowIso : undefined,
+                });
+                const id = `visbody_${scanMeta.id}`;
+                ops.push({ type: 'set', col: 'bodyRecords', id, data: rec });
+                allRecs.set(id, rec);
+                if (m.matchedClient) touched.set(m.matchedClient.id, m.matchedClient);
+              } catch {
+                // ignore individual scan error during cron
+              }
+            }
+            for (const [cid, cRow] of touched) {
+              const mRecs = Array.from(allRecs.values()).filter(
+                (r) => String(r.memberId || '').trim() === cid && r.linkStatus !== 'unmatched'
+              );
+              const summary = computeLatestInBodySummaryForWorker(mRecs);
+              if (summary) {
+                ops.push({
+                  type: 'set',
+                  col: 'clients',
+                  id: cid,
+                  data: { ...cRow.data, latestInBody: summary, visbodyLinkedAt: String(cRow.data.visbodyLinkedAt || nowIso) },
+                });
+              }
+            }
+            if (ops.length > 0) {
+              await pgApplyMutations(env, 'inzanathletics', ops, nowMs).catch(() => {});
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('[cron] Automated Visbody sync warning:', err);
       }
     };
 

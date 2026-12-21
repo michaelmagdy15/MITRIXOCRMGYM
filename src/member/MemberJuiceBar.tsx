@@ -39,11 +39,13 @@ import {
   type PointsWallet,
 } from '../services/pointsService';
 import {
-  EARTHS_KITCHEN_MENU,
   EARTHS_KITCHEN_CATEGORIES,
-  EARTHS_KITCHEN_ADDONS,
   EarthsKitchenCategory,
 } from '../data/earthsKitchenMenu';
+import {
+  mergeEarthsKitchenMenu,
+  type EarthsKitchenMenuConfig,
+} from '../utils/earthsKitchenConfig';
 
 const STATUS_STYLES: Record<string, { badge: string; text: string }> = {
   Pending: { badge: 'bg-amber-500/10 text-amber-500 border-amber-500/25', text: 'Order Received' },
@@ -70,6 +72,29 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
   const [submitSuccess, setSubmitSuccess] = useState(false);
   const [loading, setLoading] = useState(true);
   const [isCartExpanded, setIsCartExpanded] = useState(true);
+  const [menuConfig, setMenuConfig] = useState<EarthsKitchenMenuConfig | null>(null);
+
+  useEffect(() => {
+    const unsubMenu = onSnapshot(
+      doc(db, 'settings', 'earths_kitchen_menu'),
+      (snap) => {
+        if (snap.exists()) {
+          setMenuConfig(snap.data() as EarthsKitchenMenuConfig);
+        } else {
+          setMenuConfig(null);
+        }
+      },
+      () => {
+        // Fallback smoothly to base static menu if settings doc is missing
+      }
+    );
+    return unsubMenu;
+  }, []);
+
+  const { items: liveMenu, addons: liveAddons } = useMemo(
+    () => mergeEarthsKitchenMenu(menuConfig),
+    [menuConfig]
+  );
 
   useEffect(() => {
     if (!client?.id) return;
@@ -139,10 +164,10 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
   const cartItemsList = useMemo(() => {
     return Object.entries(cart)
       .map(([itemId, qty]) => {
-        const item = EARTHS_KITCHEN_MENU.find((m) => m.id === itemId);
+        const item = liveMenu.find((m) => m.id === itemId);
         const addonIds = selectedAddonsByItem[itemId] || [];
         const addons = addonIds
-          .map((aid) => EARTHS_KITCHEN_ADDONS.find((a) => a.id === aid))
+          .map((aid) => liveAddons.find((a) => a.id === aid))
           .filter((a): a is NonNullable<typeof a> => Boolean(a));
         const addonsTotalPerUnit = addons.reduce((acc, a) => acc + a.price, 0);
         const unitPrice = (item?.price || 0) + addonsTotalPerUnit;
@@ -155,18 +180,18 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
         };
       })
       .filter((x) => x.item !== undefined);
-  }, [cart, selectedAddonsByItem]);
+  }, [cart, selectedAddonsByItem, liveMenu, liveAddons]);
 
   const cartTotal = cartItemsList.reduce((sum, item) => sum + item.subtotal, 0);
   const cartTotalUnits = cartItemsList.reduce((sum, item) => sum + item.qty, 0);
 
   const categoryCounts = useMemo(() => {
-    const counts: Record<string, number> = { All: EARTHS_KITCHEN_MENU.length };
+    const counts: Record<string, number> = { All: liveMenu.length };
     EARTHS_KITCHEN_CATEGORIES.forEach((cat) => {
-      counts[cat] = EARTHS_KITCHEN_MENU.filter((m) => m.category === cat).length;
+      counts[cat] = liveMenu.filter((m) => m.category === cat).length;
     });
     return counts;
-  }, []);
+  }, [liveMenu]);
 
   const visibleCategories = useMemo(() => {
     if (activeCategory === 'All') return EARTHS_KITCHEN_CATEGORIES;
@@ -175,7 +200,7 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
 
   const matchingMenuCount = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return EARTHS_KITCHEN_MENU.filter((m) => {
+    return liveMenu.filter((m) => {
       if (activeCategory !== 'All' && m.category !== activeCategory) return false;
       if (!q) return true;
       return (
@@ -184,7 +209,7 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
         m.category.toLowerCase().includes(q)
       );
     }).length;
-  }, [activeCategory, searchTerm]);
+  }, [activeCategory, searchTerm, liveMenu]);
 
   const activeOrdersCount = useMemo(
     () => orders.filter((o) => o.status === 'Pending' || o.status === 'Preparing' || o.status === 'Ready').length,
@@ -201,6 +226,13 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
     setSubmitSuccess(false);
 
     try {
+      const oosInCart = cartItemsList.find((c) => c.item?.isOutOfStock);
+      if (oosInCart?.item) {
+        toast.error(`${oosInCart.item.name} is currently out of stock. Please remove it from your cart.`);
+        setIsSubmitting(false);
+        return;
+      }
+      const nowIso = new Date().toISOString();
       const pointsCost = Math.ceil(cartTotal / 10);
       if (paymentMethod === 'wallet_cash') {
         const cashAvail = memberWallet?.cashBalance || 0;
@@ -259,7 +291,9 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
         isPaid: paymentMethod !== 'counter',
         pickupTime,
         status: 'Pending',
-        orderedAt: new Date().toISOString(),
+        orderSource: 'member_app',
+        orderedAt: nowIso,
+        createdAt: nowIso,
       });
 
       if (paymentMethod === 'wallet_cash' && getTenantId() === 'inzanathletics' && cartTotal > 0) {
@@ -352,7 +386,7 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
                   Earth&apos;s Kitchen &amp; Juice Bar
                 </h2>
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-primary mt-0.5">
-                  {EARTHS_KITCHEN_MENU.length} Fresh Blends &bull; {EARTHS_KITCHEN_CATEGORIES.length} Categories
+                  {liveMenu.length} Fresh Blends &bull; {EARTHS_KITCHEN_CATEGORIES.length} Categories
                 </p>
               </div>
             </div>
@@ -375,7 +409,7 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
               <CupSoda className="h-3.5 w-3.5 shrink-0" />
               <span>Drinks Menu</span>
               <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground font-semibold">
-                {EARTHS_KITCHEN_MENU.length}
+                {liveMenu.length}
               </span>
             </button>
             <button
@@ -513,7 +547,7 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
           <div className="flex items-center justify-between px-1">
             <p className="text-xs font-semibold text-muted-foreground">
               Showing <span className="text-foreground font-bold">{matchingMenuCount}</span> of{' '}
-              <span className="text-foreground font-bold">{EARTHS_KITCHEN_MENU.length}</span> menu items
+              <span className="text-foreground font-bold">{liveMenu.length}</span> menu items
             </p>
             {hasActiveFilters && (
               <button
@@ -554,7 +588,7 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
           ) : (
             <div className="space-y-5">
               {visibleCategories.map((cat) => {
-                const itemsInCat = EARTHS_KITCHEN_MENU.filter((m) => {
+                const itemsInCat = liveMenu.filter((m) => {
                   if (m.category !== cat) return false;
                   if (!searchTerm.trim()) return true;
                   const q = searchTerm.toLowerCase();
@@ -629,7 +663,11 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
 
                                 {/* Compact Quantity Controls */}
                                 <div className="flex items-center shrink-0 pt-0.5">
-                                  {qtyInCart > 0 ? (
+                                  {item.isOutOfStock ? (
+                                    <Badge variant="outline" className="text-[10px] font-bold border-rose-500/40 bg-rose-500/10 text-rose-500 whitespace-nowrap">
+                                      Out of Stock
+                                    </Badge>
+                                  ) : qtyInCart > 0 ? (
                                     <div className="flex items-center gap-1 border bg-muted/60 rounded-xl p-1">
                                       <Button
                                         type="button"
@@ -679,7 +717,7 @@ export default function MemberJuiceBar({ client }: { client: Client | null }) {
                                     <Sparkles className="h-3 w-3 text-primary" /> Customize Add-ons:
                                   </span>
                                   <div className="flex flex-wrap gap-1.5">
-                                    {EARTHS_KITCHEN_ADDONS.map((addon) => {
+                                    {liveAddons.map((addon) => {
                                       const isSelected = itemAddons.includes(addon.id);
                                       return (
                                         <button

@@ -20,9 +20,11 @@ import {
   Trophy,
   Flame,
   AlertTriangle,
+  FileText,
+  Box,
 } from 'lucide-react';
 import { db, getTenantId } from '../firebase';
-import { collection, query, where, getDocs, addDoc } from 'firebase/firestore';
+import { collection, query, where, getDocs } from 'firebase/firestore';
 import { format, parseISO } from 'date-fns';
 import {
   InBodyScanRecord,
@@ -30,6 +32,10 @@ import {
   computeInBodyTransformation,
   buildWhatsAppInBodyReportUrl,
 } from '../utils/inbodyParser';
+import {
+  fetchVisbodyScanLinks,
+  saveManualInBodyScan,
+} from '../services/visbodyService';
 import {
   buildLifeChangerRoadmap,
   parseVisbodyPayload,
@@ -82,6 +88,7 @@ export default function MemberBodyTracker({
       );
       const data = snap.docs
         .map((d) => ({ id: d.id, ...d.data() } as InBodyScanRecord))
+        .filter((r) => r.linkStatus !== 'unmatched')
         .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
       setRecords(data);
     } catch (err) {
@@ -112,23 +119,26 @@ export default function MemberBodyTracker({
     if (!client?.id || !form.weight) return;
     setIsSaving(true);
     try {
-      const record: Omit<InBodyScanRecord, 'id'> = {
-        memberId: client.id,
-        date: new Date().toISOString(),
-        weight: Number(form.weight),
-        bodyFat: form.bodyFat ? Number(form.bodyFat) : undefined,
-        muscleMass: form.muscleMass ? Number(form.muscleMass) : undefined,
-        bodyFatMass: form.bodyFatMass ? Number(form.bodyFatMass) : undefined,
-        bmi: form.bmi ? Number(form.bmi) : undefined,
-        visceralFatLevel: form.visceralFatLevel ? Number(form.visceralFatLevel) : undefined,
-        bmr: form.bmr ? Number(form.bmr) : undefined,
-        inbodyScore: form.inbodyScore ? Number(form.inbodyScore) : undefined,
-        waist: form.waist ? Number(form.waist) : undefined,
-        chest: form.chest ? Number(form.chest) : undefined,
-        arms: form.arms ? Number(form.arms) : undefined,
-        notes: form.notes || undefined,
-      };
-      await addDoc(collection(db, 'bodyRecords'), record);
+      await saveManualInBodyScan(
+        client.id,
+        {
+          date: new Date().toISOString(),
+          weight: Number(form.weight),
+          bodyFat: form.bodyFat ? Number(form.bodyFat) : undefined,
+          muscleMass: form.muscleMass ? Number(form.muscleMass) : undefined,
+          bodyFatMass: form.bodyFatMass ? Number(form.bodyFatMass) : undefined,
+          bmi: form.bmi ? Number(form.bmi) : undefined,
+          visceralFatLevel: form.visceralFatLevel ? Number(form.visceralFatLevel) : undefined,
+          bmr: form.bmr ? Number(form.bmr) : undefined,
+          inbodyScore: form.inbodyScore ? Number(form.inbodyScore) : undefined,
+          waist: form.waist ? Number(form.waist) : undefined,
+          chest: form.chest ? Number(form.chest) : undefined,
+          arms: form.arms ? Number(form.arms) : undefined,
+          notes: form.notes || undefined,
+          source: 'manual',
+        },
+        client.name
+      );
       setForm({
         weight: '',
         bodyFat: '',
@@ -611,11 +621,21 @@ export default function MemberBodyTracker({
                   className="flex items-center justify-between p-2.5 rounded-lg bg-card/50 border text-xs"
                 >
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <p className="font-bold font-mono">{r.weight} kg</p>
+                      {r.source === 'visbody' && (
+                        <Badge variant="outline" className="text-[9px] h-4 px-1.5 border-cyan-500/40 bg-cyan-500/10 text-cyan-600 dark:text-cyan-300">
+                          Visbody-M60
+                        </Badge>
+                      )}
                       {r.inbodyScore && (
                         <Badge variant="outline" className="text-[9px] h-4 px-1.5 border-cyan-500/40 text-cyan-600">
                           Score {r.inbodyScore}/100
+                        </Badge>
+                      )}
+                      {r.postureScore && (
+                        <Badge variant="outline" className="text-[9px] h-4 px-1.5 border-purple-500/40 text-purple-600">
+                          Posture {r.postureScore}/100
                         </Badge>
                       )}
                     </div>
@@ -633,18 +653,48 @@ export default function MemberBodyTracker({
                       {r.bmr ? ` · ${r.bmr} kcal` : ''}
                     </p>
                   </div>
-                  {wDiff !== 0 && (
-                    <Badge
-                      className={`text-[9px] font-bold ${
-                        wDiff < 0
-                          ? 'bg-emerald-500/10 text-emerald-600'
-                          : 'bg-secondary text-muted-foreground'
-                      }`}
-                    >
-                      {wDiff > 0 ? '+' : ''}
-                      {wDiff.toFixed(1)} kg
-                    </Badge>
-                  )}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {r.visbodyNumericId && isInzan && (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 px-1.5 text-[10px] font-bold text-cyan-600 dark:text-cyan-300"
+                          onClick={async () => {
+                            const links = await fetchVisbodyScanLinks(r.visbodyNumericId!).catch(() => null);
+                            if (links?.pdfUrl) window.open(links.pdfUrl, '_blank', 'noopener,noreferrer');
+                          }}
+                        >
+                          <FileText className="h-3 w-3 mr-0.5" /> PDF
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 px-1.5 text-[10px] font-bold text-purple-600 dark:text-purple-300"
+                          onClick={async () => {
+                            const links = await fetchVisbodyScanLinks(r.visbodyNumericId!).catch(() => null);
+                            if (links?.htmlUrl) window.open(links.htmlUrl, '_blank', 'noopener,noreferrer');
+                          }}
+                        >
+                          <Box className="h-3 w-3 mr-0.5" /> 3D
+                        </Button>
+                      </>
+                    )}
+                    {wDiff !== 0 && (
+                      <Badge
+                        className={`text-[9px] font-bold ${
+                          wDiff < 0
+                            ? 'bg-emerald-500/10 text-emerald-600'
+                            : 'bg-secondary text-muted-foreground'
+                        }`}
+                      >
+                        {wDiff > 0 ? '+' : ''}
+                        {wDiff.toFixed(1)} kg
+                      </Badge>
+                    )}
+                  </div>
                 </div>
               );
             })}

@@ -57,6 +57,8 @@ import { MemberGuestInvitationsTab } from './member/MemberGuestInvitationsTab';
 import { createMemberReferralWithProfile } from '../services/guestReferralService';
 import { resolveReferralTargetClient, resolveReferrerClient, getReferralsByReferrerId } from '../utils/referralLinkHelpers';
 import { MemberDocumentUploader } from './member/MemberDocumentUploader';
+import MemberInBodyPanel from './MemberInBodyPanel';
+import { Scale } from 'lucide-react';
 import { isFieldLockedForUser, sanitizeMemberProfileUpdates } from '../utils/memberProfileLocking';
 import { useAppContext } from '../context';
 import {
@@ -111,7 +113,8 @@ type TabType =
   | 'others'
   | 'comments'
   | 'transfers'
-  | 'entitlements';
+  | 'entitlements'
+  | 'inbody';
 
 export function InzanMemberShow({
   client,
@@ -1719,6 +1722,7 @@ export function InzanMemberShow({
             {[
               { id: 'member_data', label: 'Overview', fullLabel: 'Overview (Details & Actions)' },
               { id: 'package_data', label: 'Packages', fullLabel: 'Packages & Benefits' },
+              { id: 'inbody', label: 'InBody', fullLabel: 'InBody / Visbody' },
               { id: 'invitations', label: 'Guests & Referrals', fullLabel: 'Guests, Referrals & Invites' },
               { id: 'financials', label: 'Financials', fullLabel: 'Financials' },
               { id: 'freezing', label: 'Freezing', fullLabel: 'Freezing' },
@@ -1834,6 +1838,23 @@ export function InzanMemberShow({
                       Unpaid: {unpaidAmount.toLocaleString()} LE
                     </Badge>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('inbody')}
+                    className="inline-flex items-center gap-1 rounded-full bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 px-2 py-0.5 text-[10px] font-bold transition-colors cursor-pointer"
+                    title="Open InBody / Visbody-M60 Body Composition & 3D Reports"
+                  >
+                    <Scale className="h-2.5 w-2.5 shrink-0" />
+                    {client.latestInBody ? (
+                      <span>
+                        InBody: {client.latestInBody.weight}kg
+                        {client.latestInBody.bodyFat !== undefined ? ` · ${client.latestInBody.bodyFat}% BF` : ''}
+                        {client.latestInBody.inbodyScore !== undefined ? ` · Score ${client.latestInBody.inbodyScore}` : ''}
+                      </span>
+                    ) : (
+                      <span>InBody / Visbody</span>
+                    )}
+                  </button>
                   {referrerInfo.referrerLabel && (
                     referrerInfo.referrerClientId ? (
                       <button
@@ -5109,6 +5130,19 @@ export function InzanMemberShow({
                 </>
               );
             })()}
+          </div>
+        )}
+
+        {activeTab === 'inbody' && (
+          <div className="space-y-4 text-left">
+            <MemberInBodyPanel
+              client={client}
+              currentUser={currentUser}
+              allowSync
+              allowEdit
+              allowUnlink
+              onOpenNutrition={() => setAppActiveTab('nutrition')}
+            />
           </div>
         )}
 

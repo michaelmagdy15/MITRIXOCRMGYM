@@ -891,6 +891,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
   const [sortBy, setSortBy] = useState('newest');
   const [filterDiscount, setFilterDiscount] = useState('All');
   const [filterGender, setFilterGender] = useState('All');
+  const [inbodyFilter, setInbodyFilter] = useState<'all' | 'has_scan' | 'no_scan'>('all');
   const [filterCategory, setFilterCategory] = useState('All');
   const [filterCoach, setFilterCoach] = useState('All');
   // Advanced criteria search (RedGITS-style): month + date range + lead from + source
@@ -2994,6 +2995,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
     deferredFilterBranch,
     deferredFilterCategory,
     deferredFilterGender,
+    inbodyFilter,
     deferredFilterCoach,
     filterFromDate,
     filterToDate,
@@ -3311,6 +3313,12 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
       filtered = filtered.filter(m => m.gender === deferredFilterGender);
     }
 
+    if (inbodyFilter === 'has_scan') {
+      filtered = filtered.filter(m => Boolean(m.latestInBody?.weight));
+    } else if (inbodyFilter === 'no_scan') {
+      filtered = filtered.filter(m => !m.latestInBody?.weight);
+    }
+
     if (deferredFilterCategory && deferredFilterCategory !== 'All') {
       if (deferredFilterCategory === 'SHARED_PHONE_FAMILY') {
         filtered = filtered.filter((m) => {
@@ -3434,6 +3442,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
     userByIdMap,
     deferredFilterDiscount,
     deferredFilterGender,
+    inbodyFilter,
     deferredFilterCategory,
     sharedPhoneCounts,
     deferredFilterCoach,
@@ -4117,6 +4126,24 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                       {(client.source || (client as any).comeFromType || (client as any).referredByName || (client as any).invitedByName) && (
                         <SourceWithReferrerLink client={client} allClients={clients} compact />
                       )}
+                      {client.latestInBody?.weight ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (typeof window !== 'undefined') {
+                              const params = new URLSearchParams(window.location.search);
+                              params.set('section', 'inbody');
+                              window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
+                            }
+                            setActiveClientId(client.id);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-bold text-cyan-600 dark:text-cyan-300 cursor-pointer"
+                          title="Open InBody / Visbody-M60 Report"
+                        >
+                          InBody {client.latestInBody.inbodyScore ? `Score ${client.latestInBody.inbodyScore}` : `${client.latestInBody.weight}kg`}
+                        </button>
+                      ) : null}
                     </div>
                   </div>
                 </div>
@@ -5222,6 +5249,21 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
               </select>
             </div>
 
+            {isInzanTenant && (
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold text-muted-foreground ml-1">InBody / Visbody</Label>
+                <select
+                  className="block h-11 w-full rounded-md bg-muted/30 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring border-none"
+                  value={inbodyFilter}
+                  onChange={(e) => setInbodyFilter(e.target.value as 'all' | 'has_scan' | 'no_scan')}
+                >
+                  <option value="all">All Members</option>
+                  <option value="has_scan">Has InBody Scan</option>
+                  <option value="no_scan">Needs InBody Scan</option>
+                </select>
+              </div>
+            )}
+
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold text-muted-foreground ml-1">Trainer Name</Label>
               <select
@@ -5347,7 +5389,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                 {sourceOptions.map((v) => <option key={v} value={v}>{v}</option>)}
               </select>
             </div>
-            {((monthFilterEnabled && (filterMonth || filterFromDate || filterToDate)) || filterLeadFrom !== 'All' || filterSource !== 'All' || filterGender !== 'All' || filterCoach !== 'All' || filterCorporate !== 'All') && (
+            {((monthFilterEnabled && (filterMonth || filterFromDate || filterToDate)) || filterLeadFrom !== 'All' || filterSource !== 'All' || filterGender !== 'All' || filterCoach !== 'All' || filterCorporate !== 'All' || inbodyFilter !== 'all') && (
               <Button
                 type="button"
                 variant="ghost"
@@ -5361,6 +5403,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                   setFilterGender('All');
                   setFilterCoach('All');
                   setFilterCorporate('All');
+                  setInbodyFilter('all');
                 }}
               >
                 Clear

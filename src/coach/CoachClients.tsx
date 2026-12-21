@@ -15,6 +15,7 @@ import { format, parseISO, differenceInDays, isAfter } from 'date-fns';
 import { openWhatsAppChat } from '../utils/whatsappTemplates';
 import { useTheme } from '../contexts/ThemeContext';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
+import MemberInBodyPanel from '../components/MemberInBodyPanel';
 
 export default function CoachClients({ 
   onStartFloor 
@@ -56,7 +57,7 @@ export default function CoachClients({
 
   // Performance modal state
   const [selectedPerformanceClient, setSelectedPerformanceClient] = useState<Client | null>(null);
-  const [performanceTab, setPerformanceTab] = useState<'history' | 'log'>('history');
+  const [performanceTab, setPerformanceTab] = useState<'history' | 'log' | 'inbody'>('history');
   const [performanceHistory, setPerformanceHistory] = useState<any[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
@@ -560,6 +561,24 @@ export default function CoachClients({
                             No Active PT Package • Awaiting Payment
                           </Badge>
                         ) : null}
+                        {client.latestInBody && (
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] font-bold border-cyan-500/40 bg-cyan-500/10 text-cyan-600 dark:text-cyan-300"
+                          >
+                            InBody: {client.latestInBody.weight}kg
+                            {client.latestInBody.bodyFat !== undefined ? ` · ${client.latestInBody.bodyFat}% BF` : ''}
+                            {client.latestInBody.inbodyScore !== undefined ? ` · Score ${client.latestInBody.inbodyScore}` : ''}
+                          </Badge>
+                        )}
+                        {client.latestInBody?.visceralFatLevel !== undefined && client.latestInBody.visceralFatLevel >= 10 && (
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] font-bold border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300"
+                          >
+                            VF Alert: {client.latestInBody.visceralFatLevel}
+                          </Badge>
+                        )}
                         {isLowBalance && (
                           <Badge
                             variant="outline"
@@ -708,14 +727,14 @@ export default function CoachClients({
 
       {/* Performance Dialog */}
       <Dialog open={selectedPerformanceClient !== null} onOpenChange={open => { if (!open) { setSelectedPerformanceClient(null); setLogPrs([]); } }}>
-        <DialogContent className="sm:max-w-[500px]">
+        <DialogContent className={performanceTab === 'inbody' ? 'sm:max-w-[780px] max-h-[88vh] overflow-y-auto' : 'sm:max-w-[500px]'}>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Activity className="h-5 w-5 text-primary" />
               Fitness Progress: {selectedPerformanceClient?.name}
             </DialogTitle>
             <DialogDescription>
-              Log workout weights, PRs, and macro notes for this member.
+              Log workout weights, PRs, macro notes, and inspect live Visbody-M60 / InBody scans.
             </DialogDescription>
           </DialogHeader>
 
@@ -732,9 +751,26 @@ export default function CoachClients({
             >
               Log New Stats
             </button>
+            <button
+              className={`px-4 py-2 text-sm font-semibold border-b-2 transition-colors ${performanceTab === 'inbody' ? 'border-cyan-500 text-cyan-600 dark:text-cyan-300' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
+              onClick={() => setPerformanceTab('inbody')}
+            >
+              InBody / Visbody
+            </button>
           </div>
 
-          {performanceTab === 'history' ? (
+          {performanceTab === 'inbody' && selectedPerformanceClient ? (
+            <div className="py-3">
+              <MemberInBodyPanel
+                client={selectedPerformanceClient}
+                currentUser={currentUser}
+                compact
+                allowSync={isFitnessManagerOrAdmin}
+                allowEdit
+                allowUnlink={false}
+              />
+            </div>
+          ) : performanceTab === 'history' ? (
             <div className="max-h-[350px] overflow-y-auto pr-1 py-4 space-y-3 scroll-touch">
               {loadingHistory ? (
                 <div className="flex justify-center py-8"><div className="animate-spin rounded-full h-6 w-6 border-b-2 border-primary" /></div>

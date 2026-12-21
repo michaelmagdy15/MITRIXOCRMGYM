@@ -3797,3 +3797,114 @@ export async function fetchGuestConversionReportD1(
     { method: 'GET', signal }
   );
 }
+
+// ─── Live Visbody-M60 / InBody Integration Helpers ───
+
+export interface VisbodyStatusResponse {
+  ok: boolean;
+  configured: boolean;
+  email: string | null;
+  storeId: number | null;
+  storeName: string | null;
+  deviceCount: number | null;
+  autoSyncEnabled: boolean;
+  lastSyncedAt: string | null;
+  lastSyncSummary: Record<string, unknown> | null;
+  totalBodyRecords: number;
+  totalVisbodyScans: number;
+  linkedCount: number;
+  unmatchedCount: number;
+}
+
+export interface VisbodySyncResponse {
+  ok: boolean;
+  totalVisbodyScans: number;
+  storedVisbodyScans: number;
+  newlySynced: number;
+  updated: number;
+  linkedCount: number;
+  unmatchedCount: number;
+  unboundQueueCount: number;
+  touchedClients: number;
+  fetchErrors: number;
+  remainingToFetch: number;
+  hasMore: boolean;
+  syncedAt: string;
+  triggeredBy?: string;
+  syncedRecordsPreview?: Array<Record<string, unknown>>;
+}
+
+export interface VisbodyUnmatchedResponse {
+  ok: boolean;
+  unmatched: Array<Record<string, unknown> & {
+    id: string;
+    suggestedClients?: Array<{ id: string; name: string; phone: string; memberId: string; status: string }>;
+  }>;
+  unboundQueue: Array<{
+    id: number;
+    scanId: string;
+    scanTime: string;
+    deviceName: string;
+    deviceSn: string | null;
+  }>;
+}
+
+export async function fetchVisbodyStatusD1(): Promise<VisbodyStatusResponse> {
+  return apiRequest<VisbodyStatusResponse>('/v1/visbody/status', { method: 'GET' });
+}
+
+export async function saveVisbodyConfigD1(payload: {
+  email: string;
+  password: string;
+  autoSyncEnabled?: boolean;
+}): Promise<{ ok: boolean; email: string; storeId: number; storeName: string; deviceCount: number; autoSyncEnabled: boolean }> {
+  return apiRequest('/v1/visbody/config', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function syncVisbodyScansD1(payload?: {
+  forceRefresh?: boolean;
+  limit?: number;
+}): Promise<VisbodySyncResponse> {
+  return apiRequest<VisbodySyncResponse>('/v1/visbody/sync', {
+    method: 'POST',
+    body: JSON.stringify(payload || {}),
+  });
+}
+
+export async function fetchVisbodyUnmatchedD1(): Promise<VisbodyUnmatchedResponse> {
+  return apiRequest<VisbodyUnmatchedResponse>('/v1/visbody/unmatched', { method: 'GET' });
+}
+
+export async function linkVisbodyScanD1(payload: {
+  recordId?: string;
+  visbodyUserId?: number;
+  visbodyStudentId?: number;
+  clientId: string;
+  linkAllForVisbodyUser?: boolean;
+}): Promise<{ ok: boolean; linkedCount: number; clientId: string; latestInBody: Record<string, unknown> | null }> {
+  return apiRequest('/v1/visbody/link', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function unlinkVisbodyScanD1(recordId: string): Promise<{ ok: boolean; recordId: string; unlinkedFrom: string | null }> {
+  return apiRequest('/v1/visbody/unlink', {
+    method: 'POST',
+    body: JSON.stringify({ recordId }),
+  });
+}
+
+export async function fetchVisbodyScanLinksD1(numericId: number): Promise<{
+  ok: boolean;
+  numericId: number;
+  pdfUrl: string | null;
+  htmlUrl: string | null;
+}> {
+  return apiRequest(`/v1/visbody/scan/${encodeURIComponent(String(numericId))}/links`, {
+    method: 'GET',
+  });
+}

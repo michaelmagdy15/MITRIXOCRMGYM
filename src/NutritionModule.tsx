@@ -5,6 +5,9 @@ import { useAuth } from './contexts/AuthContext';
 import { useAppContext } from './context';
 import { getTenantId } from './firebase';
 import InzanNutritionGuidelines from './components/InzanNutritionGuidelines';
+import MemberInBodyPanel from './components/MemberInBodyPanel';
+import VisbodySyncHub from './components/VisbodySyncHub';
+import { fetchMemberBodyRecords, saveManualInBodyScan } from './services/visbodyService';
 import { isNutritionistUser, isFitnessManagerUser, isGeneralManagerOrCEO, isPaymentInRevenueScope } from './utils/permissions';
 import {
   Calendar,
@@ -61,7 +64,7 @@ import {
   Legend
 } from 'recharts';
 
-type ModuleTab = 'appointments' | 'nutritionists' | 'clients' | 'analytics' | 'guidelines';
+type ModuleTab = 'appointments' | 'nutritionists' | 'clients' | 'analytics' | 'guidelines' | 'visbody';
 
 const STATUS_COLORS: Record<NutritionAppointmentStatus, { bg: string; text: string; border: string }> = {
   Scheduled: { bg: 'bg-blue-500/10', text: 'text-blue-500', border: 'border-blue-500/20' },
@@ -91,7 +94,7 @@ export default function NutritionModule() {
   } = useNutrition();
 
   const { currentUser, isSuperUser } = useAuth();
-  const { clients, coaches, payments, branding } = useAppContext();
+  const { clients, coaches, payments, branding, setActiveClientId, setActiveTab: setAppActiveTab } = useAppContext();
   const isInzan = useMemo(() => {
     const t = getTenantId().toLowerCase();
     return t.includes('inzan') || t === 'db-inzanathletics' || (branding?.companyName || '').toLowerCase().includes('inzan');
@@ -151,6 +154,7 @@ export default function NutritionModule() {
   const [newTaskInput, setNewTaskInput] = useState('');
   const [markCompletedOnSave, setMarkCompletedOnSave] = useState(true);
   const [savingConsultation, setSavingConsultation] = useState(false);
+  const [prefilledFromVisbodyDate, setPrefilledFromVisbodyDate] = useState<string | null>(null);
 
   // Booking Form State
   const [bookingClientId, setBookingClientId] = useState('');
@@ -217,15 +221,17 @@ export default function NutritionModule() {
     setMetricsHeight('');
     setMetricsVisceralFat('');
     setFollowUpTasks([]);
+    setPrefilledFromVisbodyDate(null);
     setMarkCompletedOnSave(app.status === 'Scheduled');
 
     try {
       const existing = await fetchConsultationNotes(app.id);
+      let hadMetrics = false;
       if (existing) {
         setConsultationNotes(existing.notes || '');
         setDietaryPlan(existing.dietaryPlan || '');
         if (existing.metrics) {
-          if (existing.metrics.weight !== undefined) setMetricsWeight(String(existing.metrics.weight));
+          if (existing.metrics.weight !== undefined) { setMetricsWeight(String(existing.metrics.weight)); hadMetrics = true; }
           if (existing.metrics.bodyFatPercentage !== undefined) setMetricsBodyFat(String(existing.metrics.bodyFatPercentage));
           if (existing.metrics.muscleMass !== undefined) setMetricsMuscleMass(String(existing.metrics.muscleMass));
           if (existing.metrics.bmr !== undefined) setMetricsBmr(String(existing.metrics.bmr));
@@ -233,6 +239,19 @@ export default function NutritionModule() {
           if (existing.metrics.visceralFat !== undefined) setMetricsVisceralFat(String(existing.metrics.visceralFat));
         }
         setFollowUpTasks(existing.followUpTasks || []);
+      }
+      if (!hadMetrics && app.clientId && isInzan) {
+        const scans = await fetchMemberBodyRecords(app.clientId).catch(() => []);
+        const latest = scans[0];
+        if (latest && latest.weight > 0) {
+          setMetricsWeight(String(latest.weight));
+          if (latest.bodyFat !== undefined) setMetricsBodyFat(String(latest.bodyFat));
+          if (latest.muscleMass !== undefined) setMetricsMuscleMass(String(latest.muscleMass));
+          if (latest.bmr !== undefined) setMetricsBmr(String(latest.bmr));
+          if (latest.heightCm !== undefined) setMetricsHeight(String(latest.heightCm));
+          if (latest.visceralFatLevel !== undefined) setMetricsVisceralFat(String(latest.visceralFatLevel));
+          setPrefilledFromVisbodyDate((latest.date || '').slice(0, 10));
+        }
       }
     } catch (err) {
       console.error("Error fetching notes", err);
@@ -293,6 +312,26 @@ export default function NutritionModule() {
 
       if (markCompletedOnSave && selectedAppointment.status === 'Scheduled') {
         await updateAppointmentStatus(selectedAppointment.id, 'Completed');
+      }
+
+      // Mirror consultation body metrics into canonical bodyRecords + Client.latestInBody
+      if (isInzan && parsedMetrics.weight && parsedMetrics.weight > 0) {
+        await saveManualInBodyScan(
+          selectedAppointment.clientId,
+          {
+            date: selectedAppointment.date ? new Date(`${selectedAppointment.date}T12:00:00`).toISOString() : new Date().toISOString(),
+            weight: parsedMetrics.weight,
+            bodyFat: parsedMetrics.bodyFatPercentage,
+            muscleMass: parsedMetrics.muscleMass,
+            bmr: parsedMetrics.bmr,
+            visceralFatLevel: parsedMetrics.visceralFat,
+            heightCm: parsedMetrics.height,
+            source: 'nutrition',
+            nutritionConsultationId: selectedAppointment.id,
+            notes: consultationNotes || undefined,
+          },
+          `Dr. ${selectedAppointment.nutritionistName}`
+        ).catch((syncErr) => console.warn('[Nutrition] Non-fatal bodyRecords sync warning:', syncErr));
       }
 
       toast.success('Consultation notes & body composition metrics saved successfully!');
@@ -688,6 +727,20 @@ export default function NutritionModule() {
           >
             <BookOpen className="h-4 w-4 shrink-0" />
             Nutrition Guidelines
+          </button>
+        )}
+
+        {isInzan && (
+          <button
+            onClick={() => setActiveTab('visbody')}
+            className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-all shrink-0 whitespace-nowrap ${
+              activeTab === 'visbody'
+                ? 'bg-cyan-600 text-white shadow-xs'
+                : 'hover:bg-cyan-500/10 text-cyan-600 dark:text-cyan-400'
+            }`}
+          >
+            <Scale className="h-4 w-4 shrink-0" />
+            Visbody / InBody Sync
           </button>
         )}
       </div>
@@ -1208,6 +1261,19 @@ export default function NutritionModule() {
           </div>
 
           {/* Member Metrics Progression */}
+          {selectedClientForHistory && isInzan && (
+            <MemberInBodyPanel
+              client={selectedClientForHistory}
+              currentUser={currentUser}
+              allowSync
+              allowEdit
+              allowUnlink={false}
+              onOpenMemberProfile={(cid) => {
+                setActiveClientId(cid);
+                setAppActiveTab('clients');
+              }}
+            />
+          )}
           {selectedClientForHistory ? (
             loadingClientConsultations ? (
               <div className="p-8 text-center bg-card border border-border rounded-xl">
@@ -1624,6 +1690,28 @@ export default function NutritionModule() {
         </div>
       )}
 
+      {/* TAB 6: VISBODY-M60 / INBODY CLOUD SYNC HUB */}
+      {activeTab === 'visbody' && isInzan && (
+        <VisbodySyncHub
+          clients={clients}
+          currentUser={currentUser}
+          isAdmin={
+            isSuperUser ||
+            isGeneralManagerOrCEO(currentUser) ||
+            ['admin', 'super_admin', 'crm_admin'].includes(String(currentUser?.role || '').toLowerCase())
+          }
+          onOpenMemberProfile={(cid) => {
+            if (typeof window !== 'undefined') {
+              const params = new URLSearchParams(window.location.search);
+              params.set('section', 'inbody');
+              window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
+            }
+            setActiveClientId(cid);
+            setAppActiveTab('clients');
+          }}
+        />
+      )}
+
       {/* DIALOG: CONSULTATION NOTES & BODY METRICS */}
       {showConsultationDialog && selectedAppointment && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto animate-in fade-in-0">
@@ -1656,6 +1744,11 @@ export default function NutritionModule() {
                     <h4 className="text-sm font-bold text-card-foreground uppercase tracking-wider">
                       Body Composition Metrics
                     </h4>
+                    {prefilledFromVisbodyDate && (
+                      <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 text-[10px] font-bold">
+                        Pre-filled from Visbody ({prefilledFromVisbodyDate})
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"

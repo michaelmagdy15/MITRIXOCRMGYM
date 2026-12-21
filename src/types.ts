@@ -818,6 +818,27 @@ export interface Client {
   tourCompletedAt?: string;
   tourRouteChecks?: string[];
   beforeCloseChecks?: string[];
+  // Visbody-M60 / InBody interlinked summary
+  visbodyUserId?: number;
+  visbodyStudentId?: number;
+  visbodyLinkedAt?: string;
+  latestInBody?: {
+    scanId: string;
+    visbodyNumericId?: number;
+    visbodyScanId?: string;
+    date: string;
+    weight: number;
+    bodyFat?: number;
+    muscleMass?: number;
+    bmi?: number;
+    visceralFatLevel?: number;
+    bmr?: number;
+    inbodyScore?: number;
+    postureScore?: number;
+    metabolicAge?: number;
+    scanCount: number;
+    source?: 'visbody' | 'manual' | 'nutrition' | 'coach';
+  };
   afterCloseChecks?: string[];
   firstMonthCheckInDate?: string;
   assessmentBookedAt?: string;
