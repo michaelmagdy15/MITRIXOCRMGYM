@@ -4,14 +4,11 @@ import {
   Calendar,
   Check,
   ChevronDown,
-  Clock,
   MapPin,
   Menu,
   PhoneCall,
-  QrCode,
   Smartphone,
   Users,
-  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -161,9 +158,159 @@ function useRevealOnScroll<T extends HTMLElement>() {
   return { ref, visible };
 }
 
-/** Playball-exact 3 angled phone showcase displaying authentic Strike app UI */
+type PhoneScreenId = 'home' | 'schedule' | 'profile';
+
+const PHONE_SCREENS: {
+  id: PhoneScreenId;
+  label: string;
+  caption: string;
+  src: string;
+  alt: string;
+}[] = [
+  {
+    id: 'home',
+    label: 'Home Pass',
+    caption: 'Live session balance & quick-booking guide',
+    src: '/strike-app-screens/screen-home.png',
+    alt: 'Strike Boxing Club app home screen showing active member pass and available sessions',
+  },
+  {
+    id: 'schedule',
+    label: 'Live Schedule',
+    caption: 'Official branch timetable with instant booking',
+    src: '/strike-app-screens/screen-timetable.png',
+    alt: 'Strike Boxing Club app weekly timetable showing Adult Boxing at Mivida',
+  },
+  {
+    id: 'profile',
+    label: 'Member Profile',
+    caption: 'Package status, home club & progress',
+    src: '/strike-app-screens/screen-profile.png',
+    alt: 'Strike Boxing Club app member profile showing active package and branch details',
+  },
+];
+
+/** Smooth scroll-triggered number counter (GPU-friendly, respects reduced motion) */
+function AnimatedMetric({
+  target,
+  suffix = '',
+  label,
+}: {
+  target: number;
+  suffix?: string;
+  label: string;
+}) {
+  const { ref, visible } = useRevealOnScroll<HTMLDivElement>();
+  const [value, setValue] = useState(0);
+
+  useEffect(() => {
+    if (!visible) return;
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    ) {
+      setValue(target);
+      return;
+    }
+    const duration = 900;
+    const start = performance.now();
+    let raf = 0;
+    const step = (now: number) => {
+      const progress = Math.min((now - start) / duration, 1);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      setValue(Math.round(target * eased));
+      if (progress < 1) {
+        raf = requestAnimationFrame(step);
+      }
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [visible, target]);
+
+  return (
+    <div ref={ref} className="text-center px-3 py-4">
+      <p className="text-3xl sm:text-4xl font-black tracking-tight text-white tabular-nums">
+        {value}
+        <span className="text-red-500">{suffix}</span>
+      </p>
+      <p className="mt-1 text-xs sm:text-sm font-medium text-zinc-400">{label}</p>
+    </div>
+  );
+}
+
+/** Interactive cursor-spotlight card for How It Works */
+function SpotlightCard({
+  children,
+  className = '',
+  style,
+}: {
+  children: React.ReactNode;
+  className?: string;
+  style?: React.CSSProperties;
+}) {
+  const cardRef = useRef<HTMLDivElement | null>(null);
+
+  const handleMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const el = cardRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    el.style.setProperty('--mx', `${x}px`);
+    el.style.setProperty('--my', `${y}px`);
+  };
+
+  return (
+    <div
+      ref={cardRef}
+      onMouseMove={handleMove}
+      className={`strike-spotlight-card ${className}`}
+      style={style}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** Interactive 3-phone showcase using REAL dark-mode Strike app screenshots + 3D mouse-tilt */
 function StrikePhoneShowcase({ onStartTrial }: { onStartTrial: () => void }) {
   const { ref, visible } = useRevealOnScroll<HTMLDivElement>();
+  const [activePhone, setActivePhone] = useState<PhoneScreenId>('schedule');
+  const [tilt, setTilt] = useState<{ rx: number; ry: number }>({ rx: 0, ry: 0 });
+  const stageRef = useRef<HTMLDivElement | null>(null);
+
+  const activeIndex = PHONE_SCREENS.findIndex((s) => s.id === activePhone);
+  const activeMeta = PHONE_SCREENS[activeIndex] ?? PHONE_SCREENS[1];
+
+  const handleStageMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
+    const el = stageRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const px = (e.clientX - rect.left) / rect.width - 0.5;
+    const py = (e.clientY - rect.top) / rect.height - 0.5;
+    setTilt({
+      rx: Number((-py * 8).toFixed(2)),
+      ry: Number((px * 11).toFixed(2)),
+    });
+  };
+
+  const handleStageLeave = () => {
+    setTilt({ rx: 0, ry: 0 });
+  };
+
+  // Compute slot position relative to activePhone: -1 (left), 0 (center), 1 (right)
+  const getSlot = (idx: number): -1 | 0 | 1 => {
+    const diff = (idx - activeIndex + 3) % 3;
+    if (diff === 0) return 0;
+    if (diff === 1) return 1;
+    return -1;
+  };
 
   return (
     <section
@@ -171,8 +318,9 @@ function StrikePhoneShowcase({ onStartTrial }: { onStartTrial: () => void }) {
       ref={ref}
       className="relative overflow-hidden bg-[#080a09] py-20 sm:py-28 border-t border-white/5"
     >
+      {/* Ambient pulsing red glow behind the phones */}
       <div
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(220,38,38,0.14),transparent_62%)]"
+        className="strike-glow-pulse pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(220,38,38,0.18),transparent_60%)]"
         aria-hidden="true"
       />
       <div className="relative mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
@@ -191,154 +339,78 @@ function StrikePhoneShowcase({ onStartTrial }: { onStartTrial: () => void }) {
             </h2>
           </div>
 
-          {/* Center 3-Phone Fan (hover widens subtly like Playball) */}
-          <div className="group/phones relative flex items-center justify-center h-[390px] sm:h-[450px] lg:h-[500px] w-full max-w-[540px] mx-auto select-none">
-            {/* Left Phone — Member Pass */}
+          {/* Center Interactive 3-Phone Stage (real logged-in dark-mode app screenshots) */}
+          <div
+            ref={stageRef}
+            onMouseMove={handleStageMove}
+            onMouseLeave={handleStageLeave}
+            className="relative flex items-center justify-center h-[450px] sm:h-[500px] lg:h-[540px] w-full max-w-[560px] mx-auto select-none"
+            style={{ perspective: '1200px' }}
+          >
             <div
-              className={`hidden sm:flex flex-col w-[186px] lg:w-[202px] h-[364px] lg:h-[398px] rounded-[28px] border-[5px] border-zinc-700/80 bg-[#0d0e10] p-3.5 shadow-2xl shadow-black/90 -mr-10 -rotate-[7deg] translate-y-4 overflow-hidden transition-all duration-700 ease-out group-hover/phones:-translate-x-4 group-hover/phones:-rotate-[10deg] ${
-                visible ? 'opacity-100' : 'opacity-0 translate-y-12'
-              }`}
+              className="relative w-full h-full flex items-center justify-center transition-transform duration-300 ease-out"
+              style={{
+                transform: `rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)`,
+                transformStyle: 'preserve-3d',
+              }}
             >
-              <div className="mx-auto mb-3 h-4 w-16 rounded-full bg-black" />
-              <div className="flex items-center justify-between text-[10px] text-zinc-400 mb-3">
-                <span className="font-bold text-white">Member Pass</span>
-                <span className="rounded-full bg-red-600/20 px-2 py-0.5 text-[9px] font-semibold text-red-400">
-                  Active
-                </span>
-              </div>
-              <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 flex flex-col items-center gap-2 mb-3">
-                <div className="h-24 w-24 rounded-xl bg-white p-2 flex items-center justify-center">
-                  <QrCode className="h-full w-full text-zinc-950" strokeWidth={1.6} />
-                </div>
-                <p className="text-[10px] font-semibold text-zinc-300 tracking-wider">ID #4821</p>
-              </div>
-              <div className="space-y-2 text-[10px]">
-                <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 px-3 py-2 flex items-center justify-between">
-                  <span className="text-zinc-400">Remaining</span>
-                  <span className="font-bold text-white">12 Sessions</span>
-                </div>
-                <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 px-3 py-2 flex items-center justify-between">
-                  <span className="text-zinc-400">Home Club</span>
-                  <span className="font-bold text-white">Mivida</span>
-                </div>
-                <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 px-3 py-2 flex items-center justify-between">
-                  <span className="text-zinc-400">Streak</span>
-                  <span className="font-bold text-red-400">6 Weeks</span>
-                </div>
-              </div>
-            </div>
+              {PHONE_SCREENS.map((screen, idx) => {
+                const slot = getSlot(idx);
+                const isCenter = slot === 0;
+                const isLeft = slot === -1;
 
-            {/* Center Phone — Live Bookings */}
-            <div
-              className={`relative z-10 flex flex-col w-[226px] sm:w-[220px] lg:w-[240px] h-[428px] sm:h-[422px] lg:h-[466px] rounded-[32px] border-[6px] border-zinc-600/90 bg-[#0b0c0e] p-4 shadow-[0_32px_90px_rgba(0,0,0,0.9)] overflow-hidden transition-all duration-700 ease-out group-hover/phones:-translate-y-2 ${
-                visible ? 'opacity-100 scale-100' : 'opacity-0 scale-95 translate-y-8'
-              }`}
-            >
-              <div className="mx-auto mb-3 h-4 w-20 rounded-full bg-black" />
-              <div className="flex items-center justify-between mb-4">
-                <img
-                  src="/strikelogo.png"
-                  alt=""
-                  width={68}
-                  height={16}
-                  className="h-4 w-[68px] object-contain object-left opacity-95"
-                />
-                <span className="text-[10px] font-semibold text-zinc-400">Tue · Dec 22</span>
-              </div>
+                const transformStyle = isCenter
+                  ? 'translate3d(0px, 0px, 40px) scale(1) rotate(0deg)'
+                  : isLeft
+                    ? 'translate3d(-128px, 22px, 0px) scale(0.84) rotate(-9deg)'
+                    : 'translate3d(128px, 22px, 0px) scale(0.84) rotate(9deg)';
 
-              <p className="text-[11px] font-semibold text-zinc-400 mb-2">Today&apos;s classes</p>
-              <div className="space-y-2.5 flex-1">
-                <div className="rounded-2xl bg-zinc-900 border border-red-500/45 p-3">
-                  <div className="flex items-center gap-1.5 mb-1.5">
-                    <span className="rounded-full bg-red-600/20 px-2 py-0.5 text-[9px] font-semibold text-red-400">
-                      Adults
-                    </span>
-                    <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[9px] font-medium text-zinc-300">
-                      Mivida
-                    </span>
-                  </div>
-                  <p className="text-xs font-bold text-white">Adult Boxing</p>
-                  <div className="flex items-center gap-1 text-[10px] text-zinc-400 mt-1 mb-2.5">
-                    <Clock className="h-3 w-3" />
-                    <span>8:00 PM – 9:00 PM</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] text-zinc-400">14 / 20 joined</span>
-                    <span className="rounded-full bg-red-600 px-3 py-1 text-[10px] font-bold text-white">
-                      Book
-                    </span>
-                  </div>
-                </div>
-
-                <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800 p-3">
-                  <div className="flex items-center gap-1.5 mb-1.5">
-                    <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[9px] font-medium text-zinc-300">
-                      Juniors
-                    </span>
-                    <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[9px] font-medium text-zinc-300">
-                      Maxim
-                    </span>
-                  </div>
-                  <p className="text-xs font-bold text-white">Juniors Foundation</p>
-                  <div className="flex items-center gap-1 text-[10px] text-zinc-400 mt-1">
-                    <Clock className="h-3 w-3" />
-                    <span>6:00 PM – 7:00 PM</span>
-                  </div>
-                </div>
-
-                <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 flex items-center gap-2">
-                  <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                  <span className="text-[10px] font-semibold text-emerald-300">
-                    Booking confirmed
-                  </span>
-                </div>
-              </div>
-
-              <div className="mt-3 pt-2.5 border-t border-zinc-800 flex items-center justify-around text-[9px] text-zinc-500">
-                <div className="flex flex-col items-center gap-0.5">
-                  <QrCode className="h-3.5 w-3.5" />
-                  <span>Pass</span>
-                </div>
-                <div className="flex flex-col items-center gap-0.5 text-white">
-                  <Calendar className="h-3.5 w-3.5" />
-                  <span>Bookings</span>
-                </div>
-                <div className="flex flex-col items-center gap-0.5">
-                  <Wallet className="h-3.5 w-3.5" />
-                  <span>Wallet</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Right Phone — Progress & Branches */}
-            <div
-              className={`hidden sm:flex flex-col w-[186px] lg:w-[202px] h-[364px] lg:h-[398px] rounded-[28px] border-[5px] border-zinc-700/80 bg-[#0d0e10] p-3.5 shadow-2xl shadow-black/90 -ml-10 rotate-[7deg] translate-y-4 overflow-hidden transition-all duration-700 ease-out group-hover/phones:translate-x-4 group-hover/phones:rotate-[10deg] ${
-                visible ? 'opacity-100' : 'opacity-0 translate-y-12'
-              }`}
-            >
-              <div className="mx-auto mb-3 h-4 w-16 rounded-full bg-black" />
-              <p className="text-[10px] font-bold text-white mb-2.5">Your Progress</p>
-              <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 mb-2.5">
-                <p className="text-[9px] text-zinc-400 uppercase tracking-wider">This Month</p>
-                <p className="text-2xl font-black text-white mt-0.5">11 Rounds</p>
-                <div className="mt-2 h-1.5 w-full rounded-full bg-zinc-800 overflow-hidden">
-                  <div className="h-full w-3/4 rounded-full bg-red-600" />
-                </div>
-              </div>
-              <div className="space-y-2 text-[10px]">
-                <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-2.5">
-                  <p className="font-semibold text-white">Maxim Compound</p>
-                  <p className="text-zinc-400 text-[9px] mt-0.5">Adults · Juniors · Kids</p>
-                </div>
-                <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-2.5">
-                  <p className="font-semibold text-white">Mivida Compound</p>
-                  <p className="text-zinc-400 text-[9px] mt-0.5">Lake District</p>
-                </div>
-                <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-2.5">
-                  <p className="font-semibold text-white">Impact by Strike</p>
-                  <p className="text-zinc-400 text-[9px] mt-0.5">Maxim Mall</p>
-                </div>
-              </div>
+                return (
+                  <button
+                    key={screen.id}
+                    type="button"
+                    onClick={() => setActivePhone(screen.id)}
+                    aria-label={`Focus ${screen.label} screen`}
+                    aria-pressed={isCenter}
+                    className={`absolute focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 rounded-[36px] transition-all duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      isCenter
+                        ? 'z-30 cursor-default'
+                        : 'z-10 cursor-pointer opacity-75 hover:opacity-100 hidden sm:block'
+                    } ${visible ? '' : 'translate-y-12 opacity-0'}`}
+                    style={{
+                      transform: visible ? transformStyle : `${transformStyle} translateY(36px)`,
+                    }}
+                  >
+                    {/* Titanium iPhone Frame */}
+                    <div
+                      className={`relative w-[238px] sm:w-[244px] lg:w-[258px] aspect-[390/844] rounded-[36px] border-[6px] bg-black overflow-hidden transition-all duration-500 ${
+                        isCenter
+                          ? 'border-zinc-500/90 shadow-[0_36px_90px_rgba(0,0,0,0.92),0_0_55px_rgba(220,38,38,0.18)]'
+                          : 'border-zinc-700/80 shadow-[0_24px_60px_rgba(0,0,0,0.85)]'
+                      }`}
+                    >
+                      {/* Dynamic Island */}
+                      <div
+                        className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-20 h-[18px] w-[72px] rounded-full bg-black/95 ring-1 ring-white/10"
+                        aria-hidden="true"
+                      />
+                      {/* Real Logged-In Strike App Screenshot */}
+                      <img
+                        src={screen.src}
+                        alt={screen.alt}
+                        loading="lazy"
+                        draggable={false}
+                        className="h-full w-full object-cover object-top"
+                      />
+                      {/* Subtle glass specular highlight */}
+                      <div
+                        className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-transparent via-white/[0.03] to-white/[0.08]"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -357,11 +429,43 @@ function StrikePhoneShowcase({ onStartTrial }: { onStartTrial: () => void }) {
           </div>
         </div>
 
-        <div className="mt-12 flex justify-center">
+        {/* Interactive Screen Switcher Pills */}
+        <div className="mt-8 flex flex-col items-center gap-3">
+          <div
+            className="inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] p-1.5 backdrop-blur-md"
+            role="tablist"
+            aria-label="Preview Strike app screens"
+          >
+            {PHONE_SCREENS.map((screen) => {
+              const isActive = screen.id === activePhone;
+              return (
+                <button
+                  key={screen.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setActivePhone(screen.id)}
+                  className={`rounded-full px-4 py-2 text-xs sm:text-sm font-semibold transition-all duration-300 ${
+                    isActive
+                      ? 'bg-red-600 text-white shadow-[0_0_20px_rgba(220,38,38,0.45)]'
+                      : 'text-zinc-400 hover:text-white hover:bg-white/5'
+                  }`}
+                >
+                  {screen.label}
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-xs sm:text-sm text-zinc-400 text-center min-h-[20px]">
+            Real Strike app preview · {activeMeta.caption}
+          </p>
+        </div>
+
+        <div className="mt-9 flex justify-center">
           <button
             type="button"
             onClick={onStartTrial}
-            className="min-h-[52px] inline-flex items-center justify-center rounded-full bg-red-600 px-9 text-base font-bold text-white shadow-[0_0_28px_rgba(220,38,38,0.35)] transition duration-200 hover:scale-[1.04] hover:bg-red-500 active:scale-[0.98]"
+            className="strike-btn-sheen min-h-[52px] inline-flex items-center justify-center rounded-full bg-red-600 px-9 text-base font-bold text-white shadow-[0_0_28px_rgba(220,38,38,0.35)] transition duration-200 hover:scale-[1.04] hover:bg-red-500 active:scale-[0.98]"
           >
             Start free trial
           </button>
@@ -382,6 +486,7 @@ export default function StrikeLandingPage({
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
   const [appNotice, setAppNotice] = useState<string | null>(null);
   const [scrolled, setScrolled] = useState(false);
+  const [scrollY, setScrollY] = useState(0);
 
   const howReveal = useRevealOnScroll<HTMLElement>();
   const programsReveal = useRevealOnScroll<HTMLElement>();
@@ -394,7 +499,16 @@ export default function StrikeLandingPage({
       metaPixelId: (import.meta as any).env?.VITE_STRIKE_META_PIXEL_ID,
       ga4MeasurementId: (import.meta as any).env?.VITE_STRIKE_GA4_MEASUREMENT_ID,
     });
-    const onScroll = () => setScrolled(window.scrollY > 24);
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const onScroll = () => {
+      const y = window.scrollY;
+      setScrolled(y > 24);
+      if (!prefersReduced && y < 900) {
+        setScrollY(y);
+      }
+    };
     onScroll();
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
@@ -490,6 +604,19 @@ export default function StrikeLandingPage({
           0%, 100% { transform: translateY(0px); }
           50% { transform: translateY(-7px); }
         }
+        @keyframes strikeGlowPulse {
+          0%, 100% { opacity: 0.72; transform: scale(1); }
+          50% { opacity: 1; transform: scale(1.06); }
+        }
+        @keyframes strikeScrollDot {
+          0% { transform: translateY(0); opacity: 1; }
+          80% { transform: translateY(10px); opacity: 0; }
+          100% { transform: translateY(0); opacity: 0; }
+        }
+        @keyframes strikeSheen {
+          0% { transform: translateX(-120%) skewX(-18deg); }
+          100% { transform: translateX(220%) skewX(-18deg); }
+        }
         .strike-bg-zoom {
           animation: strikeZoom 20s ease-in-out infinite;
         }
@@ -497,9 +624,63 @@ export default function StrikeLandingPage({
         .strike-pop-2 { animation: strikePopIn 0.75s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both; }
         .strike-pop-3 { animation: strikePopIn 0.8s cubic-bezier(0.22, 1, 0.36, 1) 0.2s both; }
         .strike-icon-float { animation: strikeFloat 4.2s ease-in-out infinite; }
+        .strike-glow-pulse { animation: strikeGlowPulse 6s ease-in-out infinite; }
+        .strike-scroll-dot { animation: strikeScrollDot 1.9s ease-in-out infinite; }
+        .strike-spotlight-card {
+          position: relative;
+          overflow: visible;
+        }
+        .strike-spotlight-card::before {
+          content: '';
+          position: absolute;
+          inset: 0;
+          border-radius: 1.5rem;
+          pointer-events: none;
+          background: radial-gradient(
+            260px circle at var(--mx, 50%) var(--my, 0%),
+            rgba(239, 68, 68, 0.22),
+            transparent 65%
+          );
+          opacity: 0;
+          transition: opacity 280ms ease;
+        }
+        .strike-spotlight-card:hover::before {
+          opacity: 1;
+        }
+        .strike-btn-sheen {
+          position: relative;
+          overflow: hidden;
+        }
+        .strike-btn-sheen::after {
+          content: '';
+          position: absolute;
+          inset: 0;
+          width: 45%;
+          background: linear-gradient(
+            90deg,
+            transparent,
+            rgba(255, 255, 255, 0.28),
+            transparent
+          );
+          transform: translateX(-140%) skewX(-18deg);
+          pointer-events: none;
+        }
+        .strike-btn-sheen:hover::after {
+          animation: strikeSheen 0.85s ease forwards;
+        }
         @media (prefers-reduced-motion: reduce) {
-          .strike-bg-zoom, .strike-pop-1, .strike-pop-2, .strike-pop-3, .strike-icon-float {
+          .strike-bg-zoom,
+          .strike-pop-1,
+          .strike-pop-2,
+          .strike-pop-3,
+          .strike-icon-float,
+          .strike-glow-pulse,
+          .strike-scroll-dot {
             animation: none !important;
+          }
+          .strike-btn-sheen::after,
+          .strike-spotlight-card::before {
+            display: none !important;
           }
         }
       `}</style>
@@ -606,22 +787,33 @@ export default function StrikeLandingPage({
 
       <main id="top">
         {/* ── 2. PLAYBALL-STYLE CENTERPIECE BOXING HERO ── */}
-        <section className="relative overflow-hidden bg-[#080a09] min-h-[68vh] sm:min-h-[72vh] flex items-center justify-center">
-          <img
-            src="/strike_slide_outdoor.png"
-            alt="Strike Boxing Club outdoor session"
-            className="strike-bg-zoom absolute inset-0 h-full w-full object-cover object-center opacity-45"
-          />
+        <section className="relative overflow-hidden bg-[#080a09] min-h-[70vh] sm:min-h-[76vh] flex items-center justify-center">
+          <div
+            className="absolute inset-0 will-change-transform"
+            style={{ transform: `translate3d(0, ${Math.min(scrollY * 0.22, 120)}px, 0)` }}
+          >
+            <img
+              src="/strike_slide_outdoor.png"
+              alt="Strike Boxing Club outdoor session"
+              className="strike-bg-zoom h-full w-full object-cover object-center opacity-45"
+            />
+          </div>
           <div
             className="absolute inset-0 bg-gradient-to-b from-[#080a09]/80 via-[#1b0608]/55 to-[#080a09]"
             aria-hidden="true"
           />
           <div
-            className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(220,38,38,0.18),transparent_62%)]"
+            className="strike-glow-pulse pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(220,38,38,0.22),transparent_60%)]"
             aria-hidden="true"
           />
 
-          <div className="relative z-10 mx-auto max-w-4xl px-4 sm:px-6 text-center py-20 sm:py-28">
+          <div
+            className="relative z-10 mx-auto max-w-4xl px-4 sm:px-6 text-center py-20 sm:py-28 will-change-transform"
+            style={{
+              transform: `translate3d(0, ${Math.min(scrollY * 0.09, 48)}px, 0)`,
+              opacity: Math.max(1 - scrollY / 720, 0.25),
+            }}
+          >
             <img
               src="/strikelogo.png"
               alt="Strike Boxing Club"
@@ -635,7 +827,7 @@ export default function StrikeLandingPage({
             <div className="strike-pop-3 flex flex-col sm:flex-row items-center justify-center gap-3.5">
               <a
                 href="#download-app"
-                className="min-h-[50px] w-full sm:w-auto inline-flex items-center justify-center rounded-full bg-red-600 px-8 text-sm sm:text-base font-bold text-white shadow-[0_0_30px_rgba(220,38,38,0.35)] transition duration-200 hover:scale-[1.04] hover:bg-red-500 active:scale-[0.98]"
+                className="strike-btn-sheen min-h-[50px] w-full sm:w-auto inline-flex items-center justify-center rounded-full bg-red-600 px-8 text-sm sm:text-base font-bold text-white shadow-[0_0_30px_rgba(220,38,38,0.38)] transition duration-200 hover:scale-[1.04] hover:bg-red-500 active:scale-[0.98]"
               >
                 Download App
               </a>
@@ -648,13 +840,32 @@ export default function StrikeLandingPage({
               </button>
             </div>
           </div>
+
+          {/* Subtle scroll indicator */}
+          <a
+            href="#how-it-works"
+            aria-label="Scroll to How It Works"
+            className="hidden sm:flex absolute bottom-6 left-1/2 -translate-x-1/2 z-10 h-9 w-5 items-start justify-center rounded-full border border-white/25 p-1.5 hover:border-white/50 transition"
+          >
+            <span className="strike-scroll-dot h-2 w-1 rounded-full bg-red-500" />
+          </a>
         </section>
 
-        {/* ── 3. HOW IT WORKS (Playball-style red-glow cards) ── */}
+        {/* ── 2b. ANIMATED CLUB METRICS STRIP ── */}
+        <section className="bg-[#080a09] border-y border-white/5">
+          <div className="mx-auto max-w-5xl px-4 sm:px-6 py-4 grid grid-cols-2 md:grid-cols-4 divide-x divide-white/5">
+            <AnimatedMetric target={3} label="New Cairo Clubs" />
+            <AnimatedMetric target={3} label="Age Programs" />
+            <AnimatedMetric target={5} suffix="+" label="Ages Welcome" />
+            <AnimatedMetric target={100} suffix="%" label="Certified Coaches" />
+          </div>
+        </section>
+
+        {/* ── 3. HOW IT WORKS (Playball-style red-glow spotlight cards) ── */}
         <section
           id="how-it-works"
           ref={howReveal.ref}
-          className="bg-[#080a09] pt-6 pb-24 sm:pb-28"
+          className="bg-[#080a09] pt-20 pb-24 sm:pb-28"
         >
           <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
             <h2 className="text-center text-3xl sm:text-4xl font-extrabold tracking-[-0.02em] mb-16">
@@ -666,27 +877,27 @@ export default function StrikeLandingPage({
               {HOW_IT_WORKS.map((item, idx) => {
                 const Icon = item.icon;
                 return (
-                  <div
+                  <SpotlightCard
                     key={item.title}
-                    className={`group relative flex flex-col items-center text-center rounded-3xl border border-red-500/35 bg-gradient-to-b from-red-950/35 via-[#0e0f11] to-[#090a0b] px-7 pt-16 pb-10 transition-all duration-500 hover:-translate-y-2 hover:border-red-500/70 hover:shadow-[0_18px_50px_rgba(220,38,38,0.18)] ${
+                    className={`group flex flex-col items-center text-center rounded-3xl border border-red-500/35 bg-gradient-to-b from-red-950/35 via-[#0e0f11] to-[#090a0b] px-7 pt-16 pb-10 transition-all duration-500 hover:-translate-y-2 hover:border-red-500/70 hover:shadow-[0_18px_50px_rgba(220,38,38,0.2)] ${
                       howReveal.visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-8'
                     }`}
                     style={{ transitionDelay: `${idx * 90}ms` }}
                   >
                     {/* Popped floating boxing badge */}
                     <div
-                      className="strike-icon-float -mt-24 mb-5 flex h-20 w-20 items-center justify-center rounded-2xl border border-red-500/50 bg-gradient-to-br from-red-500 to-red-700 text-white shadow-[0_14px_34px_rgba(220,38,38,0.45)] transition-transform duration-300 group-hover:scale-110"
+                      className="strike-icon-float relative z-10 -mt-24 mb-5 flex h-20 w-20 items-center justify-center rounded-2xl border border-red-500/50 bg-gradient-to-br from-red-500 to-red-700 text-white shadow-[0_14px_34px_rgba(220,38,38,0.45)] transition-transform duration-300 group-hover:scale-110"
                       style={{ animationDelay: `${idx * 0.6}s` }}
                     >
                       <Icon className="h-9 w-9" strokeWidth={2.2} />
                     </div>
-                    <h3 className="text-lg font-extrabold text-white tracking-tight">
+                    <h3 className="relative z-10 text-lg font-extrabold text-white tracking-tight">
                       {item.title}
                     </h3>
-                    <p className="mt-2.5 text-sm text-zinc-400 leading-relaxed max-w-[240px]">
+                    <p className="relative z-10 mt-2.5 text-sm text-zinc-400 leading-relaxed max-w-[240px]">
                       {item.description}
                     </p>
-                  </div>
+                  </SpotlightCard>
                 );
               })}
             </div>
@@ -925,14 +1136,20 @@ export default function StrikeLandingPage({
                     >
                       <span className="text-base font-semibold text-zinc-950">{item.q}</span>
                       <ChevronDown
-                        className={`h-5 w-5 text-zinc-400 shrink-0 transition-transform ${
-                          isOpen ? 'rotate-180' : ''
+                        className={`h-5 w-5 text-zinc-400 shrink-0 transition-transform duration-300 ${
+                          isOpen ? 'rotate-180 text-red-500' : ''
                         }`}
                       />
                     </button>
-                    {isOpen && (
-                      <p className="pb-5 text-sm text-zinc-600 leading-relaxed">{item.a}</p>
-                    )}
+                    <div
+                      className={`grid transition-all duration-300 ease-out ${
+                        isOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+                      }`}
+                    >
+                      <div className="overflow-hidden">
+                        <p className="pb-5 text-sm text-zinc-600 leading-relaxed">{item.a}</p>
+                      </div>
+                    </div>
                   </div>
                 );
               })}
