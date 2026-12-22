@@ -439,7 +439,7 @@ export default function ExerciseLibraryHub({
       counts[ex.category] = (counts[ex.category] || 0) + 1;
     }
     return counts;
-  }, []);
+  }, [customExercises]);
 
   const filteredExercises = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -455,7 +455,7 @@ export default function ExerciseLibraryHub({
         (ex.secondary && ex.secondary.some((s) => s.toLowerCase().includes(q)))
       );
     });
-  }, [searchQuery, selectedCategory, selectedEquipment]);
+  }, [customExercises, searchQuery, selectedCategory, selectedEquipment]);
 
   const visibleExercises = useMemo(
     () => filteredExercises.slice(0, visibleCount),
@@ -556,7 +556,7 @@ export default function ExerciseLibraryHub({
 
   const builderCatalogMatches = useMemo(() => {
     const q = builderPickerSearch.trim().toLowerCase();
-    return FULL_EXERCISE_CATALOG.filter((ex) => {
+    return [...customExercises, ...FULL_EXERCISE_CATALOG].filter((ex) => {
       if (builderPickerCategory !== 'All' && ex.category !== builderPickerCategory) return false;
       if (!q) return true;
       return (
@@ -565,7 +565,7 @@ export default function ExerciseLibraryHub({
         ex.equipment.toLowerCase().includes(q)
       );
     }).slice(0, 40);
-  }, [builderPickerSearch, builderPickerCategory]);
+  }, [customExercises, builderPickerSearch, builderPickerCategory]);
 
   const handleToggleStageExercise = (ex: ExerciseCatalogItem) => {
     setStagedItems((prev) => {
@@ -2454,11 +2454,19 @@ export default function ExerciseLibraryHub({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-          <AddCustomExerciseDialog
+      <AddCustomExerciseDialog
         open={addCustomExOpen}
         onOpenChange={setAddCustomExOpen}
         currentUserId={currentUser?.id}
         currentUserName={currentUser?.name || 'Coach'}
+        onCreated={(item) => {
+          setCustomExercises((prev) => [item, ...prev.filter((x) => x.id !== item.id)]);
+          setStagedItems((prev) =>
+            prev.some((i) => i.name === item.name)
+              ? prev
+              : [...prev, { name: item.name, category: item.category, sets: 3, reps: '10', restSec: 60 }]
+          );
+        }}
       />
     </div>
   );

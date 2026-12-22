@@ -17,6 +17,7 @@ import { useTheme } from '../contexts/ThemeContext';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
 import MemberInBodyPanel from '../components/MemberInBodyPanel';
 import { buildAthleteQuickBrief } from '../utils/liveWorkoutSync';
+import { ClientTrainingContextPanel } from '../components/ClientTrainingContextPanel';
 
 export default function CoachClients({ 
   onStartFloor 
@@ -739,43 +740,13 @@ export default function CoachClients({
             </DialogDescription>
           </DialogHeader>
 
-          {selectedPerformanceClient && (() => {
-            const brief = buildAthleteQuickBrief(selectedPerformanceClient, performanceHistory);
-            return (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-2 p-2.5 rounded-xl border bg-muted/25 text-xs">
-                <div>
-                  <div className="text-[9px] font-black uppercase tracking-wider text-sky-500">Latest InBody / Visbody</div>
-                  {brief.latestInBody ? (
-                    <div className="font-bold tabular-nums mt-0.5">
-                      {brief.latestInBody.weightKg ?? '--'}kg · SMM {brief.latestInBody.muscleMassKg ?? '--'} · {brief.latestInBody.bodyFatPct ?? '--'}%
-                    </div>
-                  ) : (
-                    <div className="text-muted-foreground text-[11px] mt-0.5">No scan recorded</div>
-                  )}
-                </div>
-                <div>
-                  <div className="text-[9px] font-black uppercase tracking-wider text-amber-500">Last Workout Brief</div>
-                  {brief.latestWorkout ? (
-                    <div className="font-bold mt-0.5 truncate">
-                      {brief.latestWorkout.date} · {brief.latestWorkout.coachName}
-                      {brief.latestWorkout.exercises[0]
-                        ? ` (${brief.latestWorkout.exercises[0].bestWeightKg}kg×${brief.latestWorkout.exercises[0].bestReps})`
-                        : ''}
-                    </div>
-                  ) : (
-                    <div className="text-muted-foreground text-[11px] mt-0.5">No logged workout yet</div>
-                  )}
-                </div>
-                <div>
-                  <div className="text-[9px] font-black uppercase tracking-wider text-emerald-500">PT Remaining &amp; Expiry</div>
-                  <div className="font-bold tabular-nums mt-0.5">
-                    <span className="text-emerald-500 font-black">{brief.ptSummary.sessionsRemaining}</span> left
-                    {brief.ptSummary.expiryDate ? ` · Exp ${brief.ptSummary.expiryDate}` : ''}
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
+          {selectedPerformanceClient && (
+            <ClientTrainingContextPanel
+              clientId={selectedPerformanceClient.id}
+              compact
+              className="mt-2"
+            />
+          )}
 
           <div className="flex border-b border-border mt-2">
             <button

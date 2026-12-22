@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
-import { addDoc, collection } from 'firebase/firestore';
-import { Camera, Dumbbell, Loader2, Plus, Upload } from 'lucide-react';
+import { addDoc, collection, getDocs } from 'firebase/firestore';
+import { Camera, Dumbbell, Loader2, Plus, Upload, Video } from 'lucide-react';
 import { toast } from 'sonner';
 import { db } from '../firebase';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import type { ExerciseCatalogItem, ExerciseCategory, ExerciseEquipment } from '../data/exerciseLibraryData';
+import { FULL_EXERCISE_CATALOG, type ExerciseCatalogItem, type ExerciseCategory, type ExerciseEquipment } from '../data/exerciseLibraryData';
 
 const CATEGORIES: ExerciseCategory[] = [
   'Calisthenics',
@@ -80,6 +80,7 @@ export const AddCustomExerciseDialog: React.FC<AddCustomExerciseDialogProps> = (
   const [category, setCategory] = useState<ExerciseCategory>(defaultCategory);
   const [equipment, setEquipment] = useState<ExerciseEquipment>('Bodyweight');
   const [gifUrl, setGifUrl] = useState('');
+  const [videoUrl, setVideoUrl] = useState('');
   const [instructions, setInstructions] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -112,6 +113,22 @@ export const AddCustomExerciseDialog: React.FC<AddCustomExerciseDialogProps> = (
     }
     setSaving(true);
     try {
+      const normName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      const targetNorm = normName(cleanName);
+      const builtinDup = FULL_EXERCISE_CATALOG.find((ex) => normName(ex.name) === targetNorm);
+      if (builtinDup) {
+        toast.error(`"${builtinDup.name}" already exists in the built-in Exercise Library.`);
+        setSaving(false);
+        return;
+      }
+      const existingSnap = await getDocs(collection(db, 'exerciseLibrary')).catch(() => null);
+      const customDup = existingSnap?.docs.find((d) => normName(String(d.data()?.name || '')) === targetNorm);
+      if (customDup) {
+        toast.error(`"${String(customDup.data()?.name || cleanName)}" already exists in the custom Exercise Library.`);
+        setSaving(false);
+        return;
+      }
+
       const cues = instructions
         .split('\n')
         .map((l) => l.trim())
@@ -122,6 +139,7 @@ export const AddCustomExerciseDialog: React.FC<AddCustomExerciseDialogProps> = (
         category,
         equipment,
         gifUrl: gifUrl.trim() || '',
+        videoUrl: videoUrl.trim() || '',
         bodyPart: category.toLowerCase(),
         target: category.toLowerCase(),
         instructions: cues,
@@ -132,13 +150,14 @@ export const AddCustomExerciseDialog: React.FC<AddCustomExerciseDialogProps> = (
       };
 
       const docRef = await addDoc(collection(db, 'exerciseLibrary'), payload);
-      const createdItem: ExerciseCatalogItem & { isCustom?: boolean; createdByName?: string } = {
+      const createdItem: ExerciseCatalogItem & { isCustom?: boolean; createdByName?: string; videoUrl?: string } = {
         id: docRef.id,
         name: cleanName,
         category,
         equipment,
         target: category.toLowerCase(),
         gifUrl: payload.gifUrl,
+        videoUrl: payload.videoUrl,
         instructions: cues,
         isCustom: true,
         createdByName: currentUserName,
@@ -147,6 +166,7 @@ export const AddCustomExerciseDialog: React.FC<AddCustomExerciseDialogProps> = (
       toast.success(`Added "${cleanName}" to the shared club Exercise Library!`);
       setName('');
       setGifUrl('');
+      setVideoUrl('');
       setInstructions('');
       onOpenChange(false);
     } catch (err: any) {
@@ -250,6 +270,21 @@ export const AddCustomExerciseDialog: React.FC<AddCustomExerciseDialogProps> = (
                   Remove
                 </Button>
               </div>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <Label className="text-xs font-bold flex items-center gap-1.5">
+              <Video className="h-3.5 w-3.5" /> Video URL (Optional)
+            </Label>
+            <Input
+              placeholder="https://... (mp4, YouTube, or demo video link)"
+              value={videoUrl}
+              onChange={(e) => setVideoUrl(e.target.value)}
+              className="h-9 rounded-xl text-xs"
+            />
+            {videoUrl && /\.(mp4|webm|mov)(\?|$)/i.test(videoUrl) && (
+              <video src={videoUrl} controls className="w-full max-h-40 rounded-xl border bg-black mt-1" />
             )}
           </div>
 

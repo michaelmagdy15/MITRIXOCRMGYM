@@ -759,9 +759,13 @@ export async function pgGetClientsPage(
     q?: string;
     branch?: string;
     salesRep?: string;
+    salesRepIdentities?: string[];
     category?: string;
     gender?: string;
     coach?: string;
+    month?: string;
+    dateFrom?: string;
+    dateTo?: string;
     poolFactory?: PgPoolFactory;
   }
 ): Promise<{
@@ -780,9 +784,15 @@ export async function pgGetClientsPage(
   const rawQ = (options.q || '').trim();
   const branchParam = (options.branch || '').trim();
   const salesRepParam = (options.salesRep || '').trim().toLowerCase();
+  const salesRepIdentities = Array.isArray(options.salesRepIdentities)
+    ? Array.from(new Set(options.salesRepIdentities.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)))
+    : [];
   const categoryParam = (options.category || '').trim().toLowerCase();
   const genderParam = (options.gender || '').trim().toLowerCase();
   const coachParam = (options.coach || '').trim().toLowerCase();
+  const monthParam = (options.month || '').trim().slice(0, 7);
+  const dateFromParam = (options.dateFrom || '').trim().slice(0, 10);
+  const dateToParam = (options.dateTo || '').trim().slice(0, 10);
 
   return withTenantTx(
     env,
@@ -821,11 +831,28 @@ export async function pgGetClientsPage(
         params.push(branchParam);
         clauses.push(`branch_id = $${params.length}`);
       }
-      if (salesRepParam && salesRepParam !== 'all') {
+      if (salesRepIdentities.length > 0) {
+        params.push(salesRepIdentities);
+        clauses.push(
+          `(sales_name_lower = ANY($${params.length}::text[]) OR LOWER(COALESCE(sales_rep,'')) = ANY($${params.length}::text[]) OR LOWER(COALESCE(data->>'assignedTo','')) = ANY($${params.length}::text[]))`
+        );
+      } else if (salesRepParam && salesRepParam !== 'all') {
         params.push(salesRepParam);
         clauses.push(
           `(sales_name_lower = $${params.length} OR LOWER(COALESCE(sales_rep,'')) = $${params.length} OR LOWER(COALESCE(data->>'assignedTo','')) = $${params.length})`
         );
+      }
+      if (/^\d{4}-\d{2}$/.test(monthParam)) {
+        params.push(monthParam);
+        clauses.push(`LEFT(COALESCE(NULLIF(created_at_iso,''), LEFT(COALESCE(data->>'createdAt',''),10)), 7) = $${params.length}`);
+      }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(dateFromParam)) {
+        params.push(dateFromParam);
+        clauses.push(`LEFT(COALESCE(NULLIF(created_at_iso,''), LEFT(COALESCE(data->>'createdAt',''),10)), 10) >= $${params.length}`);
+      }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(dateToParam)) {
+        params.push(dateToParam);
+        clauses.push(`LEFT(COALESCE(NULLIF(created_at_iso,''), LEFT(COALESCE(data->>'createdAt',''),10)), 10) <= $${params.length}`);
       }
       if (categoryParam && categoryParam !== 'all') {
         params.push(categoryParam);
@@ -1104,6 +1131,7 @@ export async function pgGetPaymentsPage(
     packageType?: string;
     coach?: string;
     salesRep?: string;
+    salesRepIdentities?: string[];
     onlyHeld?: boolean;
     q?: string;
     poolFactory?: PgPoolFactory;
@@ -1131,6 +1159,9 @@ export async function pgGetPaymentsPage(
   const packageType = (options.packageType || '').trim();
   const coach = (options.coach || '').trim().toLowerCase();
   const salesRep = (options.salesRep || '').trim().toLowerCase();
+  const salesRepIdentities = Array.isArray(options.salesRepIdentities)
+    ? Array.from(new Set(options.salesRepIdentities.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)))
+    : [];
   const qNorm = normalizeClientSearchQuery(options.q || '').normalized;
 
   return withTenantTx(
@@ -1175,7 +1206,10 @@ export async function pgGetPaymentsPage(
         params.push(coach);
         clauses.push(`coach_name_lower = $${params.length}`);
       }
-      if (salesRep && salesRep !== 'all') {
+      if (salesRepIdentities.length > 0) {
+        params.push(salesRepIdentities);
+        clauses.push(`(sales_name_lower = ANY($${params.length}::text[]) OR LOWER(COALESCE(sales_rep_id, '')) = ANY($${params.length}::text[]))`);
+      } else if (salesRep && salesRep !== 'all') {
         params.push(salesRep);
         clauses.push(`(sales_name_lower = $${params.length} OR LOWER(COALESCE(sales_rep_id, '')) = $${params.length})`);
       }

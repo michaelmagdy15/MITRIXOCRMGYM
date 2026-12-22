@@ -86,6 +86,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
     updateClient,
     addClient,
     currentUser,
+    previewRole,
     branding,
     canDeletePayments,
     branches,
@@ -756,9 +757,14 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
     const finalCategory: PaymentCategory = packageType === 'Custom' ? resolvePaymentCategory(customPackage) : paymentCategory;
     const isPT = finalCategory === 'PT';
     const resolvedCoachName = coachName === '__custom__' ? customCoachName.trim() : coachName;
-    if (isPT && !resolvedCoachName) {
+    const isSgfPkgPayment = /\b(sgf|mma|boxing|kick[\s-]?box|muay|muythai|bjj|jiu[\s-]?jitsu|wing\s*chun|grappling|martial)\b/i.test(`${finalPackageType || ''} ${finalCategory || ''}`);
+    if ((isPT || isSgfPkgPayment) && !resolvedCoachName) {
       setAlertTitle('Missing Information');
-      setAlertDescription('Please select or enter a coach for this PT package.');
+      setAlertDescription(
+        isSgfPkgPayment
+          ? 'Instructor is required for every SGF payment.'
+          : 'Please select or enter a coach for this PT package.'
+      );
       setAlertOpen(true);
       return;
     }
@@ -916,7 +922,8 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
         instapayRef: tenderPayload.instapayRef,
         packageType: finalPackageType,
         packageCategory: finalCategory,
-        coachName: isPT ? resolvedCoachName : undefined,
+        coachName: (isPT || isSgfPkgPayment) ? resolvedCoachName : undefined,
+        ...(isSgfPkgPayment && resolvedCoachName ? { instructorName: resolvedCoachName, academyScope: 'sgf' } : {}),
         notes: `${notes || ''}${tenderPayload.splitNoteSuffix}`.trim(),
         receiptSerial: receiptNumber.trim() || undefined,
         sales_rep_id: effectiveSalesRepId || '',
@@ -1954,7 +1961,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
 
       // Sales reps only see payments attributed to them.
       // Matches by sales_rep_id, canonical salesName, recordedBy, or assigned client.
-      if ((isRep || isStrictlyScopedSalesRep(currentUser)) && currentUser) {
+      if ((isRep || isStrictlyScopedSalesRep(currentUser, previewRole)) && currentUser) {
         const repCanonical = currentUser.name ? toCanonical(currentUser.name).toLowerCase() : '';
         const paySalesCanonical = payment.salesName ? toCanonical(payment.salesName).toLowerCase() : '';
         const clientSalesCanonical = client?.salesName ? toCanonical(client.salesName).toLowerCase() : '';
@@ -2088,7 +2095,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
         q: deferredSearchTerm || undefined,
         branch: deferredFilterBranch !== 'All' ? deferredFilterBranch : undefined,
         method: deferredFilterMethod !== 'All' ? deferredFilterMethod : undefined,
-        salesRep: (isRep || isStrictlyScopedSalesRep(currentUser)) && currentUser ? (currentUser.name || currentUser.id) : undefined,
+        salesRep: (isRep || isStrictlyScopedSalesRep(currentUser, previewRole)) && currentUser ? (currentUser.name || currentUser.id) : undefined,
       },
       controller?.signal
     )
@@ -3608,7 +3615,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
       {showPaymentSheet ? (
         <SalesPaymentSheetPanel
           payments={
-            (isRep || isStrictlyScopedSalesRep(currentUser)) && currentUser
+            (isRep || isStrictlyScopedSalesRep(currentUser, previewRole)) && currentUser
               ? filterPaymentsToUser(payments, currentUser)
               : payments
           }

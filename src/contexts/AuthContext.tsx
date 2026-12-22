@@ -713,7 +713,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                              window.location.pathname === '/superadmin';
     if (isSuperAdminMode) return;
 
-    const staffRoles = ['crm_admin', 'super_admin', 'admin', 'manager', 'fitness_manager', 'rep', 'coach', 'trainer'];
+    const staffRoles = ['crm_admin', 'super_admin', 'admin', 'owner', 'manager', 'sales_manager', 'fitness_manager', 'studio_manager', 'sgf_owner', 'front_desk', 'reception', 'frontdesk', 'staff', 'rep', 'sales', 'coach', 'instructor', 'trainer', 'nutritionist', 'kitchen', 'support', 'ops'];
     const usersQuery = query(collection(db, 'users'), where('role', 'in', staffRoles));
     let lastUsersSig = '';
 
@@ -742,7 +742,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const nextSig = staffUsers
         .map(u => {
           const seenBucket = u.lastSeen ? Math.floor((Date.parse(u.lastSeen) || 0) / (5 * 60 * 1000)) : 0;
-          return `${u.id}:${u.name}:${u.email}:${u.role}:${u.branch || ''}:${((u as any).allowedBranches || []).join(',')}:${u.department || ''}:${u.isPending}:${u._hasStoredId}:${(u as any).showInRotator ?? ''}:${u.permissionTemplateId || ''}:${JSON.stringify((u as any).permissions || {})}:${seenBucket}`;
+          return `${u.id}:${u.name}:${u.email}:${u.role}:${u.status || ''}:${(u as any).archivedAt || ''}:${u.branch || ''}:${((u as any).allowedBranches || []).join(',')}:${u.department || ''}:${(u as any).managedBy || ''}:${(u as any).assignedCoachId || ''}:${(u as any).lastLoginAt || ''}:${u.isPending}:${u._hasStoredId}:${(u as any).showInRotator ?? ''}:${u.permissionTemplateId || ''}:${JSON.stringify((u as any).permissions || {})}:${seenBucket}`;
         })
         .sort()
         .join('|');
@@ -756,7 +756,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       const emailMap = new Map<string, { user: User; hasStoredId: boolean }>();
       allUsersData.forEach(({ user, hasStoredId }) => {
-        const emailKey = (user.email || '').toLowerCase();
+        const rawEmail = (user.email || '').trim().toLowerCase();
+        const emailKey = rawEmail || `id:${user.id}`;
         const existing = emailMap.get(emailKey);
         if (!existing || (hasStoredId && !existing.hasStoredId)) {
           emailMap.set(emailKey, { user, hasStoredId });
@@ -1301,7 +1302,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const archiveUser = async (id: UserId, reason?: string) => {
-    if (!isSuperUser && currentUser?.role !== 'admin' && currentUser?.role !== 'crm_admin') {
+    const canManageStaff =
+      isSuperUser ||
+      currentUser?.role === 'admin' ||
+      currentUser?.role === 'crm_admin' ||
+      currentUser?.role === 'super_admin' ||
+      /general\s*manager|ceo|owner/i.test(String((currentUser as any)?.jobTitle || ''));
+    if (!canManageStaff) {
       throw new Error('Unauthorized');
     }
     const target = users.find(u => u.id === id);
@@ -1315,7 +1322,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const restoreUser = async (id: UserId) => {
-    if (!isSuperUser && currentUser?.role !== 'admin' && currentUser?.role !== 'crm_admin') {
+    const canManageStaff =
+      isSuperUser ||
+      currentUser?.role === 'admin' ||
+      currentUser?.role === 'crm_admin' ||
+      currentUser?.role === 'super_admin' ||
+      /general\s*manager|ceo|owner/i.test(String((currentUser as any)?.jobTitle || ''));
+    if (!canManageStaff) {
       throw new Error('Unauthorized');
     }
     const target = users.find(u => u.id === id);
@@ -1327,7 +1340,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const deleteUser = async (id: UserId) => {
-    if (!isSuperUser) throw new Error("Unauthorized");
+    const canDeleteStaff =
+      isSuperUser ||
+      currentUser?.role === 'admin' ||
+      currentUser?.role === 'crm_admin' ||
+      currentUser?.role === 'super_admin' ||
+      /general\s*manager|ceo|owner/i.test(String((currentUser as any)?.jobTitle || ''));
+    if (!canDeleteStaff) throw new Error("Unauthorized");
     const user = users.find(u => u.id === id);
     if (user && isSuperAdmin(user.role)) throw new Error("Cannot delete a super user account.");
     await userService.deleteUser(id, user?.name, user);

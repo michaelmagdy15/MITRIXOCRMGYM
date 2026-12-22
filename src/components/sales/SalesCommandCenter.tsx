@@ -347,7 +347,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
     return users.find((u) => u.id === repFilter) || null;
   }, [repFilter, isManagerView, currentUser, users]);
   const [radarMode, setRadarMode] = useState<RadarFilterMode>('none');
-  const [monthFilter, setMonthFilter] = useState<string>('');
+  const [monthFilter, setMonthFilter] = useState<string>(() => cairoCurrentMonthKey());
   const [fromDateFilter, setFromDateFilter] = useState<string>('');
   const [toDateFilter, setToDateFilter] = useState<string>('');
   const [sortMode, setSortMode] = useState<'hot' | 'newest'>('hot');
@@ -460,9 +460,12 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
             status: bucketStatus,
             bucket: targetBucket,
             salesRep: repFilterName,
+            ...(monthFilter ? { month: monthFilter } : {}),
+            ...(fromDateFilter ? { dateFrom: fromDateFilter } : {}),
+            ...(toDateFilter ? { dateTo: toDateFilter } : {}),
             page: 1,
             pageSize: feedPageSize,
-          },
+          } as any,
           signal
         ).catch(() => null),
         targetBucket === 'fresh'
@@ -1010,7 +1013,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
         if (notesFilter === 'has_notes' && !hasNote) return false;
         if (notesFilter === 'no_notes' && hasNote) return false;
       }
-      if ((monthFilter || fromDateFilter || toDateFilter) && !q) {
+      if (monthFilter || fromDateFilter || toDateFilter) {
         const regDay = cairoDayKey(lead.createdAt || (lead as any).created_at || (lead as any).joinDate);
         if (!regDay) return false;
         if (monthFilter && !regDay.startsWith(monthFilter)) return false;
@@ -3910,16 +3913,62 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
             </Card>
           )}
 
-          {/* Bulk Segment Actions Strip */}
-          {bucketedLeads.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/25 px-3 py-2 text-xs">
-              <div className="flex items-center gap-2 font-bold">
-                <span>Loaded Queue Matching:</span>
-                <Badge variant="outline" className="font-mono text-xs">
-                  {loadingD1SalesFeed ? 'Loading…' : `${bucketedLeads.length} shown`}
-                </Badge>
+          {/* Bulk Segment Actions Strip — always visible so filtered count shows even at 0 */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/25 px-3 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 font-bold">
+              <span>Queue Matching:</span>
+              <Badge variant="outline" className="font-mono text-xs">
+                {loadingD1SalesFeed ? 'Loading…' : `${bucketedLeads.length} lead${bucketedLeads.length === 1 ? '' : 's'}`}
+              </Badge>
+              <div className="flex items-center gap-1 ml-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2 text-[11px]"
+                  onClick={() => {
+                    const base = monthFilter || cairoCurrentMonthKey();
+                    const [y, m] = base.split('-').map(Number);
+                    const dt = new Date(Date.UTC(y || 2026, (m || 1) - 2, 1));
+                    setMonthFilter(`${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`);
+                  }}
+                >
+                  ‹ Prev
+                </Button>
+                <Input
+                  type="month"
+                  value={monthFilter}
+                  onChange={(e) => setMonthFilter(e.target.value)}
+                  className="h-7 w-[136px] text-[11px] font-mono"
+                  aria-label="Jump to lead month"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2 text-[11px]"
+                  onClick={() => {
+                    const base = monthFilter || cairoCurrentMonthKey();
+                    const [y, m] = base.split('-').map(Number);
+                    const dt = new Date(Date.UTC(y || 2026, m || 1, 1));
+                    setMonthFilter(`${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`);
+                  }}
+                >
+                  Next ›
+                </Button>
+                {monthFilter ? (
+                  <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-[11px]" onClick={() => setMonthFilter('')}>
+                    All
+                  </Button>
+                ) : (
+                  <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-[11px]" onClick={() => setMonthFilter(cairoCurrentMonthKey())}>
+                    This Month
+                  </Button>
+                )}
               </div>
+            </div>
 
+            {bucketedLeads.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button
                   type="button"
@@ -3978,8 +4027,8 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                   </div>
                 )}
               </div>
-            </div>
-          )}
+            )}
+          </div>
 
           {/* Collapsible Interactive Charts */}
           {showCharts && (

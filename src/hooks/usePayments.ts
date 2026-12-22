@@ -7,7 +7,7 @@ import { cleanData } from '../utils';
 import { addAuditLog } from '../services/auditService';
 import { useAuth } from '../contexts/AuthContext';
 import { resolvePaymentCategory } from '../utils/paymentCategories';
-import { isPaymentEditableByStaff, isFinanceOrAccountantUser, isGeneralManagerOrCEO } from '../utils/permissions';
+import { isPaymentEditableByStaff, isFinanceOrAccountantUser, isGeneralManagerOrCEO, isSgfAcademyOwnerUser } from '../utils/permissions';
 import { isTenantInzan } from '../utils/inzanOrg';
 
 
@@ -41,7 +41,8 @@ export const usePayments = ({ currentUser, clients, canDeletePayments }: UsePaym
   }, []);
 
   useEffect(() => {
-    if (!currentUser || effectiveRole === 'coach' || effectiveRole === 'client') {
+    const allowSgfCoachBypass = effectiveRole === 'coach' && isSgfAcademyOwnerUser(currentUser);
+    if (!currentUser || (effectiveRole === 'coach' && !allowSgfCoachBypass) || effectiveRole === 'client') {
       setRecentPayments([]);
       setHistoricalPayments([]);
       setHistoricalPaymentsLoaded(false);
@@ -71,7 +72,8 @@ export const usePayments = ({ currentUser, clients, canDeletePayments }: UsePaym
   }, [currentUser?.id, currentUser?.role, effectiveRole, recentWindowStartIso]);
 
   const fetchHistoricalPayments = useCallback(async () => {
-    if (!currentUser || effectiveRole === 'coach' || effectiveRole === 'client') return;
+    const allowSgfCoachBypass = effectiveRole === 'coach' && isSgfAcademyOwnerUser(currentUser);
+    if (!currentUser || (effectiveRole === 'coach' && !allowSgfCoachBypass) || effectiveRole === 'client') return;
     if (historicalPaymentsLoaded) return;
     if (historicalLoadPromiseRef.current) return historicalLoadPromiseRef.current;
 

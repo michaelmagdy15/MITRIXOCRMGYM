@@ -274,6 +274,9 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
       list.find(c => String((c as any).redgitsId || '').trim() === rgTarget);
     const found = findPrioritized(pool) || findPrioritized(clients);
     if (found) {
+      if (isStrictSalesRep && currentUser && !isClientOwnedBySalesRep(found, currentUser)) {
+        return null;
+      }
       if (fetchedFallbackClient && fetchedFallbackClient.id === found.id) {
         return fetchedFallbackClient;
       }
@@ -285,10 +288,13 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
         String(fetchedFallbackClient.memberId || '').replace(/^#/, '').trim() === cleanTarget ||
         String((fetchedFallbackClient as any).redgitsId || '').trim() === rgTarget)
     ) {
+      if (isStrictSalesRep && currentUser && !isClientOwnedBySalesRep(fetchedFallbackClient, currentUser)) {
+        return null;
+      }
       return fetchedFallbackClient;
     }
     return null;
-  }, [activeClientId, allClients, clients, fetchedFallbackClient]);
+  }, [activeClientId, allClients, clients, fetchedFallbackClient, isStrictSalesRep, currentUser]);
 
   React.useEffect(() => {
     if (!activeClientId) {

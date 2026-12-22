@@ -326,11 +326,38 @@ export default function CoachSessions() {
                                 {session.type}
                               </Badge>
                             )}
-                            {(session as any).isFreePtSession && (
+                            {(session as any).isFreePtSession ? (
                               <Badge variant="outline" className="text-[10px] bg-blue-500/10 text-blue-600 border-blue-200 font-bold">
                                 Free PT Quota
                               </Badge>
-                            )}
+                            ) : (() => {
+                              const cObj = clientMap[session.clientId];
+                              const pkgs = Array.isArray(cObj?.packages) ? cObj!.packages : [];
+                              const hasActivePkg = pkgs.some((pk: any) => String(pk?.status || "").toLowerCase() === "active");
+                              const payRaw = String((session as any).paymentStatus || "").toLowerCase();
+                              const label =
+                                payRaw === "paid" || payRaw === "completed" ? "Paid"
+                                : payRaw === "partially_paid" ? "Partially Paid"
+                                : hasActivePkg || payRaw === "covered_by_package" || Number((cObj as any)?.ptSessionsRemaining || cObj?.sessionsRemaining || 0) > 0 ? "Covered by Package"
+                                : "Unpaid";
+                              const cls =
+                                label === "Paid" ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30"
+                                : label === "Covered by Package" ? "bg-secondary text-foreground border-border"
+                                : label === "Partially Paid" ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                                : "bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/30";
+                              return (
+                                <Badge variant="outline" className={"text-[10px] font-bold " + cls} title="Read-only payment status">
+                                  {label}
+                                </Badge>
+                              );
+                            })()}
+                            {(() => {
+                              const isPastUnlogged = session.status === "Scheduled" && Boolean(session.date) && String(session.date).slice(0, 10) < new Date().toISOString().slice(0, 10);
+                              const isMissingWorkout = (session.status === "Completed" || session.status === "Attended") && !(session as any).workoutSummary;
+                              if (isPastUnlogged) return <Badge variant="destructive" className="text-[10px] font-bold">Unlogged — Attendance Pending</Badge>;
+                              if (isMissingWorkout) return <Badge variant="destructive" className="text-[10px] font-bold">Workout Not Logged</Badge>;
+                              return null;
+                            })()}
                           </div>
                           <p className="text-sm text-muted-foreground mt-1 flex items-center gap-2">
                             <span>{formattedDate}</span>

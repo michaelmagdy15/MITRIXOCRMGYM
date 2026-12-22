@@ -602,12 +602,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const visibleClients = useMemo(() => {
     if (!currentUser) return [];
+    const isUnrestrictedStaff =
+      isFrontDeskUser(currentUser) ||
+      isSalesManagerUser(currentUser) ||
+      isFitnessManagerUser(currentUser) ||
+      isGeneralManagerOrCEO(currentUser) ||
+      currentUser.can_view_global_dashboard === true;
+    const isRestrictedRep = (currentUser.role === 'rep' || effectiveRole === 'rep') &&
+      !isUnrestrictedStaff &&
+      !can('members.view_all_branches') &&
+      !can('dashboard.view_global') &&
+      currentUser.role !== 'admin' &&
+      currentUser.role !== 'manager' &&
+      currentUser.role !== 'super_admin' &&
+      currentUser.role !== 'crm_admin';
+    const basePool = isRestrictedRep
+      ? clients.filter(c => isClientAssignedToRep(c, currentUser.id, currentUser.name || ''))
+      : clients;
+
     if (deferredSearchQuery) {
       if (deferredSearchScope === 'id') {
-        return clients.filter(c => matchMemberIdOnly(c, deferredSearchQuery).matched);
+        return basePool.filter(c => matchMemberIdOnly(c, deferredSearchQuery).matched);
       }
       if (deferredSearchScope === 'account') {
-        return clients.filter(c => matchMemberAccountInfo(c, deferredSearchQuery).matched);
+        return basePool.filter(c => matchMemberAccountInfo(c, deferredSearchQuery).matched);
       }
       const q = deferredSearchQuery.toLowerCase().trim();
       const cleanId = q.replace(/^#/, '');
@@ -621,7 +639,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         (Array.isArray(c.packages) && c.packages.some(p => p?.barcode && String(p.barcode).toLowerCase() === cleanId));
 
       if (isPureIdQuery) {
-        const exactMatches = clients.filter(c => {
+        const exactMatches = basePool.filter(c => {
           const s = (c.status || '').toLowerCase().trim();
           if (s === 'merged' || (c as any).mergedInto) return false;
           return matchesExactId(c);
@@ -631,7 +649,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      return clients.filter(c => {
+      return basePool.filter(c => {
         const s = (c.status || '').toLowerCase().trim();
         if (s === 'merged' || (c as any).mergedInto) return false;
         return (
@@ -651,28 +669,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
       });
     }
-    let filtered = clients;
-    // Only restrict to assigned clients if the user is strictly a sales representative
-    // without global or all-branch view rights. Admin, Manager, Front Desk, Super Admin MUST see all members!
-    const isUnrestrictedStaff =
-      isFrontDeskUser(currentUser) ||
-      isSalesManagerUser(currentUser) ||
-      isFitnessManagerUser(currentUser) ||
-      isGeneralManagerOrCEO(currentUser) ||
-      currentUser.can_view_global_dashboard === true;
-    const isRestrictedRep = (currentUser.role === 'rep' || effectiveRole === 'rep') &&
-      !isUnrestrictedStaff &&
-      !can('members.view_all_branches') &&
-      !can('dashboard.view_global') &&
-      currentUser.role !== 'admin' &&
-      currentUser.role !== 'manager' &&
-      currentUser.role !== 'super_admin' &&
-      currentUser.role !== 'crm_admin';
-
-    if (isRestrictedRep) {
-      filtered = clients.filter(c => isClientAssignedToRep(c, currentUser.id, currentUser.name || ''));
-    }
-    return filtered;
+    return basePool;
   }, [clients, currentUser, effectiveRole, deferredSearchQuery, deferredSearchScope, can, isClientAssignedToRep]);
 
   const visiblePayments = useMemo(() => {

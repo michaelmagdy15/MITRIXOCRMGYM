@@ -50,6 +50,7 @@ import { db } from '../firebase';
 import { useAppContext } from '../context';
 import type { Coach, User } from '../types';
 import type { ClassSchedule } from '../types/class';
+import { SgfOwnerMonthlyPortalCard } from './SgfOwnerMonthlyPortalCard';
 import {
   computeSgfOwnerMetrics,
   getClientSgfEnrollments,
@@ -80,15 +81,14 @@ import {
 type SgfTab = 'overview' | 'instructors' | 'classes' | 'payments';
 
 const SGF_PROGRAM_PRESETS = [
-  'MMA Advanced',
-  'MMA Beginners',
-  'MMA Kids',
-  'Muay Thai',
-  'Kickboxing',
+  'MMA Fundamentals',
+  'Kids Class',
+  'Ladies Class',
   'Boxing',
-  'BJJ / Jiu-Jitsu',
-  'Calisthenics',
-  'Gymnastics',
+  'MMA',
+  'Muay Thai',
+  'MMA Advanced',
+  'Private SGF',
 ];
 
 export const SgfOwnerDashboard: React.FC = () => {
@@ -596,6 +596,7 @@ export const SgfOwnerDashboard: React.FC = () => {
       {/* TAB 1: OVERVIEW & REPORTS */}
       {activeSubTab === 'overview' && (
         <div className="space-y-6">
+          <SgfOwnerMonthlyPortalCard />
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <Card className="border-amber-500/30 bg-amber-500/5">
               <CardContent className="p-4 space-y-1">

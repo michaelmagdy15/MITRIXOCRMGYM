@@ -5,7 +5,7 @@ import {
   type VerifiedFirebaseUser,
 } from './auth';
 import { bookOrLeaveClassAtomic } from './classBookingTx';
-import type { HyperdriveBinding } from './pgClient';
+import { withTenantTx, type HyperdriveBinding } from './pgClient';
 import {
   isTransientPgPrimaryError,
   pgAllocateNextCounter,
@@ -47,8 +47,12 @@ import {
 import { validatePaymentMutation } from './financialGuardrails';
 import { isWorkerBlacklistApprover, validateClientBlacklistMutation } from './blacklistGuardrails';
 import {
+  buildSalesScopeIdentitiesWorker,
   buildStaffHistorySummaryWorker,
   checkAttendanceWindow,
+  checkCoachSlotAgainstScheduleWorker,
+  checkTimeRangesOverlap,
+  clientOnCoachRoster,
   computeSessionTotalsWorker,
   deriveRosterPaymentStatusWorker,
   getInstructorDateRange,
@@ -58,8 +62,15 @@ import {
   KITCHEN_ALLOWED_WRITE_COLS,
   isKitchenScopedPaymentData,
   isInstructorOrCoach,
+  isRecordOwnedBySalesIdentities,
+  isSgfCoachWorker,
+  isSgfPackageTextWorker,
+  isSgfUserOwnerWorker,
   isStaffAccountInactive,
+  isStrictCoachOrInstructorProfile,
+  ptSessionOwnedByCoach,
   sessionOwnedByInstructor,
+  validateSgfInstructorRequiredWorker,
   type RosterBookingStatus,
   type StaffHistoryCountsWorker,
 } from './instructorAndStaffGuardrails';
@@ -491,11 +502,15 @@ interface StaffProfile {
   isStaff: boolean;
   isAdmin: boolean;
   isArchived?: boolean;
+  isFitnessManager?: boolean;
+  isSgfOwner?: boolean;
+  isSgfCoach?: boolean;
+  coachDocId?: string;
 }
 
 function isWorkerStrictlyScopedSalesRep(profile: StaffProfile | null | undefined): boolean {
   if (!profile || !profile.isStaff) return false;
-  if (profile.isAdmin) return false;
+  if (profile.isAdmin || profile.isSgfOwner) return false;
   const role = (profile.role || '').toLowerCase();
   if (['super_admin', 'crm_admin', 'admin', 'manager', 'sales_manager', 'fitness_manager', 'studio_manager', 'sgf_owner', 'kitchen', 'coach'].includes(role)) {
     return false;
@@ -728,6 +743,8 @@ const STAFF_ROLES = new Set([
   'coach',
   'instructor',
   'trainer',
+  'sgf_owner',
+  'sales_manager',
   'nutritionist',
   'kitchen',
   'sales',
@@ -1209,18 +1226,40 @@ async function resolveUserContext(
       ? userData.department.trim()
       : undefined;
 
+  const isSgfOwner = isStaff && isSgfUserOwnerWorker({
+    role,
+    email: user.email,
+    jobTitle,
+    permissionTemplateId,
+  });
+  const isSgfCoach = isStaff && isSgfCoachWorker(userData);
+  const isFitnessManager =
+    isStaff &&
+    (role === 'fitness_manager' ||
+      userData?.isFitnessManager === true ||
+      Boolean(jobTitle && /fitness\s*manager|head\s*coach/i.test(jobTitle)) ||
+      Boolean(permissionTemplateId && /fitness[-_]?manager|head[-_]?coach/i.test(permissionTemplateId)));
+  const coachDocId =
+    typeof userData?.coachDocId === 'string' && userData.coachDocId.trim()
+      ? userData.coachDocId.trim()
+      : undefined;
+
   const profile: StaffProfile = {
     uid: user.uid,
     email: user.email,
     name: profileName,
     role,
     coachId,
+    coachDocId,
     jobTitle,
     department,
     permissionTemplateId,
     isStaff,
     isAdmin,
     isArchived,
+    isFitnessManager,
+    isSgfOwner,
+    isSgfCoach,
   };
 
   if (!overlayIndex.cols.users) {
@@ -1276,6 +1315,12 @@ function canReadDoc(
   if (profile?.role === 'instructor' && INSTRUCTOR_ONLY_FORBIDDEN_COLS.has(c)) {
     return { allowed: false, status: 403, reason: 'Instructors can only access their own class sessions and rosters.' };
   }
+  if (isStrictCoachOrInstructorProfile(profile) && INSTRUCTOR_ONLY_FORBIDDEN_COLS.has(c)) {
+    return { allowed: false, status: 403, reason: 'Coaches cannot access billing, payments, leads, or administrative records.' };
+  }
+  if (profile?.isSgfOwner && !profile.isAdmin && (c === 'leads' || c === 'debtors' || c === 'auditLogs' || c === 'payoutRecords' || c === 'userTargets' || c === 'targets' || c === 'privateConfig')) {
+    return { allowed: false, status: 403, reason: 'SGF Academy Owner accounts are scoped strictly to SGF Academy.' };
+  }
   if (profile?.role === 'kitchen' && KITCHEN_ONLY_FORBIDDEN_COLS.has(c)) {
     return { allowed: false, status: 403, reason: "Earth's Kitchen accounts can only access kitchen orders, menu, inventory, and kitchen payments." };
   }
@@ -1328,6 +1373,9 @@ function canWriteDoc(
   if (profile?.role === 'instructor' && (c === 'clients' || c === 'payments' || c === 'leads' || c === 'packages')) {
     return { allowed: false, status: 403, reason: 'Instructors cannot modify members, prices, or payments.' };
   }
+  if (isStrictCoachOrInstructorProfile(profile) && (c === 'payments' || c === 'leads' || c === 'packages' || c === 'debtors' || c === 'payoutRecords' || c === 'userTargets' || c === 'targets')) {
+    return { allowed: false, status: 403, reason: 'Coaches cannot modify members pricing, leads, or payments.' };
+  }
   if (profile?.role === 'kitchen') {
     if (op === 'delete' && (c === 'payments' || c === 'clients')) {
       return { allowed: false, status: 403, reason: "Earth's Kitchen accounts cannot delete payment or member records." };
@@ -1357,6 +1405,7 @@ function canWriteDoc(
 
   if (c === 'users') {
     if (profile?.isAdmin) return { allowed: true, status: 200 };
+    if (profile?.isSgfOwner && op !== 'delete') return { allowed: true, status: 200 };
     if (id === user.uid && op !== 'delete') return { allowed: true, status: 200 };
     return { allowed: false, status: 403, reason: 'Admin permission required to modify users' };
   }
@@ -2112,6 +2161,54 @@ export default {
         return jsonResponse(request, { ok: true, indexed });
       }
 
+      // Shared collection/doc loader helpers (used by /v1/doc guards, coach/instructor/SGF & staff endpoints)
+      const loadColDocsWorker = async (colName: string): Promise<StoredDoc[]> => {
+        if (primaryBackend === 'postgres' && !overlayIndex.cols[colName]) {
+          try {
+            const res = await pgQueryCollection(env, activeTenantId, { query: { colPath: colName } });
+            if (Array.isArray(res?.docs)) return res.docs;
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+          }
+        }
+        const rows = await readDb
+          .prepare(`SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE col_path = ?`)
+          .bind(colName)
+          .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
+        const out: StoredDoc[] = [];
+        for (const r of rows.results ?? []) {
+          try {
+            out.push({
+              id: r.doc_id,
+              data: JSON.parse(r.data) as Record<string, unknown>,
+              createdAt: r.created_at,
+              updatedAt: r.updated_at,
+            });
+          } catch {
+            // skip malformed row
+          }
+        }
+        return out;
+      };
+
+      const loadSingleDocWorker = async (colName: string, docId: string): Promise<StoredDoc | null> => {
+        const ov = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, colName, docId);
+        if (ov === 'deleted') return null;
+        if (ov) return { id: docId, data: ov.data, createdAt: ov.createdAt, updatedAt: ov.updatedAt };
+        if (primaryBackend === 'postgres') {
+          try {
+            const pgDoc = await pgGetDoc(env, activeTenantId, colName, docId);
+            if (!pgDoc) return null;
+            return { id: docId, data: pgDoc.data, createdAt: pgDoc.createdAt, updatedAt: pgDoc.updatedAt };
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+          }
+        }
+        const d1Doc = await readD1Doc(readDb, colName, docId).catch(() => null);
+        if (!d1Doc) return null;
+        return { id: docId, data: d1Doc.data, createdAt: d1Doc.createdAt, updatedAt: d1Doc.createdAt };
+      };
+
       // 3. Single document read/write/delete
       if (pathname === '/v1/doc') {
         if (request.method === 'GET') {
@@ -2127,8 +2224,33 @@ export default {
           }
 
           const checkDocOwnership = (docData: Record<string, unknown> | null | undefined) => {
-            if (col === 'classSchedules' && profile && isInstructorOrCoach(profile.role) && docData) {
+            if (!docData || !profile) return true;
+            if (col === 'classSchedules' && isStrictCoachOrInstructorProfile(profile)) {
               if (!sessionOwnedByInstructor(docData, { uid: user!.uid, coachId: profile.coachId })) {
+                return false;
+              }
+            }
+            if (col === 'sessions' && isStrictCoachOrInstructorProfile(profile)) {
+              if (!ptSessionOwnedByCoach(docData, { uid: user!.uid, coachId: profile.coachId, coachDocId: profile.coachDocId, name: profile.name })) {
+                return false;
+              }
+            }
+            if (col === 'clients' && isStrictCoachOrInstructorProfile(profile)) {
+              if (!clientOnCoachRoster(docData, { uid: user!.uid, coachId: profile.coachId, coachDocId: profile.coachDocId, name: profile.name })) {
+                return false;
+              }
+            }
+            if (isWorkerStrictlyScopedSalesRep(profile)) {
+              const ids = buildSalesScopeIdentitiesWorker(profile);
+              if (col === 'clients' || col === 'payments' || col === 'debtors' || col === 'callCenterLog') {
+                if (!isRecordOwnedBySalesIdentities(docData, ids)) return false;
+              }
+            }
+            if (profile.isSgfOwner && !profile.isAdmin) {
+              if (col === 'payments' && !isSgfPackageTextWorker(docData.packageType || docData.packageName, docData.packageCategory || docData.package_category_type || docData.academyScope)) {
+                return false;
+              }
+              if (col === 'classSchedules' && docData.academyScope !== 'sgf' && !isSgfPackageTextWorker(docData.name || docData.title, docData.category)) {
                 return false;
               }
             }
@@ -2347,6 +2469,107 @@ export default {
             }
           }
 
+          if (profile?.isSgfOwner && !profile.isAdmin && col === 'users' && id !== user!.uid) {
+            if (!isSgfCoachWorker(body.data)) {
+              return jsonResponse(request, { error: 'SGF Academy Owner can only manage SGF instructors.' }, 403);
+            }
+          }
+
+          if (isStrictCoachOrInstructorProfile(profile) && (col === 'sessions' || col === 'classSchedules')) {
+            if (col === 'sessions' && !ptSessionOwnedByCoach(body.data, { uid: user!.uid, coachId: profile?.coachId, coachDocId: profile?.coachDocId, name: profile?.name })) {
+              if (!body.data.coachId && !body.data.coachUid && !body.data.trainerId && !body.data.instructorId) {
+                body.data.coachId = profile?.coachId || user!.uid;
+                body.data.coachUid = user!.uid;
+                body.data.coachName = profile?.name || user!.name || '';
+              } else {
+                return jsonResponse(request, { error: "Forbidden: cannot modify another coach's session." }, 403);
+              }
+            }
+            if (col === 'classSchedules' && !sessionOwnedByInstructor(body.data, { uid: user!.uid, coachId: profile?.coachId })) {
+              return jsonResponse(request, { error: "Forbidden: cannot modify another instructor's class schedule." }, 403);
+            }
+          }
+
+          // Item 12b: Require instructor on every SGF payment and class schedule
+          if ((col === 'payments' || col === 'classSchedules') && mode === 'set') {
+            const sgfInstCheck = validateSgfInstructorRequiredWorker(col, body.data, {
+              allowPendingSettlement: Boolean(profile?.isAdmin || profile?.isSgfOwner),
+            });
+            if (!sgfInstCheck.allowed) {
+              return jsonResponse(request, { error: sgfInstCheck.reason || 'Instructor required for SGF record' }, sgfInstCheck.status || 400);
+            }
+          }
+
+          // Item 5: Coach shift, prayer/break, one-off block, and double-booking guard on PT sessions
+          if (col === 'sessions' && String(body.data.status || '').toLowerCase() !== 'cancelled' && !body.data.skipConflictCheck) {
+            const sCoachKey = String(body.data.coachUid || body.data.coachId || body.data.trainerId || '').trim();
+            const sDate = String(body.data.date || '').slice(0, 10);
+            const sStart = String(body.data.startTime || '').trim();
+            const sEnd = String(body.data.endTime || '').trim();
+            const sClientId = String(body.data.clientId || '').trim();
+            if (sCoachKey && /^\d{4}-\d{2}-\d{2}$/.test(sDate) && /^\d{1,2}:\d{2}/.test(sStart)) {
+              const schedDoc = await loadSingleDocWorker('coachSchedules', sCoachKey);
+              const availCheck = checkCoachSlotAgainstScheduleWorker(schedDoc?.data ?? null, {
+                date: sDate,
+                startTime: sStart,
+                endTime: sEnd || undefined,
+              });
+              if (!availCheck.allowed && mode === 'set') {
+                return jsonResponse(request, { error: availCheck.reason || 'Slot unavailable' }, 409);
+              }
+              if (mode === 'set') {
+                const toMin = (hm: string) => {
+                  const m = hm.match(/^(\d{1,2}):(\d{2})/);
+                  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+                };
+                const ns = toMin(sStart);
+                const ne = toMin(sEnd) ?? (ns !== null ? ns + 60 : null);
+                if (ns !== null && ne !== null) {
+                  const allSessions = await loadColDocsWorker('sessions');
+                  const sessType = String(body.data.type || '1-on-1').toLowerCase();
+                  const sameSlotLimit = sessType.includes('partner') ? 2 : sessType.includes('group') ? 6 : sessType.includes('class') ? 25 : 1;
+                  let sameSlotCount = 0;
+                  for (const existingS of allSessions) {
+                    if (existingS.id === id) continue;
+                    const ed = existingS.data || {};
+                    if (String(ed.status || '').toLowerCase() === 'cancelled') continue;
+                    if (String(ed.date || '').slice(0, 10) !== sDate) continue;
+                    const es = toMin(String(ed.startTime || ''));
+                    const ee = toMin(String(ed.endTime || '')) ?? (es !== null ? es + 60 : null);
+                    if (es === null || ee === null || !checkTimeRangesOverlap(ns, ne, es, ee)) continue;
+                    const eCoach = String(ed.coachUid || ed.coachId || ed.trainerId || '').trim();
+                    const eClient = String(ed.clientId || '').trim();
+                    if (sClientId && eClient && eClient === sClientId) {
+                      return jsonResponse(
+                        request,
+                        { error: `Member already has a booked session on ${sDate} at ${ed.startTime || sStart}.` },
+                        409
+                      );
+                    }
+                    if (eCoach === sCoachKey) {
+                      if (es === ns && String(ed.type || '1-on-1').toLowerCase() === sessType && sameSlotLimit > 1) {
+                        sameSlotCount += 1;
+                        if (sameSlotCount >= sameSlotLimit) {
+                          return jsonResponse(
+                            request,
+                            { error: `Slot capacity (${sameSlotLimit}) reached for this coach on ${sDate} at ${sStart}.` },
+                            409
+                          );
+                        }
+                      } else {
+                        return jsonResponse(
+                          request,
+                          { error: `Coach already has another session booked on ${sDate} overlapping ${ed.startTime || sStart}.` },
+                          409
+                        );
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
           const nowMs = Date.now();
           if (primaryBackend === 'postgres') {
             try {
@@ -2357,6 +2580,11 @@ export default {
                 nowMs,
                 {
                   beforeApply: ({ existing, nextData: candData }) => {
+                    if ((col === 'clients' || col === 'payments') && isWorkerStrictlyScopedSalesRep(profile) && existing?.data) {
+                      if (!isRecordOwnedBySalesIdentities(existing.data, buildSalesScopeIdentitiesWorker(profile!))) {
+                        return { allowed: false, status: 403, reason: "Forbidden: cannot modify another sales rep's record." };
+                      }
+                    }
                     if (col === 'clients') {
                       return validateClientBlacklistMutation({
                         existingData: existing?.data ?? null,
@@ -2604,6 +2832,11 @@ export default {
                 pgNowMs,
                 {
                   beforeApply: ({ existing, nextData: candData }) => {
+                    if ((col === 'clients' || col === 'payments') && isWorkerStrictlyScopedSalesRep(profile) && existing?.data) {
+                      if (!isRecordOwnedBySalesIdentities(existing.data, buildSalesScopeIdentitiesWorker(profile!))) {
+                        return { allowed: false, status: 403, reason: "Forbidden: cannot modify another sales rep's record." };
+                      }
+                    }
                     if (col === 'clients') {
                       return validateClientBlacklistMutation({
                         existingData: existing?.data ?? null,
@@ -2840,6 +3073,61 @@ export default {
             return jsonResponse(request, { error: perm.reason || 'Forbidden' }, perm.status);
           }
 
+          // Item 1: Block generic DELETE /v1/doc for staff with login or activity history
+          if (col === 'users' || col === 'coaches') {
+            const targetUid = col === 'users' ? id : String((await loadSingleDocWorker('coaches', id))?.data?.userId || id);
+            const targetUser = await loadSingleDocWorker('users', targetUid);
+            if (targetUser) {
+              const [attendance, schedules, sessions, payments, auditLogs, clients, tasks] = await Promise.all([
+                loadColDocsWorker('attendance'),
+                loadColDocsWorker('classSchedules'),
+                loadColDocsWorker('sessions'),
+                loadColDocsWorker('payments'),
+                loadColDocsWorker('auditLogs'),
+                loadColDocsWorker('clients'),
+                loadColDocsWorker('tasks'),
+              ]);
+              const targetCoachId = String(targetUser.data?.coachId || '');
+              const matchesUser = (val: unknown) =>
+                typeof val === 'string' && (val === targetUid || (targetCoachId && val === targetCoachId));
+              let notesCount = 0;
+              let assignedClients = 0;
+              let leadsCount = 0;
+              for (const c of clients) {
+                if (matchesUser(c.data?.assignedTo) || matchesUser(c.data?.assignedCoachId)) {
+                  if (String(c.data?.status || '').toLowerCase() === 'lead') leadsCount += 1;
+                  else assignedClients += 1;
+                }
+                if (Array.isArray(c.data?.comments)) {
+                  for (const cm of c.data.comments as Array<Record<string, unknown>>) {
+                    if (matchesUser(cm?.authorId) || matchesUser(cm?.createdBy)) notesCount += 1;
+                  }
+                }
+              }
+              const summary = buildStaffHistorySummaryWorker(targetUid, targetUser.data, {
+                attendance: attendance.filter((a) => matchesUser(a.data?.markedBy) || matchesUser(a.data?.recordedBy) || matchesUser(a.data?.staffId)).length,
+                classSchedules: schedules.filter((s) => matchesUser(s.data?.instructorId)).length,
+                sessions: sessions.filter((s) => matchesUser(s.data?.coachId) || matchesUser(s.data?.trainerId) || matchesUser(s.data?.createdBy)).length,
+                payments: payments.filter((p) => matchesUser(p.data?.recordedBy) || matchesUser(p.data?.sales_rep_id) || matchesUser(p.data?.createdBy)).length,
+                notes: notesCount,
+                auditLogs: auditLogs.filter((l) => matchesUser(l.data?.userId)).length,
+                assignedClients,
+                leads: leadsCount,
+                tasks: tasks.filter((t) => matchesUser(t.data?.assignedTo) || matchesUser(t.data?.createdBy) || matchesUser(t.data?.delegatedBy)).length,
+              });
+              if (!summary.canDelete) {
+                return jsonResponse(
+                  request,
+                  {
+                    error: `Cannot delete staff account with login or activity history (${summary.reasons.join(', ')}). Archive it instead.`,
+                    ...summary,
+                  },
+                  409
+                );
+              }
+            }
+          }
+
           const nowMs = Date.now();
           if (primaryBackend === 'postgres' && !overlayIndex.cols[col]) {
             try {
@@ -3003,10 +3291,17 @@ export default {
         if (profile?.isArchived) {
           return jsonResponse(request, { error: 'This staff account has been archived.' }, 403);
         }
-        if (profile?.role === 'instructor' && INSTRUCTOR_ONLY_FORBIDDEN_COLS.has(col)) {
+        if (isStrictCoachOrInstructorProfile(profile) && INSTRUCTOR_ONLY_FORBIDDEN_COLS.has(col)) {
           return jsonResponse(
             request,
-            { error: 'Instructors can only access their own class sessions and rosters.' },
+            { error: 'Coaches and instructors cannot query billing, payments, leads, or administrative collections.' },
+            403
+          );
+        }
+        if (profile?.isSgfOwner && !profile.isAdmin && (col === 'leads' || col === 'debtors' || col === 'auditLogs' || col === 'payoutRecords' || col === 'userTargets' || col === 'targets' || col === 'privateConfig')) {
+          return jsonResponse(
+            request,
+            { error: 'SGF Academy Owner accounts are scoped strictly to SGF Academy.' },
             403
           );
         }
@@ -3018,7 +3313,11 @@ export default {
           );
         }
         const isKitchenPaymentsScopedQuery = profile?.role === 'kitchen' && col === 'payments';
-        if (col === 'classSchedules' && profile && isInstructorOrCoach(profile.role)) {
+        const isSalesRepScopedQuery = isWorkerStrictlyScopedSalesRep(profile) && (col === 'clients' || col === 'payments' || col === 'debtors' || col === 'callCenterLog');
+        const salesScopeIds = isSalesRepScopedQuery && profile ? buildSalesScopeIdentitiesWorker(profile) : [];
+        const isSgfOwnerScopedQuery = Boolean(profile?.isSgfOwner && !profile.isAdmin && (col === 'payments' || col === 'clients' || col === 'classSchedules'));
+        const isCoachRosterScopedQuery = Boolean(isStrictCoachOrInstructorProfile(profile) && (col === 'clients' || col === 'sessions'));
+        if (col === 'classSchedules' && profile && isStrictCoachOrInstructorProfile(profile)) {
           const allowedIds = [user!.uid, ...(profile.coachId ? [profile.coachId] : [])];
           body.filters = [
             ...(body.filters ?? []),
@@ -3030,6 +3329,9 @@ export default {
           try {
             const isFullCacheable =
               !isKitchenPaymentsScopedQuery &&
+              !isSalesRepScopedQuery &&
+              !isSgfOwnerScopedQuery &&
+              !isCoachRosterScopedQuery &&
               (typeof body.sinceUpdatedAt !== 'number' || body.sinceUpdatedAt <= 0);
             const cacheStorage =
               typeof caches !== 'undefined' && (caches as { default?: Cache }).default
@@ -3086,9 +3388,20 @@ export default {
               publicSettingsOnly: col === 'settings' && !profile?.isStaff,
               publicSettingsDocs: PUBLIC_SETTINGS_DOCS,
             });
-            const scopedPgDocs = isKitchenPaymentsScopedQuery
-              ? pgRes.docs.filter((d) => isKitchenScopedPaymentData(d.data))
-              : pgRes.docs;
+            const scopedPgDocs = pgRes.docs.filter((d) => {
+              if (isKitchenPaymentsScopedQuery) return isKitchenScopedPaymentData(d.data);
+              if (isSalesRepScopedQuery) return isRecordOwnedBySalesIdentities(d.data, salesScopeIds);
+              if (isSgfOwnerScopedQuery) {
+                if (col === 'payments') return isSgfPackageTextWorker(d.data?.packageType || d.data?.packageName, d.data?.packageCategory || d.data?.package_category_type || d.data?.academyScope);
+                if (col === 'classSchedules') return d.data?.academyScope === 'sgf' || isSgfPackageTextWorker(d.data?.name || d.data?.title, d.data?.category);
+              }
+              if (isCoachRosterScopedQuery && profile && user) {
+                const ident = { uid: user.uid, coachId: profile.coachId, coachDocId: profile.coachDocId, name: profile.name };
+                if (col === 'sessions') return ptSessionOwnedByCoach(d.data, ident);
+                if (col === 'clients') return clientOnCoachRoster(d.data, ident, undefined, d.id);
+              }
+              return true;
+            });
             const payload = {
               col,
               version: pgRes.version,
@@ -3366,9 +3679,20 @@ export default {
         });
 
         const projectQueryDocs = (docs: StoredDoc[]): StoredDoc[] => {
-          const scoped = isKitchenPaymentsScopedQuery
-            ? docs.filter((d) => isKitchenScopedPaymentData(d.data))
-            : docs;
+          const scoped = docs.filter((d) => {
+            if (isKitchenPaymentsScopedQuery) return isKitchenScopedPaymentData(d.data);
+            if (isSalesRepScopedQuery) return isRecordOwnedBySalesIdentities(d.data, salesScopeIds);
+            if (isSgfOwnerScopedQuery) {
+              if (col === 'payments') return isSgfPackageTextWorker(d.data?.packageType || d.data?.packageName, d.data?.packageCategory || d.data?.package_category_type || d.data?.academyScope);
+              if (col === 'classSchedules') return d.data?.academyScope === 'sgf' || isSgfPackageTextWorker(d.data?.name || d.data?.title, d.data?.category);
+            }
+            if (isCoachRosterScopedQuery && profile && user) {
+              const ident = { uid: user.uid, coachId: profile.coachId, coachDocId: profile.coachDocId, name: profile.name };
+              if (col === 'sessions') return ptSessionOwnedByCoach(d.data, ident);
+              if (col === 'clients') return clientOnCoachRoster(d.data, ident, undefined, d.id);
+            }
+            return true;
+          });
           if (!(col === 'clients' && body.slimList === true)) return scoped;
           return scoped.map(projectSlimClientDoc);
         };
@@ -3415,8 +3739,11 @@ export default {
 
       // 4b. Fast single-hop member search endpoint (avoids N sequential /v1/query round-trips)
       if (pathname === '/v1/search/clients' && request.method === 'GET') {
-        if (!user) {
-          return jsonResponse(request, { error: 'Authentication required' }, 401);
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(request, { error: 'Staff authentication required' }, !user ? 401 : 403);
+        }
+        if (profile.role === 'instructor') {
+          return jsonResponse(request, { error: 'Instructors cannot search the member directory.' }, 403);
         }
 
         const rawQ = (url.searchParams.get('q') || '').trim();
@@ -3429,15 +3756,35 @@ export default {
           return jsonResponse(request, { docs: [], total: 0, source: 'primary' });
         }
 
+        const isStrictRepSearch = isWorkerStrictlyScopedSalesRep(profile);
+        const repSearchIds = isStrictRepSearch ? buildSalesScopeIdentitiesWorker(profile) : [];
+        const isStrictCoachSearch = isStrictCoachOrInstructorProfile(profile);
+        const filterSearchDocs = (docs: StoredDoc[]) => {
+          let out = docs;
+          if (isStrictRepSearch) {
+            out = out.filter((d) => isRecordOwnedBySalesIdentities(d.data, repSearchIds));
+          } else if (isStrictCoachSearch) {
+            const ident = { uid: user.uid, coachId: profile.coachId, coachDocId: profile.coachDocId, name: profile.name };
+            out = out.filter((d) => clientOnCoachRoster(d.data, ident, undefined, d.id));
+          }
+          return out;
+        };
+
         if (primaryBackend === 'postgres' && !overlayIndex.cols.clients) {
           try {
             const pgSearch = await pgSearchClients(env, activeTenantId, {
               q: rawQ,
               scope,
-              limit,
-              includeFull: url.searchParams.get('full') === '1',
+              limit: isStrictRepSearch || isStrictCoachSearch ? 60 : limit,
+              includeFull: url.searchParams.get('full') === '1' || isStrictRepSearch || isStrictCoachSearch,
             });
-            return jsonResponse(request, pgSearch);
+            const filtered = filterSearchDocs(pgSearch.docs).slice(0, limit);
+            const includeFull = url.searchParams.get('full') === '1';
+            return jsonResponse(request, {
+              ...pgSearch,
+              docs: includeFull ? filtered : filtered.map((d) => projectSlimClientDoc(d)),
+              total: filtered.length,
+            });
           } catch (pgErr) {
             if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
           }
@@ -3534,17 +3881,28 @@ export default {
         if (profile?.role === 'kitchen') {
           return jsonResponse(request, { error: "Earth's Kitchen accounts cannot access gym leads." }, 403);
         }
-        if (!user) {
-          return jsonResponse(request, { error: 'Authentication required' }, 401);
+        if (isStrictCoachOrInstructorProfile(profile)) {
+          return jsonResponse(request, { error: 'Coaches and instructors cannot access leads.' }, 403);
+        }
+        if (profile?.isSgfOwner && !profile.isAdmin) {
+          return jsonResponse(request, { error: 'SGF Academy Owner accounts cannot access gym leads.' }, 403);
+        }
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(request, { error: 'Staff authentication required' }, !user ? 401 : 403);
         }
 
         const limitRaw = parseInt(url.searchParams.get('limit') || '10', 10);
         const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 25) : 10;
+        const isScopedRecent = isWorkerStrictlyScopedSalesRep(profile);
+        const recentRepIds = isScopedRecent ? buildSalesScopeIdentitiesWorker(profile) : [];
 
         if (primaryBackend === 'postgres' && !overlayIndex.cols.clients) {
           try {
-            const pgRecent = await pgGetRecentLeads(env, activeTenantId, { limit });
-            return jsonResponse(request, pgRecent);
+            const pgRecent = await pgGetRecentLeads(env, activeTenantId, { limit: isScopedRecent ? 50 : limit });
+            const docs = isScopedRecent
+              ? pgRecent.docs.filter((d) => isRecordOwnedBySalesIdentities(d.data, recentRepIds)).slice(0, limit)
+              : pgRecent.docs;
+            return jsonResponse(request, { ...pgRecent, docs, total: docs.length });
           } catch (pgErr) {
             if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
           }
@@ -3616,6 +3974,9 @@ export default {
         if (profile?.role === 'kitchen') {
           return jsonResponse(request, { error: "Earth's Kitchen accounts cannot access the full member directory." }, 403);
         }
+        if (isStrictCoachOrInstructorProfile(profile)) {
+          return jsonResponse(request, { error: 'Coaches and instructors cannot browse the full member directory.' }, 403);
+        }
         if (!user || !profile?.isStaff) {
           return jsonResponse(
             request,
@@ -3633,6 +3994,7 @@ export default {
         const rawQ = (url.searchParams.get('q') || '').trim();
         const branchParam = (url.searchParams.get('branch') || '').trim();
         const isScopedRep = isWorkerStrictlyScopedSalesRep(profile);
+        const salesRepIdentities = isScopedRep ? buildSalesScopeIdentitiesWorker(profile) : [];
         const requestedSalesRepParam = (url.searchParams.get('salesRep') || '').trim().toLowerCase();
         const salesRepParam = isScopedRep
           ? String(profile?.name || profile?.uid || profile?.email || '').trim().toLowerCase()
@@ -3640,9 +4002,12 @@ export default {
         const categoryParam = (url.searchParams.get('category') || '').trim().toLowerCase();
         const genderParam = (url.searchParams.get('gender') || '').trim().toLowerCase();
         const coachParam = (url.searchParams.get('coach') || '').trim().toLowerCase();
+        const monthParam = (url.searchParams.get('month') || '').trim().slice(0, 7);
+        const dateFromParam = (url.searchParams.get('dateFrom') || '').trim().slice(0, 10);
+        const dateToParam = (url.searchParams.get('dateTo') || '').trim().slice(0, 10);
 
         const hasBranchFilter = Boolean(branchParam && branchParam.toLowerCase() !== 'all' && branchParam.toLowerCase() !== 'all branches');
-        const hasSalesFilter = Boolean(salesRepParam && salesRepParam !== 'all');
+        const hasSalesFilter = Boolean(salesRepIdentities.length > 0 || (salesRepParam && salesRepParam !== 'all'));
         const hasCategoryFilter = Boolean(categoryParam && categoryParam !== 'all');
         const hasGenderFilter = Boolean(genderParam && genderParam !== 'all');
         const hasCoachFilter = Boolean(coachParam && coachParam !== 'all');
@@ -3658,9 +4023,13 @@ export default {
               q: rawQ,
               branch: branchParam,
               salesRep: salesRepParam,
+              salesRepIdentities,
               category: categoryParam,
               gender: genderParam,
               coach: coachParam,
+              month: monthParam || undefined,
+              dateFrom: dateFromParam || undefined,
+              dateTo: dateToParam || undefined,
             });
             return jsonResponse(request, pgPage);
           } catch (pgErr) {
@@ -5016,6 +5385,14 @@ export default {
             };
           }
         }
+        if (clientDoc && profile) {
+          if (isWorkerStrictlyScopedSalesRep(profile) && !isRecordOwnedBySalesIdentities(clientDoc.data, buildSalesScopeIdentitiesWorker(profile))) {
+            return jsonResponse(request, { error: 'Forbidden: member belongs to another sales rep.' }, 403);
+          }
+          if (isStrictCoachOrInstructorProfile(profile) && !clientOnCoachRoster(clientDoc.data, { uid: user!.uid, coachId: profile.coachId, coachDocId: profile.coachDocId, name: profile.name }, undefined, clientId)) {
+            return jsonResponse(request, { error: 'Forbidden: member is not on your roster.' }, 403);
+          }
+        }
 
         return jsonResponse(request, {
           client: clientDoc,
@@ -5032,12 +5409,18 @@ export default {
         if (profile?.role === 'kitchen') {
           return jsonResponse(request, { error: "Earth's Kitchen accounts cannot access gym-wide dashboard metrics." }, 403);
         }
+        if (isStrictCoachOrInstructorProfile(profile)) {
+          return jsonResponse(request, { error: 'Coaches and instructors cannot access gym-wide dashboard metrics.' }, 403);
+        }
         if (!user || !profile?.isStaff) {
           return jsonResponse(
             request,
             { error: 'Staff authentication required' },
             !user ? 401 : 403
           );
+        }
+        if (isWorkerStrictlyScopedSalesRep(profile)) {
+          return jsonResponse(request, { error: 'Sales reps cannot access gym-wide dashboard metrics.' }, 403);
         }
 
         const defaultToday = getCairoTodayIso();
@@ -5144,12 +5527,16 @@ export default {
         const today = getCairoTodayIso();
         const canViewAllSales = Boolean(
           profile.isAdmin ||
-            ['manager', 'branch_manager', 'sales_manager', 'crm_admin', 'super_admin', 'admin', 'owner'].includes(
-              profile.role || ''
-            ) ||
-            ['sys-sales-manager', 'sys-assistant-sales-manager', 'sys-sales-team-leader'].includes(
-              profile.permissionTemplateId || ''
-            )
+            (!isWorkerStrictlyScopedSalesRep(profile) &&
+              (['manager', 'branch_manager', 'sales_manager', 'crm_admin', 'super_admin', 'admin', 'owner'].includes(
+                profile.role || ''
+              ) ||
+                ['sys-sales-manager', 'sys-assistant-sales-manager', 'sys-sales-team-leader'].includes(
+                  profile.permissionTemplateId || ''
+                ) ||
+                /sales\s*manager|head\s*of\s*sales|director\s*of\s*sales|general\s*manager/i.test(
+                  profile.jobTitle || ''
+                )))
         );
         const requestedRepId = (url.searchParams.get('repId') || '').trim();
         const requestedRepName = (url.searchParams.get('repName') || '').trim();
@@ -5297,6 +5684,9 @@ export default {
         if (profile?.role === 'kitchen') {
           return jsonResponse(request, { error: "Earth's Kitchen accounts can only view kitchen payments inside the Kitchen Portal." }, 403);
         }
+        if (isStrictCoachOrInstructorProfile(profile)) {
+          return jsonResponse(request, { error: 'Coaches and instructors cannot access Payments & Billing.' }, 403);
+        }
 
         const pageRaw = parseInt(url.searchParams.get('page') || '1', 10);
         const page = Number.isFinite(pageRaw) ? Math.max(1, pageRaw) : 1;
@@ -5313,6 +5703,7 @@ export default {
         const packageTypeParam = (url.searchParams.get('packageType') || '').trim();
         const coachParam = (url.searchParams.get('coach') || '').trim().toLowerCase();
         const isScopedRepPay = isWorkerStrictlyScopedSalesRep(profile);
+        const salesRepIdentitiesPay = isScopedRepPay ? buildSalesScopeIdentitiesWorker(profile) : [];
         const salesRepParam = isScopedRepPay
           ? String(profile?.name || profile?.uid || profile?.email || '').trim().toLowerCase()
           : (url.searchParams.get('salesRep') || '').trim().toLowerCase();
@@ -5333,6 +5724,7 @@ export default {
               packageType: packageTypeParam,
               coach: coachParam,
               salesRep: salesRepParam,
+              salesRepIdentities: salesRepIdentitiesPay,
               onlyHeld,
               q: qParam,
             });
@@ -5436,7 +5828,10 @@ export default {
         const overlayShards = overlayIndex.cols['payments']
           ? await loadOverlayShardsForCollection(env.WRITE_OVERLAY, overlayIndex, 'payments')
           : [];
-        const docs = overlayShards.length > 0 ? mergeOverlayShardsIntoDocs(overlayShards, list) : list;
+        const docsRaw = overlayShards.length > 0 ? mergeOverlayShardsIntoDocs(overlayShards, list) : list;
+        const docs = isScopedRepPay
+          ? docsRaw.filter((d) => isRecordOwnedBySalesIdentities(d.data, salesRepIdentitiesPay))
+          : docsRaw;
 
         const total = Number(aggRow.cnt ?? 0);
         const totalCollected = Number(aggRow.totalCollected ?? 0);
@@ -5465,6 +5860,9 @@ export default {
       if (pathname === '/v1/debtors/page' && request.method === 'GET') {
         if (profile?.role === 'kitchen') {
           return jsonResponse(request, { error: "Earth's Kitchen accounts cannot access gym debtors." }, 403);
+        }
+        if (isStrictCoachOrInstructorProfile(profile) || isWorkerStrictlyScopedSalesRep(profile)) {
+          return jsonResponse(request, { error: 'Forbidden: insufficient permissions to view global debtors.' }, 403);
         }
         if (!user || !profile?.isStaff) {
           return jsonResponse(
@@ -5595,6 +5993,9 @@ export default {
       if (pathname === '/v1/reports/summary' && request.method === 'GET') {
         if (profile?.role === 'kitchen') {
           return jsonResponse(request, { error: "Earth's Kitchen accounts cannot access gym-wide reports." }, 403);
+        }
+        if (isStrictCoachOrInstructorProfile(profile) || isWorkerStrictlyScopedSalesRep(profile)) {
+          return jsonResponse(request, { error: 'Forbidden: insufficient permissions to view gym-wide reports.' }, 403);
         }
         if (!user || !profile?.isStaff) {
           return jsonResponse(
@@ -5782,6 +6183,9 @@ export default {
             { error: 'Staff authentication required' },
             !user ? 401 : 403
           );
+        }
+        if (isStrictCoachOrInstructorProfile(profile) || isWorkerStrictlyScopedSalesRep(profile)) {
+          return jsonResponse(request, { error: 'Forbidden: front-desk check-in lookup is restricted.' }, 403);
         }
 
         const rawCode = (url.searchParams.get('code') || '').trim();
@@ -6123,12 +6527,18 @@ export default {
             !user ? 401 : 403
           );
         }
+        if (isStrictCoachOrInstructorProfile(profile)) {
+          return jsonResponse(request, { error: 'Coaches and instructors cannot access guest reports.' }, 403);
+        }
 
         const dateFromRaw = (url.searchParams.get('dateFrom') || '').trim().slice(0, 10);
         const dateToRaw = (url.searchParams.get('dateTo') || '').trim().slice(0, 10);
         const dateFrom = /^\d{4}-\d{2}-\d{2}$/.test(dateFromRaw) ? dateFromRaw : '';
         const dateTo = /^\d{4}-\d{2}-\d{2}$/.test(dateToRaw) ? dateToRaw : '';
-        const salesRep = (url.searchParams.get('salesRep') || '').trim();
+        const isScopedGuestRep = isWorkerStrictlyScopedSalesRep(profile);
+        const salesRep = isScopedGuestRep
+          ? String(profile.name || profile.uid || profile.email || '').trim()
+          : (url.searchParams.get('salesRep') || '').trim();
         const comeFrom = (url.searchParams.get('comeFrom') || '').trim();
         const search = (url.searchParams.get('search') || '').trim().toLowerCase();
         const onlyNoCall = url.searchParams.get('onlyNoCall') === '1';
@@ -6466,53 +6876,6 @@ export default {
       }
 
       // ── Backend-Scoped Instructor / Coach Portal & Staff Removal Endpoints ──
-      const loadColDocsWorker = async (colName: string): Promise<StoredDoc[]> => {
-        if (primaryBackend === 'postgres' && !overlayIndex.cols[colName]) {
-          try {
-            const res = await pgQueryCollection(env, activeTenantId, { query: { colPath: colName } });
-            if (Array.isArray(res?.docs)) return res.docs;
-          } catch (pgErr) {
-            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
-          }
-        }
-        const rows = await readDb
-          .prepare(`SELECT doc_id, data, created_at, updated_at FROM fs_docs WHERE col_path = ?`)
-          .bind(colName)
-          .all<{ doc_id: string; data: string; created_at: number; updated_at: number }>();
-        const out: StoredDoc[] = [];
-        for (const r of rows.results ?? []) {
-          try {
-            out.push({
-              id: r.doc_id,
-              data: JSON.parse(r.data) as Record<string, unknown>,
-              createdAt: r.created_at,
-              updatedAt: r.updated_at,
-            });
-          } catch {
-            // skip malformed row
-          }
-        }
-        return out;
-      };
-
-      const loadSingleDocWorker = async (colName: string, docId: string): Promise<StoredDoc | null> => {
-        const ov = await getOverlayDoc(env.WRITE_OVERLAY, overlayIndex, colName, docId);
-        if (ov === 'deleted') return null;
-        if (ov) return { id: docId, data: ov.data, createdAt: ov.createdAt, updatedAt: ov.updatedAt };
-        if (primaryBackend === 'postgres') {
-          try {
-            const pgDoc = await pgGetDoc(env, activeTenantId, colName, docId);
-            if (!pgDoc) return null;
-            return { id: docId, data: pgDoc.data, createdAt: pgDoc.createdAt, updatedAt: pgDoc.updatedAt };
-          } catch (pgErr) {
-            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
-          }
-        }
-        const d1Doc = await readD1Doc(readDb, colName, docId).catch(() => null);
-        if (!d1Doc) return null;
-        return { id: docId, data: d1Doc.data, createdAt: d1Doc.createdAt, updatedAt: d1Doc.createdAt };
-      };
-
       // GET /v1/instructor/schedule?range=today|week|next_week
       if (pathname === '/v1/instructor/schedule' && request.method === 'GET') {
         if (!user || !profile || !profile.isStaff) {
@@ -6778,6 +7141,372 @@ export default {
           await env.DB.batch(stmts);
         }
         return jsonResponse(request, { ok: true, sessionId, memberId, status: nextStatus });
+      }
+
+      // GET /v1/coach/pt-sessions (Item 3 — signed-in coach's PT sessions with read-only paymentStatus)
+      if (pathname === '/v1/coach/pt-sessions' && request.method === 'GET') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(request, { error: 'Staff authentication required' }, !user ? 401 : 403);
+        }
+        const ident = { uid: user.uid, coachId: profile.coachId, coachDocId: profile.coachDocId, name: profile.name };
+        const isStrict = isStrictCoachOrInstructorProfile(profile);
+        const [allSessions, allClients] = await Promise.all([
+          loadColDocsWorker('sessions'),
+          loadColDocsWorker('clients'),
+        ]);
+        const clientMap = new Map<string, Record<string, unknown>>();
+        for (const c of allClients) clientMap.set(c.id, c.data || {});
+        const filtered = isStrict ? allSessions.filter((s) => ptSessionOwnedByCoach(s.data, ident)) : allSessions;
+        const rows = filtered.map((s) => {
+          const d = s.data || {};
+          const cid = String(d.clientId || '').trim();
+          const cData = cid ? clientMap.get(cid) : undefined;
+          const pkgs = Array.isArray(cData?.packages) ? (cData!.packages as Array<Record<string, unknown>>) : [];
+          const hasActivePkg = pkgs.some((p) => String(p?.status || '').toLowerCase() === 'active');
+          const paymentStatus = deriveRosterPaymentStatusWorker({
+            sessionPrice: Number(d.price || 0),
+            classType: d.isFreePtSession ? 'Free' : String(d.classType || (d.price ? 'Paid' : 'Free')),
+            bookingPaymentStatus: String(d.paymentStatus || ''),
+            hasActivePackage: hasActivePkg || Number(cData?.ptSessionsRemaining || cData?.sessionsRemaining || 0) > 0,
+            amountPaid: Number(d.amountPaid || 0),
+          });
+          return {
+            id: s.id,
+            ...d,
+            paymentStatus,
+          };
+        });
+        return jsonResponse(request, { sessions: rows, total: rows.length });
+      }
+
+      // GET /v1/coach/clients/:clientId/training-context (Item 6 — read-only, accessible to every coach including covering coach)
+      const trainingCtxMatch = pathname.match(/^\/v1\/coach\/clients\/([^/]+)\/training-context$/);
+      if (trainingCtxMatch && request.method === 'GET') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(request, { error: 'Staff authentication required' }, !user ? 401 : 403);
+        }
+        const allowed = profile.isAdmin || profile.isFitnessManager || isInstructorOrCoach(profile.role) || profile.isSgfOwner;
+        if (!allowed) {
+          return jsonResponse(request, { error: 'Coach or manager access required.' }, 403);
+        }
+        const targetClientId = decodeURIComponent(trainingCtxMatch[1]).trim();
+        const clientDoc = await loadSingleDocWorker('clients', targetClientId);
+        if (!clientDoc) return jsonResponse(request, { error: 'Member not found' }, 404);
+        const cd = clientDoc.data || {};
+        const pkgs = Array.isArray(cd.packages) ? (cd.packages as Array<Record<string, unknown>>) : [];
+        const activePtPkg = pkgs.find((p) => String(p?.status || '').toLowerCase() === 'active' && /pt|private|personal/i.test(String(p?.packageName || p?.category || p?.type || '')));
+        const activePkg = activePtPkg || pkgs.find((p) => String(p?.status || '').toLowerCase() === 'active');
+        const sessionsRemaining = Number(
+          cd.ptSessionsRemaining ?? cd.paidPtSessionsRemaining ?? activePtPkg?.sessionsRemaining ?? cd.sessionsRemaining ?? 0
+        );
+
+        // Find last check-in from PG attendance_logs (fast indexed lookup) or fallback
+        let lastCheckIn: string | null = typeof cd.lastVisit === 'string' ? cd.lastVisit : null;
+        if (primaryBackend === 'postgres') {
+          try {
+            const attRes = await withTenantTx(env, activeTenantId, (tx, t) =>
+              tx.query<{ ts: string }>(
+                `SELECT date_iso AS ts FROM attendance_logs WHERE tenant_id = $1 AND client_id = $2 ORDER BY date_iso DESC, updated_at DESC LIMIT 1`,
+                [t, targetClientId]
+              )
+            );
+            if (attRes.rows[0]?.ts) lastCheckIn = attRes.rows[0].ts;
+          } catch { /* fallback to client field */ }
+        }
+
+        // Load latest completed workoutLog / clientPerformance entry
+        const [wLogs, perfLogs] = await Promise.all([
+          loadColDocsWorker('workoutLogs'),
+          loadColDocsWorker('clientPerformance'),
+        ]);
+        const clientWLogs = wLogs
+          .filter((w) => String(w.data?.clientId || '') === targetClientId && w.data?.status !== 'in_progress' && !w.id.startsWith('live_'))
+          .sort((a, b) => (Date.parse(String(b.data?.completedAt || b.data?.date || '')) || b.updatedAt || 0) - (Date.parse(String(a.data?.completedAt || a.data?.date || '')) || a.updatedAt || 0));
+        const clientPerf = perfLogs
+          .filter((p) => String(p.data?.clientId || p.data?.memberId || '') === targetClientId)
+          .sort((a, b) => (Date.parse(String(b.data?.date || '')) || b.updatedAt || 0) - (Date.parse(String(a.data?.date || '')) || a.updatedAt || 0));
+
+        let lastSession: Record<string, unknown> | null = null;
+        if (clientWLogs[0]) {
+          const wl = clientWLogs[0].data || {};
+          const rawEx = Array.isArray(wl.exercises) ? (wl.exercises as Array<Record<string, unknown>>) : [];
+          lastSession = {
+            source: 'workoutLogs',
+            date: String(wl.date || wl.completedAt || '').slice(0, 10) || null,
+            coachName: String(wl.coachName || wl.trainerName || 'Coach'),
+            durationMinutes: Number(wl.durationMinutes || 0),
+            totalVolumeKg: Number(wl.totalVolumeKg || 0),
+            exercises: rawEx.map((ex) => {
+              const sets = Array.isArray(ex.sets) ? (ex.sets as Array<Record<string, unknown>>) : [];
+              return {
+                name: String(ex.name || ex.exerciseName || 'Exercise'),
+                setsCount: sets.length || Number(ex.setsCount || ex.targetSets || 0),
+                sets: sets.map((st) => ({
+                  reps: Number(st.reps ?? st.targetReps ?? 0),
+                  weightKg: Number(st.weightKg ?? st.weight ?? 0),
+                  rpe: st.rpe != null ? Number(st.rpe) : null,
+                })),
+              };
+            }),
+          };
+        } else if (clientPerf[0]) {
+          const pl = clientPerf[0].data || {};
+          const rawEx = Array.isArray(pl.exercises) ? (pl.exercises as Array<Record<string, unknown>>) : [];
+          lastSession = {
+            source: 'clientPerformance',
+            date: String(pl.date || '').slice(0, 10) || null,
+            coachName: String(pl.coachName || pl.loggedByName || 'Coach'),
+            durationMinutes: Number(pl.durationMinutes || 0),
+            totalVolumeKg: Number(pl.totalVolumeKg || 0),
+            exercises: rawEx.map((ex) => {
+              const sets = Array.isArray(ex.sets) ? (ex.sets as Array<Record<string, unknown>>) : [];
+              return {
+                name: String(ex.name || ex.exerciseName || 'Exercise'),
+                setsCount: sets.length || Number(ex.setsCount || 0),
+                sets: sets.map((st) => ({
+                  reps: Number(st.reps ?? 0),
+                  weightKg: Number(st.weightKg ?? st.weight ?? 0),
+                  rpe: st.rpe != null ? Number(st.rpe) : null,
+                })),
+              };
+            }),
+          };
+        }
+
+        // Intentionally omit phone/email/payment/billing fields (read-only training context only)
+        return jsonResponse(request, {
+          clientId: clientDoc.id,
+          memberId: String(cd.memberId || cd.barcode || ''),
+          name: String(cd.name || cd.fullName || 'Member'),
+          sessionsRemaining: Number.isFinite(sessionsRemaining) ? sessionsRemaining : 0,
+          activePackageName: String(activePkg?.packageName || cd.packageType || 'No active package'),
+          lastCheckIn,
+          lastSession,
+        });
+      }
+
+      // GET /v1/sgf/portal?month=YYYY-MM (Items 12 & 12b — server-computed SGF Owner & Coach Portal)
+      if (pathname === '/v1/sgf/portal' && request.method === 'GET') {
+        if (!user || !profile?.isStaff) {
+          return jsonResponse(request, { error: 'Staff authentication required' }, !user ? 401 : 403);
+        }
+        const canAccessFullSgf = Boolean(profile.isAdmin || profile.isSgfOwner);
+        const canAccessCoachSgf = Boolean(profile.isSgfCoach || isInstructorOrCoach(profile.role));
+        if (!canAccessFullSgf && !canAccessCoachSgf) {
+          return jsonResponse(request, { error: 'SGF Academy access required.' }, 403);
+        }
+        const monthRaw = (url.searchParams.get('month') || getCairoTodayIso().slice(0, 7)).trim().slice(0, 7);
+        const month = /^\d{4}-\d{2}$/.test(monthRaw) ? monthRaw : getCairoTodayIso().slice(0, 7);
+        const requestedCoach = (url.searchParams.get('coach') || '').trim();
+        const shareRateRaw = Number(url.searchParams.get('shareRate') || '0.6');
+        const shareRate = Number.isFinite(shareRateRaw) && shareRateRaw > 0 && shareRateRaw <= 1 ? shareRateRaw : 0.6;
+
+        const normCoachKey = (name: string) =>
+          name.toLowerCase().replace(/^c\s*\/\s*/i, '').replace(/\(sgf\)/gi, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+        const selfCoachNorm = normCoachKey(profile.name || '');
+        if (!canAccessFullSgf && requestedCoach && normCoachKey(requestedCoach) !== selfCoachNorm) {
+          return jsonResponse(request, { error: 'Forbidden: coaches can only view their own SGF account and clients.' }, 403);
+        }
+
+        // Load payments for the requested month from PG (fast indexed) or fallback
+        let sgfPayments: Array<{
+          id: string;
+          date: string;
+          clientId: string;
+          memberId: string;
+          clientName: string;
+          packageType: string;
+          amount: number;
+          coachName: string;
+          coachId: string;
+          discipline: string;
+          pendingSettlement: boolean;
+        }> = [];
+
+        if (primaryBackend === 'postgres') {
+          const payRes = await withTenantTx(env, activeTenantId, (tx, t) =>
+            tx.query<{
+              doc_id: string;
+              client_id: string;
+              member_id: string;
+              client_name: string;
+              package_type: string;
+              package_category: string;
+              amount_paid: string | number;
+              amount: string | number;
+              date_iso: string;
+              coach_name_lower: string;
+              data: Record<string, unknown>;
+            }>(
+              `SELECT doc_id, client_id, member_id, client_name, package_type, package_category, amount_paid, amount, date_iso, coach_name_lower, data
+               FROM payments
+               WHERE tenant_id = $1 AND NOT is_deleted AND month_prefix = $2
+                 AND COALESCE(status_lower, '') NOT IN ('refunded', 'failed')
+               ORDER BY date_iso DESC, doc_id`,
+              [t, month]
+            )
+          );
+          for (const r of payRes.rows) {
+            const d = r.data || {};
+            if (!isSgfPackageTextWorker(r.package_type || d.packageType, r.package_category || d.packageCategory || d.academyScope)) continue;
+            const coachName = String(d.instructorName || d.coachName || d.instructor || '').trim();
+            const discipline = String(d.sgfDiscipline || d.discipline || 'martial_arts').trim();
+            sgfPayments.push({
+              id: r.doc_id,
+              date: String(r.date_iso || '').slice(0, 10),
+              clientId: String(r.client_id || d.clientId || ''),
+              memberId: String(r.member_id || d.memberId || ''),
+              clientName: String(r.client_name || d.client_name || d.clientName || 'Client'),
+              packageType: String(r.package_type || d.packageType || ''),
+              amount: Number(r.amount_paid ?? r.amount ?? d.amount ?? 0),
+              coachName: coachName === '-' || coachName === '—' ? '' : coachName,
+              coachId: String(d.coachId || d.instructorId || ''),
+              discipline,
+              pendingSettlement: Boolean(d.instructorPendingSettlement),
+            });
+          }
+        } else {
+          const allPays = await loadColDocsWorker('payments');
+          for (const p of allPays) {
+            const d = p.data || {};
+            if (d.deleted_at || ['refunded', 'failed'].includes(String(d.status || '').toLowerCase())) continue;
+            if (!String(d.date || '').startsWith(month)) continue;
+            if (!isSgfPackageTextWorker(d.packageType, d.packageCategory || d.academyScope)) continue;
+            const coachName = String(d.instructorName || d.coachName || d.instructor || '').trim();
+            sgfPayments.push({
+              id: p.id,
+              date: String(d.date || '').slice(0, 10),
+              clientId: String(d.clientId || ''),
+              memberId: String(d.memberId || ''),
+              clientName: String(d.client_name || d.clientName || 'Client'),
+              packageType: String(d.packageType || ''),
+              amount: Number(d.amount_paid ?? d.amount ?? 0),
+              coachName: coachName === '-' || coachName === '—' ? '' : coachName,
+              coachId: String(d.coachId || d.instructorId || ''),
+              discipline: String(d.sgfDiscipline || d.discipline || 'martial_arts'),
+              pendingSettlement: Boolean(d.instructorPendingSettlement),
+            });
+          }
+        }
+
+        // Count delivered SGF sessions in this month
+        let sessionsByCoach = new Map<string, number>();
+        let totalSessionsDelivered = 0;
+        if (primaryBackend === 'postgres') {
+          const sRes = await withTenantTx(env, activeTenantId, (tx, t) =>
+            tx.query<{ instructor_name: string; attendees: unknown }>(
+              `SELECT instructor_name, attendees FROM class_schedules
+               WHERE tenant_id = $1 AND left(date_iso, 7) = $2
+                 AND (data->>'academyScope' = 'sgf' OR lower(COALESCE(category,'')) LIKE '%sgf%' OR lower(COALESCE(title,'')) LIKE '%mma%' OR lower(COALESCE(title,'')) LIKE '%muay%' OR lower(COALESCE(title,'')) LIKE '%boxing%')`,
+              [t, month]
+            )
+          );
+          for (const row of sRes.rows) {
+            const att = Array.isArray(row.attendees) ? row.attendees : [];
+            const attendedCount = att.filter((a: any) => a && (a.status === 'attended' || a.checkedIn === true)).length;
+            if (attendedCount > 0) {
+              const ck = normCoachKey(row.instructor_name || '');
+              sessionsByCoach.set(ck, (sessionsByCoach.get(ck) || 0) + attendedCount);
+              totalSessionsDelivered += attendedCount;
+            }
+          }
+        }
+
+        // Coach scoping if not owner/admin
+        if (!canAccessFullSgf) {
+          sgfPayments = sgfPayments.filter((p) => {
+            if (p.coachId && (p.coachId === user.uid || (profile.coachId && p.coachId === profile.coachId))) return true;
+            return normCoachKey(p.coachName) === selfCoachNorm;
+          });
+        }
+
+        const coachAgg = new Map<string, { coachName: string; coachId: string; discipline: string; revenue: number; clientIds: Set<string>; paymentCount: number; sessionsDelivered: number }>();
+        const unassignedRows: typeof sgfPayments = [];
+        const clientAgg = new Map<string, { clientId: string; memberId: string; name: string; discipline: string; coachName: string; revenue: number; accountAmount: number; paymentCount: number }>();
+
+        for (const p of sgfPayments) {
+          const isUnassigned = !p.coachName;
+          const acct = Math.round(p.amount * shareRate * 100) / 100;
+          if (isUnassigned) {
+            unassignedRows.push(p);
+          } else {
+            const ck = normCoachKey(p.coachName);
+            if (!coachAgg.has(ck)) {
+              coachAgg.set(ck, {
+                coachName: p.coachName,
+                coachId: p.coachId,
+                discipline: p.discipline,
+                revenue: 0,
+                clientIds: new Set(),
+                paymentCount: 0,
+                sessionsDelivered: sessionsByCoach.get(ck) || 0,
+              });
+            }
+            const ca = coachAgg.get(ck)!;
+            ca.revenue = Math.round((ca.revenue + p.amount) * 100) / 100;
+            ca.clientIds.add(p.clientId || p.clientName.toLowerCase());
+            ca.paymentCount += 1;
+          }
+          const clKey = `${p.clientId || p.clientName.toLowerCase()}|${normCoachKey(p.coachName || 'unassigned')}`;
+          if (!clientAgg.has(clKey)) {
+            clientAgg.set(clKey, {
+              clientId: p.clientId,
+              memberId: p.memberId,
+              name: p.clientName,
+              discipline: p.discipline,
+              coachName: p.coachName || 'Unassigned',
+              revenue: 0,
+              accountAmount: 0,
+              paymentCount: 0,
+            });
+          }
+          const cl = clientAgg.get(clKey)!;
+          cl.revenue = Math.round((cl.revenue + p.amount) * 100) / 100;
+          cl.accountAmount = Math.round((cl.accountAmount + acct) * 100) / 100;
+          cl.paymentCount += 1;
+        }
+
+        const coaches = Array.from(coachAgg.values())
+          .map((c) => ({
+            coachName: c.coachName,
+            coachId: c.coachId,
+            discipline: c.discipline,
+            revenue: c.revenue,
+            accountAmount: Math.round(c.revenue * shareRate * 100) / 100,
+            clientCount: c.clientIds.size,
+            paymentCount: c.paymentCount,
+            sessionsDelivered: c.sessionsDelivered,
+          }))
+          .sort((a, b) => b.revenue - a.revenue);
+
+        const unassignedRevenue = Math.round(unassignedRows.reduce((s, r) => s + r.amount, 0) * 100) / 100;
+        const unassignedAccount = Math.round(unassignedRevenue * shareRate * 100) / 100;
+        const totalRevenue = Math.round(sgfPayments.reduce((s, r) => s + r.amount, 0) * 100) / 100;
+        const monthlyAccount = Math.round(
+          (coaches.reduce((s, c) => s + c.accountAmount, 0) + unassignedAccount) * 100
+        ) / 100;
+        const distinctClients = new Set(sgfPayments.map((p) => p.clientId || p.clientName.toLowerCase())).size;
+
+        return jsonResponse(request, {
+          month,
+          shareRate,
+          scopedToCoach: !canAccessFullSgf ? profile.name : null,
+          totalRevenue,
+          monthlyAccount,
+          clientsCount: distinctClients,
+          sessionsDelivered: totalSessionsDelivered,
+          sessionsTracked: totalSessionsDelivered > 0,
+          coaches,
+          clients: Array.from(clientAgg.values()).sort((a, b) => a.memberId.localeCompare(b.memberId) || a.name.localeCompare(b.name)),
+          unassigned: {
+            count: unassignedRows.length,
+            revenue: unassignedRevenue,
+            accountAmount: unassignedAccount,
+            rows: unassignedRows,
+          },
+          paymentsCount: sgfPayments.length,
+        });
       }
 
       // GET /v1/staff/:userId/history (Admin only)
@@ -7768,6 +8497,21 @@ export default {
           touchedCols.add(col);
 
           if (op.type === 'delete') {
+            if (col === 'users' || col === 'coaches') {
+              const targetUser = col === 'users' ? (docCache.get(key) ?? (await loadSingleDocWorker('users', id))) : null;
+              if (targetUser) {
+                const summary = buildStaffHistorySummaryWorker(id, targetUser.data, {
+                  attendance: 0, classSchedules: 0, sessions: 0, payments: 0, notes: 0, auditLogs: 0, assignedClients: 0, tasks: 0,
+                });
+                if (!summary.canDelete) {
+                  return jsonResponse(
+                    request,
+                    { error: `Cannot delete staff account via batch (${summary.reasons.join(', ')}). Use /v1/staff/:id/delete or Archive instead.` },
+                    409
+                  );
+                }
+              }
+            }
             if (col === 'payments' && !profile?.isAdmin) {
               const existingDel = docCache.get(key) ?? null;
               const guard = validatePaymentMutation({

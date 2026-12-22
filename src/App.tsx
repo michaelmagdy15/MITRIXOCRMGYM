@@ -2842,7 +2842,7 @@ function AppContent() {
 
   const navItems = [
     { id: 'dashboard', label: t('nav.dashboard'), icon: LayoutDashboard, show: can('dashboard.view') },
-    { id: 'notifications', label: t('nav.notifications') === 'nav.notifications' ? 'Notifications' : t('nav.notifications'), icon: Bell, show: true },
+    { id: 'notifications', label: t('nav.notifications') === 'nav.notifications' ? 'Notifications' : t('nav.notifications'), icon: Bell, show: !isSgfOwnerScoped },
     {
       id: 'leads',
       label: isInzan ? 'Sales Hub' : t('nav.leads'),
@@ -2851,7 +2851,7 @@ function AppContent() {
     },
     { id: 'clients', label: isInzan ? 'Members' : t('nav.clients'), icon: Users, show: can('members.view') },
     { id: 'guests-hub', label: 'Guests & Referrals', icon: UserPlus, show: canAccessGuestsHub },
-    { id: 'loyalty', label: 'Loyalty', icon: Award, show: isInzan },
+    { id: 'loyalty', label: 'Loyalty', icon: Award, show: isInzan && !isSgfOwnerScoped },
     { id: 'calendar', label: isInzan ? 'Schedules' : t('nav.calendar'), icon: CalendarIcon, show: canAny(['classes.view', 'coaches.schedule_pt']) },
     {
       id: 'bookings',
@@ -2881,7 +2881,7 @@ function AppContent() {
       id: 'class-manager',
       label: 'Class Manager',
       icon: Target,
-      show: (features.classBookingSystem === true || isSgfAcademyOwnerUser(currentUser)) && (can('classes.manage_schedule') || isSgfAcademyOwnerUser(currentUser))
+      show: !isSgfOwnerScoped && (features.classBookingSystem === true || isSgfAcademyOwnerUser(currentUser)) && (can('classes.manage_schedule') || isSgfAcademyOwnerUser(currentUser))
     },
     {
       id: 'nutrition',

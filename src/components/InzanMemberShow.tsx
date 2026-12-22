@@ -21,6 +21,8 @@ import {
 import { openClickToCallModal } from '../services/clickToCallService';
 import { openWhatsAppChat } from '../utils/whatsappTemplates';
 import { format } from 'date-fns';
+import { ClientTrainingContextPanel } from './ClientTrainingContextPanel';
+import { evaluateClientIncomplete } from '../utils/incompleteRecords';
 import { safeFormatDate, safeGetAge, toValidDate } from '../utils/dateUtils';
 import {
   isSecondaryPackageLike,
@@ -2100,6 +2102,18 @@ export function InzanMemberShow({
         {/* Tab Contents */}
         {activeTab === 'member_data' && (
           <div className="space-y-8">
+            <ClientTrainingContextPanel clientId={client.id} compact />
+            {(() => {
+              const inc = evaluateClientIncomplete(client);
+              if (inc.complete) return null;
+              return (
+                <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300 flex flex-wrap items-center gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span className="font-bold">{inc.label}:</span>
+                  <span>{inc.missingFields.join(', ')}</span>
+                </div>
+              );
+            })()}
             {/* Desktop Two-Column Airy Layout (Profile Identity + Details) */}
             <div className="grid grid-cols-1 md:grid-cols-4 gap-7 text-left">
               {/* Left Column: Consolidated Identity + App Quotas */}
@@ -3545,11 +3559,12 @@ export function InzanMemberShow({
                     }) as any;
                     const pkgSalesRepName =
                       (pkg as any).salesRepName ||
+                      (pkg as any).salesName ||
                       users.find((u) => u.id === (pkg as any).salesRepId)?.name ||
-                      matchedPayment?.salesName ||
-                      users.find((u) => u.id === matchedPayment?.sales_rep_id)?.name ||
                       users.find((u) => u.id === (client.assignedTo || client.salesRep))?.name ||
                       (client as any).salesName ||
+                      matchedPayment?.salesName ||
+                      users.find((u) => u.id === matchedPayment?.sales_rep_id)?.name ||
                       'Unassigned';
                     const filteredCatalogPackages = packages.filter(cp => {
                       if (!pkgSearchFilter.trim()) return true;

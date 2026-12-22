@@ -209,7 +209,7 @@ export default function CoachSchedule({
         coachId: currentUser.id,
         days: toSave,
         updatedAt: new Date().toISOString(),
-      });
+      }, { merge: true });
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
     } catch (err) {
@@ -598,8 +598,9 @@ export default function CoachSchedule({
         isBlocked,
         dedicatedType,
         sessions: slotSessions,
-        capacity
-      });
+        capacity,
+        ...(blockRuleLabel ? { blockLabel: blockRuleLabel } : {}),
+      } as any);
 
       startTotalM += duration;
     }
@@ -686,6 +687,33 @@ export default function CoachSchedule({
 
     const bookingDateStr = format(selectedDate, 'yyyy-MM-dd');
     const ent = getClientPtEntitlement(client);
+
+    // Item 5: Local shift/block/double-booking check (also enforced server-side in Worker with HTTP 409)
+    const slotKey = `${assignSlot.startTime}-${assignSlot.endTime}`;
+    const isSlotBlockedLocally =
+      (currentDayConfig.blockedSlots || []).includes(slotKey) ||
+      (currentDayConfig.blockedSlots || []).includes(assignSlot.startTime) ||
+      currentDayConfig.slotRules?.[assignSlot.startTime]?.type === 'Break' ||
+      currentDayConfig.slotRules?.[slotKey]?.type === 'Break';
+    if (isSlotBlockedLocally) {
+      setBookingError(`Cannot book ${assignSlot.startTime}–${assignSlot.endTime}: this slot is marked as a Break / Prayer / Blocked period.`);
+      return;
+    }
+    const existingSameTime = sessions.filter((s) => {
+      if (s.status === 'Cancelled') return false;
+      const d = toValidDate(s.date);
+      const matchesDate = d ? isSameDay(d, selectedDate) : String(s.date || '').startsWith(bookingDateStr);
+      return matchesDate && String(s.startTime || '').slice(0, 5) === assignSlot.startTime.slice(0, 5);
+    });
+    if (existingSameTime.some((s) => s.clientId === client.id)) {
+      setBookingError(`${client.name} already has a session booked at ${assignSlot.startTime} on ${bookingDateStr}.`);
+      return;
+    }
+    const maxCap = selectedSessionType === 'Partner' ? 2 : selectedSessionType === 'Small Group' ? 6 : selectedSessionType === 'Class' ? 25 : 1;
+    if (existingSameTime.length >= maxCap) {
+      setBookingError(`Double-booking blocked: ${assignSlot.startTime} is already at capacity (${existingSameTime.length}/${maxCap}).`);
+      return;
+    }
 
     if (isInzan && selectedSessionType !== 'Class') {
       if (!ent.hasEntitlement) {

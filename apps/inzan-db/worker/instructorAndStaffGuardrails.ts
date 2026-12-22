@@ -192,6 +192,15 @@ export interface StaffHistoryCountsWorker {
   auditLogs: number;
   assignedClients: number;
   tasks: number;
+  leads?: number;
+  classBookings?: number;
+  callCenterLog?: number;
+  expenses?: number;
+  juiceBarOrders?: number;
+  freezeRequests?: number;
+  pendingApprovals?: number;
+  salesTransferLogs?: number;
+  trainerTransferLogs?: number;
 }
 
 export function buildStaffHistorySummaryWorker(
@@ -199,9 +208,22 @@ export function buildStaffHistorySummaryWorker(
   userData: Record<string, unknown> | null,
   counts: StaffHistoryCountsWorker
 ) {
-  const lastSeenRaw = userData?.lastSeen;
-  const lastSeen = typeof lastSeenRaw === 'string' && lastSeenRaw.trim().length > 0 ? lastSeenRaw : null;
-  const hasSignedIn = Boolean(lastSeen);
+  const strOrNull = (v: unknown) => (typeof v === 'string' && v.trim().length > 0 ? v.trim() : null);
+  const lastSeen = strOrNull(userData?.lastSeen) || strOrNull(userData?.lastLoginAt) || strOrNull(userData?.lastSignInAt);
+  const hasPasswordChanged = userData?.mustChangePassword === false && Boolean(strOrNull(userData?.passwordChangedAt));
+  const hasSignedIn = Boolean(lastSeen) || hasPasswordChanged;
+
+  const extra = {
+    leads: counts.leads ?? 0,
+    classBookings: counts.classBookings ?? 0,
+    callCenterLog: counts.callCenterLog ?? 0,
+    expenses: counts.expenses ?? 0,
+    juiceBarOrders: counts.juiceBarOrders ?? 0,
+    freezeRequests: counts.freezeRequests ?? 0,
+    pendingApprovals: counts.pendingApprovals ?? 0,
+    salesTransferLogs: counts.salesTransferLogs ?? 0,
+    trainerTransferLogs: counts.trainerTransferLogs ?? 0,
+  };
 
   const reasons: string[] = [];
   if (hasSignedIn) reasons.push('Account has signed in before');
@@ -213,6 +235,15 @@ export function buildStaffHistorySummaryWorker(
   if (counts.auditLogs > 0) reasons.push(`${counts.auditLogs} audit log entr${counts.auditLogs === 1 ? 'y' : 'ies'}`);
   if (counts.assignedClients > 0) reasons.push(`${counts.assignedClients} assigned member${counts.assignedClients === 1 ? '' : 's'}/lead${counts.assignedClients === 1 ? '' : 's'}`);
   if (counts.tasks > 0) reasons.push(`${counts.tasks} task${counts.tasks === 1 ? '' : 's'}`);
+  if (extra.leads > 0) reasons.push(`${extra.leads} assigned lead${extra.leads === 1 ? '' : 's'}`);
+  if (extra.classBookings > 0) reasons.push(`${extra.classBookings} class booking${extra.classBookings === 1 ? '' : 's'}`);
+  if (extra.callCenterLog > 0) reasons.push(`${extra.callCenterLog} call center log${extra.callCenterLog === 1 ? '' : 's'}`);
+  if (extra.expenses > 0) reasons.push(`${extra.expenses} expense${extra.expenses === 1 ? '' : 's'}`);
+  if (extra.juiceBarOrders > 0) reasons.push(`${extra.juiceBarOrders} juice bar order${extra.juiceBarOrders === 1 ? '' : 's'}`);
+  if (extra.freezeRequests > 0) reasons.push(`${extra.freezeRequests} freeze request${extra.freezeRequests === 1 ? '' : 's'}`);
+  if (extra.pendingApprovals > 0) reasons.push(`${extra.pendingApprovals} approval record${extra.pendingApprovals === 1 ? '' : 's'}`);
+  if (extra.salesTransferLogs > 0) reasons.push(`${extra.salesTransferLogs} sales transfer log${extra.salesTransferLogs === 1 ? '' : 's'}`);
+  if (extra.trainerTransferLogs > 0) reasons.push(`${extra.trainerTransferLogs} trainer transfer log${extra.trainerTransferLogs === 1 ? '' : 's'}`);
 
   const totalRecords =
     counts.attendance +
@@ -222,17 +253,324 @@ export function buildStaffHistorySummaryWorker(
     counts.notes +
     counts.auditLogs +
     counts.assignedClients +
-    counts.tasks;
+    counts.tasks +
+    extra.leads +
+    extra.classBookings +
+    extra.callCenterLog +
+    extra.expenses +
+    extra.juiceBarOrders +
+    extra.freezeRequests +
+    extra.pendingApprovals +
+    extra.salesTransferLogs +
+    extra.trainerTransferLogs;
 
   return {
     userId,
     hasSignedIn,
     lastSeen,
-    counts,
+    counts: { ...counts, ...extra },
     totalRecords,
     canDelete: reasons.length === 0,
     reasons,
   };
+}
+
+// ── Coach / Instructor Strict Scoping Helpers ──
+export function isStrictCoachOrInstructorProfile(profile: {
+  role?: string | null;
+  isAdmin?: boolean;
+  isFitnessManager?: boolean;
+  isSgfOwner?: boolean;
+} | null | undefined): boolean {
+  if (!profile) return false;
+  if (profile.isAdmin || profile.isFitnessManager || profile.isSgfOwner) return false;
+  const r = String(profile.role || '').toLowerCase().trim();
+  return r === 'coach' || r === 'instructor';
+}
+
+export function ptSessionOwnedByCoach(
+  sessionData: Record<string, unknown> | null | undefined,
+  identity: { uid: string; coachId?: string; coachDocId?: string; name?: string }
+): boolean {
+  if (!sessionData) return false;
+  const candidates = [
+    identity.uid,
+    identity.coachId,
+    identity.coachDocId,
+  ]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+  const fields = [
+    sessionData.coachId,
+    sessionData.coachUid,
+    sessionData.trainerId,
+    sessionData.instructorId,
+  ]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+  for (const f of fields) {
+    if (candidates.includes(f)) return true;
+  }
+  const nameLower = String(identity.name || '').trim().toLowerCase();
+  if (nameLower) {
+    const sn = String(sessionData.coachName || sessionData.trainerName || sessionData.instructorName || '')
+      .trim()
+      .toLowerCase();
+    if (sn && sn === nameLower) return true;
+  }
+  return false;
+}
+
+export function clientOnCoachRoster(
+  clientData: Record<string, unknown> | null | undefined,
+  identity: { uid: string; coachId?: string; coachDocId?: string; name?: string },
+  extraBookedClientIds?: Set<string>,
+  clientDocId?: string
+): boolean {
+  if (clientDocId && extraBookedClientIds?.has(clientDocId)) return true;
+  if (!clientData) return false;
+  const idSet = new Set(
+    [identity.uid, identity.coachId, identity.coachDocId]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const coachIdFields = [
+    clientData.assignedCoachId,
+    clientData.coachId,
+    clientData.trainerId,
+    clientData.ptCoachId,
+  ];
+  for (const v of coachIdFields) {
+    const s = String(v || '').trim().toLowerCase();
+    if (s && idSet.has(s)) return true;
+  }
+  const nameLower = String(identity.name || '').trim().toLowerCase();
+  if (nameLower) {
+    const cname = String(clientData.assignedCoachName || clientData.coachName || clientData.trainerName || '')
+      .trim()
+      .toLowerCase();
+    if (cname && cname === nameLower) return true;
+  }
+  return false;
+}
+
+// ── Sales Rep Alias & Ownership Helpers ──
+export const REP_CANONICAL_ALIASES_WORKER: Record<string, string[]> = {
+  'abdelrahman simary': ['simary', 'a.simary', 'abdelrahman simary', 'simary@inzan.com'],
+  'abdelrhman adel': ['a.adel', '3abkar', 'abkar', 'akar', 'abdelrahman adel', 'abdelrhman adel', 'a.adel@inzan.com'],
+  'sherif ramadan': ['sherif', 'sherif ramadan', 's.ramadan'],
+  'kristen jacob': ['kristen', 'kristen jacob', 'christine'],
+  'marwan emad': ['marwan', 'marwan emad'],
+  'khaled afifi': ['mr.khalid', 'mr.khaled', 'khaled afifi', 'khaled afiifi', 'khaled-afifi@inzanathletics.com'],
+  'ahmed abdelsalam': ['a.abdelsalam', 'medo', 'ahmed abdelsalam'],
+  'hazem tarek': ['hazem', 'hazem tarek'],
+};
+
+export function buildSalesScopeIdentitiesWorker(profile: {
+  uid: string;
+  email?: string;
+  name?: string;
+}): string[] {
+  const out = new Set<string>();
+  const add = (v?: string | null) => {
+    const s = String(v || '').trim().toLowerCase();
+    if (s) out.add(s);
+  };
+  add(profile.uid);
+  add(profile.email);
+  add(profile.name);
+  const nameNorm = String(profile.name || '').trim().toLowerCase();
+  for (const [canon, aliases] of Object.entries(REP_CANONICAL_ALIASES_WORKER)) {
+    if (nameNorm === canon || aliases.includes(nameNorm) || aliases.includes(String(profile.email || '').trim().toLowerCase())) {
+      add(canon);
+      for (const a of aliases) add(a);
+    }
+  }
+  return Array.from(out);
+}
+
+export function isRecordOwnedBySalesIdentities(
+  docData: Record<string, unknown> | null | undefined,
+  identities: string[]
+): boolean {
+  if (!docData || identities.length === 0) return false;
+  const set = new Set(identities.map((x) => x.trim().toLowerCase()).filter(Boolean));
+  const fields = [
+    docData.assignedTo,
+    docData.salesRep,
+    docData.sales_rep,
+    docData.sales_rep_id,
+    docData.salesName,
+    docData.salesRepName,
+    docData.collectedById,
+    docData.ownerId,
+  ];
+  for (const f of fields) {
+    const s = String(f || '').trim().toLowerCase();
+    if (s && set.has(s)) return true;
+  }
+  return false;
+}
+
+// ── Coach Shift, Prayer/Break Blocks, One-Off Blocks & Double-Booking Guard ──
+function parseHmToMinutes(hm?: unknown): number | null {
+  if (typeof hm !== 'string') return null;
+  const m = hm.trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(min) || h < 0 || h > 24 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
+function getWeekdayNameFromYmd(ymd: string): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1));
+  return ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'][dt.getUTCDay()] || 'monday';
+}
+
+export function checkTimeRangesOverlap(aStart: number, aEnd: number, bStart: number, bEnd: number): boolean {
+  return aStart < bEnd && bStart < aEnd;
+}
+
+export function checkCoachSlotAgainstScheduleWorker(
+  scheduleData: Record<string, unknown> | null | undefined,
+  input: { date: string; startTime: string; endTime?: string }
+): { allowed: boolean; reason?: string } {
+  if (!scheduleData) return { allowed: true };
+  const sMin = parseHmToMinutes(input.startTime);
+  if (sMin === null) return { allowed: true };
+  const eMin = parseHmToMinutes(input.endTime) ?? sMin + 60;
+
+  // 1. Check one-off date-specific blocks
+  const oneOffBlocks = Array.isArray(scheduleData.oneOffBlocks)
+    ? (scheduleData.oneOffBlocks as Array<Record<string, unknown>>)
+    : [];
+  for (const blk of oneOffBlocks) {
+    if (String(blk?.date || '').slice(0, 10) !== input.date.slice(0, 10)) continue;
+    const bs = parseHmToMinutes(blk?.startTime);
+    const be = parseHmToMinutes(blk?.endTime) ?? (bs !== null ? bs + 60 : null);
+    if (bs !== null && be !== null && checkTimeRangesOverlap(sMin, eMin, bs, be)) {
+      const label = String(blk?.label || blk?.category || 'Blocked').trim();
+      return { allowed: false, reason: `Slot is blocked on ${input.date} (${label}).` };
+    }
+  }
+
+  // 2. Check weekday recurring shift + break/prayer blocks
+  const days = scheduleData.days as Record<string, Record<string, unknown>> | undefined;
+  const weekday = getWeekdayNameFromYmd(input.date);
+  const dayCfg = days?.[weekday];
+  if (dayCfg) {
+    if (dayCfg.enabled === false) {
+      return { allowed: false, reason: `Coach is off shift on ${weekday}.` };
+    }
+    const shiftStart = parseHmToMinutes(dayCfg.startTime);
+    const shiftEnd = parseHmToMinutes(dayCfg.endTime);
+    if (shiftStart !== null && shiftEnd !== null && (sMin < shiftStart || eMin > shiftEnd)) {
+      return {
+        allowed: false,
+        reason: `Outside coach shift hours (${dayCfg.startTime}–${dayCfg.endTime}).`,
+      };
+    }
+    const blockedSlots = Array.isArray(dayCfg.blockedSlots) ? dayCfg.blockedSlots : [];
+    for (const bsEntry of blockedSlots) {
+      if (typeof bsEntry === 'string') {
+        const parts = bsEntry.split('-');
+        const bs = parseHmToMinutes(parts[0]);
+        const be = parseHmToMinutes(parts[1]) ?? (bs !== null ? bs + 60 : null);
+        if (bs !== null && be !== null && checkTimeRangesOverlap(sMin, eMin, bs, be)) {
+          return { allowed: false, reason: `Slot is blocked (${bsEntry}).` };
+        }
+      } else if (bsEntry && typeof bsEntry === 'object') {
+        const bObj = bsEntry as Record<string, unknown>;
+        const bs = parseHmToMinutes(bObj.startTime);
+        const be = parseHmToMinutes(bObj.endTime) ?? (bs !== null ? bs + 30 : null);
+        if (bs !== null && be !== null && checkTimeRangesOverlap(sMin, eMin, bs, be)) {
+          return { allowed: false, reason: `Slot is blocked (${String(bObj.label || 'Break / Prayer')}).` };
+        }
+      }
+    }
+    const extraRules = [
+      ...(Array.isArray(dayCfg.breakBlocks) ? (dayCfg.breakBlocks as Array<Record<string, unknown>>) : []),
+      ...(Array.isArray(dayCfg.prayerBlocks) ? (dayCfg.prayerBlocks as Array<Record<string, unknown>>) : []),
+      ...(Array.isArray(scheduleData.prayerBlocks) ? (scheduleData.prayerBlocks as Array<Record<string, unknown>>) : []),
+      ...(Array.isArray(scheduleData.breakBlocks) ? (scheduleData.breakBlocks as Array<Record<string, unknown>>) : []),
+    ];
+    for (const blk of extraRules) {
+      if (blk?.enabled === false) continue;
+      const bs = parseHmToMinutes(blk?.startTime);
+      const be = parseHmToMinutes(blk?.endTime) ?? (bs !== null ? bs + 30 : null);
+      if (bs !== null && be !== null && checkTimeRangesOverlap(sMin, eMin, bs, be)) {
+        return { allowed: false, reason: `Slot is blocked (${String(blk?.label || 'Break / Prayer')}).` };
+      }
+    }
+  }
+  return { allowed: true };
+}
+
+// ── SGF Academy Scope & Instructor Attribution Guardrails (Items 12 & 12b) ──
+const SGF_POSITIVE_REGEX_WORKER =
+  /\b(sgf|mma|kick[\s-]?boxing|boxing|jiu[\s-]?jitsu|bjj|muay\s*thai|muy\s*thai|muythai|wing\s*chun|grappling|wrestling|fighter|combat|martial\s*arts?)\b/i;
+
+const SGF_EXCLUSION_REGEX_WORKER =
+  /\b(physio|physiotherapy|cure\s*clinic|chiro|nutrition|diet|inbody|visbody|kitchen|smoothie|shake|coffee|pt\s*only|personal\s*training|pilates|ballet|gymnastics?|calisthenics|flexibility|afro\s*danc(?:e|ing)|peachy|inversion|jump\s*rope|jumprope|jumprobe|yoga|spinning|zumba|bootcamp|crossfit|hyrox|hiit|functional|mobility|stretch)\b/i;
+
+export function isSgfPackageTextWorker(name?: unknown, category?: unknown): boolean {
+  const catLower = String(category || '').trim().toLowerCase();
+  if (catLower === 'sgf' || catLower === 'sgf academy' || catLower === 'mma' || catLower.includes('sgf')) {
+    return true;
+  }
+  const combined = `${String(name || '')} ${String(category || '')}`.trim();
+  if (!combined) return false;
+  if (SGF_EXCLUSION_REGEX_WORKER.test(combined) && !/\bsgf\b/i.test(combined)) return false;
+  return SGF_POSITIVE_REGEX_WORKER.test(combined);
+}
+
+export function isSgfUserOwnerWorker(userData: Record<string, unknown> | null | undefined): boolean {
+  if (!userData) return false;
+  const role = String(userData.role || '').trim().toLowerCase();
+  if (role === 'sgf_owner') return true;
+  const email = String(userData.email || '').trim().toLowerCase();
+  if (email === 'ezzat-heidar@inzanathletics.com') return true;
+  const tpl = String(userData.permissionTemplateId || '').trim().toLowerCase();
+  if (tpl.includes('sgf')) return true;
+  const title = String(userData.jobTitle || '').trim().toLowerCase();
+  if (title.includes('sgf') && title.includes('owner')) return true;
+  return false;
+}
+
+export function isSgfCoachWorker(userData: Record<string, unknown> | null | undefined): boolean {
+  if (!userData) return false;
+  if (userData.academyScope === 'sgf' || userData.isSgfInstructor === true) return true;
+  const dept = String(userData.department || '').trim().toLowerCase();
+  return dept === 'sgf academy' || dept === 'sgf';
+}
+
+export function validateSgfInstructorRequiredWorker(
+  col: string,
+  data: Record<string, unknown>,
+  options: { allowPendingSettlement?: boolean } = {}
+): { allowed: boolean; status?: number; reason?: string } {
+  const isSgfPay =
+    col === 'payments' &&
+    isSgfPackageTextWorker(data.packageType || data.packageName, data.packageCategory || data.package_category_type || data.academyScope);
+  const isSgfClass =
+    col === 'classSchedules' &&
+    (data.academyScope === 'sgf' || isSgfPackageTextWorker(data.name || data.title, data.category));
+  if (!isSgfPay && !isSgfClass) return { allowed: true };
+  if (options.allowPendingSettlement && data.instructorPendingSettlement === true) {
+    return { allowed: true };
+  }
+  const hasInst = [data.instructorName, data.instructorId, data.coachName, data.coachId, data.instructor]
+    .some((v) => typeof v === 'string' && v.trim().length > 0 && v.trim() !== '-' && v.trim() !== '—');
+  if (!hasInst) {
+    return {
+      allowed: false,
+      status: 400,
+      reason: 'Instructor is required for every SGF payment and class.',
+    };
+  }
+  return { allowed: true };
 }
 
 // ── Strict Earth's Kitchen Admin Isolation Guardrails ──

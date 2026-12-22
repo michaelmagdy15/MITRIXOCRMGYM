@@ -257,10 +257,22 @@ export function calculatePTBalanceTransition(
     }
   }
 
+  const syncedPtRem = typeof updatedRemaining === 'number' ? Math.max(0, updatedRemaining) : undefined;
   return {
     clientUpdates: {
       ...(packages.length > 0 ? { packages } : {}),
-      ...(delta !== 0 ? { sessionsRemaining: updatedRemaining, usedSessions: updatedUsed } : {}),
+      ...(delta !== 0
+        ? {
+            sessionsRemaining: updatedRemaining,
+            usedSessions: updatedUsed,
+            ...(syncedPtRem !== undefined
+              ? {
+                  ptSessionsRemaining: syncedPtRem,
+                  paidPtSessionsRemaining: syncedPtRem,
+                }
+              : {}),
+          }
+        : {}),
       ...(updatedMembershipExpiry ? { membershipExpiry: updatedMembershipExpiry } : {}),
     },
     actionTaken: action,

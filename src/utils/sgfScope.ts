@@ -8,7 +8,7 @@ import { isWrongEntryPackage } from './memberLifecycle';
 export type SgfDateRange = 'today' | 'week' | 'month' | 'quarter' | 'year' | 'all';
 
 const SGF_POSITIVE_REGEX =
-  /\b(sgf|mma|kick[\s-]?boxing|boxing|jiu[\s-]?jitsu|bjj|muay\s*thai|grappling|wrestling|fighter|combat|martial\s*arts?)\b/i;
+  /\b(sgf|mma|kick[\s-]?boxing|boxing|jiu[\s-]?jitsu|bjj|muay\s*thai|muy\s*thai|muythai|wing\s*chun|grappling|wrestling|fighter|combat|martial\s*arts?)\b/i;
 
 const SGF_EXCLUSION_REGEX =
   /\b(physio|physiotherapy|cure\s*clinic|chiro|nutrition|diet|inbody|visbody|kitchen|smoothie|shake|coffee|pt\s*only|personal\s*training|pilates|ballet|gymnastics?|calisthenics|flexibility|afro\s*danc(?:e|ing)|peachy|inversion|jump\s*rope|jumprope|jumprobe|yoga|spinning|zumba|bootcamp|crossfit|hyrox|hiit|functional|mobility|stretch)\b/i;

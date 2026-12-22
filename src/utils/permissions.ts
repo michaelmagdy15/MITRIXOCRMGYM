@@ -963,7 +963,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
     'coaches.cancel_pt': true,
     'coaches.complete_pt': true,
     'coaches.view_payouts': true,
-    'members.view': true,
+    'members.view': false,
     'attendance.view': true,
     'operations.workout_library': true,
     'tasks.view': true
@@ -1335,6 +1335,7 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
       'coaches.view_payouts': true,
       'members.edit_profile': true,
       'packages.view': true,
+      'operations.workout_library': true,
       'reports.view_basic': true
     }
   },
@@ -1353,8 +1354,9 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
       'coaches.cancel_pt': true,
       'coaches.complete_pt': true,
       'coaches.view_payouts': true,
-      'members.view': true,
-      'attendance.view': true
+      'members.view': false,
+      'attendance.view': true,
+      'operations.workout_library': true
     }
   },
   {

@@ -1021,3 +1021,50 @@ button,
     padding-right: 0.625rem !important;
   }
 }
+
+/* Audio 2 — INZAN Athletics Button Color Palette Harmonization (4 colors max):
+ * 1. Brand Primary (obsidian/white)
+ * 2. Neutral / Secondary (slate/muted)
+ * 3. Success / Confirm (emerald)
+ * 4. Destructive / Danger (rose)
+ * Scoped strictly to [data-tenant-theme="inzanathletics"] so Strike Gym is untouched.
+ */
+[data-tenant-theme="inzanathletics"] button:is(
+  [class*="bg-purple-"],
+  [class*="bg-violet-"],
+  [class*="bg-indigo-"],
+  [class*="bg-sky-"],
+  [class*="bg-cyan-"],
+  [class*="bg-teal-"],
+  [class*="bg-blue-"],
+  [class*="bg-pink-"],
+  [class*="bg-fuchsia-"]
+):not([class*="/"]) {
+  background-color: var(--primary) !important;
+  color: var(--primary-foreground) !important;
+  border-color: var(--primary) !important;
+}
+
+[data-tenant-theme="inzanathletics"] button:is(
+  [class*="bg-orange-"],
+  [class*="bg-yellow-"],
+  [class*="bg-lime-"]
+):not([class*="/"]) {
+  background-color: var(--secondary) !important;
+  color: var(--secondary-foreground) !important;
+  border-color: var(--border) !important;
+}
+
+[data-tenant-theme="inzanathletics"] button:is(
+  [class*="border-purple-"],
+  [class*="border-violet-"],
+  [class*="border-indigo-"],
+  [class*="border-pink-"],
+  [class*="border-fuchsia-"],
+  [class*="border-cyan-"],
+  [class*="border-sky-"],
+  [class*="border-teal-"]
+) {
+  border-color: var(--border) !important;
+  color: var(--foreground) !important;
+}

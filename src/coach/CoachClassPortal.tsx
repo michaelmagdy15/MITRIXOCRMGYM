@@ -86,7 +86,8 @@ export default function CoachClassPortal() {
   }, [currentUser?.id, currentUser?.coachId, currentUser?.name]);
 
   useEffect(() => {
-    // Pre-fetch all clients to map memberId -> Name
+    // Only Fitness Managers need client lookup map here; regular coaches/instructors use scoped InstructorPortal
+    if (!isFitnessManager) return;
     const fetchClients = async () => {
       try {
         const q = query(collection(db, 'clients'), where('status', '!=', 'Lead'));

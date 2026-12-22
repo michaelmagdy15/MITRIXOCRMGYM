@@ -37,6 +37,8 @@ import { TRANSFER_ACCOUNT_PRESET } from './utils/liveWorkoutSync';
 import { useAppContext } from './context';
 import { PermissionTemplatesTab } from './components/PermissionTemplatesTab';
 import { PermissionMatrixEditor } from './components/PermissionMatrixEditor';
+import { BulkStaffImportModal } from './components/BulkStaffImportModal';
+import { StaffCoachMappingModal } from './components/StaffCoachMappingModal';
 import { 
   syncLegacyFlags, 
   DEFAULT_ROLE_PERMISSIONS, 
@@ -73,6 +75,8 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
   const showAdvancedMatrix = features?.advancedPermissionMatrix !== false;
   const showDepartmentOrg = features?.commercialGymWorkspaces !== undefined ? features.commercialGymWorkspaces : isInzan;
   const [isInviteOpen, setIsInviteOpen] = useState(false);
+  const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
+  const [isCoachMappingOpen, setIsCoachMappingOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteName, setInviteName] = useState('');
   const [invitePhone, setInvitePhone] = useState('');
@@ -169,11 +173,19 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
   const [staffSearchQuery, setStaffSearchQuery] = useState('');
   const [staffRoleFilter, setStaffRoleFilter] = useState<string>('all');
   const [staffBranchFilter, setStaffBranchFilter] = useState<string>('all');
-  const [staffStatusFilter, setStaffStatusFilter] = useState<'working' | 'nonworking' | 'all'>('working');
+  const [staffStatusFilter, setStaffStatusFilter] = useState<'working' | 'nonworking' | 'never_logged_in' | 'all'>('working');
   const [staffHygieneFilter, setStaffHygieneFilter] = useState<'all' | 'ghost'>('all');
 
+  const hasEverSignedIn = (u: User) => Boolean(u.lastSeen || (u as any).lastLoginAt || (u as any).lastSignInAt);
   const workingUsersCount = React.useMemo(() => users.filter(u => !isArchivedStaff(u)).length, [users]);
   const archivedUsersCount = React.useMemo(() => users.filter(u => isArchivedStaff(u)).length, [users]);
+  const neverLoggedInCount = React.useMemo(() => users.filter(u => !isArchivedStaff(u) && !hasEverSignedIn(u)).length, [users]);
+  const availableBranches = React.useMemo(() => {
+    const set = new Set<string>(branches.filter(Boolean));
+    users.forEach(u => { if (u.branch && u.branch.trim()) set.add(u.branch.trim()); });
+    if (isInzan) set.add('Garden 8');
+    return Array.from(set).sort();
+  }, [branches, users, isInzan]);
 
   const ghostAccountsCount = React.useMemo(
     () => users.filter(u => !isArchivedStaff(u) && isGhostOrUnassignedTeamMember(u)).length,
@@ -184,16 +196,33 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
     const q = staffSearchQuery.trim().toLowerCase();
     return users.filter(u => {
       const archived = isArchivedStaff(u);
+      const loggedIn = hasEverSignedIn(u);
       if (staffRoleFilter !== 'all' && u.role !== staffRoleFilter) return false;
-      if (staffBranchFilter !== 'all' && (u.branch || '') !== staffBranchFilter) return false;
+      if (staffBranchFilter === '__unassigned__') {
+        if (u.branch && u.branch.trim()) return false;
+      } else if (staffBranchFilter !== 'all') {
+        const matchesPrimary = (u.branch || '').trim() === staffBranchFilter;
+        const matchesAllowed = Array.isArray((u as any).allowedBranches) && (u as any).allowedBranches.includes(staffBranchFilter);
+        if (!matchesPrimary && !matchesAllowed) return false;
+      }
       if (staffStatusFilter === 'working' && archived) return false;
       if (staffStatusFilter === 'nonworking' && !archived) return false;
+      if (staffStatusFilter === 'never_logged_in' && (archived || loggedIn)) return false;
       if (staffHygieneFilter === 'ghost' && !isGhostOrUnassignedTeamMember(u)) return false;
       if (!q) return true;
       const hay = `${u.name || ''} ${u.email || ''} ${u.phone || ''} ${u.role || ''} ${u.department || ''} ${u.jobTitle || ''} ${u.branch || ''}`.toLowerCase();
       return hay.includes(q);
     });
   }, [users, staffSearchQuery, staffRoleFilter, staffBranchFilter, staffStatusFilter, staffHygieneFilter]);
+
+  const hiddenSearchMatchesCount = React.useMemo(() => {
+    const q = staffSearchQuery.trim().toLowerCase();
+    if (!q || staffStatusFilter === 'all') return 0;
+    const totalMatches = users.filter(u =>
+      `${u.name || ''} ${u.email || ''} ${u.phone || ''} ${u.role || ''} ${u.department || ''} ${u.jobTitle || ''} ${u.branch || ''}`.toLowerCase().includes(q)
+    ).length;
+    return Math.max(0, totalMatches - filteredStaffUsers.length);
+  }, [users, staffSearchQuery, staffStatusFilter, filteredStaffUsers.length]);
 
   const [performanceUser, setPerformanceUser] = useState<User | null>(null);
 
@@ -376,13 +405,12 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
       allUsers.forEach((u: User) => {
         if (u.role !== 'client' && u.role !== 'coach') return;
         let match = false;
-        
+
         if (/^\d+$/.test(term)) {
-          match = String(u.clientRecordId) === term || String(u.coachId) === term;
-        } else if (u.email?.toLowerCase() === termLower) {
-          match = true;
-        } else if (u.name?.startsWith(capitalizedTerm)) {
-          match = true;
+          match = String(u.clientRecordId || '') === term || String(u.coachId || '') === term || String(u.phone || '').includes(term);
+        } else {
+          const hay = `${u.name || ''} ${u.email || ''} ${u.clientRecordId || ''} ${u.coachId || ''}`.toLowerCase();
+          match = hay.includes(termLower);
         }
 
         if (match && !results.some(r => r.id === u.id)) {
@@ -731,10 +759,30 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                       </Button>
                     )
                   )}
+                  <Button type="button" variant="outline" onClick={() => setIsCoachMappingOpen(true)} className="h-10 rounded-xl shrink-0 text-xs font-semibold">
+                    <Dumbbell className="mr-1.5 h-4 w-4" /> Map Staff → Coach
+                  </Button>
+                  <Button type="button" variant="outline" onClick={() => setIsBulkImportOpen(true)} className="h-10 rounded-xl shrink-0 text-xs font-semibold">
+                    <Layers className="mr-1.5 h-4 w-4" /> Bulk Import CSV
+                  </Button>
                   <Button onClick={openInviteModal} className="h-10 rounded-xl shrink-0">
                     <Plus className="mr-2 h-4 w-4" /> Invite User
                   </Button>
                 </div>
+
+                <BulkStaffImportModal
+                  open={isBulkImportOpen}
+                  onOpenChange={setIsBulkImportOpen}
+                  existingEmails={new Set(users.map(u => (u.email || '').trim().toLowerCase()).filter(Boolean))}
+                  defaultBranch={isInzan ? 'Garden 8' : (branches[0] || '')}
+                  inviteUser={inviteUser as any}
+                />
+                <StaffCoachMappingModal
+                  open={isCoachMappingOpen}
+                  onOpenChange={setIsCoachMappingOpen}
+                  users={users}
+                  updateUser={updateUser}
+                />
 
                 <Dialog open={isInviteOpen} onOpenChange={setIsInviteOpen}>
                   <DialogContent className="w-[min(96vw,1380px)] !max-w-[calc(100vw-1.5rem)] h-[92dvh] max-h-[92dvh] p-0 flex flex-col gap-0 rounded-3xl border shadow-2xl bg-background overflow-hidden">
@@ -1217,26 +1265,28 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
               <option value="rep">Sales / Rep</option>
               <option value="coach">Coach (PT)</option>
               <option value="instructor">Instructor (Classes)</option>
+              <option value="sgf_owner">SGF Academy Owner</option>
               <option value="fitness_manager">Fitness Manager</option>
+              <option value="studio_manager">Studio Manager</option>
+              <option value="kitchen">Earth's Kitchen</option>
               <option value="manager">Manager</option>
               <option value="admin">Admin</option>
               <option value="crm_admin">CRM Admin</option>
               <option value="super_admin">Super Admin</option>
             </select>
 
-            {!(isInzan || branches.length <= 1) && (
-              <select
-                value={staffBranchFilter}
-                onChange={(e) => setStaffBranchFilter(e.target.value)}
-                className="h-10 rounded-lg border border-border/60 bg-muted/30 px-3 text-xs sm:text-sm font-medium focus:outline-none focus:ring-1 focus:ring-primary"
-                aria-label="Filter by branch"
-              >
-                <option value="all">All Branches</option>
-                {branches.map(b => (
-                  <option key={b} value={b}>{b}</option>
-                ))}
-              </select>
-            )}
+            <select
+              value={staffBranchFilter}
+              onChange={(e) => setStaffBranchFilter(e.target.value)}
+              className="h-10 rounded-lg border border-border/60 bg-muted/30 px-3 text-xs sm:text-sm font-medium focus:outline-none focus:ring-1 focus:ring-primary"
+              aria-label="Filter by branch"
+            >
+              <option value="all">All Branches</option>
+              {availableBranches.map(b => (
+                <option key={b} value={b}>{b}</option>
+              ))}
+              <option value="__unassigned__">Unassigned Branch</option>
+            </select>
 
             <select
               value={staffStatusFilter}
@@ -1244,10 +1294,23 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
               className="h-10 rounded-lg border border-border/60 bg-muted/30 px-3 text-xs sm:text-sm font-bold focus:outline-none focus:ring-1 focus:ring-primary"
               aria-label="Filter by employment status"
             >
-              <option value="working">Working Only ({workingUsersCount})</option>
+              <option value="working">Active / Working ({workingUsersCount})</option>
+              <option value="never_logged_in">Never Logged In ({neverLoggedInCount})</option>
               <option value="nonworking">Non-Working / Archived ({archivedUsersCount})</option>
               <option value="all">All Statuses ({users.length})</option>
             </select>
+
+            {hiddenSearchMatchesCount > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setStaffStatusFilter('all')}
+                className="h-9 text-xs font-semibold text-amber-600 border-amber-500/40"
+              >
+                Show {hiddenSearchMatchesCount} hidden match{hiddenSearchMatchesCount === 1 ? '' : 'es'} in All Statuses
+              </Button>
+            )}
 
             {isInzan && (
               <Button
@@ -1902,13 +1965,8 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                               variant="ghost"
                               size="icon"
                               className="text-destructive hover:bg-destructive/10"
-                              onClick={() => {
-                                if (window.confirm(`Delete ${user.role === 'coach' ? 'coach' : 'client'} portal account for ${user.name}?\n\nThis removes their login access and cannot be undone.`)) {
-                                  deleteUser(user.id);
-                                  setSearchResults(prev => prev.filter(r => r.id !== user.id));
-                                }
-                              }}
-                              title="Delete portal account"
+                              onClick={() => handleOpenDeleteCheck(user)}
+                              title="Check history & safely archive or delete account"
                             >
                               <Trash2 className="h-4 w-4" />
                             </Button>

@@ -21,6 +21,7 @@ import PayoutCalculator from './components/PayoutCalculator';
 import { FitnessAssessmentQueue } from './components/FitnessAssessmentQueue';
 import { GymPayrollHub } from './components/GymPayrollHub';
 import { BulkCoachAssignmentModal } from './components/BulkCoachAssignmentModal';
+import { CoachesFreeNowCard } from './components/CoachesFreeNowCard';
 import {
   CoachRosterSchedulerModal,
   CoachRosterSchedulerPanel,
@@ -156,7 +157,14 @@ export default function Coaches() {
 
   const confirmDelete = async () => {
     if (coachToDelete) {
-      await deleteCoach(coachToDelete);
+      const target = coaches.find(c => c.id === coachToDelete);
+      const hasLinkedUser = Boolean(target?.userId);
+      if (hasLinkedUser) {
+        // Archive coach by default instead of hard-deleting historical profile
+        await updateCoach(coachToDelete, { active: false, status: 'Inactive' } as any);
+      } else {
+        await deleteCoach(coachToDelete);
+      }
       setCoachToDelete(null);
     }
   };
@@ -216,7 +224,7 @@ export default function Coaches() {
         coachId: coachUserId,
         days: coachSchedule,
         updatedAt: new Date().toISOString(),
-      });
+      }, { merge: true });
       alert("Coach schedule saved successfully!");
     } catch (err) {
       console.error("Error saving coach schedule:", err);
@@ -370,6 +378,7 @@ export default function Coaches() {
       ) : (
 
         <>
+          <CoachesFreeNowCard coaches={coaches} users={users} />
           <div className="flex flex-wrap justify-between items-center gap-3">
             <h2 className="text-xl sm:text-2xl font-bold tracking-tight">Coach Management</h2>
             <div className="flex flex-wrap items-center gap-2">

@@ -61,7 +61,7 @@ export const getStaffHistorySummary = async (
   const match = (v: unknown) =>
     typeof v === 'string' && (v === targetId || (targetCoachId && v === targetCoachId));
 
-  const [attSnap, clsSnap, sessSnap, paySnap, auditSnap, taskSnap, clientSnap] = await Promise.all([
+  const [attSnap, clsSnap, sessSnap, paySnap, auditSnap, taskSnap, clientAssignedSnap, clientCoachSnap] = await Promise.all([
     getDocs(collection(db, 'attendance')).catch(() => null),
     getDocs(collection(db, 'classSchedules')).catch(() => null),
     getDocs(collection(db, 'sessions')).catch(() => null),
@@ -69,7 +69,20 @@ export const getStaffHistorySummary = async (
     getDocs(collection(db, 'auditLogs')).catch(() => null),
     getDocs(collection(db, 'tasks')).catch(() => null),
     getDocs(query(collection(db, 'clients'), where('assignedTo', '==', targetId))).catch(() => null),
+    getDocs(query(collection(db, 'clients'), where('assignedCoachId', '==', targetCoachId || targetId))).catch(() => null),
   ]);
+
+  const seenClientIds = new Set<string>();
+  let assignedClients = 0;
+  for (const snap of [clientAssignedSnap, clientCoachSnap]) {
+    if (!snap) continue;
+    for (const d of snap.docs) {
+      if (!seenClientIds.has(d.id)) {
+        seenClientIds.add(d.id);
+        assignedClients += 1;
+      }
+    }
+  }
 
   const counts: StaffHistoryCounts = {
     attendance: attSnap ? attSnap.docs.filter((d) => { const x = d.data(); return match(x.markedBy) || match(x.recordedBy) || match(x.staffId); }).length : 0,
@@ -78,15 +91,16 @@ export const getStaffHistorySummary = async (
     payments: paySnap ? paySnap.docs.filter((d) => { const x = d.data(); return match(x.recordedBy) || match(x.sales_rep_id) || match(x.createdBy); }).length : 0,
     notes: 0,
     auditLogs: auditSnap ? auditSnap.docs.filter((d) => match(d.data().userId)).length : 0,
-    assignedClients: clientSnap ? clientSnap.size : 0,
+    assignedClients,
     tasks: taskSnap ? taskSnap.docs.filter((d) => { const x = d.data(); return match(x.assignedTo) || match(x.createdBy) || match(x.delegatedBy); }).length : 0,
   };
 
   const eligibility = evaluateStaffDeleteEligibility(user, counts);
+  const lastLogin = (user as any).lastLoginAt || user.lastSeen || null;
   return {
     userId: user.id,
-    hasSignedIn: Boolean(user.lastSeen && String(user.lastSeen).trim().length > 0),
-    lastSeen: user.lastSeen || null,
+    hasSignedIn: Boolean(lastLogin && String(lastLogin).trim().length > 0),
+    lastSeen: lastLogin,
     counts,
     totalRecords: eligibility.totalRecords,
     canDelete: eligibility.canDelete,
