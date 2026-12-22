@@ -1,16 +1,17 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Calendar,
   Check,
   ChevronDown,
+  Clock,
   MapPin,
   Menu,
   PhoneCall,
   QrCode,
   Smartphone,
-  Sparkles,
-  Trophy,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -37,12 +38,11 @@ export interface StrikeLandingPageProps {
 
 interface ProgramCard {
   id: StrikeProgramOption;
-  badge: string;
   title: string;
   ages: string;
   description: string;
   image: string;
-  highlights: string[];
+  details: string[];
 }
 
 interface LocationCard {
@@ -50,104 +50,326 @@ interface LocationCard {
   name: string;
   address: string;
   image: string;
-  highlight: string;
+  note: string;
   directionsUrl: string;
 }
 
 const PROGRAMS: ProgramCard[] = [
   {
     id: 'Adults Boxing',
-    badge: 'Most Popular',
     title: 'Adults Boxing',
-    ages: 'Ages 16+ · All Levels',
+    ages: '16+',
     description:
-      'High-intensity boxing conditioning and technical coaching built for beginners, everyday athletes, and competitive fighters.',
+      'Pad work, bag rounds, footwork, and conditioning. Open to first-timers and experienced fighters.',
     image: '/strike-packages/hero-adults.jpg',
-    highlights: [
-      'Group Training (Drop-In, 5–30 Sessions & 6-Month)',
-      '1-on-1 Private Coaching (PT) available',
-      'Maxim, Mivida & Impact by Strike',
-    ],
+    details: ['Drop-in, 5–30 sessions, or 6-month plans', '1-on-1 private coaching available'],
   },
   {
     id: 'Juniors Boxing',
-    badge: 'Youth Pathway',
     title: 'Juniors Boxing',
-    ages: 'Ages 11–15 · Foundations to Pro',
+    ages: '11–15',
     description:
-      'Progressive youth boxing focused on footwork, discipline, athleticism, and optional Fighter Team pathways.',
+      'Progressive youth boxing focused on technique, stamina, and optional Fighter Team pathways.',
     image: '/strike-packages/banner-juniors.jpg',
-    highlights: [
-      'Structured Welcome, Foundation & Pro programs',
-      'Fighter Team 3, 6 & 12-month tracks',
-      'Certified youth boxing coaches',
-    ],
+    details: ['Welcome, Foundation & Pro pathways', '3, 6 & 12-month Fighter Team options'],
   },
   {
     id: 'Kids Boxing',
-    badge: 'Safe & Fun',
     title: 'Kids Boxing',
-    ages: 'Ages 5–10 · Kids & Kids Pro',
+    ages: '5–10',
     description:
-      'High-energy, safe fundamentals that build confidence, coordination, focus, and respect from the very first round.',
+      'Safe, energetic fundamentals teaching coordination, focus, and confidence through boxing drills.',
     image: '/strike_kids_outdoor.png',
-    highlights: [
-      'Age-appropriate drills & non-contact skill work',
-      'Kids & Kids Pro sessions across New Cairo',
-      'Dedicated Mivida Kids training groups',
-    ],
+    details: ['Non-contact skill work & games', 'Dedicated Mivida Kids & Maxim groups'],
   },
 ];
 
-const STEPS = [
+const HOW_IT_WORKS = [
   {
-    num: '01',
+    title: 'Pick a Club',
+    description: 'Maxim, Mivida, or Impact — pick the club closest to you.',
     icon: MapPin,
-    title: 'Pick your branch & request a Free Trial',
-    description:
-      'Choose Maxim Compound, Mivida Compound, or Impact by Strike and share your number in under 30 seconds.',
+    accent: 'from-red-500/35 via-red-900/20 to-transparent',
+    sub: '3 Branches',
   },
   {
-    num: '02',
-    icon: PhoneCall,
-    title: 'Quick confirmation call from the Strike team',
-    description:
-      'Our team calls you shortly to match you with the right level and confirm your exact session slot.',
+    title: 'Book a Round',
+    description: 'Request your free trial. Our team calls to confirm your slot.',
+    icon: Calendar,
+    accent: 'from-red-500/35 via-red-900/20 to-transparent',
+    sub: 'Confirmed by Call',
   },
   {
-    num: '03',
-    icon: QrCode,
-    title: 'Train & track check-ins in the Strike App',
-    description:
-      'Walk in, check in with your member QR code, manage bookings, and stay on top of every session.',
+    title: 'Train Together',
+    description: 'Check in with QR, meet coaches, and track your rounds.',
+    icon: Users,
+    accent: 'from-red-500/35 via-red-900/20 to-transparent',
+    sub: 'Track in App',
   },
 ];
 
 const FAQS = [
   {
-    q: 'Do I need boxing experience or my own gear for the free trial?',
-    a: 'No experience needed at all. Our coaches walk first-timers through stance, basic combinations, and conditioning at your own pace. Just bring athletic clothes, sneakers, and water.',
+    q: 'Do I need boxing experience or my own gloves?',
+    a: 'No experience needed. Just wear athletic clothes, sneakers, and bring water. Coaches walk you through stance, wraps, and basics from your first round.',
   },
   {
-    q: 'What happens after I submit the Free Trial form?',
-    a: 'Our Strike sales team will call you shortly to confirm the best day and time slot at your chosen branch before you arrive.',
+    q: 'What happens after I request a free trial?',
+    a: 'Our sales team calls you shortly to confirm your branch, class time, and coach before you arrive.',
   },
   {
-    q: 'Which ages can join Kids and Juniors Boxing?',
-    a: 'Kids Boxing is designed for ages 5–10, Juniors Boxing serves ages 11–15 (including Fighter Team pathways), and Adults Boxing welcomes ages 16 and up across all fitness levels.',
+    q: 'What are the age groups?',
+    a: 'Kids Boxing is 5–10, Juniors Boxing is 11–15, and Adults Boxing is 16 and up.',
   },
   {
-    q: 'Do you also offer seasonal training outside New Cairo?',
-    a: 'Our three year-round New Cairo clubs are Maxim Compound, Mivida Compound, and Impact by Strike. During summer seasons, Strike also activates Playa North Coast.',
+    q: 'Which branches are open year-round?',
+    a: 'Maxim Compound, Mivida Compound, and Impact by Strike (Maxim Mall) in New Cairo. Playa North Coast runs seasonally.',
   },
 ];
 
 const NAV_LINKS = [
+  { label: 'How it works', href: '#how-it-works' },
   { label: 'Programs', href: '#programs' },
   { label: 'Locations', href: '#locations' },
-  { label: 'How It Works', href: '#how-it-works' },
   { label: 'App', href: '#app' },
 ];
+
+/** Subtle scroll-reveal hook matching Playball's crisp entrance motion */
+function useRevealOnScroll<T extends HTMLElement>() {
+  const ref = useRef<T | null>(null);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { threshold: 0.14 }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  return { ref, visible };
+}
+
+/** Playball-exact 3 angled phone showcase displaying authentic Strike app UI */
+function StrikePhoneShowcase({ onStartTrial }: { onStartTrial: () => void }) {
+  const { ref, visible } = useRevealOnScroll<HTMLDivElement>();
+
+  return (
+    <section
+      id="app"
+      ref={ref}
+      className="relative overflow-hidden bg-[#080a09] py-20 sm:py-28 border-t border-white/5"
+    >
+      <div
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(220,38,38,0.14),transparent_62%)]"
+        aria-hidden="true"
+      />
+      <div className="relative mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div className="grid grid-cols-1 lg:grid-cols-[1fr_auto_1fr] items-center gap-8 lg:gap-4">
+          {/* Left Headline */}
+          <div
+            className={`text-center lg:text-right transition-all duration-700 ${
+              visible ? 'opacity-100 translate-x-0' : 'opacity-0 -translate-x-6'
+            }`}
+          >
+            <h2
+              className="font-extrabold tracking-[-0.03em] leading-[1.02] text-white"
+              style={{ fontSize: 'clamp(2.3rem, 4.4vw, 3.65rem)' }}
+            >
+              Your Rounds,
+            </h2>
+          </div>
+
+          {/* Center 3-Phone Fan (hover widens subtly like Playball) */}
+          <div className="group/phones relative flex items-center justify-center h-[390px] sm:h-[450px] lg:h-[500px] w-full max-w-[540px] mx-auto select-none">
+            {/* Left Phone — Member Pass */}
+            <div
+              className={`hidden sm:flex flex-col w-[186px] lg:w-[202px] h-[364px] lg:h-[398px] rounded-[28px] border-[5px] border-zinc-700/80 bg-[#0d0e10] p-3.5 shadow-2xl shadow-black/90 -mr-10 -rotate-[7deg] translate-y-4 overflow-hidden transition-all duration-700 ease-out group-hover/phones:-translate-x-4 group-hover/phones:-rotate-[10deg] ${
+                visible ? 'opacity-100' : 'opacity-0 translate-y-12'
+              }`}
+            >
+              <div className="mx-auto mb-3 h-4 w-16 rounded-full bg-black" />
+              <div className="flex items-center justify-between text-[10px] text-zinc-400 mb-3">
+                <span className="font-bold text-white">Member Pass</span>
+                <span className="rounded-full bg-red-600/20 px-2 py-0.5 text-[9px] font-semibold text-red-400">
+                  Active
+                </span>
+              </div>
+              <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 flex flex-col items-center gap-2 mb-3">
+                <div className="h-24 w-24 rounded-xl bg-white p-2 flex items-center justify-center">
+                  <QrCode className="h-full w-full text-zinc-950" strokeWidth={1.6} />
+                </div>
+                <p className="text-[10px] font-semibold text-zinc-300 tracking-wider">ID #4821</p>
+              </div>
+              <div className="space-y-2 text-[10px]">
+                <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 px-3 py-2 flex items-center justify-between">
+                  <span className="text-zinc-400">Remaining</span>
+                  <span className="font-bold text-white">12 Sessions</span>
+                </div>
+                <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 px-3 py-2 flex items-center justify-between">
+                  <span className="text-zinc-400">Home Club</span>
+                  <span className="font-bold text-white">Mivida</span>
+                </div>
+                <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 px-3 py-2 flex items-center justify-between">
+                  <span className="text-zinc-400">Streak</span>
+                  <span className="font-bold text-red-400">6 Weeks</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Center Phone — Live Bookings */}
+            <div
+              className={`relative z-10 flex flex-col w-[226px] sm:w-[220px] lg:w-[240px] h-[428px] sm:h-[422px] lg:h-[466px] rounded-[32px] border-[6px] border-zinc-600/90 bg-[#0b0c0e] p-4 shadow-[0_32px_90px_rgba(0,0,0,0.9)] overflow-hidden transition-all duration-700 ease-out group-hover/phones:-translate-y-2 ${
+                visible ? 'opacity-100 scale-100' : 'opacity-0 scale-95 translate-y-8'
+              }`}
+            >
+              <div className="mx-auto mb-3 h-4 w-20 rounded-full bg-black" />
+              <div className="flex items-center justify-between mb-4">
+                <img
+                  src="/strikelogo.png"
+                  alt=""
+                  width={68}
+                  height={16}
+                  className="h-4 w-[68px] object-contain object-left opacity-95"
+                />
+                <span className="text-[10px] font-semibold text-zinc-400">Tue · Dec 22</span>
+              </div>
+
+              <p className="text-[11px] font-semibold text-zinc-400 mb-2">Today&apos;s classes</p>
+              <div className="space-y-2.5 flex-1">
+                <div className="rounded-2xl bg-zinc-900 border border-red-500/45 p-3">
+                  <div className="flex items-center gap-1.5 mb-1.5">
+                    <span className="rounded-full bg-red-600/20 px-2 py-0.5 text-[9px] font-semibold text-red-400">
+                      Adults
+                    </span>
+                    <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[9px] font-medium text-zinc-300">
+                      Mivida
+                    </span>
+                  </div>
+                  <p className="text-xs font-bold text-white">Adult Boxing</p>
+                  <div className="flex items-center gap-1 text-[10px] text-zinc-400 mt-1 mb-2.5">
+                    <Clock className="h-3 w-3" />
+                    <span>8:00 PM – 9:00 PM</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] text-zinc-400">14 / 20 joined</span>
+                    <span className="rounded-full bg-red-600 px-3 py-1 text-[10px] font-bold text-white">
+                      Book
+                    </span>
+                  </div>
+                </div>
+
+                <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800 p-3">
+                  <div className="flex items-center gap-1.5 mb-1.5">
+                    <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[9px] font-medium text-zinc-300">
+                      Juniors
+                    </span>
+                    <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[9px] font-medium text-zinc-300">
+                      Maxim
+                    </span>
+                  </div>
+                  <p className="text-xs font-bold text-white">Juniors Foundation</p>
+                  <div className="flex items-center gap-1 text-[10px] text-zinc-400 mt-1">
+                    <Clock className="h-3 w-3" />
+                    <span>6:00 PM – 7:00 PM</span>
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 flex items-center gap-2">
+                  <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                  <span className="text-[10px] font-semibold text-emerald-300">
+                    Booking confirmed
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-3 pt-2.5 border-t border-zinc-800 flex items-center justify-around text-[9px] text-zinc-500">
+                <div className="flex flex-col items-center gap-0.5">
+                  <QrCode className="h-3.5 w-3.5" />
+                  <span>Pass</span>
+                </div>
+                <div className="flex flex-col items-center gap-0.5 text-white">
+                  <Calendar className="h-3.5 w-3.5" />
+                  <span>Bookings</span>
+                </div>
+                <div className="flex flex-col items-center gap-0.5">
+                  <Wallet className="h-3.5 w-3.5" />
+                  <span>Wallet</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Right Phone — Progress & Branches */}
+            <div
+              className={`hidden sm:flex flex-col w-[186px] lg:w-[202px] h-[364px] lg:h-[398px] rounded-[28px] border-[5px] border-zinc-700/80 bg-[#0d0e10] p-3.5 shadow-2xl shadow-black/90 -ml-10 rotate-[7deg] translate-y-4 overflow-hidden transition-all duration-700 ease-out group-hover/phones:translate-x-4 group-hover/phones:rotate-[10deg] ${
+                visible ? 'opacity-100' : 'opacity-0 translate-y-12'
+              }`}
+            >
+              <div className="mx-auto mb-3 h-4 w-16 rounded-full bg-black" />
+              <p className="text-[10px] font-bold text-white mb-2.5">Your Progress</p>
+              <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 mb-2.5">
+                <p className="text-[9px] text-zinc-400 uppercase tracking-wider">This Month</p>
+                <p className="text-2xl font-black text-white mt-0.5">11 Rounds</p>
+                <div className="mt-2 h-1.5 w-full rounded-full bg-zinc-800 overflow-hidden">
+                  <div className="h-full w-3/4 rounded-full bg-red-600" />
+                </div>
+              </div>
+              <div className="space-y-2 text-[10px]">
+                <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-2.5">
+                  <p className="font-semibold text-white">Maxim Compound</p>
+                  <p className="text-zinc-400 text-[9px] mt-0.5">Adults · Juniors · Kids</p>
+                </div>
+                <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-2.5">
+                  <p className="font-semibold text-white">Mivida Compound</p>
+                  <p className="text-zinc-400 text-[9px] mt-0.5">Lake District</p>
+                </div>
+                <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-2.5">
+                  <p className="font-semibold text-white">Impact by Strike</p>
+                  <p className="text-zinc-400 text-[9px] mt-0.5">Maxim Mall</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Right Headline */}
+          <div
+            className={`text-center lg:text-left transition-all duration-700 ${
+              visible ? 'opacity-100 translate-x-0' : 'opacity-0 translate-x-6'
+            }`}
+          >
+            <p
+              className="font-extrabold tracking-[-0.03em] leading-[1.02] text-red-500"
+              style={{ fontSize: 'clamp(2.3rem, 4.4vw, 3.65rem)' }}
+            >
+              Your Progress.
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-12 flex justify-center">
+          <button
+            type="button"
+            onClick={onStartTrial}
+            className="min-h-[52px] inline-flex items-center justify-center rounded-full bg-red-600 px-9 text-base font-bold text-white shadow-[0_0_28px_rgba(220,38,38,0.35)] transition duration-200 hover:scale-[1.04] hover:bg-red-500 active:scale-[0.98]"
+          >
+            Start free trial
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
 
 export default function StrikeLandingPage({
   onMemberLogin,
@@ -159,7 +381,11 @@ export default function StrikeLandingPage({
   const [selectedBranch, setSelectedBranch] = useState<string>('Maxim Compound');
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
   const [appNotice, setAppNotice] = useState<string | null>(null);
-  const [logoError, setLogoError] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
+
+  const howReveal = useRevealOnScroll<HTMLElement>();
+  const programsReveal = useRevealOnScroll<HTMLElement>();
+  const locationsReveal = useRevealOnScroll<HTMLElement>();
 
   useEffect(() => {
     captureStrikeAttribution();
@@ -168,6 +394,10 @@ export default function StrikeLandingPage({
       metaPixelId: (import.meta as any).env?.VITE_STRIKE_META_PIXEL_ID,
       ga4MeasurementId: (import.meta as any).env?.VITE_STRIKE_GA4_MEASUREMENT_ID,
     });
+    const onScroll = () => setScrolled(window.scrollY > 24);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
   const initialConfirmed = useMemo(() => {
@@ -187,7 +417,7 @@ export default function StrikeLandingPage({
         name: 'Maxim Compound',
         address: STRIKE_BRANCH_COORDINATES.maxim.address,
         image: '/strike-packages/banner-adults.jpg',
-        highlight: 'Flagship outdoor & indoor boxing floor for Adults, Juniors & Kids.',
+        note: 'Adults, Juniors & Kids boxing floor.',
         directionsUrl: buildBranchDirectionsUrl(STRIKE_BRANCH_COORDINATES.maxim, isIos),
       },
       {
@@ -195,7 +425,7 @@ export default function StrikeLandingPage({
         name: 'Mivida Compound',
         address: STRIKE_BRANCH_COORDINATES.mivida.address,
         image: '/strike-packages/hero-kids-juniors.jpg',
-        highlight: 'Community hub in Lake District with dedicated Mivida Kids & Adult classes.',
+        note: 'Lake District club for Adults & Mivida Kids.',
         directionsUrl: buildBranchDirectionsUrl(STRIKE_BRANCH_COORDINATES.mivida, isIos),
       },
       {
@@ -203,7 +433,7 @@ export default function StrikeLandingPage({
         name: 'Impact by Strike',
         address: STRIKE_BRANCH_COORDINATES.impact.address,
         image: '/strike_impact_outdoor.png',
-        highlight: 'Performance-driven studio at Maxim Mall built for conditioning & strength.',
+        note: 'Conditioning and strength studio at Maxim Mall.',
         directionsUrl: buildBranchDirectionsUrl(STRIKE_BRANCH_COORDINATES.impact, isIos),
       },
     ];
@@ -235,8 +465,8 @@ export default function StrikeLandingPage({
     }
     setAppNotice(
       platform === 'ios'
-        ? 'The Strike iOS app link is launching soon. Tap Member Login to open the Strike web portal right now.'
-        : 'The Strike Android app link is launching soon. Tap Member Login to open the Strike web portal right now.'
+        ? 'iOS App Store link launching soon. Tap Log in to open Strike in your browser.'
+        : 'Google Play link launching soon. Tap Log in to open Strike in your browser.'
     );
   };
 
@@ -245,80 +475,64 @@ export default function StrikeLandingPage({
   };
 
   return (
-    <div className="min-h-screen bg-white text-zinc-950 font-sans antialiased selection:bg-red-600 selection:text-white pb-20 md:pb-0">
-      {/* Dynamic Playball-inspired keyframes (zero JS animation bloat) */}
+    <div className="min-h-screen bg-[#080a09] text-white font-sans antialiased selection:bg-red-600 selection:text-white pb-20 md:pb-0">
       <style>{`
-        @keyframes strikeMarquee {
-          0% { transform: translateX(0); }
-          100% { transform: translateX(-50%); }
+        @keyframes strikeZoom {
+          0% { transform: scale(1); }
+          50% { transform: scale(1.06); }
+          100% { transform: scale(1); }
         }
-        @keyframes strikeKenBurns {
-          0% { transform: scale(1) translate3d(0, 0, 0); }
-          50% { transform: scale(1.07) translate3d(-1%, -1%, 0); }
-          100% { transform: scale(1) translate3d(0, 0, 0); }
+        @keyframes strikePopIn {
+          0% { opacity: 0; transform: translateY(18px) scale(0.97); }
+          100% { opacity: 1; transform: translateY(0) scale(1); }
         }
         @keyframes strikeFloat {
           0%, 100% { transform: translateY(0px); }
-          50% { transform: translateY(-10px); }
+          50% { transform: translateY(-7px); }
         }
-        @keyframes strikeFloatSlow {
-          0%, 100% { transform: translateY(0px); }
-          50% { transform: translateY(-6px); }
+        .strike-bg-zoom {
+          animation: strikeZoom 20s ease-in-out infinite;
         }
-        .strike-marquee-track {
-          display: flex;
-          width: max-content;
-          animation: strikeMarquee 26s linear infinite;
-        }
-        .strike-marquee-track:hover {
-          animation-play-state: paused;
-        }
-        .strike-kenburns {
-          animation: strikeKenBurns 18s ease-in-out infinite;
-        }
-        .strike-float {
-          animation: strikeFloat 5s ease-in-out infinite;
-        }
-        .strike-float-slow {
-          animation: strikeFloatSlow 6.5s ease-in-out infinite;
-        }
+        .strike-pop-1 { animation: strikePopIn 0.65s cubic-bezier(0.22, 1, 0.36, 1) both; }
+        .strike-pop-2 { animation: strikePopIn 0.75s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both; }
+        .strike-pop-3 { animation: strikePopIn 0.8s cubic-bezier(0.22, 1, 0.36, 1) 0.2s both; }
+        .strike-icon-float { animation: strikeFloat 4.2s ease-in-out infinite; }
         @media (prefers-reduced-motion: reduce) {
-          .strike-marquee-track, .strike-kenburns, .strike-float, .strike-float-slow {
+          .strike-bg-zoom, .strike-pop-1, .strike-pop-2, .strike-pop-3, .strike-icon-float {
             animation: none !important;
           }
         }
       `}</style>
 
-      {/* ── 1. STICKY FLOATING PLAYBALL-STYLE NAVBAR ── */}
-      <header className="sticky top-0 z-50 border-b border-zinc-200/70 bg-white/90 backdrop-blur-xl shadow-xs">
-        <div className="mx-auto flex h-16 sm:h-20 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+      {/* ── 1. PLAYBALL-STYLE DARK HEADER (crisp white STRIKE logo) ── */}
+      <header
+        className={`sticky top-0 z-50 transition-all duration-300 ${
+          scrolled
+            ? 'bg-[#080a09]/92 backdrop-blur-xl border-b border-white/10 shadow-lg shadow-black/40'
+            : 'bg-[#080a09]/80 backdrop-blur-md border-b border-transparent'
+        }`}
+      >
+        <div className="mx-auto flex h-16 sm:h-[72px] max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
           <a
             href="#top"
-            className="inline-flex items-center gap-2 shrink-0 min-w-[126px] focus:outline-none group"
+            className="inline-flex items-center shrink-0 focus:outline-none"
             aria-label="Strike Boxing Club Home"
           >
-            {!logoError ? (
-              <img
-                src="/strikelogo.png"
-                alt="Strike Boxing Club"
-                width={152}
-                height={38}
-                onError={() => setLogoError(true)}
-                className="block h-8 sm:h-9 w-[128px] sm:w-[152px] object-contain object-left brightness-0 transition-transform duration-200 group-hover:scale-[1.03]"
-              />
-            ) : (
-              <span className="font-black text-xl sm:text-2xl tracking-[0.22em] text-zinc-950 uppercase">
-                STRIKE
-              </span>
-            )}
+            <img
+              src="/strikelogo.png"
+              alt="Strike Boxing Club"
+              width={136}
+              height={32}
+              className="block h-6 sm:h-7 w-[118px] sm:w-[136px] object-contain object-left"
+            />
           </a>
 
-          <nav className="hidden md:flex items-center gap-1 rounded-full border border-zinc-200/80 bg-zinc-50/90 px-2 py-1.5" aria-label="Primary">
+          <nav className="hidden md:flex items-center gap-7" aria-label="Primary">
             {NAV_LINKS.map((link) => (
               <a
                 key={link.href}
                 href={link.href}
-                className="rounded-full px-4 py-1.5 text-sm font-bold text-zinc-700 transition hover:bg-white hover:text-zinc-950 hover:shadow-xs"
+                className="text-sm font-medium text-zinc-300 transition hover:text-white"
               >
                 {link.label}
               </a>
@@ -328,25 +542,24 @@ export default function StrikeLandingPage({
           <div className="hidden md:flex items-center gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={onMemberLogin}
-              className="min-h-[42px] rounded-full border border-zinc-200 bg-white px-4 text-sm font-bold text-zinc-900 transition hover:bg-zinc-100"
+              onClick={() => scrollToTrialForm()}
+              className="min-h-[40px] inline-flex items-center rounded-full bg-red-600 px-5 text-sm font-bold text-white transition duration-200 hover:bg-red-500 hover:scale-[1.03] active:scale-[0.98]"
             >
-              Member Login
+              Start free trial
             </button>
             <button
               type="button"
-              onClick={() => scrollToTrialForm()}
-              className="min-h-[44px] inline-flex items-center gap-1.5 rounded-full bg-red-600 px-5 text-sm font-extrabold uppercase tracking-wide text-white shadow-md shadow-red-600/25 transition duration-200 hover:scale-[1.03] hover:bg-red-700 active:scale-[0.98]"
+              onClick={onMemberLogin}
+              className="min-h-[40px] inline-flex items-center rounded-full border border-red-500/60 bg-transparent px-5 text-sm font-semibold text-white transition hover:bg-red-600/15"
             >
-              Book Free Trial
-              <ArrowRight className="h-4 w-4" />
+              Log in
             </button>
           </div>
 
           <button
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
-            className="inline-flex md:hidden h-11 w-11 items-center justify-center rounded-full border border-zinc-200 text-zinc-900 shrink-0"
+            className="inline-flex md:hidden h-10 w-10 items-center justify-center rounded-full border border-zinc-700 text-white shrink-0"
             aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
             aria-expanded={mobileMenuOpen}
           >
@@ -354,16 +567,15 @@ export default function StrikeLandingPage({
           </button>
         </div>
 
-        {/* Mobile Menu */}
         {mobileMenuOpen && (
-          <div className="md:hidden border-t border-zinc-200 bg-white px-4 pb-5 pt-3 shadow-lg">
+          <div className="md:hidden border-t border-white/10 bg-[#080a09] px-4 pb-5 pt-3">
             <nav className="flex flex-col space-y-1 mb-4" aria-label="Mobile Navigation">
               {NAV_LINKS.map((link) => (
                 <a
                   key={link.href}
                   href={link.href}
                   onClick={() => setMobileMenuOpen(false)}
-                  className="rounded-xl px-3 py-3 text-base font-bold text-zinc-900 hover:bg-zinc-100"
+                  className="rounded-lg px-3 py-2.5 text-base font-medium text-zinc-200 hover:bg-white/5"
                 >
                   {link.label}
                 </a>
@@ -373,9 +585,9 @@ export default function StrikeLandingPage({
               <button
                 type="button"
                 onClick={() => scrollToTrialForm()}
-                className="min-h-[48px] w-full rounded-full bg-red-600 px-5 text-sm font-extrabold uppercase tracking-wide text-white shadow-md shadow-red-600/25"
+                className="min-h-[46px] w-full rounded-full bg-red-600 px-5 text-sm font-bold text-white"
               >
-                Book Free Trial
+                Start free trial
               </button>
               <button
                 type="button"
@@ -383,9 +595,9 @@ export default function StrikeLandingPage({
                   setMobileMenuOpen(false);
                   onMemberLogin();
                 }}
-                className="min-h-[48px] w-full rounded-full border border-zinc-300 bg-white px-5 text-sm font-bold text-zinc-900"
+                className="min-h-[46px] w-full rounded-full border border-red-500/60 px-5 text-sm font-semibold text-white"
               >
-                Member Login
+                Log in
               </button>
             </div>
           </div>
@@ -393,231 +605,152 @@ export default function StrikeLandingPage({
       </header>
 
       <main id="top">
-        {/* ── 2. DYNAMIC PLAYBALL-INSPIRED HERO ── */}
-        <section className="relative overflow-hidden bg-zinc-950 text-white">
+        {/* ── 2. PLAYBALL-STYLE CENTERPIECE BOXING HERO ── */}
+        <section className="relative overflow-hidden bg-[#080a09] min-h-[68vh] sm:min-h-[72vh] flex items-center justify-center">
           <img
             src="/strike_slide_outdoor.png"
-            alt="Strike Boxing Club outdoor training session"
-            className="strike-kenburns absolute inset-0 h-full w-full object-cover object-center opacity-70"
+            alt="Strike Boxing Club outdoor session"
+            className="strike-bg-zoom absolute inset-0 h-full w-full object-cover object-center opacity-45"
           />
           <div
-            className="absolute inset-0 bg-gradient-to-r from-zinc-950/95 via-zinc-950/75 to-zinc-950/35"
+            className="absolute inset-0 bg-gradient-to-b from-[#080a09]/80 via-[#1b0608]/55 to-[#080a09]"
             aria-hidden="true"
           />
           <div
-            className="absolute inset-0 bg-gradient-to-t from-zinc-950/90 via-transparent to-zinc-950/25"
-            aria-hidden="true"
-          />
-          {/* Dynamic red energy glow */}
-          <div
-            className="pointer-events-none absolute -top-24 -right-24 h-96 w-96 rounded-full bg-red-600/25 blur-3xl"
+            className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(220,38,38,0.18),transparent_62%)]"
             aria-hidden="true"
           />
 
-          <div className="relative mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 pt-14 pb-16 sm:pt-20 sm:pb-24 lg:py-24">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-8 items-center">
-              <div className="lg:col-span-7">
-                <div className="inline-flex items-center gap-2 rounded-full bg-white/10 border border-white/20 px-4 py-1.5 text-xs font-extrabold uppercase tracking-[0.2em] text-white backdrop-blur-md mb-6">
-                  <span className="relative flex h-2 w-2">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-80" />
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500" />
-                  </span>
-                  New Cairo&apos;s Boxing Club · 3 Live Branches
-                </div>
-
-                <h1
-                  className="font-black uppercase tracking-[-0.04em] leading-[0.94] text-white mb-6"
-                  style={{ fontSize: 'clamp(2.75rem, 6.2vw, 5.25rem)' }}
-                >
-                  Train Like a Fighter.{' '}
-                  <span className="relative inline-block text-red-500">
-                    Book Free.
-                    <span
-                      className="absolute left-0 -bottom-1 h-1.5 w-full rounded-full bg-red-600/80"
-                      aria-hidden="true"
-                    />
-                  </span>
-                </h1>
-
-                <p className="text-base sm:text-xl text-zinc-200 leading-relaxed max-w-xl mb-9">
-                  High-energy boxing for <strong className="text-white">Adults</strong>,{' '}
-                  <strong className="text-white">Juniors</strong>, and{' '}
-                  <strong className="text-white">Kids</strong> across Maxim, Mivida, and
-                  Impact by Strike. All levels welcome — zero experience required.
-                </p>
-
-                <div className="flex flex-col sm:flex-row gap-3.5">
-                  <button
-                    type="button"
-                    onClick={() => scrollToTrialForm()}
-                    className="min-h-[56px] inline-flex items-center justify-center gap-2 rounded-full bg-red-600 px-9 text-sm sm:text-base font-black uppercase tracking-wider text-white shadow-xl shadow-red-600/35 transition duration-200 hover:scale-[1.03] hover:bg-red-700 active:scale-[0.98]"
-                  >
-                    Book Free Trial
-                    <ArrowRight className="h-5 w-5" />
-                  </button>
-                  <a
-                    href="#app"
-                    className="min-h-[56px] inline-flex items-center justify-center gap-2 rounded-full border-2 border-white/75 bg-white/10 px-8 text-sm sm:text-base font-extrabold uppercase tracking-wider text-white backdrop-blur-md transition duration-200 hover:scale-[1.03] hover:bg-white hover:text-zinc-950"
-                  >
-                    <Smartphone className="h-5 w-5" />
-                    Get the App
-                  </a>
-                </div>
-
-                {/* Trust Strip */}
-                <div className="mt-12 grid grid-cols-3 gap-4 sm:gap-8 max-w-xl border-t border-white/20 pt-7">
-                  <div>
-                    <p className="text-2xl sm:text-4xl font-black text-white tracking-tight">3</p>
-                    <p className="text-xs sm:text-sm font-semibold text-zinc-300 mt-0.5">
-                      New Cairo Branches
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-2xl sm:text-4xl font-black text-white tracking-tight">5–60+</p>
-                    <p className="text-xs sm:text-sm font-semibold text-zinc-300 mt-0.5">
-                      Kids, Juniors &amp; Adults
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-2xl sm:text-4xl font-black text-white tracking-tight">100%</p>
-                    <p className="text-xs sm:text-sm font-semibold text-zinc-300 mt-0.5">
-                      Certified Coaches
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              {/* Right Dynamic Action Collage (Playball kinetic energy) */}
-              <div className="hidden lg:block lg:col-span-5 relative h-[480px]">
-                <div className="strike-float-slow absolute right-0 top-0 w-[86%] h-[340px] overflow-hidden rounded-[2rem] border border-white/20 shadow-2xl shadow-black/60 rotate-[2deg] transition duration-300 hover:rotate-0">
-                  <img
-                    src="/strike-packages/hero-adults.jpg"
-                    alt="Strike Adults Boxing training"
-                    className="h-full w-full object-cover object-center"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent" />
-                  <span className="absolute left-4 bottom-4 rounded-full bg-red-600 px-3.5 py-1 text-[11px] font-black uppercase tracking-widest text-white shadow">
-                    Adults · Group &amp; PT
-                  </span>
-                </div>
-
-                <div className="strike-float absolute left-0 bottom-0 w-[56%] h-[210px] overflow-hidden rounded-[1.75rem] border-2 border-white/25 shadow-2xl shadow-black/70 -rotate-[3deg] transition duration-300 hover:rotate-0">
-                  <img
-                    src="/strike_kids_outdoor.png"
-                    alt="Strike Kids & Juniors Boxing"
-                    className="h-full w-full object-cover object-center"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent" />
-                  <span className="absolute left-3.5 bottom-3.5 rounded-full bg-white px-3 py-1 text-[10px] font-black uppercase tracking-wider text-zinc-950 shadow">
-                    Kids &amp; Juniors
-                  </span>
-                </div>
-
-                <div className="absolute right-4 bottom-8 rounded-2xl border border-white/25 bg-zinc-950/80 px-4 py-3 backdrop-blur-xl shadow-2xl">
-                  <p className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-red-400">
-                    Free Trial
-                  </p>
-                  <p className="text-sm font-black text-white mt-0.5">
-                    Confirmed by Call
-                  </p>
-                </div>
-              </div>
+          <div className="relative z-10 mx-auto max-w-4xl px-4 sm:px-6 text-center py-20 sm:py-28">
+            <img
+              src="/strikelogo.png"
+              alt="Strike Boxing Club"
+              width={420}
+              height={96}
+              className="strike-pop-1 mx-auto block h-14 sm:h-20 md:h-24 w-[240px] sm:w-[340px] md:w-[420px] object-contain mb-5"
+            />
+            <p className="strike-pop-2 text-2xl sm:text-4xl font-extrabold tracking-tight text-red-500 mb-9">
+              Train. Book. Connect.
+            </p>
+            <div className="strike-pop-3 flex flex-col sm:flex-row items-center justify-center gap-3.5">
+              <a
+                href="#download-app"
+                className="min-h-[50px] w-full sm:w-auto inline-flex items-center justify-center rounded-full bg-red-600 px-8 text-sm sm:text-base font-bold text-white shadow-[0_0_30px_rgba(220,38,38,0.35)] transition duration-200 hover:scale-[1.04] hover:bg-red-500 active:scale-[0.98]"
+              >
+                Download App
+              </a>
+              <button
+                type="button"
+                onClick={() => scrollToTrialForm()}
+                className="min-h-[50px] w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-red-500/70 bg-black/30 px-8 text-sm sm:text-base font-bold text-white backdrop-blur-sm transition duration-200 hover:scale-[1.04] hover:bg-red-600/15"
+              >
+                Start free trial
+              </button>
             </div>
           </div>
         </section>
 
-        {/* ── 2b. KINETIC MARQUEE TICKER (Playball Energy) ── */}
-        <div className="overflow-hidden bg-red-600 py-3.5 text-white border-y border-red-500/40 select-none" aria-hidden="true">
-          <div className="strike-marquee-track text-xs sm:text-sm font-black uppercase tracking-[0.22em]">
-            {[0, 1].map((dup) => (
-              <div key={dup} className="flex items-center gap-8 pr-8">
-                <span>Adults Boxing</span>
-                <Sparkles className="h-3.5 w-3.5 opacity-80" />
-                <span>Juniors Pathway</span>
-                <Sparkles className="h-3.5 w-3.5 opacity-80" />
-                <span>Kids Boxing</span>
-                <Sparkles className="h-3.5 w-3.5 opacity-80" />
-                <span>Maxim Compound</span>
-                <Sparkles className="h-3.5 w-3.5 opacity-80" />
-                <span>Mivida Compound</span>
-                <Sparkles className="h-3.5 w-3.5 opacity-80" />
-                <span>Impact by Strike</span>
-                <Sparkles className="h-3.5 w-3.5 opacity-80" />
-                <span>1-on-1 Private Coaching</span>
-                <Sparkles className="h-3.5 w-3.5 opacity-80" />
-                <span>Book Your Free Trial</span>
-                <Sparkles className="h-3.5 w-3.5 opacity-80" />
-              </div>
-            ))}
-          </div>
-        </div>
+        {/* ── 3. HOW IT WORKS (Playball-style red-glow cards) ── */}
+        <section
+          id="how-it-works"
+          ref={howReveal.ref}
+          className="bg-[#080a09] pt-6 pb-24 sm:pb-28"
+        >
+          <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+            <h2 className="text-center text-3xl sm:text-4xl font-extrabold tracking-[-0.02em] mb-16">
+              <span className="text-red-500">How</span>{' '}
+              <span className="text-white">It Works</span>
+            </h2>
 
-        {/* ── 3. PROGRAMS GRID ── */}
-        <section id="programs" className="py-20 sm:py-28 bg-white">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-8 lg:gap-7">
+              {HOW_IT_WORKS.map((item, idx) => {
+                const Icon = item.icon;
+                return (
+                  <div
+                    key={item.title}
+                    className={`group relative flex flex-col items-center text-center rounded-3xl border border-red-500/35 bg-gradient-to-b from-red-950/35 via-[#0e0f11] to-[#090a0b] px-7 pt-16 pb-10 transition-all duration-500 hover:-translate-y-2 hover:border-red-500/70 hover:shadow-[0_18px_50px_rgba(220,38,38,0.18)] ${
+                      howReveal.visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-8'
+                    }`}
+                    style={{ transitionDelay: `${idx * 90}ms` }}
+                  >
+                    {/* Popped floating boxing badge */}
+                    <div
+                      className="strike-icon-float -mt-24 mb-5 flex h-20 w-20 items-center justify-center rounded-2xl border border-red-500/50 bg-gradient-to-br from-red-500 to-red-700 text-white shadow-[0_14px_34px_rgba(220,38,38,0.45)] transition-transform duration-300 group-hover:scale-110"
+                      style={{ animationDelay: `${idx * 0.6}s` }}
+                    >
+                      <Icon className="h-9 w-9" strokeWidth={2.2} />
+                    </div>
+                    <h3 className="text-lg font-extrabold text-white tracking-tight">
+                      {item.title}
+                    </h3>
+                    <p className="mt-2.5 text-sm text-zinc-400 leading-relaxed max-w-[240px]">
+                      {item.description}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* ── 4. "Your Rounds, [3 Phones] Your Progress." ── */}
+        <StrikePhoneShowcase onStartTrial={() => scrollToTrialForm()} />
+
+        {/* ── 5. PROGRAMS ── */}
+        <section
+          id="programs"
+          ref={programsReveal.ref}
+          className="bg-white text-zinc-950 py-20 sm:py-24"
+        >
           <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-            <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4 mb-12">
-              <div className="max-w-2xl">
-                <p className="text-xs font-extrabold uppercase tracking-[0.2em] text-red-600 mb-2">
-                  Programs
-                </p>
-                <h2 className="text-3xl sm:text-5xl font-black uppercase tracking-[-0.03em] leading-none">
-                  Built for Every Age &amp; Level
-                </h2>
-              </div>
-              <p className="text-zinc-600 max-w-md text-sm sm:text-base">
-                Whether you&apos;re stepping into gloves for the first time or chasing
-                fighter conditioning, there&apos;s a Strike floor ready for you.
+            <div className="max-w-xl mb-12">
+              <h2 className="text-3xl sm:text-4xl font-extrabold tracking-[-0.03em]">
+                Programs for every age
+              </h2>
+              <p className="mt-3 text-zinc-600 text-base">
+                Pick the group that fits you and come try a session on us.
               </p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8">
-              {PROGRAMS.map((prog) => (
+              {PROGRAMS.map((prog, idx) => (
                 <article
                   key={prog.id}
-                  className="group flex flex-col overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-sm transition hover:-translate-y-1 hover:shadow-xl"
+                  className={`group flex flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white transition-all duration-500 hover:-translate-y-1.5 hover:shadow-xl ${
+                    programsReveal.visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-8'
+                  }`}
+                  style={{ transitionDelay: `${idx * 80}ms` }}
                 >
-                  <div className="relative h-60 w-full overflow-hidden bg-zinc-900">
+                  <div className="relative h-60 w-full overflow-hidden bg-zinc-100">
                     <img
                       src={prog.image}
                       alt={prog.title}
                       loading="lazy"
                       className="h-full w-full object-cover object-center transition duration-500 group-hover:scale-105"
                     />
-                    <div
-                      className="absolute inset-0 bg-gradient-to-t from-zinc-950/75 via-transparent to-transparent"
-                      aria-hidden="true"
-                    />
-                    <span className="absolute left-4 top-4 rounded-full bg-white px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-zinc-950 shadow">
-                      {prog.badge}
-                    </span>
-                    <span className="absolute left-4 bottom-4 rounded-full bg-red-600 px-3 py-1 text-xs font-bold text-white">
-                      {prog.ages}
-                    </span>
                   </div>
-
                   <div className="flex flex-1 flex-col p-6">
-                    <h3 className="text-2xl font-black uppercase tracking-tight mb-2">
-                      {prog.title}
-                    </h3>
-                    <p className="text-sm text-zinc-600 leading-relaxed mb-5">
+                    <div className="flex items-baseline justify-between gap-2 mb-2">
+                      <h3 className="text-xl font-bold tracking-tight">{prog.title}</h3>
+                      <span className="text-xs font-semibold text-zinc-500">Ages {prog.ages}</span>
+                    </div>
+                    <p className="text-sm text-zinc-600 leading-relaxed mb-4">
                       {prog.description}
                     </p>
-
-                    <ul className="space-y-2.5 mb-7 text-sm text-zinc-800">
-                      {prog.highlights.map((item) => (
-                        <li key={item} className="flex items-start gap-2.5">
+                    <ul className="space-y-1.5 mb-6 text-sm text-zinc-700">
+                      {prog.details.map((item) => (
+                        <li key={item} className="flex items-start gap-2">
                           <Check className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
                           <span>{item}</span>
                         </li>
                       ))}
                     </ul>
-
                     <button
                       type="button"
                       onClick={() => scrollToTrialForm({ program: prog.id })}
-                      className="mt-auto min-h-[48px] w-full inline-flex items-center justify-center gap-2 rounded-full bg-zinc-950 px-5 text-sm font-extrabold uppercase tracking-wide text-white transition hover:bg-red-600"
+                      className="mt-auto min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-full bg-zinc-950 px-5 text-sm font-semibold text-white transition hover:bg-red-600"
                     >
-                      Book Free Trial
+                      Try {prog.title.replace(' Boxing', '')} free
                       <ArrowRight className="h-4 w-4" />
                     </button>
                   </div>
@@ -627,108 +760,58 @@ export default function StrikeLandingPage({
           </div>
         </section>
 
-        {/* ── 4. HOW IT WORKS (3 STEPS) ── */}
-        <section id="how-it-works" className="py-20 sm:py-28 bg-zinc-100">
+        {/* ── 6. LOCATIONS ── */}
+        <section
+          id="locations"
+          ref={locationsReveal.ref}
+          className="bg-zinc-50 text-zinc-950 py-20 sm:py-24 border-y border-zinc-200/80"
+        >
           <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-            <div className="text-center max-w-2xl mx-auto mb-14">
-              <p className="text-xs font-extrabold uppercase tracking-[0.2em] text-red-600 mb-2">
-                How It Works
-              </p>
-              <h2 className="text-3xl sm:text-5xl font-black uppercase tracking-[-0.03em] leading-none">
-                From Click to First Round
+            <div className="max-w-xl mb-12">
+              <h2 className="text-3xl sm:text-4xl font-extrabold tracking-[-0.03em]">
+                Three New Cairo clubs
               </h2>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8">
-              {STEPS.map((step) => {
-                const Icon = step.icon;
-                return (
-                  <div
-                    key={step.num}
-                    className="rounded-3xl bg-white border border-zinc-200 p-7 sm:p-8 shadow-sm"
-                  >
-                    <div className="flex items-center justify-between mb-6">
-                      <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-zinc-950 text-white">
-                        <Icon className="h-5 w-5" />
-                      </span>
-                      <span className="text-4xl font-black text-zinc-200 tracking-tighter">
-                        {step.num}
-                      </span>
-                    </div>
-                    <h3 className="text-xl font-black tracking-tight mb-2.5 leading-snug">
-                      {step.title}
-                    </h3>
-                    <p className="text-sm text-zinc-600 leading-relaxed">
-                      {step.description}
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-
-        {/* ── 5. LOCATIONS ── */}
-        <section id="locations" className="py-20 sm:py-28 bg-white">
-          <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-            <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4 mb-12">
-              <div className="max-w-2xl">
-                <p className="text-xs font-extrabold uppercase tracking-[0.2em] text-red-600 mb-2">
-                  Locations
-                </p>
-                <h2 className="text-3xl sm:text-5xl font-black uppercase tracking-[-0.03em] leading-none">
-                  Three New Cairo Clubs
-                </h2>
-              </div>
-              <p className="text-sm text-zinc-600 max-w-md">
-                Pick the branch closest to home. Also catch Strike seasonally at{' '}
-                <strong className="text-zinc-950">Playa North Coast</strong>.
+              <p className="mt-3 text-zinc-600 text-base">
+                Train close to home at Maxim Compound, Mivida Compound, or Impact by Strike.
               </p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8">
-              {locations.map((loc) => (
+              {locations.map((loc, idx) => (
                 <article
                   key={loc.id}
-                  className="flex flex-col overflow-hidden rounded-3xl border border-zinc-200 bg-zinc-50 shadow-sm"
+                  className={`flex flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white transition-all duration-500 hover:-translate-y-1 hover:shadow-lg ${
+                    locationsReveal.visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-8'
+                  }`}
+                  style={{ transitionDelay: `${idx * 80}ms` }}
                 >
-                  <div className="h-52 w-full overflow-hidden bg-zinc-900">
+                  <div className="h-48 w-full overflow-hidden bg-zinc-100">
                     <img
                       src={loc.image}
                       alt={loc.name}
                       loading="lazy"
-                      className="h-full w-full object-cover object-center"
+                      className="h-full w-full object-cover object-center transition duration-500 hover:scale-105"
                     />
                   </div>
                   <div className="flex flex-1 flex-col p-6">
-                    <div className="flex items-start gap-2.5 mb-2">
-                      <MapPin className="h-5 w-5 text-red-600 shrink-0 mt-0.5" />
-                      <div>
-                        <h3 className="text-xl font-black uppercase tracking-tight">
-                          {loc.name}
-                        </h3>
-                        <p className="text-xs font-bold uppercase tracking-wider text-zinc-500">
-                          {loc.address}
-                        </p>
-                      </div>
-                    </div>
-                    <p className="text-sm text-zinc-600 leading-relaxed mb-6 mt-2">
-                      {loc.highlight}
-                    </p>
-                    <div className="mt-auto flex flex-col sm:flex-row gap-2.5">
+                    <h3 className="text-lg font-bold tracking-tight">{loc.name}</h3>
+                    <p className="text-xs text-zinc-500 mt-1">{loc.address}</p>
+                    <p className="text-sm text-zinc-600 mt-3 mb-5">{loc.note}</p>
+                    <div className="mt-auto flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => scrollToTrialForm({ branch: loc.name })}
-                        className="flex-1 min-h-[46px] rounded-full bg-red-600 px-4 text-xs font-extrabold uppercase tracking-wider text-white transition hover:bg-red-700"
+                        className="min-h-[42px] flex-1 rounded-full bg-zinc-950 px-4 text-xs font-semibold text-white transition hover:bg-red-600"
                       >
-                        Try This Branch
+                        Book trial here
                       </button>
                       <button
                         type="button"
                         onClick={() => handleDirections(loc.directionsUrl)}
-                        className="flex-1 min-h-[46px] rounded-full border border-zinc-300 bg-white px-4 text-xs font-extrabold uppercase tracking-wider text-zinc-900 transition hover:bg-zinc-100"
+                        className="min-h-[42px] inline-flex items-center gap-1 rounded-full border border-zinc-300 px-4 text-xs font-semibold text-zinc-800 transition hover:bg-zinc-100"
                       >
-                        Directions
+                        <MapPin className="h-3.5 w-3.5" />
+                        Map
                       </button>
                     </div>
                   </div>
@@ -738,177 +821,117 @@ export default function StrikeLandingPage({
           </div>
         </section>
 
-        {/* ── 6. FREE TRIAL BOOKING FORM BAND ── */}
-        <section
-          id="free-trial"
-          className="scroll-mt-16 py-20 sm:py-28 bg-zinc-950 text-white"
-        >
-          <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-start">
-              <div className="lg:col-span-5 lg:pt-6">
-                <p className="text-xs font-extrabold uppercase tracking-[0.2em] text-red-500 mb-3">
-                  Start Training
-                </p>
-                <h2 className="text-3xl sm:text-5xl font-black uppercase tracking-[-0.03em] leading-[1.02] mb-5">
-                  Claim Your Free Introductory Session
+        {/* ── 7. FREE TRIAL FORM ── */}
+        <section id="free-trial" className="bg-[#080a09] text-white py-20 sm:py-24">
+          <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
+              <div className="lg:col-span-5">
+                <h2 className="text-3xl sm:text-4xl font-extrabold tracking-[-0.03em]">
+                  Book your free trial
                 </h2>
-                <p className="text-zinc-300 text-base leading-relaxed mb-8">
-                  Fill in your details and choose your branch. Our Strike team will call
-                  you shortly to lock in your free trial slot — no card, no commitment.
+                <p className="mt-4 text-zinc-400 leading-relaxed">
+                  Leave your details and preferred club. Our sales team will call you shortly to
+                  confirm your slot before you arrive.
                 </p>
-
-                <ul className="space-y-4">
-                  {[
-                    {
-                      icon: Trophy,
-                      title: 'Real coaching from round one',
-                      desc: 'Learn stance, punches, and boxing conditioning with certified coaches.',
-                    },
-                    {
-                      icon: Users,
-                      title: 'Adults, Juniors & Kids welcomed',
-                      desc: 'Dedicated age-appropriate programs across all three New Cairo clubs.',
-                    },
-                    {
-                      icon: PhoneCall,
-                      title: 'Fast human confirmation',
-                      desc: 'We call you directly to confirm your slot and answer every question.',
-                    },
-                  ].map((item) => {
-                    const Icon = item.icon;
-                    return (
-                      <li key={item.title} className="flex items-start gap-3.5">
-                        <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-600/15 border border-red-500/30 text-red-400">
-                          <Icon className="h-5 w-5" />
-                        </span>
-                        <div>
-                          <p className="font-bold text-white text-sm sm:text-base">
-                            {item.title}
-                          </p>
-                          <p className="text-xs sm:text-sm text-zinc-400">{item.desc}</p>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
+                <div className="mt-8 space-y-3 text-sm text-zinc-300">
+                  <p className="flex items-center gap-2.5">
+                    <PhoneCall className="h-4 w-4 text-red-500 shrink-0" />
+                    Confirmed personally by phone
+                  </p>
+                  <p className="flex items-center gap-2.5">
+                    <Check className="h-4 w-4 text-red-500 shrink-0" />
+                    No gear or experience required
+                  </p>
+                  <p className="flex items-center gap-2.5">
+                    <MapPin className="h-4 w-4 text-red-500 shrink-0" />
+                    Maxim, Mivida &amp; Impact by Strike
+                  </p>
+                </div>
               </div>
 
               <div className="lg:col-span-7">
-                <StrikeTrialBookingForm
-                  selectedProgram={selectedProgram}
-                  selectedBranch={selectedBranch}
-                  initialConfirmed={initialConfirmed}
-                  onProgramChange={setSelectedProgram}
-                  onMemberLogin={onMemberLogin}
-                />
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* ── 7. APP DOWNLOAD SPOTLIGHT ── */}
-        <section id="app" className="py-20 sm:py-28 bg-white">
-          <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-            <div className="overflow-hidden rounded-[2rem] bg-zinc-950 text-white grid grid-cols-1 lg:grid-cols-12 items-center">
-              <div className="lg:col-span-7 p-8 sm:p-12 lg:p-16">
-                <p className="text-xs font-extrabold uppercase tracking-[0.2em] text-red-500 mb-3">
-                  Strike Mobile App
-                </p>
-                <h2 className="text-3xl sm:text-5xl font-black uppercase tracking-[-0.03em] leading-[1.02] mb-5">
-                  Book Classes. Scan In. Track Every Round.
-                </h2>
-                <p className="text-zinc-300 text-base leading-relaxed max-w-xl mb-8">
-                  Manage your Strike Boxing Club membership straight from your phone —
-                  instant QR check-ins, live branch schedules, session tracking, and
-                  announcements in one fast app.
-                </p>
-
-                <div className="flex flex-col sm:flex-row gap-3.5">
-                  <button
-                    type="button"
-                    onClick={() => handleAppDownload('ios')}
-                    className="min-h-[54px] inline-flex items-center justify-center gap-3 rounded-full bg-white px-7 text-sm font-black uppercase tracking-wide text-zinc-950 transition hover:bg-zinc-200"
-                  >
-                    <Smartphone className="h-5 w-5" />
-                    App Store (iOS)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleAppDownload('android')}
-                    className="min-h-[54px] inline-flex items-center justify-center gap-3 rounded-full border-2 border-white/40 bg-white/10 px-7 text-sm font-black uppercase tracking-wide text-white transition hover:bg-white hover:text-zinc-950"
-                  >
-                    <Smartphone className="h-5 w-5" />
-                    Google Play (Android)
-                  </button>
+                <div className="rounded-3xl bg-white text-zinc-950 p-6 sm:p-8 shadow-2xl">
+                  <StrikeTrialBookingForm
+                    selectedProgram={selectedProgram}
+                    selectedBranch={selectedBranch}
+                    onProgramChange={setSelectedProgram}
+                    onBranchChange={setSelectedBranch}
+                    initialConfirmed={initialConfirmed}
+                  />
                 </div>
-
-                {appNotice && (
-                  <div className="mt-5 rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-zinc-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <span>{appNotice}</span>
-                    <button
-                      type="button"
-                      onClick={onMemberLogin}
-                      className="shrink-0 rounded-full bg-red-600 px-4 py-2 text-xs font-extrabold uppercase tracking-wide text-white hover:bg-red-700"
-                    >
-                      Open Web App
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <div className="lg:col-span-5 relative h-72 lg:h-full min-h-[300px] bg-zinc-900">
-                <img
-                  src="/strike-packages/banner-impact.jpg"
-                  alt="Strike Boxing Club app and training"
-                  loading="lazy"
-                  className="h-full w-full object-cover object-center opacity-85"
-                />
-                <div
-                  className="absolute inset-0 bg-gradient-to-t from-zinc-950/70 via-transparent to-transparent lg:bg-gradient-to-r lg:from-zinc-950 lg:via-transparent"
-                  aria-hidden="true"
-                />
               </div>
             </div>
           </div>
         </section>
 
-        {/* ── 8. FAQ ── */}
-        <section className="py-16 sm:py-24 bg-zinc-100">
-          <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8">
-            <div className="text-center mb-10">
-              <p className="text-xs font-extrabold uppercase tracking-[0.2em] text-red-600 mb-2">
-                FAQ
-              </p>
-              <h2 className="text-3xl sm:text-4xl font-black uppercase tracking-[-0.03em]">
-                Before Your First Session
-              </h2>
+        {/* ── 8. DOWNLOAD APP ── */}
+        <section id="download-app" className="bg-[#080a09] text-white py-20 sm:py-24 border-t border-white/10">
+          <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 text-center">
+            <h2 className="text-3xl sm:text-4xl font-extrabold tracking-[-0.03em]">
+              Get the Strike app
+            </h2>
+            <p className="mt-4 text-zinc-400 max-w-lg mx-auto">
+              Book classes, check in with your member QR code, and track remaining sessions.
+            </p>
+            <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => handleAppDownload('ios')}
+                className="min-h-[48px] inline-flex items-center gap-2 rounded-full bg-red-600 px-6 text-sm font-bold text-white transition hover:bg-red-500"
+              >
+                <Smartphone className="h-4 w-4" />
+                Download for iOS
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAppDownload('android')}
+                className="min-h-[48px] inline-flex items-center gap-2 rounded-full border border-zinc-700 px-6 text-sm font-bold text-white transition hover:border-zinc-500"
+              >
+                <Smartphone className="h-4 w-4" />
+                Download for Android
+              </button>
             </div>
+            {appNotice && (
+              <p className="mt-4 text-xs text-zinc-400">
+                {appNotice}{' '}
+                <button
+                  type="button"
+                  onClick={onMemberLogin}
+                  className="underline text-white font-semibold"
+                >
+                  Open Log in
+                </button>
+              </p>
+            )}
+          </div>
+        </section>
 
-            <div className="space-y-3">
+        {/* ── 9. FAQ ── */}
+        <section className="bg-white text-zinc-950 py-20 sm:py-24">
+          <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8">
+            <h2 className="text-3xl sm:text-4xl font-extrabold tracking-[-0.03em] mb-10">
+              Questions
+            </h2>
+            <div className="divide-y divide-zinc-200 border-y border-zinc-200">
               {FAQS.map((item, idx) => {
                 const isOpen = openFaqIndex === idx;
                 return (
-                  <div
-                    key={item.q}
-                    className="rounded-2xl border border-zinc-200 bg-white overflow-hidden"
-                  >
+                  <div key={item.q}>
                     <button
                       type="button"
                       onClick={() => setOpenFaqIndex(isOpen ? null : idx)}
+                      className="flex w-full items-center justify-between gap-4 py-5 text-left"
                       aria-expanded={isOpen}
-                      className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left font-bold text-zinc-950"
                     >
-                      <span className="text-sm sm:text-base">{item.q}</span>
+                      <span className="text-base font-semibold text-zinc-950">{item.q}</span>
                       <ChevronDown
-                        className={`h-5 w-5 shrink-0 text-zinc-500 transition-transform ${
+                        className={`h-5 w-5 text-zinc-400 shrink-0 transition-transform ${
                           isOpen ? 'rotate-180' : ''
                         }`}
                       />
                     </button>
                     {isOpen && (
-                      <div className="px-5 pb-5 text-sm text-zinc-600 leading-relaxed">
-                        {item.a}
-                      </div>
+                      <p className="pb-5 text-sm text-zinc-600 leading-relaxed">{item.a}</p>
                     )}
                   </div>
                 );
@@ -918,25 +941,26 @@ export default function StrikeLandingPage({
         </section>
       </main>
 
-      {/* ── 9. FOOTER ── */}
-      <footer className="bg-zinc-950 text-zinc-400 border-t border-zinc-800">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-14">
+      {/* ── 10. FOOTER ── */}
+      <footer className="bg-[#080a09] text-zinc-400 py-14 border-t border-white/10">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-10">
             <div className="md:col-span-5">
               <img
-                src="/strikelogo_white.png"
+                src="/strikelogo.png"
                 alt="Strike Boxing Club"
-                className="h-10 w-auto object-contain mb-4"
+                width={136}
+                height={32}
+                className="block h-7 w-[136px] object-contain object-left mb-4"
               />
-              <p className="text-sm text-zinc-400 max-w-sm leading-relaxed">
-                High-contrast boxing &amp; conditioning club for Adults, Juniors, and
-                Kids across New Cairo.
+              <p className="text-sm leading-relaxed max-w-sm">
+                Boxing club for Adults, Juniors, and Kids across New Cairo.
               </p>
             </div>
 
             <div className="md:col-span-3">
-              <h3 className="text-xs font-extrabold uppercase tracking-[0.2em] text-white mb-4">
-                Branches
+              <h3 className="text-xs font-bold uppercase tracking-wider text-white mb-4">
+                Locations
               </h3>
               <ul className="space-y-2.5 text-sm">
                 <li>Maxim Compound</li>
@@ -947,7 +971,7 @@ export default function StrikeLandingPage({
             </div>
 
             <div className="md:col-span-2">
-              <h3 className="text-xs font-extrabold uppercase tracking-[0.2em] text-white mb-4">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-white mb-4">
                 Explore
               </h3>
               <ul className="space-y-2.5 text-sm">
@@ -967,7 +991,7 @@ export default function StrikeLandingPage({
             </div>
 
             <div className="md:col-span-2">
-              <h3 className="text-xs font-extrabold uppercase tracking-[0.2em] text-white mb-4">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-white mb-4">
                 Portals
               </h3>
               <ul className="space-y-2.5 text-sm">
@@ -993,30 +1017,29 @@ export default function StrikeLandingPage({
             </div>
           </div>
 
-          <div className="mt-12 pt-6 border-t border-zinc-800/80 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-zinc-500">
-            <p>© {new Date().getFullYear()} Strike Boxing Club. All rights reserved.</p>
+          <div className="mt-12 pt-6 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-zinc-500">
+            <p>© {new Date().getFullYear()} Strike Boxing Club.</p>
             <p>Maxim · Mivida · Impact by Strike</p>
           </div>
         </div>
       </footer>
 
       {/* Sticky Mobile Quick-CTA Bar */}
-      <div className="fixed inset-x-0 bottom-0 z-40 md:hidden border-t border-zinc-200 bg-white/95 px-4 py-3 backdrop-blur-xl shadow-[0_-8px_24px_rgba(0,0,0,0.08)]">
+      <div className="fixed inset-x-0 bottom-0 z-40 md:hidden border-t border-white/10 bg-[#080a09]/95 px-4 py-3 backdrop-blur-md">
         <div className="flex items-center gap-2.5">
           <button
             type="button"
             onClick={() => scrollToTrialForm()}
-            className="min-h-[48px] flex-1 inline-flex items-center justify-center gap-2 rounded-full bg-red-600 px-5 text-sm font-black uppercase tracking-wide text-white shadow-md shadow-red-600/30"
+            className="min-h-[46px] flex-1 rounded-full bg-red-600 px-5 text-sm font-bold text-white"
           >
-            Book Free Trial
-            <ArrowRight className="h-4 w-4" />
+            Start free trial
           </button>
           <button
             type="button"
             onClick={onMemberLogin}
-            className="min-h-[48px] rounded-full border border-zinc-300 bg-white px-4 text-xs font-extrabold uppercase tracking-wide text-zinc-900"
+            className="min-h-[46px] rounded-full border border-red-500/60 px-4 text-sm font-semibold text-white"
           >
-            Login
+            Log in
           </button>
         </div>
       </div>
