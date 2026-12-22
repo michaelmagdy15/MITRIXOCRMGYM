@@ -135,17 +135,18 @@ export function buildRestoreUserPayload() {
 
 export function formatHistoricalUserLabel(
   value: string | undefined | null,
-  users: ReadonlyArray<StaffLike>,
+  users?: ReadonlyArray<StaffLike> | null,
   fallback = '—'
 ): string {
-  if (!value) return fallback;
-  const user = users.find((u) => u.id === value);
+  if (!value || typeof value !== 'string') return fallback;
+  if (!Array.isArray(users) || users.length === 0) return value;
+  const user = users.find((u) => u && u.id === value);
   if (user) {
     const base = user.name || user.email || fallback;
     return isArchivedStaff(user) ? `${base} (Archived)` : base;
   }
   const byName = users.find(
-    (u) => u.name && u.name.trim().toLowerCase() === value.trim().toLowerCase()
+    (u) => u && u.name && u.name.trim().toLowerCase() === value.trim().toLowerCase()
   );
   if (byName && isArchivedStaff(byName)) {
     return `${byName.name || value} (Archived)`;

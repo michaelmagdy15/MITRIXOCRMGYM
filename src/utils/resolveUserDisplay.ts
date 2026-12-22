@@ -6,7 +6,7 @@
  * return that user's name. Otherwise treat the value as already being a name and
  * return it as-is (covers legacy records that stored names directly).
  */
-import { formatHistoricalUserLabel } from './staffLifecycle';
+import { formatHistoricalUserLabel, isArchivedStaff } from './staffLifecycle';
 
 type UserLike = { id: string; name?: string; email?: string; status?: string; archivedAt?: string };
 
@@ -26,14 +26,16 @@ function getUserLookupMap(users: ReadonlyArray<UserLike>): Map<string, UserLike>
 
 export function resolveUserDisplay(
   value: string | undefined | null,
-  users: Array<{ id: string; name?: string; email?: string; status?: string; archivedAt?: string }>,
+  users: Array<{ id: string; name?: string; email?: string; status?: string; archivedAt?: string }> = [],
   fallback = ''
 ): string {
   if (!value) return fallback;
+  if (!Array.isArray(users) || users.length === 0) return value;
   const user = getUserLookupMap(users).get(value);
   if (user) {
-    const label = formatHistoricalUserLabel(user as any);
-    return label || user.name || user.email || fallback;
+    const base = user.name || user.email || fallback;
+    if (!base) return fallback;
+    return isArchivedStaff(user) ? `${base} (Archived)` : base;
   }
-  return value; // already a plain name string
+  return formatHistoricalUserLabel(value, users, fallback) || value; // already a plain name string
 }

@@ -9,6 +9,7 @@ import {
   buildRestoreUserPayload,
   formatHistoricalUserLabel,
 } from './staffLifecycle';
+import { resolveUserDisplay } from './resolveUserDisplay';
 
 test('bold working vs non-working and archived status helpers', () => {
   assert.equal(isActiveStaff({ id: 'u1', status: 'working' }), true);
@@ -67,4 +68,12 @@ test('archive/restore payloads preserve history and format historical label as (
   assert.equal(formatHistoricalUserLabel('u2', users), 'Ahmed (Archived)');
   assert.equal(formatHistoricalUserLabel('Ahmed', users), 'Ahmed (Archived)');
   assert.equal(formatHistoricalUserLabel('Legacy Rep', users), 'Legacy Rep');
+  assert.equal(formatHistoricalUserLabel('Legacy Rep', undefined), 'Legacy Rep');
+
+  // Regression: resolveUserDisplay previously called formatHistoricalUserLabel(user) with undefined users
+  assert.equal(resolveUserDisplay('u1', users), 'Samir');
+  assert.equal(resolveUserDisplay('u2', users), 'Ahmed (Archived)');
+  assert.equal(resolveUserDisplay('Ahmed', users), 'Ahmed (Archived)');
+  assert.equal(resolveUserDisplay('Legacy Rep', users), 'Legacy Rep');
+  assert.equal(resolveUserDisplay('u1', undefined as any), 'u1');
 });
