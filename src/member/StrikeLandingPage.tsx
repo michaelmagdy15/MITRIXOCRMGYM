@@ -621,22 +621,24 @@ export default function StrikeLandingPage({
     }
   };
 
+  const STRIKE_IOS_APP_STORE_URL =
+    ((import.meta as any).env?.VITE_STRIKE_IOS_APP_URL as string | undefined) ||
+    'https://apps.apple.com/eg/app/strikeeg/id6782686771';
+
   const handleAppDownload = (platform: 'ios' | 'android') => {
     trackStrikeEvent('ClickAppDownload', { platform });
-    const iosUrl = (import.meta as any).env?.VITE_STRIKE_IOS_APP_URL as string | undefined;
+    if (platform === 'ios') {
+      window.open(STRIKE_IOS_APP_STORE_URL, '_blank', 'noopener,noreferrer');
+      return;
+    }
     const androidUrl = (import.meta as any).env?.VITE_STRIKE_ANDROID_APP_URL as
       | string
       | undefined;
-    const targetUrl = platform === 'ios' ? iosUrl : androidUrl;
-    if (targetUrl) {
-      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    if (androidUrl) {
+      window.open(androidUrl, '_blank', 'noopener,noreferrer');
       return;
     }
-    setAppNotice(
-      platform === 'ios'
-        ? 'iOS App Store link launching soon. Tap Log in to open Strike in your browser.'
-        : 'Google Play link launching soon. Tap Log in to open Strike in your browser.'
-    );
+    setAppNotice('Android app on Google Play is coming soon. Tap Log in to open Strike in your browser.');
   };
 
   const handleDirections = (url: string) => {
@@ -1252,21 +1254,26 @@ export default function StrikeLandingPage({
               Book classes, check in with your member QR code, and track remaining sessions.
             </p>
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => handleAppDownload('ios')}
+              <a
+                href={STRIKE_IOS_APP_STORE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => trackStrikeEvent('ClickAppDownload', { platform: 'ios' })}
                 className="ios-btn ios-btn-primary strike-btn-sheen min-h-[48px] inline-flex items-center gap-2 rounded-full px-6 text-sm font-bold text-white"
               >
                 <Smartphone className="h-4 w-4" />
                 Download for iOS
-              </button>
+              </a>
               <button
                 type="button"
                 onClick={() => handleAppDownload('android')}
                 className="ios-btn ios-btn-glass min-h-[48px] inline-flex items-center gap-2 rounded-full px-6 text-sm font-bold text-white"
               >
                 <Smartphone className="h-4 w-4" />
-                Download for Android
+                <span>Android</span>
+                <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-300">
+                  Soon
+                </span>
               </button>
             </div>
             {appNotice && (
