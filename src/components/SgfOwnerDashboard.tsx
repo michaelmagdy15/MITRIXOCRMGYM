@@ -144,7 +144,7 @@ export const SgfOwnerDashboard: React.FC = () => {
     }
   }, [historicalPaymentsLoaded, loadingHistoricalPayments, fetchHistoricalPayments]);
 
-  // Load SGF-only instructors from users + coaches
+  // Load SGF-only instructors from users + coaches (deduplicated by canonical name / phone)
   const loadSgfInstructors = async () => {
     setLoadingInstructors(true);
     try {
@@ -152,26 +152,78 @@ export const SgfOwnerDashboard: React.FC = () => {
         getDocs(collection(db, 'users')),
         getDocs(collection(db, 'coaches')),
       ]);
-      const merged = new Map<string, User & Partial<Coach>>();
+
+      const normNameKey = (raw?: string | null) =>
+        String(raw || '')
+          .toLowerCase()
+          .replace(/^c\s*\/\s*/i, '')
+          .replace(/\(sgf\)/gi, '')
+          .replace(/[^a-z0-9]+/g, ' ')
+          .trim();
+
+      const normPhoneKey = (raw?: string | null) => {
+        const d = String(raw || '').replace(/\D/g, '');
+        return d.length >= 9 ? d.slice(-9) : '';
+      };
+
+      const scoreRecord = (p: Partial<User & Coach>) => {
+        const email = String(p.email || '').toLowerCase();
+        const id = String(p.id || '');
+        if (email === 'ezzat@sgf.com') return 100;
+        if (p.role === 'sgf_owner') return 90;
+        if (id && !id.startsWith('redgits-') && !id.startsWith('sgf-coach-')) return 80;
+        if (id.startsWith('redgits-staff-')) return 50;
+        if (id.startsWith('sgf-coach-')) return 40;
+        if (id.startsWith('redgits-rep-')) return 20;
+        return 30;
+      };
+
+      const rawCandidates: Array<User & Partial<Coach>> = [];
       for (const d of uSnap.docs) {
         const data = { id: d.id, ...(d.data() as any) } as User & Partial<Coach>;
-        if (isSgfOnlyInstructor(data)) merged.set(d.id, data);
+        if (isSgfOnlyInstructor(data)) rawCandidates.push(data);
       }
       for (const d of cSnap.docs) {
         const data = { id: d.id, ...(d.data() as any) } as User & Partial<Coach>;
-        if (isSgfOnlyInstructor(data) && !merged.has(d.id)) merged.set(d.id, data);
+        if (isSgfOnlyInstructor(data)) rawCandidates.push(data);
       }
-      // Include Coach Ezzat Heidar as lead SGF instructor
-      if (currentUser?.id && !merged.has(currentUser.id) && /ezzat\s+(heidar|haidar)/i.test(currentUser.name || '')) {
-        merged.set(currentUser.id, {
+      // Include signed-in Ezzat Heidar only as a fallback candidate (deduplicated below)
+      if (currentUser?.id && /ezzat\s+(heidar|haidar)/i.test(currentUser.name || '')) {
+        rawCandidates.push({
           ...currentUser,
           academyScope: 'sgf',
           isSgfInstructor: true,
-          specialty: 'SGF Head Coach',
+          specialty: (currentUser as any).specialty || 'SGF Head Coach',
           status: currentUser.status || 'working',
         });
       }
-      const list = Array.from(merged.values()).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+
+      const byKey = new Map<string, User & Partial<Coach>>();
+      const keyByPhone = new Map<string, string>();
+      for (const cand of rawCandidates.sort((a, b) => scoreRecord(b) - scoreRecord(a))) {
+        const nameKey = normNameKey(cand.name);
+        const phoneKey = normPhoneKey(cand.phone);
+        const existingKey = (nameKey && byKey.has(nameKey) ? nameKey : '') || (phoneKey && keyByPhone.get(phoneKey)) || '';
+        if (existingKey && byKey.has(existingKey)) {
+          const prev = byKey.get(existingKey)!;
+          byKey.set(existingKey, {
+            ...cand,
+            ...prev,
+            email: prev.email || cand.email,
+            phone: prev.phone || cand.phone,
+            specialty: prev.specialty || cand.specialty,
+            archivedAt: prev.archivedAt && scoreRecord(prev) < 60 ? cand.archivedAt : prev.archivedAt,
+          });
+          if (phoneKey) keyByPhone.set(phoneKey, existingKey);
+          continue;
+        }
+        if ((cand as any).excludeFromSgfRoster === true) continue;
+        const k = nameKey || cand.id;
+        byKey.set(k, cand);
+        if (phoneKey) keyByPhone.set(phoneKey, k);
+      }
+
+      const list = Array.from(byKey.values()).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
       setSgfInstructors(list);
       if (!clsInstructorId && list.length > 0) setClsInstructorId(list[0]!.id);
     } catch (err) {
@@ -594,206 +646,10 @@ export const SgfOwnerDashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* TAB 1: OVERVIEW & REPORTS */}
+      {/* TAB 1: OVERVIEW & REPORTS — clean layout matching Ezzat's requested screenshots */}
       {activeSubTab === 'overview' && (
         <div className="space-y-6">
           <SgfOwnerMonthlyPortalCard />
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <Card className="border-amber-500/30 bg-amber-500/5">
-              <CardContent className="p-4 space-y-1">
-                <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                  <span>SGF Income ({rangeLabel[dateRange]})</span>
-                  <TrendingUp className="h-4 w-4 text-amber-400" />
-                </div>
-                <div className="text-2xl font-black text-amber-400 tabular-nums">
-                  {Math.round(metrics.totalRevenue).toLocaleString()} LE
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  Today: {Math.round(metrics.todayRevenue).toLocaleString()} LE
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardContent className="p-4 space-y-1">
-                <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                  <span>SGF Transactions</span>
-                  <CreditCard className="h-4 w-4 text-emerald-400" />
-                </div>
-                <div className="text-2xl font-black tabular-nums">{metrics.transactionCount}</div>
-                <div className="text-xs text-muted-foreground">Settled Academy payments</div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardContent className="p-4 space-y-1">
-                <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                  Member vs Outsider (Q-ID)
-                </div>
-                <div className="text-base font-black text-emerald-400 tabular-nums">
-                  Gym Members: {Math.round(metrics.memberRateRevenue).toLocaleString()} LE
-                </div>
-                <div className="text-sm font-bold text-sky-400 tabular-nums">
-                  Outsiders (Q-ID): {Math.round(metrics.outsiderQRevenue).toLocaleString()} LE
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardContent className="p-4 space-y-1">
-                <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                  <span>SGF Athletes</span>
-                  <Users className="h-4 w-4 text-purple-400" />
-                </div>
-                <div className="text-2xl font-black tabular-nums">
-                  {metrics.activeSgfMembers}{' '}
-                  <span className="text-xs font-semibold text-emerald-400">Active</span>
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  {metrics.expiredSgfMembers} Expired · {metrics.scopedClients.length} Total
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm">12-Month SGF Academy Revenue Trend</CardTitle>
-                <CardDescription className="text-xs">Excludes regular INZAN Gym, PT, Physio &amp; Nutrition</CardDescription>
-              </CardHeader>
-              <CardContent className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={metrics.monthlyTrend}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
-                    <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} width={55} />
-                    <Tooltip
-                      contentStyle={{ backgroundColor: '#121212', border: '1px solid rgba(255,255,255,0.1)' }}
-                    />
-                    <Area type="monotone" dataKey="amount" stroke="#f59e0b" fill="#f59e0b" fillOpacity={0.18} />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm">Revenue by SGF Program / Class</CardTitle>
-                <CardDescription className="text-xs">{rangeLabel[dateRange]} breakdown</CardDescription>
-              </CardHeader>
-              <CardContent className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={metrics.byPackage.slice(0, 8)}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
-                    <XAxis dataKey="packageName" tick={{ fontSize: 10 }} interval={0} angle={-15} textAnchor="end" height={55} />
-                    <YAxis tick={{ fontSize: 11 }} width={55} />
-                    <Tooltip
-                      contentStyle={{ backgroundColor: '#121212', border: '1px solid rgba(255,255,255,0.1)' }}
-                    />
-                    <Bar dataKey="amount" fill="#10b981" radius={[6, 6, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </CardContent>
-            </Card>
-          </div>
-
-          {/* Per-Instructor Revenue & Athletes Breakdown */}
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-sm">Revenue &amp; Athletes by SGF Instructor ({rangeLabel[dateRange]})</CardTitle>
-              <CardDescription className="text-xs">
-                Click any instructor row to inspect their athletes, paid class, and expiry dates.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="p-0 overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Instructor</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead className="text-right">Revenue (LE)</TableHead>
-                    <TableHead className="text-right">Payments</TableHead>
-                    <TableHead className="text-right">Active Athletes</TableHead>
-                    <TableHead className="text-right">Roster</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {metrics.byInstructor.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={6} className="text-center text-xs text-muted-foreground py-8">
-                        No SGF instructor revenue recorded in this period.
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    metrics.byInstructor.map((row) => {
-                      const isExpanded = expandedInstructorId === row.instructorId;
-                      return (
-                        <React.Fragment key={row.instructorId}>
-                          <TableRow
-                            className="cursor-pointer hover:bg-muted/40"
-                            onClick={() => setExpandedInstructorId(isExpanded ? null : row.instructorId)}
-                          >
-                            <TableCell className="font-bold text-sm">
-                              {row.instructorName}
-                              {row.email && <div className="text-[11px] font-normal text-muted-foreground">{row.email}</div>}
-                            </TableCell>
-                            <TableCell>
-                              <Badge
-                                className={
-                                  row.isWorking
-                                    ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/30 font-black uppercase text-[10px]'
-                                    : 'bg-rose-500/15 text-rose-500 border-rose-500/30 font-black uppercase text-[10px]'
-                                }
-                              >
-                                {row.isWorking ? 'WORKING' : 'NON-WORKING'}
-                              </Badge>
-                            </TableCell>
-                            <TableCell className="text-right font-mono font-bold text-amber-400">
-                              {Math.round(row.revenue).toLocaleString()} LE
-                            </TableCell>
-                            <TableCell className="text-right font-mono">{row.paymentCount}</TableCell>
-                            <TableCell className="text-right font-mono">{row.activeAthletes}</TableCell>
-                            <TableCell className="text-right">
-                              <Button variant="ghost" size="sm" className="h-7 text-xs">
-                                {row.athletes.length}{' '}
-                                {isExpanded ? <ChevronUp className="h-3.5 w-3.5 ml-1" /> : <ChevronDown className="h-3.5 w-3.5 ml-1" />}
-                              </Button>
-                            </TableCell>
-                          </TableRow>
-                          {isExpanded && (
-                            <TableRow>
-                              <TableCell colSpan={6} className="bg-muted/20 p-3">
-                                {row.athletes.length === 0 ? (
-                                  <p className="text-xs text-muted-foreground text-center py-2">No athletes assigned yet.</p>
-                                ) : (
-                                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                                    {row.athletes.map((ath) => (
-                                      <div key={ath.clientId} className="rounded-lg border bg-card p-2.5 text-xs space-y-0.5">
-                                        <div className="flex items-center justify-between gap-2">
-                                          <span className="font-bold truncate">{ath.name}</span>
-                                          <Badge variant="outline" className="text-[10px] shrink-0">{ath.status}</Badge>
-                                        </div>
-                                        <div className="text-muted-foreground truncate">{ath.program}</div>
-                                        <div className="text-[11px] font-mono text-muted-foreground">
-                                          Paid: {ath.paidDate ? safeFormatDate(ath.paidDate, 'dd MMM yyyy') : '—'} · Exp:{' '}
-                                          {ath.expiryDate ? safeFormatDate(ath.expiryDate, 'dd MMM yyyy') : '—'}
-                                        </div>
-                                      </div>
-                                    ))}
-                                  </div>
-                                )}
-                              </TableCell>
-                            </TableRow>
-                          )}
-                        </React.Fragment>
-                      );
-                    })
-                  )}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
         </div>
       )}
 
@@ -857,7 +713,10 @@ export const SgfOwnerDashboard: React.FC = () => {
                   ) : (
                     sgfInstructors.map((inst) => {
                       const isWorking = String(inst.status || 'working').toLowerCase() !== 'nonworking' && inst.active !== false && !inst.archivedAt;
-                      const bRow = metrics.byInstructor.find((b) => b.instructorId === inst.id);
+                      const normN = (v?: string | null) => String(v || '').toLowerCase().replace(/^c\s*\/\s*/i, '').replace(/\(sgf\)/gi, '').replace(/[^a-z0-9]+/g, ' ').trim();
+                      const bRow = metrics.byInstructor.find(
+                        (b) => b.instructorId === inst.id || (normN(b.instructorName) && normN(b.instructorName) === normN(inst.name))
+                      );
                       return (
                         <TableRow key={inst.id}>
                           <TableCell>

@@ -2337,6 +2337,8 @@ export function isSgfAcademyOwnerUser(user: User | null | undefined): boolean {
   const role = String(user.role || '').trim().toLowerCase();
   if (
     role === 'sgf_owner' ||
+    id === 'ohfnqq2vlnrok2ir8ceqgt49oaf3' ||
+    email === 'ezzat@sgf.com' ||
     id === 'redgits-rep-ezzat-heidar' ||
     email === 'ezzat-heidar@inzanathletics.com' ||
     /\bezzat\s+(?:heidar|haidar)\b/i.test(name) ||

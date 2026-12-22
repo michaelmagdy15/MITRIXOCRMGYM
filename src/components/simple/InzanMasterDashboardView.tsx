@@ -407,7 +407,14 @@ function InzanMasterDashboardView({
   // Core MTD Revenue & Breakdown Computation
   const metrics = useMemo(() => {
     const validMtdPayments = payments.filter((p) => {
-      if (p.deleted_at || (p.status && p.status !== 'paid')) return false;
+      if (
+        p.deleted_at ||
+        (p as any).excludeFromTotals === true ||
+        (p as any).isDuplicate === true ||
+        (p.status && p.status !== 'paid')
+      ) {
+        return false;
+      }
       const dateStr = String(p.date || p.created_at || '');
       if (!dateStr.startsWith(selectedMonth)) return false;
       return isPaymentInRevenueScope(p, revenueScope);
@@ -678,7 +685,14 @@ function InzanMasterDashboardView({
   const checklistCompleted = checklistItems.filter((c) => c.done).length;
   const todayRevenueEgp = useMemo(() => {
     return payments.reduce((sum, p) => {
-      if ((p as any).deleted_at || (p.status && p.status !== 'paid')) return sum;
+      if (
+        (p as any).deleted_at ||
+        (p as any).excludeFromTotals === true ||
+        (p as any).isDuplicate === true ||
+        (p.status && p.status !== 'paid')
+      ) {
+        return sum;
+      }
       const dStr = String(p.date || (p as any).paymentDate || '').slice(0, 10);
       if (dStr !== todayIso) return sum;
       return sum + getEffectivePaymentCollected(p);

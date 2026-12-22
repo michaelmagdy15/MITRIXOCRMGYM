@@ -102,7 +102,10 @@ interface InstructorSessionDetail {
 }
 
 function getWorkerBaseUrl(): string {
-  const envUrl = (import.meta as any).env?.VITE_INZAN_D1_API_URL || '';
+  const envUrl =
+    (import.meta as any).env?.VITE_INZAN_DB_URL ||
+    (import.meta as any).env?.VITE_INZAN_D1_API_URL ||
+    'https://db.inzanathletics.com';
   return String(envUrl || '').replace(/\/+$/, '');
 }
 

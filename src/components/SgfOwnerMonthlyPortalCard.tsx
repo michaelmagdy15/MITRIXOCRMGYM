@@ -1,10 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Wallet, Users, Dumbbell, Search, Calendar, AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { auth } from '../firebase';
 import { isD1AdapterActive } from '../lib/d1FirestoreAdapter';
 
@@ -51,18 +47,23 @@ interface SgfPortalPayload {
 }
 
 function getWorkerBaseUrl(): string {
-  const envUrl = (import.meta as any).env?.VITE_INZAN_D1_API_URL || '';
+  const envUrl =
+    (import.meta as any).env?.VITE_INZAN_DB_URL ||
+    (import.meta as any).env?.VITE_INZAN_D1_API_URL ||
+    (isD1AdapterActive() ? 'https://db.inzanathletics.com' : '');
   return String(envUrl || '').replace(/\/+$/, '');
 }
 
 function formatMonthTitle(ym: string): string {
   const [y, m] = ym.split('-').map(Number);
   if (!y || !m) return ym;
-  return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-US', {
-    month: 'long',
-    year: 'numeric',
-    timeZone: 'UTC',
-  }).toUpperCase();
+  return new Date(Date.UTC(y, m - 1, 1))
+    .toLocaleDateString('en-US', {
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    })
+    .toUpperCase();
 }
 
 function currentMonthYm(): string {
@@ -144,7 +145,11 @@ export const SgfOwnerMonthlyPortalCard: React.FC = () => {
     return data.clients.filter((cl) => {
       if (selectedChip !== 'all') {
         const targetCoach = selectedChip.replace(/^coach:/, '');
-        if (cl.coachName !== targetCoach) return false;
+        if (targetCoach === 'Unattributed') {
+          if (cl.coachName !== 'Unattributed' && cl.coachName !== 'Unassigned') return false;
+        } else if (cl.coachName !== targetCoach) {
+          return false;
+        }
       }
       if (!q) return true;
       return `${cl.memberId} ${cl.name} ${cl.coachName} ${cl.discipline}`.toLowerCase().includes(q);
@@ -154,135 +159,177 @@ export const SgfOwnerMonthlyPortalCard: React.FC = () => {
   const monthTitle = formatMonthTitle(month);
 
   return (
-    <div className="space-y-4">
-      {/* Month Selector Header */}
-      <Card className="border-border bg-card">
-        <CardHeader className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <p className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground flex items-center gap-1.5">
-              <Calendar className="h-3.5 w-3.5" /> MONTH
-            </p>
-            <CardTitle className="text-2xl font-black tracking-tight mt-0.5">{monthTitle}</CardTitle>
-            <CardDescription className="text-xs">
-              {data?.scopedToCoach
-                ? `Showing only ${data.scopedToCoach}'s monthly account and clients`
-                : 'Monthly client and account details — computed live from payment & session records'}
-            </CardDescription>
+    <div className="mx-auto max-w-3xl space-y-4 text-white">
+      {/* MONTH Header Card */}
+      <div className="rounded-2xl border border-white/10 bg-[#0d0d0d] p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.18em] text-zinc-400">
+            <Calendar className="h-3.5 w-3.5 text-zinc-300" />
+            <span>MONTH</span>
           </div>
-          <div className="flex items-center gap-2">
-            <Input
-              type="month"
-              value={month}
-              onChange={(e) => setMonth(e.target.value)}
-              className="h-9 w-[160px] font-mono text-xs"
-              aria-label="Select SGF month"
-            />
-            <Button type="button" variant="outline" size="icon" className="h-9 w-9" onClick={() => void fetchPortal(month)} title="Refresh">
-              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-            </Button>
-          </div>
-        </CardHeader>
-      </Card>
+          <h2 className="text-3xl font-black tracking-tight text-white uppercase leading-none">
+            {monthTitle}
+          </h2>
+          <p className="text-xs text-zinc-400 pt-0.5">
+            {data?.scopedToCoach
+              ? `Monthly client and account details — ${data.scopedToCoach}`
+              : 'Monthly client and account details'}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Input
+            type="month"
+            value={month}
+            onChange={(e) => setMonth(e.target.value)}
+            className="h-9 w-[155px] rounded-xl border-white/15 bg-black text-white font-mono text-xs [color-scheme:dark]"
+            aria-label="Select SGF month"
+          />
+          <button
+            type="button"
+            onClick={() => void fetchPortal(month)}
+            title="Refresh"
+            className="h-9 w-9 inline-flex items-center justify-center rounded-xl border border-white/15 bg-black text-zinc-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
+          >
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+      </div>
 
       {loading && !data ? (
-        <Card><CardContent className="p-8 flex items-center justify-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading {monthTitle}…</CardContent></Card>
+        <div className="rounded-2xl border border-white/10 bg-[#0d0d0d] p-8 flex items-center justify-center gap-2 text-sm text-zinc-400">
+          <Loader2 className="h-4 w-4 animate-spin" /> Loading {monthTitle}…
+        </div>
       ) : error ? (
-        <Card className="border-destructive/40"><CardContent className="p-6 text-sm text-destructive flex items-center gap-2"><AlertTriangle className="h-4 w-4" /> {error}</CardContent></Card>
+        <div className="rounded-2xl border border-red-500/30 bg-[#0d0d0d] p-5 text-sm text-red-400 flex items-center gap-2">
+          <AlertTriangle className="h-4 w-4 shrink-0" /> {error}
+        </div>
       ) : data ? (
         <>
-          {/* 4 Headline KPI Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-            <Card className="bg-card border-border">
-              <CardContent className="p-5 space-y-1">
-                <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                  <Wallet className="h-4 w-4" /> TOTAL REVENUE
-                </div>
-                <div className="text-3xl font-black tabular-nums">{Math.round(data.totalRevenue).toLocaleString()} EGP</div>
-                <div className="text-[11px] text-muted-foreground">{data.paymentsCount} payment record{data.paymentsCount === 1 ? '' : 's'}</div>
-              </CardContent>
-            </Card>
-
-            <Card className="bg-card border-border md:col-span-2 lg:col-span-1">
-              <CardContent className="p-5 space-y-2">
-                <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                  <Wallet className="h-4 w-4" /> MONTHLY ACCOUNT ({Math.round(data.shareRate * 100)}% SGF / {Math.round((1 - data.shareRate) * 100)}% INZAN)
-                </div>
-                <div className="text-3xl font-black tabular-nums">{Math.round(data.monthlyAccount).toLocaleString()} EGP</div>
-                <div className="border-t pt-2 space-y-1 max-h-40 overflow-y-auto">
-                  {data.coaches.map((c) => (
-                    <div key={c.coachName} className="flex items-center justify-between text-xs">
-                      <span className="font-semibold truncate pr-2">C/ {c.coachName}</span>
-                      <span className="font-mono tabular-nums shrink-0">{Math.round(c.accountAmount).toLocaleString()} EGP</span>
-                    </div>
-                  ))}
-                  {data.unassigned.count > 0 && !data.scopedToCoach && (
-                    <div className="flex items-center justify-between text-xs text-amber-600 font-semibold">
-                      <span>Unattributed ({data.unassigned.count} open)</span>
-                      <span className="font-mono tabular-nums">{Math.round(data.unassigned.accountAmount).toLocaleString()} EGP</span>
-                    </div>
-                  )}
-                  {data.coaches.length === 0 && data.unassigned.count === 0 && (
-                    <div className="text-xs text-muted-foreground">No SGF payments recorded for this month.</div>
-                  )}
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card className="bg-card border-border">
-              <CardContent className="p-5 space-y-1">
-                <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                  <Users className="h-4 w-4" /> CLIENTS
-                </div>
-                <div className="text-3xl font-black tabular-nums">{data.clientsCount}</div>
-                <div className="text-[11px] text-muted-foreground">Paying clients in {month}</div>
-              </CardContent>
-            </Card>
-
-            <Card className="bg-card border-border">
-              <CardContent className="p-5 space-y-1">
-                <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                  <Dumbbell className="h-4 w-4" /> SESSIONS DELIVERED
-                </div>
-                {data.sessionsTracked ? (
-                  <>
-                    <div className="text-3xl font-black tabular-nums">{data.sessionsDelivered}</div>
-                    <div className="text-[11px] text-muted-foreground">Logged attendance check-ins</div>
-                  </>
-                ) : (
-                  <div className="pt-1">
-                    <div className="text-sm font-bold text-amber-600 dark:text-amber-400">
-                      No sessions logged yet
-                    </div>
-                    <div className="text-[11px] text-muted-foreground mt-0.5">
-                      Session attendance is not being recorded for {formatMonthTitle(month)} yet.
-                    </div>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+          {/* 1. TOTAL REVENUE */}
+          <div className="rounded-2xl border border-white/10 bg-[#0d0d0d] p-5 space-y-2.5">
+            <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.18em] text-zinc-400">
+              <Wallet className="h-4 w-4 text-zinc-300" />
+              <span>TOTAL REVENUE</span>
+            </div>
+            <div className="text-4xl font-black tracking-tight tabular-nums text-white">
+              {Math.round(data.totalRevenue).toLocaleString()} EGP
+            </div>
           </div>
 
-          {/* Searchable Client List with Discipline / Coach Filter Chips */}
-          <Card className="bg-card border-border">
-            <CardHeader className="p-4 pb-3 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <CardTitle className="text-lg font-black tracking-tight">{monthTitle}</CardTitle>
-                  <CardDescription className="text-xs">Client details and your account items</CardDescription>
+          {/* 2. MONTHLY ACCOUNT (70% SGF / 30% INZAN) + per-coach breakdown */}
+          <div className="rounded-2xl border border-white/10 bg-[#0d0d0d] p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.18em] text-zinc-400">
+                <Wallet className="h-4 w-4 text-zinc-300" />
+                <span>MONTHLY ACCOUNT</span>
+              </div>
+              <span className="rounded-full border border-white/15 px-2.5 py-0.5 text-[10px] font-semibold text-zinc-300">
+                {Math.round(data.shareRate * 100)}% SGF · {Math.round((1 - data.shareRate) * 100)}% INZAN
+              </span>
+            </div>
+
+            <div className="text-4xl font-black tracking-tight tabular-nums text-white">
+              {Math.round(data.monthlyAccount).toLocaleString()} EGP
+            </div>
+
+            <div className="border-t border-white/10 pt-3 space-y-2.5">
+              {data.coaches.map((c) => {
+                const chipKey = `coach:${c.coachName}`;
+                const active = selectedChip === chipKey;
+                return (
+                  <button
+                    key={c.coachName}
+                    type="button"
+                    onClick={() => setSelectedChip(active ? 'all' : chipKey)}
+                    className={`w-full flex items-center justify-between text-left rounded-lg px-1.5 py-1 transition-colors cursor-pointer ${
+                      active ? 'bg-white/10 text-white' : 'hover:bg-white/5 text-zinc-200'
+                    }`}
+                  >
+                    <span className="text-sm font-semibold truncate pr-3">C/ {c.coachName}</span>
+                    <span className="text-sm font-bold tabular-nums shrink-0 text-white">
+                      {Math.round(c.accountAmount).toLocaleString()} EGP
+                    </span>
+                  </button>
+                );
+              })}
+
+              {data.unassigned.count > 0 && !data.scopedToCoach && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedChip(selectedChip === 'coach:Unattributed' ? 'all' : 'coach:Unattributed')}
+                  className="w-full flex items-center justify-between text-left rounded-lg px-1.5 py-1 hover:bg-white/5 text-amber-400 cursor-pointer"
+                >
+                  <span className="text-sm font-semibold">Unattributed ({data.unassigned.count})</span>
+                  <span className="text-sm font-bold tabular-nums shrink-0">
+                    {Math.round(data.unassigned.accountAmount).toLocaleString()} EGP
+                  </span>
+                </button>
+              )}
+
+              {data.coaches.length === 0 && data.unassigned.count === 0 && (
+                <p className="text-xs text-zinc-500">No SGF payments recorded for {monthTitle}.</p>
+              )}
+            </div>
+          </div>
+
+          {/* 3. CLIENTS */}
+          <div className="rounded-2xl border border-white/10 bg-[#0d0d0d] p-5 space-y-2.5">
+            <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.18em] text-zinc-400">
+              <Users className="h-4 w-4 text-zinc-300" />
+              <span>CLIENTS</span>
+            </div>
+            <div className="text-4xl font-black tracking-tight tabular-nums text-white">
+              {data.clientsCount}
+            </div>
+          </div>
+
+          {/* 4. SESSIONS DELIVERED (never prints 0 when sessions are not being logged) */}
+          <div className="rounded-2xl border border-white/10 bg-[#0d0d0d] p-5 space-y-2.5">
+            <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.18em] text-zinc-400">
+              <Dumbbell className="h-4 w-4 text-zinc-300" />
+              <span>SESSIONS DELIVERED</span>
+            </div>
+            {data.sessionsTracked ? (
+              <div className="text-4xl font-black tracking-tight tabular-nums text-white">
+                {data.sessionsDelivered}
+              </div>
+            ) : (
+              <div className="space-y-0.5">
+                <div className="text-base font-bold text-amber-400">No sessions logged yet</div>
+                <div className="text-xs text-zinc-400">
+                  Attendance is not being recorded for {monthTitle} yet.
                 </div>
-                <Badge variant="secondary" className="font-mono text-xs gap-1">
-                  <Users className="h-3.5 w-3.5" /> {filteredClients.length}
-                </Badge>
+              </div>
+            )}
+          </div>
+
+          {/* 5. Client Details Card matching Screenshot 2 */}
+          <div className="rounded-2xl border border-white/10 bg-[#0d0d0d] overflow-hidden">
+            <div className="p-5 pb-4 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-2xl font-black tracking-tight uppercase text-white leading-none">
+                    {monthTitle}
+                  </h3>
+                  <p className="text-xs text-zinc-400 mt-1">
+                    Client details and your account items
+                  </p>
+                </div>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black px-3 py-1.5 text-xs font-bold tabular-nums text-white shrink-0">
+                  <Users className="h-3.5 w-3.5 text-zinc-300" />
+                  {filteredClients.length}
+                </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              {/* Horizontally scrollable filter chips */}
+              <div className="flex items-center gap-2 overflow-x-auto pb-1">
                 <button
                   type="button"
                   onClick={() => setSelectedChip('all')}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-colors cursor-pointer ${
+                  className={`shrink-0 px-4 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer ${
                     selectedChip === 'all'
-                      ? 'bg-primary text-primary-foreground border-primary'
-                      : 'bg-background text-foreground border-border hover:bg-muted'
+                      ? 'bg-white text-black'
+                      : 'border border-white/15 bg-black text-zinc-300 hover:bg-white/10 hover:text-white'
                   }`}
                 >
                   All Clients
@@ -292,10 +339,10 @@ export const SgfOwnerMonthlyPortalCard: React.FC = () => {
                     key={ch.key}
                     type="button"
                     onClick={() => setSelectedChip(ch.key)}
-                    className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                    className={`shrink-0 px-4 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
                       selectedChip === ch.key
-                        ? 'bg-primary text-primary-foreground border-primary'
-                        : 'bg-background text-foreground border-border hover:bg-muted'
+                        ? 'bg-white text-black font-bold'
+                        : 'border border-white/15 bg-black text-zinc-300 hover:bg-white/10 hover:text-white'
                     }`}
                   >
                     {ch.label}
@@ -303,51 +350,60 @@ export const SgfOwnerMonthlyPortalCard: React.FC = () => {
                 ))}
               </div>
 
-              <div className="relative max-w-sm">
-                <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+              {/* Search input */}
+              <div className="relative">
+                <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
                 <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search by Member ID, name, or coach..."
-                  className="pl-9 h-9 text-xs"
+                  className="pl-9 h-9 rounded-xl border-white/15 bg-black text-white placeholder:text-zinc-500 text-xs"
                 />
               </div>
-            </CardHeader>
-            <CardContent className="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-[110px]">MEMBER ID</TableHead>
-                    <TableHead>NAME</TableHead>
-                    <TableHead>PROGRAM / COACH</TableHead>
-                    <TableHead className="text-right">AMOUNT</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
+            </div>
+
+            <div className="overflow-x-auto border-t border-white/10">
+              <table className="w-full text-left border-collapse min-w-[540px]">
+                <thead>
+                  <tr className="border-b border-white/10 text-[11px] font-bold uppercase tracking-[0.14em] text-zinc-400">
+                    <th className="py-3 pl-5 pr-3 w-[110px]">MEMBER ID</th>
+                    <th className="py-3 px-3">NAME</th>
+                    <th className="py-3 px-3">PROGRAM</th>
+                    <th className="py-3 pl-3 pr-5 text-right">AMOUNT</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/10">
                   {filteredClients.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={4} className="text-center py-8 text-xs text-muted-foreground">
+                    <tr>
+                      <td colSpan={4} className="py-8 text-center text-xs text-zinc-500">
                         No clients match the current filter for {monthTitle}.
-                      </TableCell>
-                    </TableRow>
+                      </td>
+                    </tr>
                   ) : (
                     filteredClients.map((cl, i) => (
-                      <TableRow key={`${cl.clientId || cl.name}-${cl.coachName}-${i}`}>
-                        <TableCell className="font-mono text-xs">{cl.memberId || '—'}</TableCell>
-                        <TableCell className="font-semibold text-sm">{cl.name}</TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
-                          {cl.discipline} · <span className="text-foreground font-medium">{cl.coachName === 'Unassigned' || cl.coachName === 'Unattributed' ? 'Unattributed (open)' : `C/ ${cl.coachName}`}</span>
-                        </TableCell>
-                        <TableCell className="text-right font-mono font-bold text-xs tabular-nums">
+                      <tr key={`${cl.clientId || cl.name}-${cl.coachName}-${i}`} className="hover:bg-white/[0.03] transition-colors">
+                        <td className="py-3.5 pl-5 pr-3 font-mono text-xs text-zinc-300 tabular-nums">
+                          {cl.memberId || '—'}
+                        </td>
+                        <td className="py-3.5 px-3 text-sm font-medium text-white">
+                          {cl.name}
+                        </td>
+                        <td className="py-3.5 px-3 text-xs text-zinc-400">
+                          {cl.discipline} ·{' '}
+                          <span className={cl.coachName === 'Unassigned' || cl.coachName === 'Unattributed' ? 'text-amber-400 font-semibold' : 'text-zinc-200'}>
+                            {cl.coachName === 'Unassigned' || cl.coachName === 'Unattributed' ? 'Unattributed' : `C/ ${cl.coachName}`}
+                          </span>
+                        </td>
+                        <td className="py-3.5 pl-3 pr-5 text-right font-mono text-xs font-bold text-white tabular-nums whitespace-nowrap">
                           {Math.round(cl.revenue).toLocaleString()} EGP
-                        </TableCell>
-                      </TableRow>
+                        </td>
+                      </tr>
                     ))
                   )}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </>
       ) : null}
     </div>

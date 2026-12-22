@@ -478,8 +478,8 @@ export function computeSgfOwnerMetrics(
     branchMap.set(branchKey, brEntry);
 
     const instBucket = resolveInstructorBucket(
-      (p as any).coachId || (p as any).trainerId || client?.assignedCoachId,
-      (p as any).coachName || (p as any).trainerName || client?.assignedCoachName
+      (p as any).instructorId || (p as any).coachId || (p as any).trainerId || client?.assignedCoachId,
+      (p as any).instructorName || (p as any).coachName || (p as any).trainerName || client?.assignedCoachName
     );
     instBucket.revenue += collected;
     instBucket.paymentCount += 1;

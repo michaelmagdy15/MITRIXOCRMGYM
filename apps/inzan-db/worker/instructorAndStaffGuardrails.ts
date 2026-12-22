@@ -531,7 +531,7 @@ export function isSgfUserOwnerWorker(userData: Record<string, unknown> | null | 
   const role = String(userData.role || '').trim().toLowerCase();
   if (role === 'sgf_owner') return true;
   const email = String(userData.email || '').trim().toLowerCase();
-  if (email === 'ezzat-heidar@inzanathletics.com') return true;
+  if (email === 'ezzat@sgf.com' || email === 'ezzat-heidar@inzanathletics.com') return true;
   const tpl = String(userData.permissionTemplateId || '').trim().toLowerCase();
   if (tpl.includes('sgf')) return true;
   const title = String(userData.jobTitle || '').trim().toLowerCase();
