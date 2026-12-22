@@ -21,6 +21,7 @@ import StrikeWeeklyScheduleView from '../components/StrikeWeeklyScheduleView';
 import { isBookingCutoffExceeded, getBookingCutoffMinutes, formatCutoffBadgeText } from '../utils/bookingCutoff';
 import CalendarSyncButton from '../components/CalendarSyncButton';
 import { canClientBookSgfClass, getClientSgfEnrollments, isSgfClassSchedule, isSgfOnlyClient } from '../utils/sgfScope';
+import { isTenantInzan } from '../utils/inzanOrg';
 import { safeFormatDate } from '../utils/dateUtils';
 
 export default function MemberClasses({ client, onSwitchToStore }: { client: Client | null; onSwitchToStore?: (packageId?: string) => void }) {
@@ -40,6 +41,12 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
     const tenantId = getTenantId();
     return tenantId.toLowerCase().includes('strike') || (branding?.companyName || '').toLowerCase().includes('strike');
   }, [branding?.companyName]);
+
+  const isInzan = useMemo(() => {
+    if (isStrike) return false;
+    const tenantId = getTenantId();
+    return isTenantInzan(branding?.companyName) || tenantId.toLowerCase().includes('inzan');
+  }, [isStrike, branding?.companyName]);
 
   const availableBranches = useMemo(() => {
     if (branches && branches.length > 0) {
@@ -267,8 +274,8 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
     return { start, end };
   };
 
-  const sgfOnlyClient = useMemo(() => isSgfOnlyClient(client), [client]);
-  const sgfEnrollments = useMemo(() => (sgfOnlyClient ? getClientSgfEnrollments(client) : []), [sgfOnlyClient, client]);
+  const sgfOnlyClient = useMemo(() => (isInzan ? isSgfOnlyClient(client) : false), [isInzan, client]);
+  const sgfEnrollments = useMemo(() => (isInzan && sgfOnlyClient ? getClientSgfEnrollments(client) : []), [isInzan, sgfOnlyClient, client]);
 
   // Filter classes for selected date, client tier/category, and branch
   const filteredClasses = useMemo(() => {
@@ -685,7 +692,7 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
                 ) : false;
                 const isFull = (gymClass.attendees || []).length >= gymClass.capacity;
                 const spotsLeft = Math.max(0, gymClass.capacity - (gymClass.attendees || []).length);
-                const sgfAccess = isSgfClassSchedule(gymClass)
+                const sgfAccess = isInzan && isSgfClassSchedule(gymClass)
                   ? canClientBookSgfClass(client, gymClass)
                   : { allowed: true, allowedPrograms: [] as string[] };
 

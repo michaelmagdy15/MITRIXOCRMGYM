@@ -1106,7 +1106,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
         return;
       }
       const sgfPkgCheck = packages.find((p) => p.name === enrollPackageName);
-      if (isSgfAcademyPackageName(enrollPackageName, sgfPkgCheck?.category) && !enrollCoachName.trim()) {
+      if (isInzanTenant && isSgfAcademyPackageName(enrollPackageName, sgfPkgCheck?.category) && !enrollCoachName.trim()) {
         alert('Instructor is required for every SGF enrollment.');
         return;
       }

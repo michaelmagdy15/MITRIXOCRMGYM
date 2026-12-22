@@ -81,7 +81,10 @@ export function evaluateClientIncomplete(client: Record<string, any>): Incomplet
   };
 }
 
-export function evaluatePaymentIncomplete(payment: Record<string, any>): IncompleteFlagResult {
+export function evaluatePaymentIncomplete(
+  payment: Record<string, any>,
+  options?: { isInzan?: boolean }
+): IncompleteFlagResult {
   const missing: string[] = [];
   const pkg = String(payment.packageType || payment.packageName || '');
   const cat = String(payment.packageCategory || payment.package_category_type || '');
@@ -93,11 +96,13 @@ export function evaluatePaymentIncomplete(payment: Record<string, any>): Incompl
   if (method.includes('instapay') && !String(payment.instapayRef || payment.referenceNumber || '').trim()) {
     missing.push('InstaPay reference number');
   }
-  const isSgf = /\b(sgf|mma|boxing|kick[\s-]?box|muay|muythai|bjj|jiu[\s-]?jitsu|wing\s*chun)\b/i.test(`${pkg} ${cat}`);
-  if (isSgf) {
-    const inst = String(payment.instructorName || payment.coachName || payment.instructor || '').trim();
-    if (!inst || inst === '-' || inst === '—') {
-      missing.push('SGF instructor');
+  if (options?.isInzan !== false) {
+    const isSgf = /\b(sgf|mma|boxing|kick[\s-]?box|muay|muythai|bjj|jiu[\s-]?jitsu|wing\s*chun)\b/i.test(`${pkg} ${cat}`);
+    if (isSgf) {
+      const inst = String(payment.instructorName || payment.coachName || payment.instructor || '').trim();
+      if (!inst || inst === '-' || inst === '—') {
+        missing.push('SGF instructor');
+      }
     }
   }
   const isPt = /\bpt\b|private\s*training|personal\s*training/i.test(`${pkg} ${cat}`);

@@ -19,6 +19,7 @@ import { isSessionBranchAllowed, getMemberCategory } from '../../utils/memberCat
 import { isBookingCutoffExceeded, formatCutoffBadgeText, getBookingCutoffMinutes } from '../../utils/bookingCutoff';
 import { useSettings } from '../../contexts/SettingsContext';
 import { canClientBookSgfClass, isSgfClassSchedule } from '../../utils/sgfScope';
+import { isTenantInzan } from '../../utils/inzanOrg';
 import { useCart } from '../CartContext';
 
 interface ClassBookingDialogProps {
@@ -40,6 +41,11 @@ export function ClassBookingDialog({
 }: ClassBookingDialogProps) {
   const { addToCart, setIsCartOpen } = useCart();
   const { bookingWindow } = useSettings();
+  const isInzanTenant = (() => {
+    const tid = getTenantId().toLowerCase();
+    if (tid.includes('strike')) return false;
+    return isTenantInzan() || tid.includes('inzan');
+  })();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSuccess, setIsSuccess] = useState(false);
@@ -57,7 +63,7 @@ export function ClassBookingDialog({
     if (!open || !client?.id) return;
     const verifyEntitlement = async () => {
       try {
-        if (gymClass && isSgfClassSchedule(gymClass)) {
+        if (isInzanTenant && gymClass && isSgfClassSchedule(gymClass)) {
           const sgfCheck = canClientBookSgfClass(client, gymClass);
           if (!sgfCheck.allowed) {
             setHasActiveCredits(false);
@@ -244,7 +250,7 @@ export function ClassBookingDialog({
   };
 
   const handleConfirmBooking = async () => {
-    if (isSgfClassSchedule(gymClass)) {
+    if (isInzanTenant && isSgfClassSchedule(gymClass)) {
       const sgfCheck = canClientBookSgfClass(client, gymClass);
       if (!sgfCheck.allowed) {
         setErrorMessage(sgfCheck.reason || 'Your SGF enrollment does not cover this class.');

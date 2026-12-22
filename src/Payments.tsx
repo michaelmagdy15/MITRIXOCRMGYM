@@ -772,7 +772,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
     const finalCategory: PaymentCategory = packageType === 'Custom' ? resolvePaymentCategory(customPackage) : paymentCategory;
     const isPT = finalCategory === 'PT';
     const resolvedCoachName = coachName === '__custom__' ? customCoachName.trim() : coachName;
-    const isSgfPkgPayment = /\b(sgf|mma|boxing|kick[\s-]?box|muay|muythai|bjj|jiu[\s-]?jitsu|wing\s*chun|grappling|martial)\b/i.test(`${finalPackageType || ''} ${finalCategory || ''}`);
+    const isSgfPkgPayment = isInzan && /\b(sgf|mma|boxing|kick[\s-]?box|muay|muythai|bjj|jiu[\s-]?jitsu|wing\s*chun|grappling|martial)\b/i.test(`${finalPackageType || ''} ${finalCategory || ''}`);
     if ((isPT || isSgfPkgPayment) && !resolvedCoachName) {
       setAlertTitle('Missing Information');
       setAlertDescription(
@@ -2091,7 +2091,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
       if (filterDuplicatesMode === 'only' && !isFlaggedDup) return false;
 
       // Computed incomplete records filter (A10)
-      if (filterIncompleteOnly && evaluatePaymentIncomplete(payment).complete) return false;
+      if (filterIncompleteOnly && evaluatePaymentIncomplete(payment, { isInzan }).complete) return false;
 
       return true;
     });
@@ -4240,7 +4240,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                                 </Badge>
                               )}
                               {(() => {
-                                const inc = evaluatePaymentIncomplete(payment);
+                                const inc = evaluatePaymentIncomplete(payment, { isInzan });
                                 if (inc.complete) return null;
                                 return (
                                   <Badge variant="destructive" className="text-[9px] px-1.5 h-4" title={`Incomplete: ${inc.missingFields.join(', ')}`}>
@@ -4249,7 +4249,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                                 );
                               })()}
                               {(() => {
-                                const isSgfRow = /\b(sgf|mma|boxing|kick[\s-]?box|muay|muythai|bjj|jiu[\s-]?jitsu|wing\s*chun|grappling|martial)\b/i.test(`${payment.packageType || ''} ${(payment as any).package_category_type || ''} ${(payment as any).academyScope || ''}`);
+                                const isSgfRow = isInzan && /\b(sgf|mma|boxing|kick[\s-]?box|muay|muythai|bjj|jiu[\s-]?jitsu|wing\s*chun|grappling|martial)\b/i.test(`${payment.packageType || ''} ${(payment as any).package_category_type || ''} ${(payment as any).academyScope || ''}`);
                                 const rawInst = (payment as any).instructorName || payment.coachName || '';
                                 if (!isPlaceholderInstructorName(rawInst)) {
                                   return (

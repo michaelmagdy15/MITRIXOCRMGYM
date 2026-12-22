@@ -730,7 +730,7 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
   }, [activeClient?.id, activeClient?.name, activeClient?.memberId, activeClient?.phone, activeClient?.status, currentUser?.id]);
 
   const isPendingOnboarding = Boolean(activeClient?.onboardingPending || primaryClient?.onboardingPending) || String(activeClient?.status || primaryClient?.status || '').toUpperCase() === 'PENDING_ONBOARDING';
-  const isSgfOnly = useMemo(() => isSgfOnlyClient(activeClient), [activeClient]);
+  const isSgfOnly = useMemo(() => (isInzan ? isSgfOnlyClient(activeClient) : false), [isInzan, activeClient]);
   const isActiveMember =
     !activeClient ||
     activeClient.status === 'Active' ||

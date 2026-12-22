@@ -55,6 +55,28 @@ const sgfWithInstructor = evaluatePaymentIncomplete({
 });
 assert.equal(sgfWithInstructor.complete, true);
 
+// Strike Boxing payments must never be flagged for an SGF instructor
+const strikeBoxingPayment = evaluatePaymentIncomplete(
+  {
+    packageType: 'Adult Boxing (Mivida)',
+    method: 'Cash',
+    salesName: 'Rep',
+  },
+  { isInzan: false }
+);
+assert.equal(strikeBoxingPayment.complete, true);
+
+const inzanBoxingNoInstructor = evaluatePaymentIncomplete(
+  {
+    packageType: 'Adult Boxing (Mivida)',
+    method: 'Cash',
+    salesName: 'Rep',
+  },
+  { isInzan: true }
+);
+assert.equal(inzanBoxingNoInstructor.complete, false);
+assert.ok(inzanBoxingNoInstructor.missingFields.includes('SGF instructor'));
+
 const instapayNoRef = evaluatePaymentIncomplete({
   packageType: 'Basic Membership',
   method: 'Instapay',
