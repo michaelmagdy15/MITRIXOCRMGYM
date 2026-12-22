@@ -131,8 +131,8 @@ const NAV_LINKS = [
   { label: 'App', href: '#app' },
 ];
 
-/** Subtle scroll-reveal hook matching Playball's crisp entrance motion */
-function useRevealOnScroll<T extends HTMLElement>() {
+/** Apple-style bidirectional scroll reveal: fades in on entry, gently eases out off-screen */
+function useRevealOnScroll<T extends HTMLElement>(once = false) {
   const ref = useRef<T | null>(null);
   const [visible, setVisible] = useState(false);
 
@@ -144,16 +144,20 @@ function useRevealOnScroll<T extends HTMLElement>() {
     }
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setVisible(true);
-          observer.disconnect();
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setVisible(true);
+            if (once) observer.disconnect();
+          } else if (!once) {
+            setVisible(false);
+          }
         }
       },
-      { threshold: 0.14 }
+      { threshold: 0.08, rootMargin: '0px 0px -4% 0px' }
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [once]);
 
   return { ref, visible };
 }
@@ -200,7 +204,7 @@ function AnimatedMetric({
   suffix?: string;
   label: string;
 }) {
-  const { ref, visible } = useRevealOnScroll<HTMLDivElement>();
+  const { ref, visible } = useRevealOnScroll<HTMLDivElement>(true);
   const [value, setValue] = useState(0);
 
   useEffect(() => {
@@ -274,7 +278,7 @@ function SpotlightCard({
 
 /** Interactive 3-phone showcase using REAL dark-mode Strike app screenshots + 3D mouse-tilt */
 function StrikePhoneShowcase({ onStartTrial }: { onStartTrial: () => void }) {
-  const { ref, visible } = useRevealOnScroll<HTMLDivElement>();
+  const { ref, visible } = useRevealOnScroll<HTMLDivElement>(true);
   const [activePhone, setActivePhone] = useState<PhoneScreenId>('schedule');
   const [tilt, setTilt] = useState<{ rx: number; ry: number }>({ rx: 0, ry: 0 });
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -372,10 +376,10 @@ function StrikePhoneShowcase({ onStartTrial }: { onStartTrial: () => void }) {
                     onClick={() => setActivePhone(screen.id)}
                     aria-label={`Focus ${screen.label} screen`}
                     aria-pressed={isCenter}
-                    className={`absolute focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 rounded-[36px] transition-all duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    className={`ios-btn absolute focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 rounded-[36px] transition-all duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                       isCenter
                         ? 'z-30 cursor-default'
-                        : 'z-10 cursor-pointer opacity-75 hover:opacity-100 hidden sm:block'
+                        : 'z-10 cursor-pointer opacity-70 hover:opacity-100 hidden sm:block'
                     } ${visible ? '' : 'translate-y-12 opacity-0'}`}
                     style={{
                       transform: visible ? transformStyle : `${transformStyle} translateY(36px)`,
@@ -445,10 +449,10 @@ function StrikePhoneShowcase({ onStartTrial }: { onStartTrial: () => void }) {
                   role="tab"
                   aria-selected={isActive}
                   onClick={() => setActivePhone(screen.id)}
-                  className={`rounded-full px-4 py-2 text-xs sm:text-sm font-semibold transition-all duration-300 ${
+                  className={`ios-btn rounded-full px-4 py-2 text-xs sm:text-sm font-semibold transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                     isActive
-                      ? 'bg-red-600 text-white shadow-[0_0_20px_rgba(220,38,38,0.45)]'
-                      : 'text-zinc-400 hover:text-white hover:bg-white/5'
+                      ? 'bg-red-600 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_4px_20px_rgba(220,38,38,0.45)]'
+                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.08]'
                   }`}
                 >
                   {screen.label}
@@ -456,7 +460,10 @@ function StrikePhoneShowcase({ onStartTrial }: { onStartTrial: () => void }) {
               );
             })}
           </div>
-          <p className="text-xs sm:text-sm text-zinc-400 text-center min-h-[20px]">
+          <p
+            key={activeMeta.id}
+            className="strike-caption-fade text-xs sm:text-sm text-zinc-400 text-center min-h-[20px]"
+          >
             Real Strike app preview · {activeMeta.caption}
           </p>
         </div>
@@ -465,7 +472,7 @@ function StrikePhoneShowcase({ onStartTrial }: { onStartTrial: () => void }) {
           <button
             type="button"
             onClick={onStartTrial}
-            className="strike-btn-sheen min-h-[52px] inline-flex items-center justify-center rounded-full bg-red-600 px-9 text-base font-bold text-white shadow-[0_0_28px_rgba(220,38,38,0.35)] transition duration-200 hover:scale-[1.04] hover:bg-red-500 active:scale-[0.98]"
+            className="ios-btn ios-btn-primary strike-btn-sheen min-h-[52px] inline-flex items-center justify-center rounded-full px-9 text-base font-bold text-white"
           >
             Start free trial
           </button>
@@ -491,6 +498,9 @@ export default function StrikeLandingPage({
   const howReveal = useRevealOnScroll<HTMLElement>();
   const programsReveal = useRevealOnScroll<HTMLElement>();
   const locationsReveal = useRevealOnScroll<HTMLElement>();
+  const trialReveal = useRevealOnScroll<HTMLElement>();
+  const downloadReveal = useRevealOnScroll<HTMLElement>();
+  const faqReveal = useRevealOnScroll<HTMLElement>();
 
   useEffect(() => {
     captureStrikeAttribution();
@@ -617,6 +627,10 @@ export default function StrikeLandingPage({
           0% { transform: translateX(-120%) skewX(-18deg); }
           100% { transform: translateX(220%) skewX(-18deg); }
         }
+        @keyframes strikeCaptionFade {
+          0% { opacity: 0; transform: translateY(6px); filter: blur(4px); }
+          100% { opacity: 1; transform: translateY(0); filter: blur(0); }
+        }
         .strike-bg-zoom {
           animation: strikeZoom 20s ease-in-out infinite;
         }
@@ -626,6 +640,86 @@ export default function StrikeLandingPage({
         .strike-icon-float { animation: strikeFloat 4.2s ease-in-out infinite; }
         .strike-glow-pulse { animation: strikeGlowPulse 6s ease-in-out infinite; }
         .strike-scroll-dot { animation: strikeScrollDot 1.9s ease-in-out infinite; }
+        .strike-caption-fade { animation: strikeCaptionFade 0.36s cubic-bezier(0.22, 1, 0.36, 1) both; }
+        /* Apple / iOS tactile spring button system */
+        .ios-btn {
+          -webkit-tap-highlight-color: transparent;
+          touch-action: manipulation;
+          user-select: none;
+          cursor: pointer;
+          transition:
+            transform 340ms cubic-bezier(0.22, 1, 0.36, 1),
+            background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+            border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+            box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1),
+            color 200ms ease,
+            opacity 200ms ease;
+          will-change: transform;
+        }
+        .ios-btn:hover {
+          transform: translateY(-1px) scale(1.018);
+        }
+        .ios-btn:active {
+          transform: scale(0.955);
+          transition-duration: 90ms;
+          transition-timing-function: cubic-bezier(0.25, 1, 0.5, 1);
+        }
+        .ios-btn-primary {
+          background: linear-gradient(180deg, #ef2b2b 0%, #c81919 100%);
+          box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.28),
+            inset 0 -1px 0 rgba(0, 0, 0, 0.22),
+            0 8px 26px rgba(220, 38, 38, 0.34);
+        }
+        .ios-btn-primary:hover {
+          background: linear-gradient(180deg, #f83b3b 0%, #d41f1f 100%);
+          box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.36),
+            inset 0 -1px 0 rgba(0, 0, 0, 0.22),
+            0 12px 34px rgba(220, 38, 38, 0.46);
+        }
+        .ios-btn-primary:active {
+          box-shadow:
+            inset 0 2px 6px rgba(0, 0, 0, 0.28),
+            0 2px 10px rgba(220, 38, 38, 0.28);
+          filter: brightness(0.94);
+        }
+        .ios-btn-glass {
+          background: rgba(255, 255, 255, 0.06);
+          border: 1px solid rgba(255, 255, 255, 0.2);
+          backdrop-filter: blur(18px) saturate(160%);
+          -webkit-backdrop-filter: blur(18px) saturate(160%);
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+        }
+        .ios-btn-glass:hover {
+          background: rgba(255, 255, 255, 0.12);
+          border-color: rgba(255, 255, 255, 0.34);
+        }
+        .ios-btn-glass:active {
+          background: rgba(255, 255, 255, 0.08);
+          opacity: 0.9;
+        }
+        .ios-btn-dark {
+          background: linear-gradient(180deg, #222326 0%, #0d0d0f 100%);
+          box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.18),
+            0 4px 14px rgba(0, 0, 0, 0.18);
+        }
+        .ios-btn-dark:hover {
+          background: linear-gradient(180deg, #ef2b2b 0%, #c81919 100%);
+          box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.28),
+            0 8px 22px rgba(220, 38, 38, 0.28);
+        }
+        .ios-btn-light {
+          background: #ffffff;
+          border: 1px solid rgba(24, 24, 27, 0.14);
+          box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+        }
+        .ios-btn-light:hover {
+          background: #f4f4f5;
+          border-color: rgba(24, 24, 27, 0.24);
+        }
         .strike-spotlight-card {
           position: relative;
           overflow: visible;
@@ -724,14 +818,14 @@ export default function StrikeLandingPage({
             <button
               type="button"
               onClick={() => scrollToTrialForm()}
-              className="min-h-[40px] inline-flex items-center rounded-full bg-red-600 px-5 text-sm font-bold text-white transition duration-200 hover:bg-red-500 hover:scale-[1.03] active:scale-[0.98]"
+              className="ios-btn ios-btn-primary strike-btn-sheen min-h-[40px] inline-flex items-center rounded-full px-5 text-sm font-bold text-white"
             >
               Start free trial
             </button>
             <button
               type="button"
               onClick={onMemberLogin}
-              className="min-h-[40px] inline-flex items-center rounded-full border border-red-500/60 bg-transparent px-5 text-sm font-semibold text-white transition hover:bg-red-600/15"
+              className="ios-btn ios-btn-glass min-h-[40px] inline-flex items-center rounded-full px-5 text-sm font-semibold text-white"
             >
               Log in
             </button>
@@ -740,7 +834,7 @@ export default function StrikeLandingPage({
           <button
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
-            className="inline-flex md:hidden h-10 w-10 items-center justify-center rounded-full border border-zinc-700 text-white shrink-0"
+            className="ios-btn inline-flex md:hidden h-10 w-10 items-center justify-center rounded-full border border-zinc-700 bg-white/[0.04] text-white shrink-0 backdrop-blur-md"
             aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
             aria-expanded={mobileMenuOpen}
           >
@@ -748,41 +842,48 @@ export default function StrikeLandingPage({
           </button>
         </div>
 
-        {mobileMenuOpen && (
-          <div className="md:hidden border-t border-white/10 bg-[#080a09] px-4 pb-5 pt-3">
-            <nav className="flex flex-col space-y-1 mb-4" aria-label="Mobile Navigation">
-              {NAV_LINKS.map((link) => (
-                <a
-                  key={link.href}
-                  href={link.href}
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="rounded-lg px-3 py-2.5 text-base font-medium text-zinc-200 hover:bg-white/5"
+        {/* Smooth animated mobile drawer (fade + slide) */}
+        <div
+          className={`md:hidden grid transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            mobileMenuOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'
+          }`}
+        >
+          <div className="overflow-hidden border-t border-white/10 bg-[#080a09]/95 backdrop-blur-xl px-4">
+            <div className="pb-5 pt-3">
+              <nav className="flex flex-col space-y-1 mb-4" aria-label="Mobile Navigation">
+                {NAV_LINKS.map((link) => (
+                  <a
+                    key={link.href}
+                    href={link.href}
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="ios-btn rounded-xl px-3 py-2.5 text-base font-medium text-zinc-200 hover:bg-white/[0.07]"
+                  >
+                    {link.label}
+                  </a>
+                ))}
+              </nav>
+              <div className="flex flex-col gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => scrollToTrialForm()}
+                  className="ios-btn ios-btn-primary strike-btn-sheen min-h-[46px] w-full rounded-full px-5 text-sm font-bold text-white"
                 >
-                  {link.label}
-                </a>
-              ))}
-            </nav>
-            <div className="flex flex-col gap-2.5">
-              <button
-                type="button"
-                onClick={() => scrollToTrialForm()}
-                className="min-h-[46px] w-full rounded-full bg-red-600 px-5 text-sm font-bold text-white"
-              >
-                Start free trial
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onMemberLogin();
-                }}
-                className="min-h-[46px] w-full rounded-full border border-red-500/60 px-5 text-sm font-semibold text-white"
-              >
-                Log in
-              </button>
+                  Start free trial
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onMemberLogin();
+                  }}
+                  className="ios-btn ios-btn-glass min-h-[46px] w-full rounded-full px-5 text-sm font-semibold text-white"
+                >
+                  Log in
+                </button>
+              </div>
             </div>
           </div>
-        )}
+        </div>
       </header>
 
       <main id="top">
@@ -827,14 +928,14 @@ export default function StrikeLandingPage({
             <div className="strike-pop-3 flex flex-col sm:flex-row items-center justify-center gap-3.5">
               <a
                 href="#download-app"
-                className="strike-btn-sheen min-h-[50px] w-full sm:w-auto inline-flex items-center justify-center rounded-full bg-red-600 px-8 text-sm sm:text-base font-bold text-white shadow-[0_0_30px_rgba(220,38,38,0.38)] transition duration-200 hover:scale-[1.04] hover:bg-red-500 active:scale-[0.98]"
+                className="ios-btn ios-btn-primary strike-btn-sheen min-h-[50px] w-full sm:w-auto inline-flex items-center justify-center rounded-full px-8 text-sm sm:text-base font-bold text-white"
               >
                 Download App
               </a>
               <button
                 type="button"
                 onClick={() => scrollToTrialForm()}
-                className="min-h-[50px] w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-red-500/70 bg-black/30 px-8 text-sm sm:text-base font-bold text-white backdrop-blur-sm transition duration-200 hover:scale-[1.04] hover:bg-red-600/15"
+                className="ios-btn ios-btn-glass min-h-[50px] w-full sm:w-auto inline-flex items-center justify-center rounded-full px-8 text-sm sm:text-base font-bold text-white"
               >
                 Start free trial
               </button>
@@ -959,7 +1060,7 @@ export default function StrikeLandingPage({
                     <button
                       type="button"
                       onClick={() => scrollToTrialForm({ program: prog.id })}
-                      className="mt-auto min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-full bg-zinc-950 px-5 text-sm font-semibold text-white transition hover:bg-red-600"
+                      className="ios-btn ios-btn-dark mt-auto min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-full px-5 text-sm font-semibold text-white"
                     >
                       Try {prog.title.replace(' Boxing', '')} free
                       <ArrowRight className="h-4 w-4" />
@@ -1012,14 +1113,14 @@ export default function StrikeLandingPage({
                       <button
                         type="button"
                         onClick={() => scrollToTrialForm({ branch: loc.name })}
-                        className="min-h-[42px] flex-1 rounded-full bg-zinc-950 px-4 text-xs font-semibold text-white transition hover:bg-red-600"
+                        className="ios-btn ios-btn-dark min-h-[42px] flex-1 rounded-full px-4 text-xs font-semibold text-white"
                       >
                         Book trial here
                       </button>
                       <button
                         type="button"
                         onClick={() => handleDirections(loc.directionsUrl)}
-                        className="min-h-[42px] inline-flex items-center gap-1 rounded-full border border-zinc-300 px-4 text-xs font-semibold text-zinc-800 transition hover:bg-zinc-100"
+                        className="ios-btn ios-btn-light min-h-[42px] inline-flex items-center gap-1 rounded-full px-4 text-xs font-semibold text-zinc-800"
                       >
                         <MapPin className="h-3.5 w-3.5" />
                         Map
@@ -1033,10 +1134,18 @@ export default function StrikeLandingPage({
         </section>
 
         {/* ── 7. FREE TRIAL FORM ── */}
-        <section id="free-trial" className="bg-[#080a09] text-white py-20 sm:py-24">
+        <section
+          id="free-trial"
+          ref={trialReveal.ref}
+          className="bg-[#080a09] text-white py-20 sm:py-24"
+        >
           <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
-              <div className="lg:col-span-5">
+              <div
+                className={`lg:col-span-5 transition-all duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  trialReveal.visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-8'
+                }`}
+              >
                 <h2 className="text-3xl sm:text-4xl font-extrabold tracking-[-0.03em]">
                   Book your free trial
                 </h2>
@@ -1060,7 +1169,12 @@ export default function StrikeLandingPage({
                 </div>
               </div>
 
-              <div className="lg:col-span-7">
+              <div
+                className={`lg:col-span-7 transition-all duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  trialReveal.visible ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-8 scale-[0.98]'
+                }`}
+                style={{ transitionDelay: '100ms' }}
+              >
                 <div className="rounded-3xl bg-white text-zinc-950 p-6 sm:p-8 shadow-2xl">
                   <StrikeTrialBookingForm
                     selectedProgram={selectedProgram}
@@ -1076,8 +1190,16 @@ export default function StrikeLandingPage({
         </section>
 
         {/* ── 8. DOWNLOAD APP ── */}
-        <section id="download-app" className="bg-[#080a09] text-white py-20 sm:py-24 border-t border-white/10">
-          <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 text-center">
+        <section
+          id="download-app"
+          ref={downloadReveal.ref}
+          className="bg-[#080a09] text-white py-20 sm:py-24 border-t border-white/10"
+        >
+          <div
+            className={`mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 text-center transition-all duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              downloadReveal.visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-8'
+            }`}
+          >
             <h2 className="text-3xl sm:text-4xl font-extrabold tracking-[-0.03em]">
               Get the Strike app
             </h2>
@@ -1088,7 +1210,7 @@ export default function StrikeLandingPage({
               <button
                 type="button"
                 onClick={() => handleAppDownload('ios')}
-                className="min-h-[48px] inline-flex items-center gap-2 rounded-full bg-red-600 px-6 text-sm font-bold text-white transition hover:bg-red-500"
+                className="ios-btn ios-btn-primary strike-btn-sheen min-h-[48px] inline-flex items-center gap-2 rounded-full px-6 text-sm font-bold text-white"
               >
                 <Smartphone className="h-4 w-4" />
                 Download for iOS
@@ -1096,19 +1218,19 @@ export default function StrikeLandingPage({
               <button
                 type="button"
                 onClick={() => handleAppDownload('android')}
-                className="min-h-[48px] inline-flex items-center gap-2 rounded-full border border-zinc-700 px-6 text-sm font-bold text-white transition hover:border-zinc-500"
+                className="ios-btn ios-btn-glass min-h-[48px] inline-flex items-center gap-2 rounded-full px-6 text-sm font-bold text-white"
               >
                 <Smartphone className="h-4 w-4" />
                 Download for Android
               </button>
             </div>
             {appNotice && (
-              <p className="mt-4 text-xs text-zinc-400">
+              <p className="strike-caption-fade mt-5 inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-4 py-2 text-xs text-zinc-300 backdrop-blur-md">
                 {appNotice}{' '}
                 <button
                   type="button"
                   onClick={onMemberLogin}
-                  className="underline text-white font-semibold"
+                  className="ios-btn underline text-white font-semibold"
                 >
                   Open Log in
                 </button>
@@ -1118,8 +1240,12 @@ export default function StrikeLandingPage({
         </section>
 
         {/* ── 9. FAQ ── */}
-        <section className="bg-white text-zinc-950 py-20 sm:py-24">
-          <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8">
+        <section ref={faqReveal.ref} className="bg-white text-zinc-950 py-20 sm:py-24">
+          <div
+            className={`mx-auto max-w-3xl px-4 sm:px-6 lg:px-8 transition-all duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              faqReveal.visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-8'
+            }`}
+          >
             <h2 className="text-3xl sm:text-4xl font-extrabold tracking-[-0.03em] mb-10">
               Questions
             </h2>
@@ -1242,19 +1368,19 @@ export default function StrikeLandingPage({
       </footer>
 
       {/* Sticky Mobile Quick-CTA Bar */}
-      <div className="fixed inset-x-0 bottom-0 z-40 md:hidden border-t border-white/10 bg-[#080a09]/95 px-4 py-3 backdrop-blur-md">
+      <div className="fixed inset-x-0 bottom-0 z-40 md:hidden border-t border-white/10 bg-[#080a09]/88 px-4 py-3 backdrop-blur-xl">
         <div className="flex items-center gap-2.5">
           <button
             type="button"
             onClick={() => scrollToTrialForm()}
-            className="min-h-[46px] flex-1 rounded-full bg-red-600 px-5 text-sm font-bold text-white"
+            className="ios-btn ios-btn-primary strike-btn-sheen min-h-[46px] flex-1 rounded-full px-5 text-sm font-bold text-white"
           >
             Start free trial
           </button>
           <button
             type="button"
             onClick={onMemberLogin}
-            className="min-h-[46px] rounded-full border border-red-500/60 px-4 text-sm font-semibold text-white"
+            className="ios-btn ios-btn-glass min-h-[46px] rounded-full px-5 text-sm font-semibold text-white"
           >
             Log in
           </button>

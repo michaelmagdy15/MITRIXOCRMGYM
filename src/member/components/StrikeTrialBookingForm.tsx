@@ -294,7 +294,7 @@ export default function StrikeTrialBookingForm({
             <button
               type="button"
               onClick={onMemberLogin}
-              className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 rounded-full bg-red-600 px-6 py-3 text-sm font-extrabold uppercase tracking-wide text-white transition hover:bg-red-700"
+              className="ios-btn ios-btn-primary strike-btn-sheen flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 rounded-full px-6 py-3 text-sm font-extrabold uppercase tracking-wide text-white"
             >
               Member Login
               <ArrowRight className="h-4 w-4" />
@@ -303,7 +303,7 @@ export default function StrikeTrialBookingForm({
           <button
             type="button"
             onClick={handleReset}
-            className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 rounded-full border border-zinc-300 bg-white px-6 py-3 text-sm font-bold text-zinc-900 transition hover:bg-zinc-100"
+            className="ios-btn ios-btn-light flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 rounded-full px-6 py-3 text-sm font-bold text-zinc-900"
           >
             <RotateCcw className="h-4 w-4" />
             Book Another Trial
@@ -351,9 +351,9 @@ export default function StrikeTrialBookingForm({
                 key={opt}
                 type="button"
                 onClick={() => handleProgramSelect(opt)}
-                className={`min-h-[46px] rounded-xl border px-3 py-2 text-xs sm:text-sm font-bold transition text-center ${
+                className={`ios-btn min-h-[46px] rounded-xl border px-3 py-2 text-xs sm:text-sm font-bold text-center ${
                   active
-                    ? 'border-zinc-950 bg-zinc-950 text-white shadow-sm'
+                    ? 'border-zinc-950 bg-zinc-950 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_4px_12px_rgba(0,0,0,0.16)]'
                     : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:border-zinc-400 hover:bg-white'
                 }`}
               >
@@ -469,7 +469,7 @@ export default function StrikeTrialBookingForm({
       <button
         type="submit"
         disabled={submitting}
-        className="w-full min-h-[52px] inline-flex items-center justify-center gap-2 rounded-full bg-red-600 px-6 py-3.5 text-sm font-black uppercase tracking-wider text-white shadow-lg shadow-red-600/25 transition hover:bg-red-700 disabled:opacity-60 disabled:cursor-not-allowed"
+        className="ios-btn ios-btn-primary strike-btn-sheen w-full min-h-[52px] inline-flex items-center justify-center gap-2 rounded-full px-6 py-3.5 text-sm font-black uppercase tracking-wider text-white disabled:opacity-60 disabled:cursor-not-allowed"
       >
         {submitting ? (
           <>
