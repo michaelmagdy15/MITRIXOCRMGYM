@@ -152,6 +152,9 @@ import { safeFormatDate as utilsSafeFormatDate, toValidDate, safeIsoDate, safeAd
 import { computeMemberGlobalStatus, resolveLatestMemberNote } from './utils/memberLifecycle';
 import { checkPhoneSimilarityForCandidate, maskEgyptianPhone } from './utils/phoneSimilarity';
 import { DuplicateMemberBanner } from './components/DuplicateMemberBanner';
+import { isDuplicateGateSatisfied, logDuplicateOverrideAudit } from './components/DuplicateEntryWarning';
+import type { DuplicateMatchItem } from './utils/duplicateEntryValidation';
+import { isSgfAcademyPackageName } from './utils/sgfScope';
 
 const safeFormatDate = (dateStr: any, formatStr: string, fallback: string = '—') => utilsSafeFormatDate(dateStr, formatStr, fallback);
 
@@ -648,6 +651,9 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
   const [enrollCoachName, setEnrollCoachName] = useState('');
   const [enrollReceiptSerial, setEnrollReceiptSerial] = useState('');
   const [enrollNotes, setEnrollNotes] = useState('');
+  const [newMemberDupMatches, setNewMemberDupMatches] = useState<DuplicateMatchItem[]>([]);
+  const [newMemberSharedPhoneConfirmed, setNewMemberSharedPhoneConfirmed] = useState(false);
+  const [newMemberSharedPhoneReason, setNewMemberSharedPhoneReason] = useState('');
   const [enrollPricing, setEnrollPricing] = useState<PricingControlsState>(DEFAULT_PRICING_STATE);
   const [newMemberNationalId, setNewMemberNationalId] = useState('');
   const [newMemberIdScanUrl, setNewMemberIdScanUrl] = useState('');
@@ -1066,6 +1072,17 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
       alert(phoneCheck.error || 'Please enter a valid 11-digit Egyptian mobile number.');
       return;
     }
+    if (
+      !isDuplicateGateSatisfied({
+        matches: newMemberDupMatches,
+        overrideMode: 'shared_number',
+        overrideReason: newMemberSharedPhoneReason,
+        sharedNumberConfirmed: newMemberSharedPhoneConfirmed,
+      })
+    ) {
+      alert('A member already exists with this phone number. Tick "Shared number" and enter a reason (e.g. sibling/family) to save anyway.');
+      return;
+    }
 
     if (isInzanTenant) {
       const idCheck = validateMemberNationalIdAndScan(null, newMemberNationalId, newMemberIdScanUrl, {
@@ -1086,6 +1103,11 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
     if (enrollInPackage) {
       if (!enrollPackageName) {
         alert('Please select a package or uncheck "Enroll in Package & Record Payment".');
+        return;
+      }
+      const sgfPkgCheck = packages.find((p) => p.name === enrollPackageName);
+      if (isSgfAcademyPackageName(enrollPackageName, sgfPkgCheck?.category) && !enrollCoachName.trim()) {
+        alert('Instructor is required for every SGF enrollment.');
         return;
       }
       const badEnrollIpn = enrollTenders.find((l) => l.method === 'Instapay' && l.instapayRef && !/^\d{12}$/.test(l.instapayRef));
@@ -1148,6 +1170,12 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
         startDate: new Date().toISOString(),
         linkedAccount: newMemberLinked || undefined,
         gender: newMemberGender,
+        ...(newMemberSharedPhoneConfirmed && newMemberSharedPhoneReason.trim()
+          ? {
+              sharedPhone: true,
+              sharedPhoneReason: newMemberSharedPhoneReason.trim(),
+            }
+          : {}),
         memberCategory: effectivePrefix === 'O' && newMemberCategory === 'Adults' ? 'Junior Only' : newMemberCategory,
         ...(effectivePrefix ? { memberCodePrefix: effectivePrefix } : {}),
         ...(effectivePrefix === 'O' ? { isUnder16: true } : {}),
@@ -1305,6 +1333,19 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
         });
       }
 
+      if (newMemberDupMatches.length > 0 && (newMemberSharedPhoneConfirmed || newMemberDupMatches.some((m) => m.severity === 'warn'))) {
+        await logDuplicateOverrideAudit({
+          entityType: 'member',
+          entityId: targetClientId,
+          staffId: currentUser?.id,
+          staffName: currentUser?.name || currentUser?.email,
+          reason: newMemberSharedPhoneReason.trim() || 'email_duplicate_warning_acknowledged',
+          matches: newMemberDupMatches,
+        });
+      }
+      setNewMemberSharedPhoneConfirmed(false);
+      setNewMemberSharedPhoneReason('');
+      setNewMemberDupMatches([]);
       setIsNewMemberOpen(false);
       setNewMemberName('');
       setNewMemberPhone('');
@@ -4524,6 +4565,13 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                     nationalId={newMemberNationalId}
                     name={newMemberName}
                     clients={allClients || clients}
+                    mode="member"
+                    overrideMode="shared_number"
+                    overrideReason={newMemberSharedPhoneReason}
+                    onOverrideReasonChange={setNewMemberSharedPhoneReason}
+                    sharedNumberConfirmed={newMemberSharedPhoneConfirmed}
+                    onSharedNumberConfirmedChange={setNewMemberSharedPhoneConfirmed}
+                    onMatchesChange={setNewMemberDupMatches}
                     onOpenExisting={(existingId) => {
                       setIsNewMemberOpen(false);
                       setActiveClientId(existingId);

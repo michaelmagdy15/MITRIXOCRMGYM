@@ -14,6 +14,12 @@ import { createOperatingExpense, deleteOperatingExpense, updateOperatingExpense 
 import { computeOperatingExpenseTotals, extractYearMonth } from '../../utils/accountingEngine';
 import { downloadCSV } from '../../utils/download';
 import { PettyCashRegister } from '../PettyCashRegister';
+import { checkDuplicateExpense } from '../../utils/duplicateEntryValidation';
+import {
+  DuplicateEntryWarning,
+  isDuplicateGateSatisfied,
+  logDuplicateOverrideAudit,
+} from '../DuplicateEntryWarning';
 
 interface OpexExpensesTabProps {
   month: string;
@@ -49,6 +55,7 @@ export function OpexExpensesTab({
   const [paymentStatus, setPaymentStatus] = useState<ExpensePaymentStatus>('Unpaid');
   const [paymentMethod, setPaymentMethod] = useState<VendorPaymentMethod>('Bank Transfer');
   const [saving, setSaving] = useState(false);
+  const [dupOverrideReason, setDupOverrideReason] = useState('');
 
   const previewTotals = useMemo(
     () =>
@@ -59,6 +66,27 @@ export function OpexExpensesTab({
       }),
     [subtotal, vatRate, whtRate]
   );
+
+  const duplicateMatches = useMemo(
+    () =>
+      checkDuplicateExpense(
+        {
+          date,
+          amount: previewTotals.grossInvoiceTotal || previewTotals.subtotal,
+          vendorName,
+          invoiceNumber,
+        },
+        opexExpenses
+      ),
+    [date, previewTotals.grossInvoiceTotal, previewTotals.subtotal, vendorName, invoiceNumber, opexExpenses]
+  );
+  const hasHardBlockDup = duplicateMatches.some((m) => m.severity === 'block');
+  const dupOverrideMode = hasHardBlockDup ? 'hard_block' : 'warn_with_reason';
+  const dupGateOpen = isDuplicateGateSatisfied({
+    matches: duplicateMatches,
+    overrideMode: dupOverrideMode,
+    overrideReason: dupOverrideReason,
+  });
 
   const monthBills = useMemo(() => {
     return opexExpenses.filter((e) => {
@@ -79,9 +107,17 @@ export function OpexExpensesTab({
       toast.error('Enter vendor name and positive subtotal');
       return;
     }
+    if (!dupGateOpen) {
+      toast.error(
+        hasHardBlockDup
+          ? 'Blocked: invoice number already exists.'
+          : 'Enter an override reason to save a duplicate expense.'
+      );
+      return;
+    }
     setSaving(true);
     try {
-      await createOperatingExpense({
+      const createdId = await createOperatingExpense({
         date,
         dueDate: dueDate || undefined,
         category,
@@ -103,11 +139,22 @@ export function OpexExpensesTab({
         recordedBy: currentUser.id,
         recordedByName: currentUser.name || currentUser.email,
       });
+      if (duplicateMatches.length > 0) {
+        await logDuplicateOverrideAudit({
+          entityType: 'expense',
+          entityId: typeof createdId === 'string' ? createdId : `${invoiceNumber || vendorName}-${date}`,
+          staffId: currentUser.id,
+          staffName: currentUser.name || currentUser.email,
+          reason: dupOverrideReason.trim(),
+          matches: duplicateMatches,
+        });
+      }
       toast.success('OPEX bill recorded');
       setVendorName('');
       setInvoiceNumber('');
       setDescription('');
       setSubtotal('');
+      setDupOverrideReason('');
       await onRefresh();
     } catch (err: any) {
       toast.error(err?.message || 'Failed to record bill');
@@ -312,11 +359,19 @@ export function OpexExpensesTab({
                   <Label className="text-xs">Description</Label>
                   <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Details..." className="h-9" />
                 </div>
+                <div className="sm:col-span-2 lg:col-span-4">
+                  <DuplicateEntryWarning
+                    matches={duplicateMatches}
+                    overrideMode={dupOverrideMode}
+                    overrideReason={dupOverrideReason}
+                    onOverrideReasonChange={setDupOverrideReason}
+                  />
+                </div>
                 <div className="flex flex-col justify-end gap-1">
                   <div className="text-[11px] font-mono text-muted-foreground">
                     Gross {previewTotals.grossInvoiceTotal.toLocaleString()} · Net Pay {previewTotals.netPayableToVendor.toLocaleString()} LE
                   </div>
-                  <Button type="submit" disabled={saving} className="h-9">
+                  <Button type="submit" disabled={saving || !dupGateOpen} className="h-9">
                     {saving ? 'Saving...' : 'Save OPEX Bill'}
                   </Button>
                 </div>

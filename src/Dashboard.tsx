@@ -30,7 +30,11 @@ const safeParseISO = (dateStr: any): Date => {
 
 // A payment only counts toward revenue when it is settled and not soft-deleted.
 // Refunds set status 'refunded' and a deleted_at timestamp, so both are excluded.
-const isValidPayment = (p: Payment) => !p.deleted_at && (!p.status || p.status === 'paid');
+const isValidPayment = (p: Payment) =>
+  !p.deleted_at &&
+  (p as any).excludeFromTotals !== true &&
+  (p as any).isDuplicate !== true &&
+  (!p.status || p.status === 'paid');
 
 // Revenue must reflect money actually collected, bounded by the settled amount
 // so stale `amount_paid > amount` records from prior edits never overstate totals.

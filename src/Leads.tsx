@@ -50,6 +50,8 @@ import { openClickToCallModal } from './services/clickToCallService';
 import { checkPhoneSimilarityForCandidate, maskEgyptianPhone } from './utils/phoneSimilarity';
 import { matchesFuzzyNameSearch } from './utils/fuzzyNameSearch';
 import { DuplicateMemberBanner } from './components/DuplicateMemberBanner';
+import { isDuplicateGateSatisfied, logDuplicateOverrideAudit } from './components/DuplicateEntryWarning';
+import type { DuplicateMatchItem } from './utils/duplicateEntryValidation';
 
 function Leads() {
   const {
@@ -173,6 +175,8 @@ function Leads() {
     currentUser?.role === 'rep' ? currentUser.id : ''
   );
   const [newLeadLinked, setNewLeadLinked] = useState(false);
+  const [newLeadDupMatches, setNewLeadDupMatches] = useState<DuplicateMatchItem[]>([]);
+  const [newLeadDupReason, setNewLeadDupReason] = useState('');
   const [newLeadGender, setNewLeadGender] = useState<Gender>('Male');
 
   React.useEffect(() => {
@@ -963,6 +967,16 @@ function Leads() {
       alert(phoneCheck.error || 'Please enter a valid phone number.');
       return;
     }
+    if (
+      !isDuplicateGateSatisfied({
+        matches: newLeadDupMatches,
+        overrideMode: 'warn_with_reason',
+        overrideReason: newLeadDupReason,
+      })
+    ) {
+      alert('A lead or member with this name and phone already exists. Open it or enter an override reason.');
+      return;
+    }
     const newLead: Client = {
       id: Math.random().toString(36).substr(2, 9),
       name: newLeadName.trim(),
@@ -1000,6 +1014,18 @@ function Leads() {
     setNewLeadAssignedTo('');
     setNewLeadLinked(false);
     if (isInzan && createdId) {
+      if (newLeadDupMatches.length > 0) {
+        await logDuplicateOverrideAudit({
+          entityType: 'lead',
+          entityId: createdId,
+          staffId: currentUser?.id,
+          staffName: currentUser?.name || currentUser?.email,
+          reason: newLeadDupReason.trim(),
+          matches: newLeadDupMatches,
+        });
+      }
+      setNewLeadDupReason('');
+      setNewLeadDupMatches([]);
       // Open the full account profile so staff can verify the saved details instantly.
       setActiveClientId(createdId);
       setNavTab('clients');
@@ -2501,6 +2527,11 @@ function Leads() {
                     phone={newLeadPhone}
                     name={newLeadName}
                     clients={clients}
+                    mode="lead"
+                    overrideMode="warn_with_reason"
+                    overrideReason={newLeadDupReason}
+                    onOverrideReasonChange={setNewLeadDupReason}
+                    onMatchesChange={setNewLeadDupMatches}
                     onOpenExisting={(existingId) => {
                       setIsNewLeadOpen(false);
                       setActiveClientId(existingId);

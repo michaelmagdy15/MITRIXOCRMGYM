@@ -373,6 +373,10 @@ export interface PaymentTransactionParams {
   packageCategory: PaymentCategory;
   coachId?: string;
   coachName?: string;
+  instructorName?: string;
+  academyScope?: string;
+  duplicateOverrideReason?: string;
+  duplicateOverrideNote?: string;
   notes?: string;
   receiptSerial?: string;
 
@@ -692,6 +696,10 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       package_category_type: effectiveCategory,
       coachName: resolvedCoachInfo?.coachName || (params.coachName && params.coachName !== 'unassigned' ? params.coachName : undefined),
       coachId: resolvedCoachInfo?.effectiveCoachId || (params.coachId && params.coachId !== 'unassigned' ? params.coachId : undefined),
+      ...(params.instructorName ? { instructorName: params.instructorName } : {}),
+      ...(params.academyScope ? { academyScope: params.academyScope } : {}),
+      ...(params.duplicateOverrideReason ? { duplicateOverrideReason: params.duplicateOverrideReason } : {}),
+      ...(params.duplicateOverrideNote ? { duplicateOverrideNote: params.duplicateOverrideNote } : {}),
       notes: params.notes,
       receiptSerial: params.receiptSerial || undefined,
       recordedBy: params.recordedBy,
@@ -1017,6 +1025,10 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       package_category_type: effectiveCategory,
       coachName: resolvedCoachInfo?.coachName || (params.coachName && params.coachName !== 'unassigned' ? params.coachName : undefined),
       coachId: resolvedCoachInfo?.effectiveCoachId || (params.coachId && params.coachId !== 'unassigned' ? params.coachId : undefined),
+      ...(params.instructorName ? { instructorName: params.instructorName } : {}),
+      ...(params.academyScope ? { academyScope: params.academyScope } : {}),
+      ...(params.duplicateOverrideReason ? { duplicateOverrideReason: params.duplicateOverrideReason } : {}),
+      ...(params.duplicateOverrideNote ? { duplicateOverrideNote: params.duplicateOverrideNote } : {}),
       notes: params.notes,
       receiptSerial: params.receiptSerial || undefined,
       recordedBy: params.recordedBy,

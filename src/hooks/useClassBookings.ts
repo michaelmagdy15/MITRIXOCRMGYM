@@ -3,6 +3,7 @@ import { collection, query, onSnapshot, doc, setDoc, updateDoc, where, limit } f
 import { db } from '../firebase';
 import { ClassBooking, BookingStatus } from '../types/class';
 import { isBookingCutoffExceeded, AppError } from '../utils/bookingCutoff';
+import { checkDuplicateBooking } from '../utils/duplicateEntryValidation';
 import { addAuditLog } from '../services/auditService';
 import { useAuth } from '../contexts/AuthContext';
 
@@ -50,6 +51,25 @@ export function useClassBookings(classId?: string) {
             'BOOKING_CUTOFF_EXCEEDED'
           );
         }
+      }
+
+      const dupHits = checkDuplicateBooking(
+        {
+          clientId: String(bookingData.clientId || ''),
+          classId: String(bookingData.classId || ''),
+          className: bookingData.className,
+          date: String(startTime || (bookingData as any).date || new Date().toISOString()).slice(0, 10),
+          startTime: startTime || undefined,
+        },
+        bookings
+      );
+      const firstDup = dupHits[0];
+      if (firstDup) {
+        throw new AppError(
+          firstDup.details || `${firstDup.rule}: ${firstDup.title}`,
+          409,
+          firstDup.entityType === 'class' ? 'OVERLAPPING_CLASS_BOOKING' : 'DUPLICATE_BOOKING'
+        );
       }
 
       const newBookingRef = doc(collection(db, 'classBookings'));

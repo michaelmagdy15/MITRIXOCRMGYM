@@ -274,10 +274,15 @@ export default function Reports() {
   const payments = useMemo(() => {
     const scoped = !isInzan || revenueScope === 'all'
       ? rawPayments
-      : rawPayments.filter(p => isPaymentInRevenueScope(p, revenueScope));
+      : rawPayments.filter(
+          (p) =>
+            (p as any).excludeFromTotals !== true &&
+            (p as any).isDuplicate !== true &&
+            isPaymentInRevenueScope(p, revenueScope)
+        );
 
     return scoped.filter(p => {
-      if (p.deleted_at || p.status === 'refunded') return false;
+      if (p.deleted_at || (p as any).excludeFromTotals === true || (p as any).isDuplicate === true || p.status === 'refunded') return false;
       if (selectedBranch !== 'all' && resolvePaymentBranch(p, clientMap.get(p.clientId)) !== selectedBranch) {
         return false;
       }

@@ -76,6 +76,17 @@ import {
 } from './utils/egyptianPayments';
 import { ShiftHandoverDialog } from './components/ShiftHandoverDialog';
 import { SalesPaymentSheetPanel } from './components/sales/SalesPaymentSheetPanel';
+import {
+  checkDuplicatePayment,
+  isExcludedDuplicatePayment,
+  isPlaceholderInstructorName,
+} from './utils/duplicateEntryValidation';
+import {
+  DuplicateEntryWarning,
+  isDuplicateGateSatisfied,
+  logDuplicateOverrideAudit,
+} from './components/DuplicateEntryWarning';
+import { evaluatePaymentIncomplete } from './utils/incompleteRecords';
 
 function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } = {}) {
   const { t, language, isRtl } = useLanguage();
@@ -325,6 +336,10 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
   const [filterCoach, setFilterCoach] = useState('All');
   const [filterDateFrom, setFilterDateFrom] = useState('');
   const [filterDateTo, setFilterDateTo] = useState('');
+  const [filterDuplicatesMode, setFilterDuplicatesMode] = useState<'exclude' | 'only' | 'all'>('exclude');
+  const [filterIncompleteOnly, setFilterIncompleteOnly] = useState(false);
+  const [paymentDupOverrideReason, setPaymentDupOverrideReason] = useState('');
+  const [paymentDupOverrideNote, setPaymentDupOverrideNote] = useState('');
   const [sortConfig, setSortConfig] = useState<{key: keyof Payment | 'date', direction: 'asc' | 'desc'}>({key: 'date', direction: 'desc'});
   const [discountType, setDiscountType] = useState<'percentage' | 'amount' | ''>('');
   const [discountInputMode, setDiscountInputMode] = useState<'none' | 'percentage' | 'amount' | 'target_price'>('none');
@@ -769,6 +784,34 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
       return;
     }
 
+    const liveDupMatches = checkDuplicatePayment(
+      {
+        clientId: isGuest ? undefined : clientId,
+        memberId: selectedClient?.memberId,
+        clientName: selectedClient?.name || resolvedGuestName,
+        amount: pricingBreakdown.amountPaid || parseFloat(amount) || 0,
+        date: paymentDate,
+        packageType: finalPackageType,
+        instapayRef: tenderPayload.instapayRef,
+        receiptSerial: receiptNumber.trim() || undefined,
+      },
+      payments
+    );
+    if (
+      !isDuplicateGateSatisfied({
+        matches: liveDupMatches,
+        overrideMode: 'payment_reason',
+        overrideReason: paymentDupOverrideReason,
+      })
+    ) {
+      setAlertTitle('Duplicate Payment Detected');
+      setAlertDescription(
+        'A matching payment already exists. Review the warning above and select an override reason (installment, correction, or second package) before saving.'
+      );
+      setAlertOpen(true);
+      return;
+    }
+
     if (!pricingBreakdown.valid) {
       setAlertTitle('Invalid Pricing');
       setAlertDescription(pricingBreakdown.error || 'Please check the discount and amount values.');
@@ -924,6 +967,12 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
         packageCategory: finalCategory,
         coachName: (isPT || isSgfPkgPayment) ? resolvedCoachName : undefined,
         ...(isSgfPkgPayment && resolvedCoachName ? { instructorName: resolvedCoachName, academyScope: 'sgf' } : {}),
+        ...(liveDupMatches.length > 0 && paymentDupOverrideReason
+          ? {
+              duplicateOverrideReason: paymentDupOverrideReason,
+              duplicateOverrideNote: paymentDupOverrideNote.trim() || undefined,
+            }
+          : {}),
         notes: `${notes || ''}${tenderPayload.splitNoteSuffix}`.trim(),
         receiptSerial: receiptNumber.trim() || undefined,
         sales_rep_id: effectiveSalesRepId || '',
@@ -950,6 +999,19 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
         paymentTenders: tenderPayload.paymentTenders,
         operationId: newPaymentOperationId
       });
+      if (liveDupMatches.length > 0) {
+        await logDuplicateOverrideAudit({
+          entityType: 'payment',
+          entityId: newPaymentOperationId,
+          staffId: currentUser?.id,
+          staffName: currentUser?.name || currentUser?.email,
+          reason: paymentDupOverrideReason,
+          note: paymentDupOverrideNote.trim() || undefined,
+          matches: liveDupMatches,
+        });
+      }
+      setPaymentDupOverrideReason('');
+      setPaymentDupOverrideNote('');
       if (isInzan && !isGuest && clientId && discountReason === 'Corporate' && corporateProofUrl) {
         await updateClient(clientId, { corporateProofUrl } as Partial<Client>);
       }
@@ -2023,6 +2085,14 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
       // Hold filter
       if (deferredFilterShowOnlyHeld && !payment.isOnHold) return false;
 
+      // Flagged duplicate filter (Section C — excluded by default so totals are always clean)
+      const isFlaggedDup = isExcludedDuplicatePayment(payment as any);
+      if (filterDuplicatesMode === 'exclude' && isFlaggedDup) return false;
+      if (filterDuplicatesMode === 'only' && !isFlaggedDup) return false;
+
+      // Computed incomplete records filter (A10)
+      if (filterIncompleteOnly && evaluatePaymentIncomplete(payment).complete) return false;
+
       return true;
     });
 
@@ -2046,7 +2116,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
     });
 
     return result;
-  }, [payments, clients, deferredSearchTerm, deferredFilterMethod, deferredFilterBranch, deferredFilterPackage, deferredFilterCoach, deferredFilterDateFrom, deferredFilterDateTo, deferredSortConfig, isRep, currentUser, deferredFilterSalesName, deferredFilterShowOnlyHeld, isInzan, revenueScope, resolvePaymentClient]);
+  }, [payments, clients, deferredSearchTerm, deferredFilterMethod, deferredFilterBranch, deferredFilterPackage, deferredFilterCoach, deferredFilterDateFrom, deferredFilterDateTo, deferredSortConfig, isRep, currentUser, deferredFilterSalesName, deferredFilterShowOnlyHeld, filterDuplicatesMode, filterIncompleteOnly, isInzan, revenueScope, resolvePaymentClient]);
 
   // Unique package names from all payments (for filter dropdown)
   const uniquePackageNames = React.useMemo(() => {
@@ -2095,6 +2165,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
         q: deferredSearchTerm || undefined,
         branch: deferredFilterBranch !== 'All' ? deferredFilterBranch : undefined,
         method: deferredFilterMethod !== 'All' ? deferredFilterMethod : undefined,
+        duplicatesMode: filterDuplicatesMode,
         salesRep: (isRep || isStrictlyScopedSalesRep(currentUser, previewRole)) && currentUser ? (currentUser.name || currentUser.id) : undefined,
       },
       controller?.signal
@@ -2120,6 +2191,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
     deferredSearchTerm,
     deferredFilterBranch,
     deferredFilterMethod,
+    filterDuplicatesMode,
   ]);
 
   const totalPages = useServerPagedPaymentsD1
@@ -3480,6 +3552,41 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
             </div>
           )}
 
+          {(() => {
+            const modalDupMatches = checkDuplicatePayment(
+              {
+                clientId: clientId === 'WALK-IN-GUEST' || isWalkInGuest ? undefined : clientId,
+                clientName: guestClientName || clientSearch,
+                amount: Number(amountPaid) || Number(discountedAmount) || Number(amount) || 0,
+                date: paymentDate,
+                packageType: packageType === 'Custom' ? customPackage : packageType,
+                instapayRef,
+                receiptSerial: receiptNumber.trim() || undefined,
+              },
+              payments
+            );
+            if (modalDupMatches.length === 0) return null;
+            return (
+              <DuplicateEntryWarning
+                className="mt-5"
+                matches={modalDupMatches}
+                overrideMode="payment_reason"
+                overrideReason={paymentDupOverrideReason}
+                onOverrideReasonChange={setPaymentDupOverrideReason}
+                overrideNote={paymentDupOverrideNote}
+                onOverrideNoteChange={setPaymentDupOverrideNote}
+                onOpenExisting={(m) => {
+                  const found = payments.find((px) => px.id === m.id);
+                  if (found?.clientId && found.clientId !== 'WALK-IN-GUEST') {
+                    setIsNewPaymentOpen(false);
+                    setActiveTab('clients');
+                    setActiveClientId(found.clientId);
+                  }
+                }}
+              />
+            );
+          })()}
+
           <ActionProgressBar
             active={isSubmittingPayment}
             label={submittingPaymentLabel}
@@ -3831,8 +3938,21 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                   />
                 </div>
 
+                <div className="space-y-1">
+                  <Label className="text-[11px] font-semibold text-muted-foreground ml-1">Flagged Duplicates</Label>
+                  <select
+                    className="flex h-9 w-full items-center justify-between rounded-md bg-muted/30 border border-border/50 px-2.5 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+                    value={filterDuplicatesMode}
+                    onChange={(e) => setFilterDuplicatesMode(e.target.value as 'exclude' | 'only' | 'all')}
+                  >
+                    <option value="exclude">Exclude Duplicates (Clean)</option>
+                    <option value="only">Flagged Duplicates Only</option>
+                    <option value="all">Show All (Totals Exclude Dups)</option>
+                  </select>
+                </div>
+
                 <div className="flex flex-col justify-end gap-1.5">
-                  <div className="flex items-center gap-2 h-9">
+                  <div className="flex flex-wrap items-center gap-2 h-9">
                     <Checkbox
                       id="filterHeld"
                       checked={filterShowOnlyHeld}
@@ -3841,6 +3961,17 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                     <Label htmlFor="filterHeld" className="text-xs font-semibold text-muted-foreground cursor-pointer">
                       {t('payments.filters.show_only_held')}
                     </Label>
+                    <button
+                      type="button"
+                      onClick={() => setFilterIncompleteOnly((v) => !v)}
+                      className={`px-2 py-1 rounded-full text-[10px] font-bold border transition-colors ${
+                        filterIncompleteOnly
+                          ? 'bg-destructive text-destructive-foreground border-destructive'
+                          : 'bg-background text-destructive border-destructive/40 hover:bg-destructive/10'
+                      }`}
+                    >
+                      Incomplete Only
+                    </button>
                     {activeAdvCount > 0 && (
                       <Button
                         type="button"
@@ -3854,6 +3985,8 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                           setFilterDateFrom('');
                           setFilterDateTo('');
                           setFilterShowOnlyHeld(false);
+                          setFilterDuplicatesMode('exclude');
+                          setFilterIncompleteOnly(false);
                         }}
                       >
                         Reset
@@ -4101,11 +4234,39 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                                   Entitled
                                 </Badge>
                               )}
-                              {payment.coachName && (
-                                <span className="text-[10px] text-muted-foreground">
-                                  • {t('payments.coach')}: <strong className="text-foreground/80">{payment.coachName}</strong>
-                                </span>
+                              {isExcludedDuplicatePayment(payment as any) && (
+                                <Badge variant="outline" className="border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400 text-[9px] px-1.5 h-4" title={(payment as any).duplicateReason || 'Flagged duplicate excluded from totals'}>
+                                  Flagged Duplicate
+                                </Badge>
                               )}
+                              {(() => {
+                                const inc = evaluatePaymentIncomplete(payment);
+                                if (inc.complete) return null;
+                                return (
+                                  <Badge variant="destructive" className="text-[9px] px-1.5 h-4" title={`Incomplete: ${inc.missingFields.join(', ')}`}>
+                                    Incomplete
+                                  </Badge>
+                                );
+                              })()}
+                              {(() => {
+                                const isSgfRow = /\b(sgf|mma|boxing|kick[\s-]?box|muay|muythai|bjj|jiu[\s-]?jitsu|wing\s*chun|grappling|martial)\b/i.test(`${payment.packageType || ''} ${(payment as any).package_category_type || ''} ${(payment as any).academyScope || ''}`);
+                                const rawInst = (payment as any).instructorName || payment.coachName || '';
+                                if (!isPlaceholderInstructorName(rawInst)) {
+                                  return (
+                                    <span className="text-[10px] text-muted-foreground">
+                                      • {t('payments.coach')}: <strong className="text-foreground/80">{rawInst}</strong>
+                                    </span>
+                                  );
+                                }
+                                if (isSgfRow) {
+                                  return (
+                                    <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400 text-[9px] px-1.5 h-4">
+                                      Unattributed
+                                    </Badge>
+                                  );
+                                }
+                                return null;
+                              })()}
                             </div>
 
                             {/* Compact Mobile Tender Summary (visible on < sm phones where Cash/Visa/IPN columns hide) */}

@@ -23,6 +23,52 @@ import { openWhatsAppChat } from '../utils/whatsappTemplates';
 import { format } from 'date-fns';
 import { ClientTrainingContextPanel } from './ClientTrainingContextPanel';
 import { evaluateClientIncomplete } from '../utils/incompleteRecords';
+
+const MemberCoachSessionsInline: React.FC<{ clientId: string }> = ({ clientId }) => {
+  const [rows, setRows] = React.useState<any[]>([]);
+  React.useEffect(() => {
+    if (!clientId) return;
+    let active = true;
+    const q = query(collection(db, 'sessions'), where('clientId', '==', clientId), limit(10));
+    getDocs(q)
+      .then((snap) => {
+        if (!active) return;
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .sort((a, b) => String(b.date || b.startTime || '').localeCompare(String(a.date || a.startTime || '')));
+        setRows(list.slice(0, 6));
+      })
+      .catch(() => {
+        if (active) setRows([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [clientId]);
+  if (rows.length === 0) return null;
+  return (
+    <div className="rounded-xl border border-border/70 bg-card p-3 space-y-2">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+          Recent Coach / PT Sessions ({rows.length})
+        </span>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+        {rows.map((s) => (
+          <div key={s.id} className="rounded-lg border bg-muted/20 px-2.5 py-2 text-xs space-y-0.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono font-semibold text-foreground">{String(s.date || '').slice(0, 10) || '—'}</span>
+              <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-4">{s.status || 'Scheduled'}</Badge>
+            </div>
+            <div className="text-[11px] text-muted-foreground truncate">
+              {s.startTime ? `${s.startTime} · ` : ''}{s.coachName || s.trainerName || 'Coach'}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
 import { safeFormatDate, safeGetAge, toValidDate } from '../utils/dateUtils';
 import {
   isSecondaryPackageLike,
@@ -2103,6 +2149,7 @@ export function InzanMemberShow({
         {activeTab === 'member_data' && (
           <div className="space-y-8">
             <ClientTrainingContextPanel clientId={client.id} compact />
+            <MemberCoachSessionsInline clientId={client.id} />
             {(() => {
               const inc = evaluateClientIncomplete(client);
               if (inc.complete) return null;

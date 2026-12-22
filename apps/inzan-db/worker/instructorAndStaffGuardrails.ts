@@ -628,3 +628,336 @@ export function isKitchenScopedPaymentData(data: Record<string, unknown> | null 
   if (repName.includes("earth's kitchen") || repName === 'kitchen') return true;
   return false;
 }
+
+// ── Placeholder Instructor / SGF Normalization Helpers ──
+export const SGF_DEFAULT_SHARE_RATE = 0.7;
+
+export function isPlaceholderInstructorName(raw: unknown): boolean {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return true;
+  return (
+    s === '-' ||
+    s === '—' ||
+    s === 'n/a' ||
+    s === 'na' ||
+    s === 'none' ||
+    s === 'null' ||
+    s === 'unknown' ||
+    s === 'unassigned' ||
+    s === 'unattributed' ||
+    s === 'group class' ||
+    s === 'group classes'
+  );
+}
+
+export function normalizeSgfInstructorName(raw: unknown): string {
+  const s = String(raw || '').trim();
+  return isPlaceholderInstructorName(s) ? '' : s;
+}
+
+// ── Section B: Server-Side Duplicate Validation Helpers ──
+export const ALLOWED_PAYMENT_DUPLICATE_REASONS = new Set([
+  'installment',
+  'correction',
+  'second_package',
+]);
+
+export function normalizeEgyptPhoneIdentityWorker(raw: unknown): string {
+  let d = String(raw || '').replace(/\D/g, '');
+  if (!d) return '';
+  if (d.startsWith('0020')) d = d.slice(4);
+  else if (d.startsWith('20') && d.length >= 12) d = d.slice(2);
+  if (d.length === 10 && d.startsWith('1')) d = `0${d}`;
+  return d;
+}
+
+export function validateSgfEnrollmentOnClientWorker(
+  existingData: Record<string, unknown> | null | undefined,
+  nextData: Record<string, unknown> | null | undefined,
+  options: { allowPendingSettlement?: boolean } = {}
+): { allowed: boolean; status?: number; reason?: string } {
+  if (!nextData) return { allowed: true };
+  if (options.allowPendingSettlement && nextData.instructorPendingSettlement === true) {
+    return { allowed: true };
+  }
+
+  const hasValidInstructor = (obj: Record<string, unknown> | null | undefined): boolean => {
+    if (!obj) return false;
+    return [obj.instructorName, obj.instructorId, obj.coachName, obj.coachId, obj.instructor].some(
+      (v) => typeof v === 'string' && !isPlaceholderInstructorName(v)
+    );
+  };
+
+  // Check newly added packages in data.packages array
+  const existingPkgs = Array.isArray(existingData?.packages)
+    ? (existingData!.packages as Array<Record<string, unknown>>)
+    : [];
+  const nextPkgs = Array.isArray(nextData.packages)
+    ? (nextData.packages as Array<Record<string, unknown>>)
+    : [];
+
+  if (nextPkgs.length > existingPkgs.length) {
+    const existingKeys = new Set(
+      existingPkgs.map((p) => String(p?.id || `${p?.packageType || p?.name || ''}|${p?.startDate || ''}|${p?.createdAt || ''}`))
+    );
+    for (const p of nextPkgs) {
+      if (!p || typeof p !== 'object') continue;
+      const pk = String(p.id || `${p.packageType || p.name || ''}|${p.startDate || ''}|${p.createdAt || ''}`);
+      if (existingKeys.has(pk)) continue;
+      const isSgf =
+        String(p.academyScope || '').toLowerCase() === 'sgf' ||
+        isSgfPackageTextWorker(p.packageType || p.name || p.packageName, p.packageCategory || p.category || p.academyScope);
+      if (isSgf && !hasValidInstructor(p) && !hasValidInstructor(nextData)) {
+        if (options.allowPendingSettlement && p.instructorPendingSettlement === true) continue;
+        return {
+          allowed: false,
+          status: 400,
+          reason: 'Instructor is required for every SGF enrollment.',
+        };
+      }
+    }
+  }
+
+  // On fresh member creation with direct SGF package fields
+  if (!existingData) {
+    const isDirectSgf =
+      String(nextData.academyScope || '').toLowerCase() === 'sgf' ||
+      isSgfPackageTextWorker(
+        nextData.packageType || nextData.activePackage || nextData.packageName,
+        nextData.packageCategory || nextData.academyScope
+      );
+    if (isDirectSgf && !hasValidInstructor(nextData)) {
+      return {
+        allowed: false,
+        status: 400,
+        reason: 'Instructor is required for every SGF enrollment.',
+      };
+    }
+  }
+
+  return { allowed: true };
+}
+
+export function validateDuplicateMemberPhoneServer(
+  candidate: Record<string, unknown>,
+  existingClients: Array<{ id: string; data: Record<string, unknown> }>,
+  excludeId?: string
+): {
+  allowed: boolean;
+  status?: number;
+  code?: string;
+  reason?: string;
+  existing?: { id: string; name: string; memberId: string; phone: string; createdBy: string; createdAt: string };
+} {
+  const statusLower = String(candidate.status || '').trim().toLowerCase();
+  // Leads match on name + phone separately; only hard-block duplicate phone for members
+  if (statusLower === 'lead') return { allowed: true };
+  if (candidate.sharedPhone === true && String(candidate.sharedPhoneReason || '').trim().length > 0) {
+    return { allowed: true };
+  }
+  const candPhone = normalizeEgyptPhoneIdentityWorker(candidate.phone || candidate.mobile || candidate.whatsapp);
+  if (candPhone.length < 10) return { allowed: true };
+
+  for (const row of existingClients) {
+    if (!row || row.id === excludeId) continue;
+    const d = row.data || {};
+    if (d.deleted_at || d.mergedInto || String(d.status || '').toLowerCase() === 'merged') continue;
+    if (String(d.status || '').toLowerCase() === 'lead') continue;
+    const exPhone = normalizeEgyptPhoneIdentityWorker(d.normalized_phone || d.phone || d.mobile || d.whatsapp);
+    if (exPhone && exPhone === candPhone) {
+      const name = String(d.name || 'Unnamed Member');
+      const memberId = String(d.memberId || d.member_id || '');
+      return {
+        allowed: false,
+        status: 409,
+        code: 'DUPLICATE_MEMBER_PHONE',
+        reason: `Phone ${candPhone} already belongs to ${name}${memberId ? ` (#${memberId})` : ''}. Tick "Shared number" with a reason to override.`,
+        existing: {
+          id: row.id,
+          name,
+          memberId,
+          phone: String(d.phone || exPhone),
+          createdBy: String(d.createdByName || d.createdBy || d.salesRep || 'Unknown'),
+          createdAt: String(d.createdAt || d.joinDate || ''),
+        },
+      };
+    }
+  }
+  return { allowed: true };
+}
+
+export function validateDuplicatePaymentServer(
+  candidate: Record<string, unknown>,
+  existingPayments: Array<{ id: string; data: Record<string, unknown> }>,
+  excludeId?: string
+): {
+  allowed: boolean;
+  status?: number;
+  code?: string;
+  reason?: string;
+  existing?: { id: string; date: string; amount: number; createdBy: string; packageType: string };
+} {
+  const overrideReason = String(candidate.duplicateOverrideReason || '').trim().toLowerCase();
+  const hasValidOverride = ALLOWED_PAYMENT_DUPLICATE_REASONS.has(overrideReason);
+  if (hasValidOverride) return { allowed: true };
+
+  const candClientId = String(candidate.clientId || '').trim();
+  const candDate = String(candidate.date || '').slice(0, 10);
+  const candAmount = Number(candidate.amount_paid ?? candidate.amount ?? 0);
+  const candRef = String(candidate.instapayRef || candidate.receiptSerial || candidate.receiptNumber || '')
+    .trim()
+    .toLowerCase();
+
+  for (const row of existingPayments) {
+    if (!row || row.id === excludeId) continue;
+    const d = row.data || {};
+    if (d.deleted_at || d.excludeFromTotals === true || d.isDuplicate === true) continue;
+    const st = String(d.status || '').toLowerCase();
+    if (st === 'refunded' || st === 'failed') continue;
+
+    const exRef = String(d.instapayRef || d.receiptSerial || d.receiptNumber || '')
+      .trim()
+      .toLowerCase();
+    if (candRef && candRef.length >= 3 && exRef && exRef === candRef) {
+      return {
+        allowed: false,
+        status: 409,
+        code: 'DUPLICATE_PAYMENT',
+        reason: `Payment reference "${candRef}" already exists on payment ${row.id}. Choose an override reason (installment, correction, or second_package) to save.`,
+        existing: {
+          id: row.id,
+          date: String(d.date || '').slice(0, 10),
+          amount: Number(d.amount_paid ?? d.amount ?? 0),
+          createdBy: String(d.recordedByName || d.collectedByName || d.salesName || d.createdBy || 'Unknown'),
+          packageType: String(d.packageType || ''),
+        },
+      };
+    }
+
+    const exClientId = String(d.clientId || '').trim();
+    const exDate = String(d.date || '').slice(0, 10);
+    const exAmount = Number(d.amount_paid ?? d.amount ?? 0);
+    if (
+      candClientId &&
+      exClientId === candClientId &&
+      candDate &&
+      exDate === candDate &&
+      candAmount > 0 &&
+      Math.abs(exAmount - candAmount) < 0.01
+    ) {
+      return {
+        allowed: false,
+        status: 409,
+        code: 'DUPLICATE_PAYMENT',
+        reason: `A payment of ${candAmount} EGP for this member already exists on ${exDate} (${row.id}). Choose an override reason (installment, correction, or second_package) to save.`,
+        existing: {
+          id: row.id,
+          date: exDate,
+          amount: exAmount,
+          createdBy: String(d.recordedByName || d.collectedByName || d.salesName || d.createdBy || 'Unknown'),
+          packageType: String(d.packageType || ''),
+        },
+      };
+    }
+  }
+  return { allowed: true };
+}
+
+function parseIsoOrHmToMin(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const timeMatch = trimmed.match(/T(\d{1,2}):(\d{2})/) || trimmed.match(/^(\d{1,2}):(\d{2})/);
+  if (!timeMatch) return null;
+  const h = Number(timeMatch[1]);
+  const m = Number(timeMatch[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 24 || m < 0 || m > 59) return null;
+  return h * 60 + m;
+}
+
+export function validateDuplicateClassBookingServer(
+  candidate: Record<string, unknown>,
+  existingBookings: Array<{ id: string; data: Record<string, unknown> }>,
+  classSchedules: Array<{ id: string; data: Record<string, unknown> }>,
+  excludeId?: string
+): {
+  allowed: boolean;
+  status?: number;
+  code?: string;
+  reason?: string;
+} {
+  if (String(candidate.status || '').toLowerCase() === 'cancelled') return { allowed: true };
+  const clientId = String(candidate.clientId || '').trim();
+  const classId = String(candidate.classId || '').trim();
+  if (!clientId || !classId) return { allowed: true };
+
+  const schedMap = new Map<string, Record<string, unknown>>();
+  for (const s of classSchedules) schedMap.set(s.id, s.data || {});
+  const candSched = schedMap.get(classId);
+  const candDate = String(candidate.date || candSched?.date || candSched?.startTime || '').slice(0, 10);
+  const candStart = parseIsoOrHmToMin(candidate.classStartTime || candSched?.startTime);
+  const candEnd = parseIsoOrHmToMin(candSched?.endTime) ?? (candStart !== null ? candStart + 60 : null);
+  const candTitle = String(candidate.className || candSched?.name || candSched?.title || classId);
+
+  for (const b of existingBookings) {
+    if (!b || b.id === excludeId) continue;
+    const d = b.data || {};
+    if (String(d.status || '').toLowerCase() === 'cancelled') continue;
+    if (String(d.clientId || '').trim() !== clientId) continue;
+    const exClassId = String(d.classId || '').trim();
+    const exSched = schedMap.get(exClassId);
+    const exDate = String(d.date || exSched?.date || exSched?.startTime || '').slice(0, 10);
+
+    if (exClassId === classId && (!candDate || !exDate || candDate === exDate)) {
+      return {
+        allowed: false,
+        status: 409,
+        code: 'DUPLICATE_BOOKING',
+        reason: `Member is already booked in "${candTitle}" on ${candDate || exDate || 'this date'}.`,
+      };
+    }
+
+    if (candDate && exDate === candDate && candStart !== null && candEnd !== null) {
+      const exStart = parseIsoOrHmToMin(d.classStartTime || exSched?.startTime);
+      const exEnd = parseIsoOrHmToMin(exSched?.endTime) ?? (exStart !== null ? exStart + 60 : null);
+      const exTitle = String(d.className || exSched?.name || exSched?.title || exClassId);
+      if (exStart !== null && exEnd !== null && checkTimeRangesOverlap(candStart, candEnd, exStart, exEnd)) {
+        return {
+          allowed: false,
+          status: 409,
+          code: 'OVERLAPPING_CLASS_BOOKING',
+          reason: `Overlapping classes on ${candDate}: "${candTitle}" conflicts with "${exTitle}".`,
+        };
+      }
+    }
+  }
+  return { allowed: true };
+}
+
+export function validateDuplicateExpenseInvoiceServer(
+  candidate: Record<string, unknown>,
+  existingExpenses: Array<{ id: string; data: Record<string, unknown> }>,
+  excludeId?: string
+): {
+  allowed: boolean;
+  status?: number;
+  code?: string;
+  reason?: string;
+} {
+  const inv = String(candidate.invoiceNumber || '').trim().toLowerCase();
+  if (!inv) return { allowed: true };
+  for (const row of existingExpenses) {
+    if (!row || row.id === excludeId) continue;
+    const d = row.data || {};
+    if (d.deleted_at) continue;
+    const exInv = String(d.invoiceNumber || '').trim().toLowerCase();
+    if (exInv && exInv === inv) {
+      return {
+        allowed: false,
+        status: 409,
+        code: 'DUPLICATE_INVOICE_NUMBER',
+        reason: `Invoice number "${candidate.invoiceNumber}" already exists on bill ${row.id} (${String(d.vendorName || 'Vendor')}).`,
+      };
+    }
+  }
+  return { allowed: true };
+}

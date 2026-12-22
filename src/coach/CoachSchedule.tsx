@@ -132,6 +132,18 @@ export default function CoachSchedule({
   const [selectedSession, setSelectedSession] = useState<Session | null>(null);
   const [isUpdatingSession, setIsUpdatingSession] = useState(false);
 
+  // Editable recurring Prayer/Break blocks + One-Off Date Blocks (A5)
+  const [prayerBlocks, setPrayerBlocks] = useState<Array<{ label: string; startTime: string; endTime: string; enabled: boolean }>>([]);
+  const [oneOffBlocks, setOneOffBlocks] = useState<Array<{ id: string; date: string; startTime: string; endTime: string; label: string }>>([]);
+  const [newBlockLabel, setNewBlockLabel] = useState('');
+  const [newBlockStart, setNewBlockStart] = useState('12:00');
+  const [newBlockEnd, setNewBlockEnd] = useState('12:30');
+  const [newOneOffDate, setNewOneOffDate] = useState(() => format(new Date(), 'yyyy-MM-dd'));
+  const [newOneOffStart, setNewOneOffStart] = useState('14:00');
+  const [newOneOffEnd, setNewOneOffEnd] = useState('15:00');
+  const [newOneOffLabel, setNewOneOffLabel] = useState('');
+  const [showBlockEditor, setShowBlockEditor] = useState(false);
+
   // 1. Fetch coach schedule
   useEffect(() => {
     if (!currentUser) return;
@@ -150,6 +162,9 @@ export default function CoachSchedule({
             };
           });
           setSchedule(merged);
+          const rawData = snap.data() as any;
+          if (Array.isArray(rawData.prayerBlocks)) setPrayerBlocks(rawData.prayerBlocks);
+          if (Array.isArray(rawData.oneOffBlocks)) setOneOffBlocks(rawData.oneOffBlocks);
         }
       } catch (err) {
         console.error("Error fetching coach schedule:", err);
@@ -1076,32 +1091,171 @@ export default function CoachSchedule({
             </CardContent>
           </Card>
 
-          {/* Quick Prayer / Meal / Rest Block Presets */}
-          <div className="flex flex-wrap items-center gap-1.5 px-1">
-            <span className="text-[10px] font-black uppercase tracking-wider text-muted-foreground mr-1">
-              Quick Block:
-            </span>
-            {COACH_BLOCK_PRESETS.map((preset) => {
-              const dayKey = format(selectedDate, 'EEEE').toLowerCase();
-              const curDay = schedule[dayKey] || DEFAULT_SCHEDULE[dayKey]!;
-              const active =
-                (curDay.blockedSlots || []).includes(preset.startTime) ||
-                (curDay.slotRules as any)?.[preset.startTime]?.type === 'Break';
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => handleToggleBlockPreset(preset)}
-                  className={`px-2.5 py-1 rounded-xl border text-[10px] font-bold transition-colors ${
-                    active
-                      ? 'bg-amber-500/20 border-amber-500/50 text-amber-500'
-                      : 'bg-card border-border text-muted-foreground hover:text-foreground hover:border-primary/40'
-                  }`}
-                >
-                  {preset.emoji} {preset.shortLabel}{active ? ' ✓' : ''}
-                </button>
-              );
-            })}
+          {/* Quick Prayer / Meal / Rest Block Presets + Editable Times & One-Off Blocks (A5) */}
+          <div className="space-y-2 px-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] font-black uppercase tracking-wider text-muted-foreground mr-1">
+                Quick Block:
+              </span>
+              {COACH_BLOCK_PRESETS.map((preset) => {
+                const dayKey = format(selectedDate, 'EEEE').toLowerCase();
+                const curDay = schedule[dayKey] || DEFAULT_SCHEDULE[dayKey]!;
+                const active =
+                  (curDay.blockedSlots || []).includes(preset.startTime) ||
+                  (curDay.slotRules as any)?.[preset.startTime]?.type === 'Break';
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => handleToggleBlockPreset(preset)}
+                    className={`px-2.5 py-1 rounded-xl border text-[10px] font-bold transition-colors ${
+                      active
+                        ? 'bg-amber-500/20 border-amber-500/50 text-amber-500'
+                        : 'bg-card border-border text-muted-foreground hover:text-foreground hover:border-primary/40'
+                    }`}
+                  >
+                    {preset.emoji} {preset.shortLabel}{active ? ' ✓' : ''}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => setShowBlockEditor((v) => !v)}
+                className="ml-auto px-2.5 py-1 rounded-xl border text-[10px] font-bold bg-card border-primary/40 text-primary hover:bg-primary/10"
+              >
+                {showBlockEditor ? 'Hide Block Editor' : 'Edit Prayer / One-Off Times'}
+              </button>
+            </div>
+
+            {showBlockEditor && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 rounded-xl border bg-card p-3 text-xs">
+                <div className="space-y-2">
+                  <div className="font-bold text-foreground">Recurring Prayer / Break Blocks (editable times)</div>
+                  {prayerBlocks.map((blk, idx) => (
+                    <div key={`${blk.label}-${idx}`} className="flex items-center gap-1.5">
+                      <Input
+                        value={blk.label}
+                        onChange={(e) => {
+                          const next = [...prayerBlocks];
+                          next[idx] = { ...blk, label: e.target.value };
+                          setPrayerBlocks(next);
+                        }}
+                        className="h-7 text-xs flex-1"
+                      />
+                      <Input
+                        type="time"
+                        value={blk.startTime}
+                        onChange={(e) => {
+                          const next = [...prayerBlocks];
+                          next[idx] = { ...blk, startTime: e.target.value };
+                          setPrayerBlocks(next);
+                        }}
+                        className="h-7 text-xs w-24"
+                      />
+                      <Input
+                        type="time"
+                        value={blk.endTime}
+                        onChange={(e) => {
+                          const next = [...prayerBlocks];
+                          next[idx] = { ...blk, endTime: e.target.value };
+                          setPrayerBlocks(next);
+                        }}
+                        className="h-7 text-xs w-24"
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-destructive"
+                        onClick={() => setPrayerBlocks(prayerBlocks.filter((_, i) => i !== idx))}
+                      >
+                        ×
+                      </Button>
+                    </div>
+                  ))}
+                  <div className="flex items-center gap-1.5 pt-1">
+                    <Input placeholder="e.g. Dhuhr Prayer" value={newBlockLabel} onChange={(e) => setNewBlockLabel(e.target.value)} className="h-7 text-xs flex-1" />
+                    <Input type="time" value={newBlockStart} onChange={(e) => setNewBlockStart(e.target.value)} className="h-7 text-xs w-24" />
+                    <Input type="time" value={newBlockEnd} onChange={(e) => setNewBlockEnd(e.target.value)} className="h-7 text-xs w-24" />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-[11px]"
+                      onClick={() => {
+                        if (!newBlockLabel.trim()) return;
+                        setPrayerBlocks([...prayerBlocks, { label: newBlockLabel.trim(), startTime: newBlockStart, endTime: newBlockEnd, enabled: true }]);
+                        setNewBlockLabel('');
+                      }}
+                    >
+                      Add
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="font-bold text-foreground">One-Off Date Blocks</div>
+                  {oneOffBlocks.map((blk) => (
+                    <div key={blk.id} className="flex items-center justify-between gap-2 rounded-lg border px-2 py-1">
+                      <span className="font-mono text-[11px]">
+                        {blk.date} · {blk.startTime}–{blk.endTime} — <strong>{blk.label}</strong>
+                      </span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 px-2 text-destructive"
+                        onClick={() => setOneOffBlocks(oneOffBlocks.filter((b) => b.id !== blk.id))}
+                      >
+                        ×
+                      </Button>
+                    </div>
+                  ))}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <Input type="date" value={newOneOffDate} onChange={(e) => setNewOneOffDate(e.target.value)} className="h-7 text-xs w-32" />
+                    <Input type="time" value={newOneOffStart} onChange={(e) => setNewOneOffStart(e.target.value)} className="h-7 text-xs w-24" />
+                    <Input type="time" value={newOneOffEnd} onChange={(e) => setNewOneOffEnd(e.target.value)} className="h-7 text-xs w-24" />
+                    <Input placeholder="Reason" value={newOneOffLabel} onChange={(e) => setNewOneOffLabel(e.target.value)} className="h-7 text-xs flex-1 min-w-[90px]" />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-[11px]"
+                      onClick={() => {
+                        if (!newOneOffDate || !newOneOffLabel.trim()) return;
+                        setOneOffBlocks([
+                          ...oneOffBlocks,
+                          { id: `blk-${Date.now()}`, date: newOneOffDate, startTime: newOneOffStart, endTime: newOneOffEnd, label: newOneOffLabel.trim() },
+                        ]);
+                        setNewOneOffLabel('');
+                      }}
+                    >
+                      Add
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="md:col-span-2 flex justify-end">
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-8 text-xs font-bold"
+                    onClick={async () => {
+                      if (!currentUser?.id) return;
+                      await setDoc(
+                        doc(db, 'coachSchedules', currentUser.id),
+                        { prayerBlocks, oneOffBlocks, updatedAt: new Date().toISOString() },
+                        { merge: true }
+                      );
+                      setSaved(true);
+                      setTimeout(() => setSaved(false), 2500);
+                    }}
+                  >
+                    Save Prayer &amp; One-Off Blocks
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
 
                     {/* Selected Day Status Bar */}

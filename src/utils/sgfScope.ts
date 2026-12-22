@@ -73,7 +73,14 @@ export function normalizeSgfProgramKey(label?: string | null): string {
 }
 
 export function isSgfAcademyPayment(payment: Payment, packages: Package[] = []): boolean {
-  if (!payment || payment.deleted_at || payment.status === 'refunded' || payment.status === 'failed') {
+  if (
+    !payment ||
+    payment.deleted_at ||
+    (payment as any).excludeFromTotals === true ||
+    (payment as any).isDuplicate === true ||
+    payment.status === 'refunded' ||
+    payment.status === 'failed'
+  ) {
     return false;
   }
   const pkgName = String(payment.packageType || '').trim();

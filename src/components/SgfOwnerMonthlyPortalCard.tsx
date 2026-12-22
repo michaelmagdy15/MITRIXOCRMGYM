@@ -130,9 +130,9 @@ export const SgfOwnerMonthlyPortalCard: React.FC = () => {
     }));
     if (data.unassigned.count > 0 && !data.scopedToCoach) {
       list.push({
-        key: 'coach:Unassigned',
-        label: `Unassigned (${data.unassigned.count})`,
-        coachName: 'Unassigned',
+        key: 'coach:Unattributed',
+        label: `Unattributed (${data.unassigned.count})`,
+        coachName: 'Unattributed',
       });
     }
     return list;
@@ -205,7 +205,7 @@ export const SgfOwnerMonthlyPortalCard: React.FC = () => {
             <Card className="bg-card border-border md:col-span-2 lg:col-span-1">
               <CardContent className="p-5 space-y-2">
                 <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                  <Wallet className="h-4 w-4" /> MONTHLY ACCOUNT ({Math.round(data.shareRate * 100)}%)
+                  <Wallet className="h-4 w-4" /> MONTHLY ACCOUNT ({Math.round(data.shareRate * 100)}% SGF / {Math.round((1 - data.shareRate) * 100)}% INZAN)
                 </div>
                 <div className="text-3xl font-black tabular-nums">{Math.round(data.monthlyAccount).toLocaleString()} EGP</div>
                 <div className="border-t pt-2 space-y-1 max-h-40 overflow-y-auto">
@@ -217,7 +217,7 @@ export const SgfOwnerMonthlyPortalCard: React.FC = () => {
                   ))}
                   {data.unassigned.count > 0 && !data.scopedToCoach && (
                     <div className="flex items-center justify-between text-xs text-amber-600 font-semibold">
-                      <span>Unassigned ({data.unassigned.count} open)</span>
+                      <span>Unattributed ({data.unassigned.count} open)</span>
                       <span className="font-mono tabular-nums">{Math.round(data.unassigned.accountAmount).toLocaleString()} EGP</span>
                     </div>
                   )}
@@ -336,7 +336,7 @@ export const SgfOwnerMonthlyPortalCard: React.FC = () => {
                         <TableCell className="font-mono text-xs">{cl.memberId || '—'}</TableCell>
                         <TableCell className="font-semibold text-sm">{cl.name}</TableCell>
                         <TableCell className="text-xs text-muted-foreground">
-                          {cl.discipline} · <span className="text-foreground font-medium">{cl.coachName === 'Unassigned' ? 'Unassigned (open)' : `C/ ${cl.coachName}`}</span>
+                          {cl.discipline} · <span className="text-foreground font-medium">{cl.coachName === 'Unassigned' || cl.coachName === 'Unattributed' ? 'Unattributed (open)' : `C/ ${cl.coachName}`}</span>
                         </TableCell>
                         <TableCell className="text-right font-mono font-bold text-xs tabular-nums">
                           {Math.round(cl.revenue).toLocaleString()} EGP

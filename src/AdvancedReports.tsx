@@ -800,7 +800,7 @@ export default function AdvancedReports({
   // 3. Income by Service Category
   // ============================================================
   const incomeByServiceData = useMemo(() => {
-    const validPayments = (payments || []).filter(p => !p.deleted_at && p.status !== 'refunded');
+    const validPayments = (payments || []).filter(p => !p.deleted_at && (p as any).excludeFromTotals !== true && (p as any).isDuplicate !== true && p.status !== 'refunded');
     const filtered = validPayments.filter(p => {
       if (!isInDateRange(p.date || p.created_at)) return false;
       if (!matchBranch(p.branch)) return false;
@@ -931,7 +931,7 @@ export default function AdvancedReports({
   // 8. Marketing by Package
   // ============================================================
   const marketingByPackageData = useMemo(() => {
-    const validPayments = (payments || []).filter(p => !p.deleted_at);
+    const validPayments = (payments || []).filter(p => !p.deleted_at && (p as any).excludeFromTotals !== true && (p as any).isDuplicate !== true);
     const filtered = validPayments.filter(p => {
       if (!isInDateRange(p.date || p.created_at)) return false;
       if (!matchBranch(p.branch)) return false;
@@ -961,7 +961,7 @@ export default function AdvancedReports({
   const packageUpgradesData = useMemo(() => {
     return (payments || []).filter(p => {
       if (!p.isUpgradePayment) return false;
-      if (p.deleted_at) return false;
+      if (p.deleted_at || (p as any).excludeFromTotals === true || (p as any).isDuplicate === true) return false;
       if (!isInDateRange(p.date || p.created_at)) return false;
       if (!matchBranch(p.branch)) return false;
       if (!matchStaff(p.salesName)) return false;

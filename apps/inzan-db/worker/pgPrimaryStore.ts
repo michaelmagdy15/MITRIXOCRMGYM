@@ -31,6 +31,13 @@ import type { SecondaryMutationOp } from '../shared/secondaryStore';
 
 export type PrimaryBackendKind = 'd1' | 'postgres';
 
+const PG_NOT_EXCLUDED_DUP =
+  "NOT COALESCE((data->>'excludeFromTotals')::boolean, FALSE) AND NOT COALESCE((data->>'isDuplicate')::boolean, FALSE)";
+const PG_IS_EXCLUDED_DUP =
+  "(COALESCE((data->>'excludeFromTotals')::boolean, FALSE) OR COALESCE((data->>'isDuplicate')::boolean, FALSE))";
+const PG_NOT_EXCLUDED_DUP_P =
+  "NOT COALESCE((p.data->>'excludeFromTotals')::boolean, FALSE) AND NOT COALESCE((p.data->>'isDuplicate')::boolean, FALSE)";
+
 export interface PrimaryBackendEnv extends PostgresEnvBindings {
   PRIMARY_BACKEND?: string;
 }
@@ -343,6 +350,7 @@ export async function pgGetDashboardSummary(
            WHERE tenant_id = $1
              AND NOT is_deleted
              AND status_lower = 'paid'
+             AND ${PG_NOT_EXCLUDED_DUP}
              AND month_prefix >= $2`,
           [safeTenant, options.monthPrefix, options.today]
         ),
@@ -1133,6 +1141,7 @@ export async function pgGetPaymentsPage(
     salesRep?: string;
     salesRepIdentities?: string[];
     onlyHeld?: boolean;
+    duplicatesMode?: 'exclude' | 'only' | 'all';
     q?: string;
     poolFactory?: PgPoolFactory;
   }
@@ -1216,6 +1225,12 @@ export async function pgGetPaymentsPage(
       if (options.onlyHeld) {
         clauses.push('is_on_hold = TRUE');
       }
+      const dupMode = options.duplicatesMode || 'exclude';
+      if (dupMode === 'exclude') {
+        clauses.push(PG_NOT_EXCLUDED_DUP);
+      } else if (dupMode === 'only') {
+        clauses.push(PG_IS_EXCLUDED_DUP);
+      }
       if (qNorm) {
         params.push(`%${qNorm}%`);
         const pat = `$${params.length}`;
@@ -1235,10 +1250,10 @@ export async function pgGetPaymentsPage(
         }>(
           `SELECT
              COUNT(*)::bigint AS cnt,
-             COALESCE(SUM(CASE WHEN status_lower <> 'refunded' THEN collected ELSE 0 END), 0)::double precision AS total_collected,
-             COALESCE(SUM(CASE WHEN status_lower <> 'refunded' AND method_lower LIKE '%cash%' THEN collected ELSE 0 END), 0)::double precision AS cash_total,
-             COALESCE(SUM(CASE WHEN status_lower <> 'refunded' AND (method_lower LIKE '%card%' OR method_lower LIKE '%visa%') THEN collected ELSE 0 END), 0)::double precision AS card_total,
-             COALESCE(SUM(CASE WHEN status_lower <> 'refunded' AND method_lower LIKE '%instapay%' THEN collected ELSE 0 END), 0)::double precision AS instapay_total
+             COALESCE(SUM(CASE WHEN status_lower <> 'refunded' AND ${PG_NOT_EXCLUDED_DUP} THEN collected ELSE 0 END), 0)::double precision AS total_collected,
+             COALESCE(SUM(CASE WHEN status_lower <> 'refunded' AND ${PG_NOT_EXCLUDED_DUP} AND method_lower LIKE '%cash%' THEN collected ELSE 0 END), 0)::double precision AS cash_total,
+             COALESCE(SUM(CASE WHEN status_lower <> 'refunded' AND ${PG_NOT_EXCLUDED_DUP} AND (method_lower LIKE '%card%' OR method_lower LIKE '%visa%') THEN collected ELSE 0 END), 0)::double precision AS card_total,
+             COALESCE(SUM(CASE WHEN status_lower <> 'refunded' AND ${PG_NOT_EXCLUDED_DUP} AND method_lower LIKE '%instapay%' THEN collected ELSE 0 END), 0)::double precision AS instapay_total
            FROM payments
            WHERE ${whereSql}`,
           params
@@ -1333,6 +1348,7 @@ export async function pgGetDebtorsPage(
         'p.remaining > 0',
         'NOT p.is_deleted',
         "p.status_lower <> 'refunded'",
+        PG_NOT_EXCLUDED_DUP_P,
       ];
       const params: unknown[] = [safeTenant];
 
@@ -2155,7 +2171,7 @@ export async function pgGetReportsSummary(
       }
 
       const pParams: unknown[] = [safeTenant];
-      const pClauses = ['tenant_id = $1', 'NOT is_deleted', "status_lower = 'paid'"];
+      const pClauses = ['tenant_id = $1', 'NOT is_deleted', "status_lower = 'paid'", PG_NOT_EXCLUDED_DUP];
       if (options.dateFrom) {
         pParams.push(options.dateFrom);
         pClauses.push(`date_iso >= $${pParams.length}`);

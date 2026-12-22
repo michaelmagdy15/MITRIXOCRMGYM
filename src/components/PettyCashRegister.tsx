@@ -38,6 +38,12 @@ import { useAppContext } from '../context';
 import { formatCurrencyAmount } from '../utils/pricing';
 import { downloadFile } from '../utils/download';
 import { toast } from 'sonner';
+import { checkDuplicateExpense } from '../utils/duplicateEntryValidation';
+import {
+  DuplicateEntryWarning,
+  isDuplicateGateSatisfied,
+  logDuplicateOverrideAudit,
+} from './DuplicateEntryWarning';
 import {
   Receipt,
   Plus,
@@ -89,6 +95,25 @@ export function PettyCashRegister({ onExpenseLogged }: PettyCashRegisterProps) {
   const [expenseBranch, setExpenseBranch] = useState(defaultBranch);
   const [authorizedBy, setAuthorizedBy] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [dupOverrideReason, setDupOverrideReason] = useState('');
+
+  const duplicateMatches = useMemo(
+    () =>
+      checkDuplicateExpense(
+        {
+          date: expenseDate,
+          amount: parseFloat(amount) || 0,
+          vendorName: description,
+        },
+        expenses
+      ),
+    [expenseDate, amount, description, expenses]
+  );
+  const dupGateOpen = isDuplicateGateSatisfied({
+    matches: duplicateMatches,
+    overrideMode: 'warn_with_reason',
+    overrideReason: dupOverrideReason,
+  });
 
   const canDelete =
     currentUser?.role === 'admin' ||
@@ -133,10 +158,14 @@ export function PettyCashRegister({ onExpenseLogged }: PettyCashRegisterProps) {
       toast.error('Please provide a short description or receipt note');
       return;
     }
+    if (!dupGateOpen) {
+      toast.error('Enter an override reason to save a duplicate petty cash expense.');
+      return;
+    }
 
     setIsSubmitting(true);
     try {
-      await recordExpense({
+      const createdId = await recordExpense({
         date: expenseDate,
         amount: parsedAmount,
         category,
@@ -146,12 +175,23 @@ export function PettyCashRegister({ onExpenseLogged }: PettyCashRegisterProps) {
         recordedBy: currentUser?.id || 'unknown',
         recordedByName: currentUser?.name || 'Staff',
       });
+      if (duplicateMatches.length > 0) {
+        await logDuplicateOverrideAudit({
+          entityType: 'expense',
+          entityId: typeof createdId === 'string' ? createdId : `${expenseDate}-${parsedAmount}`,
+          staffId: currentUser?.id,
+          staffName: currentUser?.name || 'Staff',
+          reason: dupOverrideReason.trim(),
+          matches: duplicateMatches,
+        });
+      }
 
       toast.success('Petty cash expense recorded successfully');
       setIsAddOpen(false);
       setAmount('');
       setDescription('');
       setAuthorizedBy('');
+      setDupOverrideReason('');
       await loadData();
       if (onExpenseLogged) onExpenseLogged();
     } catch (err: any) {
@@ -479,6 +519,13 @@ export function PettyCashRegister({ onExpenseLogged }: PettyCashRegisterProps) {
                 />
               </div>
             </div>
+
+            <DuplicateEntryWarning
+              matches={duplicateMatches}
+              overrideMode="warn_with_reason"
+              overrideReason={dupOverrideReason}
+              onOverrideReasonChange={setDupOverrideReason}
+            />
 
             <DialogFooter className="pt-3 border-t">
               <Button

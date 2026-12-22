@@ -3356,6 +3356,8 @@ export async function fetchPaymentsPageD1<T = DocumentData>(
     clientId?: string;
     method?: string;
     status?: string;
+    salesRep?: string;
+    duplicatesMode?: 'exclude' | 'only' | 'all';
   } = {},
   signal?: AbortSignal
 ): Promise<PaymentsPageD1Response<T> | null> {
@@ -3373,6 +3375,8 @@ export async function fetchPaymentsPageD1<T = DocumentData>(
   if (options.clientId) qs.set('clientId', options.clientId);
   if (options.method && options.method !== 'all' && options.method !== 'All') qs.set('method', options.method);
   if (options.status && options.status !== 'all' && options.status !== 'All') qs.set('status', options.status);
+  if (options.salesRep && options.salesRep !== 'all' && options.salesRep !== 'All') qs.set('salesRep', options.salesRep);
+  if (options.duplicatesMode) qs.set('duplicatesMode', options.duplicatesMode);
 
   const cacheKey = qs.toString();
   const cached = paymentsPageCache.get(cacheKey);

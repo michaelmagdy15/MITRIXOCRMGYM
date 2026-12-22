@@ -60,6 +60,7 @@ import {
   SgfDateRange,
 } from '../utils/sgfScope';
 import { getEffectivePaymentCollected } from '../utils/pricing';
+import { isPlaceholderInstructorName } from '../utils/duplicateEntryValidation';
 import { safeFormatDate } from '../utils/dateUtils';
 import { downloadFile } from '../utils/download';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -1042,7 +1043,18 @@ export const SgfOwnerDashboard: React.FC = () => {
                           {c?.memberId && <span className="text-muted-foreground font-mono ml-1">#{c.memberId}</span>}
                         </TableCell>
                         <TableCell className="text-xs">{p.packageType || '—'}</TableCell>
-                        <TableCell className="text-xs">{(p as any).coachName || c?.assignedCoachName || '—'}</TableCell>
+                        <TableCell className="text-xs">
+                          {(() => {
+                            const raw = (p as any).instructorName || (p as any).coachName || c?.assignedCoachName || '';
+                            return isPlaceholderInstructorName(raw) ? (
+                              <span className="inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                                Unattributed
+                              </span>
+                            ) : (
+                              raw
+                            );
+                          })()}
+                        </TableCell>
                         <TableCell className="text-xs">{p.method || 'Cash'}</TableCell>
                         <TableCell className="text-right font-mono font-bold text-amber-400">
                           {Math.round(getEffectivePaymentCollected(p)).toLocaleString()} LE

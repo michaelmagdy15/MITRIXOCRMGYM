@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { PTPackageRecord, Branch } from './types';
 import { updatePTSessionStatus } from './services/ptSessionService';
+import { evaluateSessionIncomplete } from './utils/incompleteRecords';
 import { 
   MapPin, 
   Users as TrainerIcon, 
@@ -257,6 +258,15 @@ export default function PrivateSessions() {
                               <span className="flex items-center gap-1"><TrainerIcon className="h-3 w-3" /> {trainer?.name || 'Unassigned'}</span>
                               <span className="flex items-center gap-1"><MapPin className="h-3 w-3" /> {session.branch || 'N/A'}</span>
                               <span>{getStatusBadge(session.status)}</span>
+                              {(() => {
+                                const inc = evaluateSessionIncomplete(session as any);
+                                if (inc.complete) return null;
+                                return (
+                                  <Badge variant="destructive" className="text-[10px] px-1.5 py-0 h-4" title={inc.missingFields.join(', ')}>
+                                    {inc.label}
+                                  </Badge>
+                                );
+                              })()}
                             </div>
                           </div>
                         </div>

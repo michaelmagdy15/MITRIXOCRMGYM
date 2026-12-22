@@ -279,7 +279,7 @@ export function buildSalesPaymentSheetReport(params: {
   const rows: SalesPaymentSheetRow[] = [];
 
   for (const p of payments || []) {
-    if (!p || p.deleted_at || p.status === 'refunded' || p.status === 'failed') continue;
+    if (!p || p.deleted_at || (p as any).excludeFromTotals === true || (p as any).isDuplicate === true || p.status === 'refunded' || p.status === 'failed') continue;
     const pDay = cairoDayKey(p.date || (p as any).created_at);
     if (dateFilter && (!pDay || !pDay.startsWith(dateFilter))) continue;
     if (branchFilter && branchFilter !== 'All') {

@@ -4477,6 +4477,21 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                               >
                                 {lead.name || 'Unnamed Lead'}
                               </a>
+                              {(() => {
+                                const missing: string[] = [];
+                                if (!String(lead.phone || '').trim()) missing.push('Phone');
+                                if (!String(lead.source || '').trim()) missing.push('Source');
+                                if (!String(lead.assignedTo || '').trim()) missing.push('Sales Rep');
+                                if (missing.length === 0) return null;
+                                return (
+                                  <span
+                                    title={`Incomplete: ${missing.join(', ')}`}
+                                    className="inline-flex items-center mt-0.5 rounded-full border border-rose-500/40 bg-rose-500/10 px-1.5 py-0 text-[9px] font-bold text-rose-500"
+                                  >
+                                    Incomplete ({missing.join(', ')})
+                                  </span>
+                                );
+                              })()}
                               <div className="text-xs font-mono text-muted-foreground">
                                 {lead.phone || 'No phone'}
                                 {(() => {
@@ -4769,6 +4784,21 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                               >
                                 {lead.name || 'Unnamed Lead'}
                               </a>
+                              {(() => {
+                                const missing: string[] = [];
+                                if (!String(lead.phone || '').trim()) missing.push('Phone');
+                                if (!String(lead.source || '').trim()) missing.push('Source');
+                                if (!String(lead.assignedTo || '').trim()) missing.push('Sales Rep');
+                                if (missing.length === 0) return null;
+                                return (
+                                  <span
+                                    title={`Incomplete: ${missing.join(', ')}`}
+                                    className="inline-flex items-center mt-0.5 rounded-full border border-rose-500/40 bg-rose-500/10 px-1.5 py-0 text-[9px] font-bold text-rose-500"
+                                  >
+                                    Incomplete ({missing.join(', ')})
+                                  </span>
+                                );
+                              })()}
                               <a
                                 href={buildMemberProfileHref(lead.id)}
                                 onClick={(e) => handleSpaAnchorClick(e, () => onOpenMemberProfile(lead.id))}

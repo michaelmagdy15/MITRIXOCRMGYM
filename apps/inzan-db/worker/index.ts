@@ -68,8 +68,16 @@ import {
   isSgfUserOwnerWorker,
   isStaffAccountInactive,
   isStrictCoachOrInstructorProfile,
+  normalizeEgyptPhoneIdentityWorker,
+  normalizeSgfInstructorName,
   ptSessionOwnedByCoach,
   sessionOwnedByInstructor,
+  SGF_DEFAULT_SHARE_RATE,
+  validateDuplicateClassBookingServer,
+  validateDuplicateExpenseInvoiceServer,
+  validateDuplicateMemberPhoneServer,
+  validateDuplicatePaymentServer,
+  validateSgfEnrollmentOnClientWorker,
   validateSgfInstructorRequiredWorker,
   type RosterBookingStatus,
   type StaffHistoryCountsWorker,
@@ -2500,6 +2508,115 @@ export default {
             }
           }
 
+          // Item 11 (A11): Require instructor on new SGF enrollment attached to a client
+          if (col === 'clients') {
+            const existingForSgf = explicitId && mode === 'merge' ? await loadSingleDocWorker('clients', id) : null;
+            const enrollCheck = validateSgfEnrollmentOnClientWorker(existingForSgf?.data ?? null, body.data, {
+              allowPendingSettlement: Boolean(profile?.isAdmin || profile?.isSgfOwner),
+            });
+            if (!enrollCheck.allowed) {
+              return jsonResponse(request, { error: enrollCheck.reason || 'Instructor required for SGF enrollment.' }, enrollCheck.status || 400);
+            }
+          }
+
+          // Section B: Server-side duplicate guards on fresh creates (set mode, not explicitly skipping)
+          if (mode === 'set' && !body.data.skipDuplicateCheck) {
+            if (col === 'clients' && String(body.data.status || '').trim().toLowerCase() !== 'lead') {
+              const candPhoneNorm = normalizeEgyptPhoneIdentityWorker(
+                body.data.phone || body.data.mobile || body.data.whatsapp
+              );
+              const candidateClients =
+                candPhoneNorm.length >= 10 && primaryBackend === 'postgres'
+                  ? (
+                      await withTenantTx(env, activeTenantId, (tx, t) =>
+                        tx.query<{ doc_id: string; data: Record<string, unknown> }>(
+                          `SELECT doc_id, data FROM clients
+                           WHERE tenant_id = $1 AND NOT is_deleted
+                             AND status_lower NOT IN ('merged', 'lead')
+                             AND (normalized_phone = $2 OR normalized_phone LIKE $3 OR phone LIKE $3)
+                           LIMIT 20`,
+                          [t, candPhoneNorm, `%${candPhoneNorm.slice(-8)}`]
+                        )
+                      )
+                    ).rows.map((r) => ({ id: r.doc_id, data: r.data || {} }))
+                  : candPhoneNorm.length >= 10
+                    ? await loadColDocsWorker('clients')
+                    : [];
+              const dupRes = validateDuplicateMemberPhoneServer(body.data, candidateClients, id);
+              if (!dupRes.allowed) {
+                return jsonResponse(
+                  request,
+                  { error: dupRes.reason, code: dupRes.code, existing: dupRes.existing },
+                  dupRes.status || 409
+                );
+              }
+            }
+            if (col === 'payments') {
+              const pClientId = String(body.data.clientId || '').trim();
+              const pDate = String(body.data.date || '').slice(0, 10);
+              const pRef = String(
+                body.data.instapayRef || body.data.receiptSerial || body.data.receiptNumber || ''
+              ).trim();
+              const candidatePays =
+                primaryBackend === 'postgres'
+                  ? (
+                      await withTenantTx(env, activeTenantId, (tx, t) =>
+                        tx.query<{ doc_id: string; data: Record<string, unknown> }>(
+                          `SELECT doc_id, data FROM payments
+                           WHERE tenant_id = $1 AND NOT is_deleted
+                             AND COALESCE(status_lower, '') NOT IN ('refunded', 'failed')
+                             AND NOT COALESCE((data->>'excludeFromTotals')::boolean, FALSE)
+                             AND NOT COALESCE((data->>'isDuplicate')::boolean, FALSE)
+                             AND (
+                               ($2 <> '' AND client_id = $2 AND ($3 = '' OR date_iso = $3))
+                               OR ($4 <> '' AND (
+                                 LOWER(COALESCE(receipt_number, '')) = LOWER($4)
+                                 OR LOWER(COALESCE(data->>'instapayRef', '')) = LOWER($4)
+                                 OR LOWER(COALESCE(data->>'receiptSerial', '')) = LOWER($4)
+                               ))
+                             )
+                           LIMIT 50`,
+                          [t, pClientId, /^\d{4}-\d{2}-\d{2}$/.test(pDate) ? pDate : '', pRef]
+                        )
+                      )
+                    ).rows.map((r) => ({ id: r.doc_id, data: r.data || {} }))
+                  : await loadColDocsWorker('payments');
+              const dupRes = validateDuplicatePaymentServer(body.data, candidatePays, id);
+              if (!dupRes.allowed) {
+                return jsonResponse(
+                  request,
+                  { error: dupRes.reason, code: dupRes.code, existing: dupRes.existing },
+                  dupRes.status || 409
+                );
+              }
+            }
+            if (col === 'classBookings') {
+              const [allBookings, allSchedules] = await Promise.all([
+                loadColDocsWorker('classBookings'),
+                loadColDocsWorker('classSchedules'),
+              ]);
+              const dupRes = validateDuplicateClassBookingServer(body.data, allBookings, allSchedules, id);
+              if (!dupRes.allowed) {
+                return jsonResponse(
+                  request,
+                  { error: dupRes.reason, code: dupRes.code },
+                  dupRes.status || 409
+                );
+              }
+            }
+            if (col === 'operatingExpenses') {
+              const allExp = await loadColDocsWorker('operatingExpenses');
+              const dupRes = validateDuplicateExpenseInvoiceServer(body.data, allExp, id);
+              if (!dupRes.allowed) {
+                return jsonResponse(
+                  request,
+                  { error: dupRes.reason, code: dupRes.code },
+                  dupRes.status || 409
+                );
+              }
+            }
+          }
+
           // Item 5: Coach shift, prayer/break, one-off block, and double-booking guard on PT sessions
           if (col === 'sessions' && String(body.data.status || '').toLowerCase() !== 'cancelled' && !body.data.skipConflictCheck) {
             const sCoachKey = String(body.data.coachUid || body.data.coachId || body.data.trainerId || '').trim();
@@ -2586,6 +2703,12 @@ export default {
                       }
                     }
                     if (col === 'clients') {
+                      const sgfEnroll = validateSgfEnrollmentOnClientWorker(existing?.data ?? null, candData, {
+                        allowPendingSettlement: Boolean(profile?.isAdmin || profile?.isSgfOwner),
+                      });
+                      if (!sgfEnroll.allowed) {
+                        return { allowed: false, status: sgfEnroll.status || 400, reason: sgfEnroll.reason || 'Instructor required for SGF enrollment.' };
+                      }
                       return validateClientBlacklistMutation({
                         existingData: existing?.data ?? null,
                         nextData: candData,
@@ -2838,6 +2961,12 @@ export default {
                       }
                     }
                     if (col === 'clients') {
+                      const sgfEnroll = validateSgfEnrollmentOnClientWorker(existing?.data ?? null, candData, {
+                        allowPendingSettlement: Boolean(profile?.isAdmin || profile?.isSgfOwner),
+                      });
+                      if (!sgfEnroll.allowed) {
+                        return { allowed: false, status: sgfEnroll.status || 400, reason: sgfEnroll.reason || 'Instructor required for SGF enrollment.' };
+                      }
                       return validateClientBlacklistMutation({
                         existingData: existing?.data ?? null,
                         nextData: candData,
@@ -5480,10 +5609,13 @@ export default {
               SUM(CASE WHEN month_prefix = ? THEN 1 ELSE 0 END) AS monthPaymentsCount,
               COALESCE(SUM(CASE WHEN date_iso = ? THEN collected ELSE 0 END), 0) AS todayRevenue,
               SUM(CASE WHEN date_iso = ? THEN 1 ELSE 0 END) AS todayPaymentsCount
-             FROM payments_idx
-             WHERE is_deleted = 0
-               AND status_lower = 'paid'
-               AND month_prefix >= ?`
+             FROM payments_idx p
+             LEFT JOIN fs_docs f ON f.col_path = 'payments' AND f.doc_id = p.doc_id
+             WHERE p.is_deleted = 0
+               AND p.status_lower = 'paid'
+               AND COALESCE(json_extract(f.data, '$.excludeFromTotals'), 0) != 1
+               AND COALESCE(json_extract(f.data, '$.isDuplicate'), 0) != 1
+               AND p.month_prefix >= ?`
           ).bind(monthPrefix, monthPrefix, today, today, monthPrefix),
         ]);
 
@@ -5708,6 +5840,9 @@ export default {
           ? String(profile?.name || profile?.uid || profile?.email || '').trim().toLowerCase()
           : (url.searchParams.get('salesRep') || '').trim().toLowerCase();
         const onlyHeld = url.searchParams.get('onlyHeld') === '1';
+        const duplicatesModeRaw = (url.searchParams.get('duplicatesMode') || 'exclude').trim().toLowerCase();
+        const duplicatesMode: 'exclude' | 'only' | 'all' =
+          duplicatesModeRaw === 'only' ? 'only' : duplicatesModeRaw === 'all' ? 'all' : 'exclude';
         const qParam = normalizeClientSearchQuery(url.searchParams.get('q') || '').normalized;
 
         if (primaryBackend === 'postgres' && !overlayIndex.cols.payments) {
@@ -5726,6 +5861,7 @@ export default {
               salesRep: salesRepParam,
               salesRepIdentities: salesRepIdentitiesPay,
               onlyHeld,
+              duplicatesMode,
               q: qParam,
             });
             return jsonResponse(request, pgPayPage);
@@ -5775,6 +5911,15 @@ export default {
         if (onlyHeld) {
           pClauses.push('p.is_on_hold = 1');
         }
+        if (duplicatesMode === 'exclude') {
+          pClauses.push(
+            "COALESCE(json_extract(f.data, '$.excludeFromTotals'), 0) != 1 AND COALESCE(json_extract(f.data, '$.isDuplicate'), 0) != 1"
+          );
+        } else if (duplicatesMode === 'only') {
+          pClauses.push(
+            "(COALESCE(json_extract(f.data, '$.excludeFromTotals'), 0) = 1 OR COALESCE(json_extract(f.data, '$.isDuplicate'), 0) = 1)"
+          );
+        }
         if (qParam) {
           const pat = `%${qParam}%`;
           pClauses.push(
@@ -5788,11 +5933,12 @@ export default {
           readDb.prepare(
             `SELECT
               COUNT(*) AS cnt,
-              COALESCE(SUM(CASE WHEN p.status_lower != 'refunded' THEN p.collected ELSE 0 END), 0) AS totalCollected,
-              COALESCE(SUM(CASE WHEN p.status_lower != 'refunded' AND p.method_lower LIKE '%cash%' THEN p.collected ELSE 0 END), 0) AS cashTotal,
-              COALESCE(SUM(CASE WHEN p.status_lower != 'refunded' AND (p.method_lower LIKE '%card%' OR p.method_lower LIKE '%visa%') THEN p.collected ELSE 0 END), 0) AS cardTotal,
-              COALESCE(SUM(CASE WHEN p.status_lower != 'refunded' AND p.method_lower LIKE '%instapay%' THEN p.collected ELSE 0 END), 0) AS instapayTotal
+              COALESCE(SUM(CASE WHEN p.status_lower != 'refunded' AND COALESCE(json_extract(f.data, '$.excludeFromTotals'), 0) != 1 AND COALESCE(json_extract(f.data, '$.isDuplicate'), 0) != 1 THEN p.collected ELSE 0 END), 0) AS totalCollected,
+              COALESCE(SUM(CASE WHEN p.status_lower != 'refunded' AND COALESCE(json_extract(f.data, '$.excludeFromTotals'), 0) != 1 AND COALESCE(json_extract(f.data, '$.isDuplicate'), 0) != 1 AND p.method_lower LIKE '%cash%' THEN p.collected ELSE 0 END), 0) AS cashTotal,
+              COALESCE(SUM(CASE WHEN p.status_lower != 'refunded' AND COALESCE(json_extract(f.data, '$.excludeFromTotals'), 0) != 1 AND COALESCE(json_extract(f.data, '$.isDuplicate'), 0) != 1 AND (p.method_lower LIKE '%card%' OR p.method_lower LIKE '%visa%') THEN p.collected ELSE 0 END), 0) AS cardTotal,
+              COALESCE(SUM(CASE WHEN p.status_lower != 'refunded' AND COALESCE(json_extract(f.data, '$.excludeFromTotals'), 0) != 1 AND COALESCE(json_extract(f.data, '$.isDuplicate'), 0) != 1 AND p.method_lower LIKE '%instapay%' THEN p.collected ELSE 0 END), 0) AS instapayTotal
              FROM payments_idx p
+             LEFT JOIN fs_docs f ON f.col_path = 'payments' AND f.doc_id = p.doc_id
              WHERE ${pWhere}`
           ).bind(...pBinds),
           readDb.prepare(
@@ -6022,18 +6168,23 @@ export default {
           cBinds.push(branchParam);
         }
 
-        const pClauses = ['is_deleted = 0', "status_lower = 'paid'"];
+        const pClauses = [
+          'p.is_deleted = 0',
+          "p.status_lower = 'paid'",
+          "COALESCE(json_extract(f.data, '$.excludeFromTotals'), 0) != 1",
+          "COALESCE(json_extract(f.data, '$.isDuplicate'), 0) != 1",
+        ];
         const pBinds: unknown[] = [];
         if (dateFrom) {
-          pClauses.push('date_iso >= ?');
+          pClauses.push('p.date_iso >= ?');
           pBinds.push(dateFrom);
         }
         if (dateTo) {
-          pClauses.push('date_iso <= ?');
+          pClauses.push('p.date_iso <= ?');
           pBinds.push(dateTo);
         }
         if (hasBranch) {
-          pClauses.push('branch = ?');
+          pClauses.push('p.branch = ?');
           pBinds.push(branchParam);
         }
 
@@ -6097,33 +6248,33 @@ export default {
              FROM clients_idx WHERE ${cClauses.join(' AND ')}`
           ).bind(...cBinds),
           readDb.prepare(
-            `SELECT COALESCE(SUM(collected), 0) AS totalCollected, COUNT(*) AS totalTransactions
-             FROM payments_idx WHERE ${pWhere}`
+            `SELECT COALESCE(SUM(p.collected), 0) AS totalCollected, COUNT(*) AS totalTransactions
+             FROM payments_idx p LEFT JOIN fs_docs f ON f.col_path = 'payments' AND f.doc_id = p.doc_id WHERE ${pWhere}`
           ).bind(...pBinds),
           readDb.prepare(
-            `SELECT month_prefix AS month, COALESCE(SUM(collected), 0) AS revenue, COUNT(*) AS count
-             FROM payments_idx WHERE ${pWhere} AND month_prefix != ''
-             GROUP BY month_prefix ORDER BY month_prefix ASC`
+            `SELECT p.month_prefix AS month, COALESCE(SUM(p.collected), 0) AS revenue, COUNT(*) AS count
+             FROM payments_idx p LEFT JOIN fs_docs f ON f.col_path = 'payments' AND f.doc_id = p.doc_id WHERE ${pWhere} AND p.month_prefix != ''
+             GROUP BY p.month_prefix ORDER BY p.month_prefix ASC`
           ).bind(...pBinds),
           readDb.prepare(
-            `SELECT COALESCE(NULLIF(branch, ''), 'Unassigned') AS branch, COALESCE(SUM(collected), 0) AS revenue, COUNT(*) AS count
-             FROM payments_idx WHERE ${pWhere}
-             GROUP BY branch ORDER BY revenue DESC`
+            `SELECT COALESCE(NULLIF(p.branch, ''), 'Unassigned') AS branch, COALESCE(SUM(p.collected), 0) AS revenue, COUNT(*) AS count
+             FROM payments_idx p LEFT JOIN fs_docs f ON f.col_path = 'payments' AND f.doc_id = p.doc_id WHERE ${pWhere}
+             GROUP BY p.branch ORDER BY revenue DESC`
           ).bind(...pBinds),
           readDb.prepare(
-            `SELECT COALESCE(NULLIF(method_lower, ''), 'other') AS method, COALESCE(SUM(collected), 0) AS revenue, COUNT(*) AS count
-             FROM payments_idx WHERE ${pWhere}
-             GROUP BY method_lower ORDER BY revenue DESC`
+            `SELECT COALESCE(NULLIF(p.method_lower, ''), 'other') AS method, COALESCE(SUM(p.collected), 0) AS revenue, COUNT(*) AS count
+             FROM payments_idx p LEFT JOIN fs_docs f ON f.col_path = 'payments' AND f.doc_id = p.doc_id WHERE ${pWhere}
+             GROUP BY p.method_lower ORDER BY revenue DESC`
           ).bind(...pBinds),
           readDb.prepare(
-            `SELECT COALESCE(NULLIF(package_category, ''), 'Other') AS category, COALESCE(SUM(collected), 0) AS revenue, COUNT(*) AS count
-             FROM payments_idx WHERE ${pWhere}
-             GROUP BY package_category ORDER BY revenue DESC`
+            `SELECT COALESCE(NULLIF(p.package_category, ''), 'Other') AS category, COALESCE(SUM(p.collected), 0) AS revenue, COUNT(*) AS count
+             FROM payments_idx p LEFT JOIN fs_docs f ON f.col_path = 'payments' AND f.doc_id = p.doc_id WHERE ${pWhere}
+             GROUP BY p.package_category ORDER BY revenue DESC`
           ).bind(...pBinds),
           readDb.prepare(
-            `SELECT COALESCE(NULLIF(sales_name_lower, ''), 'unassigned') AS salesRep, COALESCE(SUM(collected), 0) AS revenue, COUNT(*) AS count
-             FROM payments_idx WHERE ${pWhere}
-             GROUP BY sales_name_lower ORDER BY revenue DESC LIMIT 20`
+            `SELECT COALESCE(NULLIF(p.sales_name_lower, ''), 'unassigned') AS salesRep, COALESCE(SUM(p.collected), 0) AS revenue, COUNT(*) AS count
+             FROM payments_idx p LEFT JOIN fs_docs f ON f.col_path = 'payments' AND f.doc_id = p.doc_id WHERE ${pWhere}
+             GROUP BY p.sales_name_lower ORDER BY revenue DESC LIMIT 20`
           ).bind(...pBinds),
           readDb.prepare(
             `SELECT COUNT(*) AS totalCheckIns, COUNT(DISTINCT client_id) AS uniqueMembers
@@ -7298,8 +7449,8 @@ export default {
         const monthRaw = (url.searchParams.get('month') || getCairoTodayIso().slice(0, 7)).trim().slice(0, 7);
         const month = /^\d{4}-\d{2}$/.test(monthRaw) ? monthRaw : getCairoTodayIso().slice(0, 7);
         const requestedCoach = (url.searchParams.get('coach') || '').trim();
-        const shareRateRaw = Number(url.searchParams.get('shareRate') || '0.6');
-        const shareRate = Number.isFinite(shareRateRaw) && shareRateRaw > 0 && shareRateRaw <= 1 ? shareRateRaw : 0.6;
+        const shareRateRaw = Number(url.searchParams.get('shareRate') || String(SGF_DEFAULT_SHARE_RATE));
+        const shareRate = Number.isFinite(shareRateRaw) && shareRateRaw > 0 && shareRateRaw <= 1 ? shareRateRaw : SGF_DEFAULT_SHARE_RATE;
 
         const normCoachKey = (name: string) =>
           name.toLowerCase().replace(/^c\s*\/\s*/i, '').replace(/\(sgf\)/gi, '').replace(/[^a-z0-9]+/g, ' ').trim();
@@ -7323,6 +7474,9 @@ export default {
           discipline: string;
           pendingSettlement: boolean;
         }> = [];
+
+        let excludedDuplicatesCount = 0;
+        let excludedDuplicatesRevenue = 0;
 
         if (primaryBackend === 'postgres') {
           const payRes = await withTenantTx(env, activeTenantId, (tx, t) =>
@@ -7350,7 +7504,13 @@ export default {
           for (const r of payRes.rows) {
             const d = r.data || {};
             if (!isSgfPackageTextWorker(r.package_type || d.packageType, r.package_category || d.packageCategory || d.academyScope)) continue;
-            const coachName = String(d.instructorName || d.coachName || d.instructor || '').trim();
+            const amt = Number(r.amount_paid ?? r.amount ?? d.amount ?? 0);
+            if (d.excludeFromTotals === true || d.isDuplicate === true) {
+              excludedDuplicatesCount += 1;
+              excludedDuplicatesRevenue = Math.round((excludedDuplicatesRevenue + amt) * 100) / 100;
+              continue;
+            }
+            const coachName = normalizeSgfInstructorName(d.instructorName || d.coachName || d.instructor || '');
             const discipline = String(d.sgfDiscipline || d.discipline || 'martial_arts').trim();
             sgfPayments.push({
               id: r.doc_id,
@@ -7359,9 +7519,9 @@ export default {
               memberId: String(r.member_id || d.memberId || ''),
               clientName: String(r.client_name || d.client_name || d.clientName || 'Client'),
               packageType: String(r.package_type || d.packageType || ''),
-              amount: Number(r.amount_paid ?? r.amount ?? d.amount ?? 0),
-              coachName: coachName === '-' || coachName === '—' ? '' : coachName,
-              coachId: String(d.coachId || d.instructorId || ''),
+              amount: amt,
+              coachName,
+              coachId: coachName ? String(d.coachId || d.instructorId || '') : '',
               discipline,
               pendingSettlement: Boolean(d.instructorPendingSettlement),
             });
@@ -7373,7 +7533,13 @@ export default {
             if (d.deleted_at || ['refunded', 'failed'].includes(String(d.status || '').toLowerCase())) continue;
             if (!String(d.date || '').startsWith(month)) continue;
             if (!isSgfPackageTextWorker(d.packageType, d.packageCategory || d.academyScope)) continue;
-            const coachName = String(d.instructorName || d.coachName || d.instructor || '').trim();
+            const amt = Number(d.amount_paid ?? d.amount ?? 0);
+            if (d.excludeFromTotals === true || d.isDuplicate === true) {
+              excludedDuplicatesCount += 1;
+              excludedDuplicatesRevenue = Math.round((excludedDuplicatesRevenue + amt) * 100) / 100;
+              continue;
+            }
+            const coachName = normalizeSgfInstructorName(d.instructorName || d.coachName || d.instructor || '');
             sgfPayments.push({
               id: p.id,
               date: String(d.date || '').slice(0, 10),
@@ -7381,9 +7547,9 @@ export default {
               memberId: String(d.memberId || ''),
               clientName: String(d.client_name || d.clientName || 'Client'),
               packageType: String(d.packageType || ''),
-              amount: Number(d.amount_paid ?? d.amount ?? 0),
-              coachName: coachName === '-' || coachName === '—' ? '' : coachName,
-              coachId: String(d.coachId || d.instructorId || ''),
+              amount: amt,
+              coachName,
+              coachId: coachName ? String(d.coachId || d.instructorId || '') : '',
               discipline: String(d.sgfDiscipline || d.discipline || 'martial_arts'),
               pendingSettlement: Boolean(d.instructorPendingSettlement),
             });
@@ -7448,14 +7614,14 @@ export default {
             ca.clientIds.add(p.clientId || p.clientName.toLowerCase());
             ca.paymentCount += 1;
           }
-          const clKey = `${p.clientId || p.clientName.toLowerCase()}|${normCoachKey(p.coachName || 'unassigned')}`;
+          const clKey = `${p.clientId || p.clientName.toLowerCase()}|${normCoachKey(p.coachName || 'unattributed')}`;
           if (!clientAgg.has(clKey)) {
             clientAgg.set(clKey, {
               clientId: p.clientId,
               memberId: p.memberId,
               name: p.clientName,
               discipline: p.discipline,
-              coachName: p.coachName || 'Unassigned',
+              coachName: p.coachName || 'Unattributed',
               revenue: 0,
               accountAmount: 0,
               paymentCount: 0,
@@ -7504,6 +7670,16 @@ export default {
             revenue: unassignedRevenue,
             accountAmount: unassignedAccount,
             rows: unassignedRows,
+          },
+          unattributed: {
+            count: unassignedRows.length,
+            revenue: unassignedRevenue,
+            accountAmount: unassignedAccount,
+            rows: unassignedRows,
+          },
+          excludedDuplicates: {
+            count: excludedDuplicatesCount,
+            revenue: excludedDuplicatesRevenue,
           },
           paymentsCount: sgfPayments.length,
         });
@@ -8362,6 +8538,59 @@ export default {
           if (!perm.allowed) {
             return jsonResponse(request, { error: perm.reason || 'Forbidden' }, perm.status);
           }
+          // A3: Coaches cannot write payments via batch
+          if (isStrictCoachOrInstructorProfile(profile) && col === 'payments') {
+            return jsonResponse(request, { error: 'Forbidden: coaches cannot modify payments.' }, 403);
+          }
+          // A1: Strictly block deleting staff records with history on BOTH Postgres and D1 batch paths
+          if (op.type === 'delete' && (col === 'users' || col === 'coaches')) {
+            const targetUser = col === 'users' ? await loadSingleDocWorker('users', id) : null;
+            if (targetUser) {
+              const [attendance, schedules, sessions, payments, auditLogs, clients, tasks] = await Promise.all([
+                loadColDocsWorker('attendance'),
+                loadColDocsWorker('classSchedules'),
+                loadColDocsWorker('sessions'),
+                loadColDocsWorker('payments'),
+                loadColDocsWorker('auditLogs'),
+                loadColDocsWorker('clients'),
+                loadColDocsWorker('tasks'),
+              ]);
+              const targetCoachId = String(targetUser.data?.coachId || '');
+              const matchesUser = (val: unknown) =>
+                typeof val === 'string' && (val === id || (targetCoachId && val === targetCoachId));
+              let notesCount = 0;
+              let assignedClients = 0;
+              for (const c of clients) {
+                if (matchesUser(c.data?.assignedTo) || matchesUser(c.data?.assignedCoachId)) assignedClients += 1;
+                if (Array.isArray(c.data?.comments)) {
+                  for (const cm of c.data.comments as Array<Record<string, unknown>>) {
+                    if (matchesUser(cm?.authorId) || matchesUser(cm?.createdBy)) notesCount += 1;
+                  }
+                }
+              }
+              const summary = buildStaffHistorySummaryWorker(id, targetUser.data, {
+                attendance: attendance.filter((a) => matchesUser(a.data?.markedBy) || matchesUser(a.data?.recordedBy) || matchesUser(a.data?.staffId)).length,
+                classSchedules: schedules.filter((s) => matchesUser(s.data?.instructorId)).length,
+                sessions: sessions.filter((s) => matchesUser(s.data?.coachId) || matchesUser(s.data?.trainerId) || matchesUser(s.data?.createdBy)).length,
+                payments: payments.filter((p) => matchesUser(p.data?.recordedBy) || matchesUser(p.data?.sales_rep_id) || matchesUser(p.data?.createdBy)).length,
+                notes: notesCount,
+                auditLogs: auditLogs.filter((l) => matchesUser(l.data?.userId)).length,
+                assignedClients,
+                tasks: tasks.filter((t) => matchesUser(t.data?.assignedTo) || matchesUser(t.data?.createdBy) || matchesUser(t.data?.delegatedBy)).length,
+              });
+              if (!summary.canDelete) {
+                return jsonResponse(
+                  request,
+                  {
+                    error: `Cannot delete staff account via batch (${summary.reasons.join(', ')}). Archive it instead.`,
+                    reasons: summary.reasons,
+                    counts: summary.counts,
+                  },
+                  409
+                );
+              }
+            }
+          }
         }
 
         if (primaryBackend === 'postgres') {
@@ -8375,6 +8604,42 @@ export default {
           try {
             const pgBatchRes = await pgApplyMutations(env, activeTenantId, pgOps, pgNowMs, {
               beforeApply: ({ op, existing, nextData: candData }) => {
+                // A3: Strict coach ownership enforcement inside batch
+                if (isStrictCoachOrInstructorProfile(profile)) {
+                  const coachIdent = { uid: user!.uid, coachId: profile?.coachId, coachDocId: profile?.coachDocId, name: profile?.name };
+                  if (op.col === 'sessions' && existing?.data && !ptSessionOwnedByCoach(existing.data, coachIdent)) {
+                    return { allowed: false, status: 403, reason: "Forbidden: cannot modify another coach's session." };
+                  }
+                  if (op.col === 'classSchedules' && existing?.data && !sessionOwnedByInstructor(existing.data, { uid: user!.uid, coachId: profile?.coachId })) {
+                    return { allowed: false, status: 403, reason: "Forbidden: cannot modify another instructor's class schedule." };
+                  }
+                  if (op.col === 'clients' && existing?.data && !clientOnCoachRoster(existing.data, coachIdent, undefined, op.id)) {
+                    return { allowed: false, status: 403, reason: "Forbidden: client is not on your roster." };
+                  }
+                }
+                // A8: Strict sales rep ownership enforcement inside batch
+                if ((op.col === 'clients' || op.col === 'payments') && isWorkerStrictlyScopedSalesRep(profile) && existing?.data) {
+                  if (!isRecordOwnedBySalesIdentities(existing.data, buildSalesScopeIdentitiesWorker(profile!))) {
+                    return { allowed: false, status: 403, reason: "Forbidden: cannot modify another sales rep's record." };
+                  }
+                }
+                // A11: Require instructor on new SGF enrollment or SGF payment/class inside batch
+                if (op.col === 'clients' && op.type !== 'delete') {
+                  const enrollCheck = validateSgfEnrollmentOnClientWorker(existing?.data ?? null, candData, {
+                    allowPendingSettlement: Boolean(profile?.isAdmin || profile?.isSgfOwner),
+                  });
+                  if (!enrollCheck.allowed) {
+                    return { allowed: false, status: enrollCheck.status || 400, reason: enrollCheck.reason || 'Instructor required for SGF enrollment.' };
+                  }
+                }
+                if ((op.col === 'payments' || op.col === 'classSchedules') && op.type === 'set') {
+                  const sgfCheck = validateSgfInstructorRequiredWorker(op.col, candData, {
+                    allowPendingSettlement: Boolean(profile?.isAdmin || profile?.isSgfOwner),
+                  });
+                  if (!sgfCheck.allowed) {
+                    return { allowed: false, status: sgfCheck.status || 400, reason: sgfCheck.reason || 'Instructor required for SGF record.' };
+                  }
+                }
                 if (op.col !== 'payments' || profile?.isAdmin) return { allowed: true };
                 return validatePaymentMutation({
                   op: op.type,

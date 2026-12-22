@@ -8,7 +8,15 @@ import {
   isRecordOwnedBySalesIdentities,
   isSgfPackageTextWorker,
   isStrictCoachOrInstructorProfile,
+  normalizeEgyptPhoneIdentityWorker,
+  normalizeSgfInstructorName,
   ptSessionOwnedByCoach,
+  SGF_DEFAULT_SHARE_RATE,
+  validateDuplicateClassBookingServer,
+  validateDuplicateExpenseInvoiceServer,
+  validateDuplicateMemberPhoneServer,
+  validateDuplicatePaymentServer,
+  validateSgfEnrollmentOnClientWorker,
   validateSgfInstructorRequiredWorker,
 } from '../instructorAndStaffGuardrails';
 
@@ -77,5 +85,71 @@ describe('roleScopingAndGuards', () => {
     expect(validateSgfInstructorRequiredWorker('payments', { packageType: 'SGF - 8 Sessions Group Class' }).allowed).toBe(false);
     expect(validateSgfInstructorRequiredWorker('payments', { packageType: 'SGF - 8 Sessions Group Class', instructorName: 'Ziad Gad' }).allowed).toBe(true);
     expect(validateSgfInstructorRequiredWorker('payments', { packageType: 'Basic Membership' }).allowed).toBe(true);
+  });
+
+  it('uses 70% SGF default share rate and normalizes placeholder coach names', () => {
+    expect(SGF_DEFAULT_SHARE_RATE).toBe(0.7);
+    expect(normalizeSgfInstructorName('Group Class')).toBe('');
+    expect(normalizeSgfInstructorName('-')).toBe('');
+    expect(normalizeSgfInstructorName('—')).toBe('');
+    expect(normalizeSgfInstructorName('Unassigned')).toBe('');
+    expect(normalizeSgfInstructorName('Ziad Gad')).toBe('Ziad Gad');
+  });
+
+  it('requires instructor on newly added SGF client enrollments', () => {
+    expect(
+      validateSgfEnrollmentOnClientWorker(
+        { packages: [] },
+        { packages: [{ id: 'p1', packageType: 'SGF - 8 Sessions Group Class', startDate: '2026-12-22' }] }
+      ).allowed
+    ).toBe(false);
+    expect(
+      validateSgfEnrollmentOnClientWorker(
+        { packages: [] },
+        { packages: [{ id: 'p1', packageType: 'SGF - 8 Sessions Group Class', instructorName: 'Ziad Gad', startDate: '2026-12-22' }] }
+      ).allowed
+    ).toBe(true);
+  });
+
+  it('normalizes Egypt phone identity consistently', () => {
+    expect(normalizeEgyptPhoneIdentityWorker('01012345678')).toBe('01012345678');
+    expect(normalizeEgyptPhoneIdentityWorker('+201012345678')).toBe('01012345678');
+    expect(normalizeEgyptPhoneIdentityWorker('00201012345678')).toBe('01012345678');
+    expect(normalizeEgyptPhoneIdentityWorker('201012345678')).toBe('01012345678');
+  });
+
+  it('enforces server-side duplicate member phone, payment, booking, and invoice checks', () => {
+    const clients = [{ id: 'c1', data: { name: 'Ali Hassan', memberId: '101', phone: '+201012345678', status: 'Active' } }];
+    expect(validateDuplicateMemberPhoneServer({ name: 'Other', phone: '01012345678', status: 'Active' }, clients).allowed).toBe(false);
+    expect(
+      validateDuplicateMemberPhoneServer(
+        { name: 'Brother', phone: '00201012345678', status: 'Active', sharedPhone: true, sharedPhoneReason: 'Sibling' },
+        clients
+      ).allowed
+    ).toBe(true);
+
+    const payments = [{ id: 'pay1', data: { clientId: 'c1', date: '2026-12-20', amount_paid: 3000, instapayRef: 'REF-99' } }];
+    expect(validateDuplicatePaymentServer({ clientId: 'c1', date: '2026-12-20', amount_paid: 3000 }, payments).allowed).toBe(false);
+    expect(validateDuplicatePaymentServer({ clientId: 'c2', date: '2026-12-21', amount_paid: 1500, instapayRef: 'ref-99' }, payments).allowed).toBe(false);
+    expect(
+      validateDuplicatePaymentServer(
+        { clientId: 'c1', date: '2026-12-20', amount_paid: 3000, duplicateOverrideReason: 'installment' },
+        payments
+      ).allowed
+    ).toBe(true);
+
+    const schedules = [
+      { id: 'cl1', data: { name: 'MMA', date: '2026-12-22', startTime: '2026-12-22T17:00:00', endTime: '2026-12-22T18:00:00' } },
+      { id: 'cl2', data: { name: 'Boxing', date: '2026-12-22', startTime: '2026-12-22T17:30:00', endTime: '2026-12-22T18:30:00' } },
+      { id: 'cl3', data: { name: 'Mobility', date: '2026-12-22', startTime: '2026-12-22T19:00:00', endTime: '2026-12-22T20:00:00' } },
+    ];
+    const bookings = [{ id: 'b1', data: { clientId: 'c1', classId: 'cl1', date: '2026-12-22', status: 'booked' } }];
+    expect(validateDuplicateClassBookingServer({ clientId: 'c1', classId: 'cl1', date: '2026-12-22' }, bookings, schedules).allowed).toBe(false);
+    expect(validateDuplicateClassBookingServer({ clientId: 'c1', classId: 'cl2', date: '2026-12-22' }, bookings, schedules).allowed).toBe(false);
+    expect(validateDuplicateClassBookingServer({ clientId: 'c1', classId: 'cl3', date: '2026-12-22' }, bookings, schedules).allowed).toBe(true);
+
+    const expenses = [{ id: 'e1', data: { invoiceNumber: 'INV-2026-01', vendorName: 'AC Co' } }];
+    expect(validateDuplicateExpenseInvoiceServer({ invoiceNumber: 'inv-2026-01' }, expenses).allowed).toBe(false);
+    expect(validateDuplicateExpenseInvoiceServer({ invoiceNumber: 'INV-2026-02' }, expenses).allowed).toBe(true);
   });
 });
