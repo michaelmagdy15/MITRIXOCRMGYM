@@ -1,7 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { canReassignMemberSalesRep, isPaymentEditableByStaff } from './permissions';
-import { isAssignableSalesUser, resolveClientSalesRep } from '../constants';
+import { resolveClientSalesRep } from '../constants';
+import {
+  isCrmAdminOrPlatformCreator,
+  isAssignableSalesUserForDropdown,
+  filterAssignableSalesUsers,
+  filterRecordedByUsers,
+  resolveClientSalesRepForForm,
+} from './salesAndPaymentRules';
 import { User } from '../types';
 
 describe('Sales Rep Lock & Reassignment Rules', () => {
@@ -159,7 +166,14 @@ describe('Receptionist 1-Day Payment Edit Window Rules', () => {
   });
 });
 
-describe('CRM Admin & Legacy salesName Rep Resolution Rules', () => {
+describe('CRM Admin & Platform Creator Exclusion + Legacy salesName Resolution Rules', () => {
+  const platformCreatorCrmAdmin: User = {
+    id: 'u-creator',
+    name: 'Micheal Magdy',
+    email: 'michaelmitry13@gmail.com',
+    role: 'crm_admin',
+  };
+
   const simaryCrmAdmin: User = {
     id: 'u-simary',
     name: 'Abdelrahman Simary',
@@ -172,10 +186,56 @@ describe('CRM Admin & Legacy salesName Rep Resolution Rules', () => {
     name: 'Marwan Emad',
     email: 'marwan@inzan.com',
     role: 'rep',
+    status: 'working',
   };
 
-  it('includes crm_admin in assignable sales users list', () => {
-    assert.strictEqual(isAssignableSalesUser(simaryCrmAdmin), true);
+  it('excludes crm_admin and platform creator accounts from assignable sales rep & recorded-by dropdowns', () => {
+    assert.strictEqual(isCrmAdminOrPlatformCreator(platformCreatorCrmAdmin), true);
+    assert.strictEqual(isCrmAdminOrPlatformCreator(simaryCrmAdmin), true);
+    assert.strictEqual(isAssignableSalesUserForDropdown(platformCreatorCrmAdmin), false);
+    assert.strictEqual(isAssignableSalesUserForDropdown(simaryCrmAdmin), false);
+    assert.strictEqual(isAssignableSalesUserForDropdown(otherStaff), true);
+
+    const assignable = filterAssignableSalesUsers([platformCreatorCrmAdmin, simaryCrmAdmin, otherStaff]);
+    assert.deepStrictEqual(assignable.map((u) => u.id), ['u-rep-2']);
+
+    const frontDeskAdmin: User = {
+      id: 'u-nour',
+      name: 'Nour Farid',
+      email: 'nour@inzan.com',
+      role: 'admin',
+      status: 'working',
+    };
+    const recordedBy = filterRecordedByUsers([platformCreatorCrmAdmin, simaryCrmAdmin, frontDeskAdmin]);
+    assert.deepStrictEqual(recordedBy.map((u) => u.id), ['u-nour']);
+  });
+
+  it('deduplicates near-identical duplicate staff names (e.g. Khaled Afiifi vs Khaled Afifi)', () => {
+    const khaledLegacyDup: User = {
+      id: 'redgits-rep-khaled-afifi',
+      name: 'Khaled Afifi',
+      email: 'khaled-afifi@inzanathletics.com',
+      role: 'manager',
+      status: 'nonworking',
+    };
+    const khaledActive: User = {
+      id: 'mKL0ZxZzh3NQTMMrgsR0cIcsNFk1',
+      name: 'Khaled Afiifi',
+      email: 'khaled@inzan.com',
+      role: 'super_admin',
+      status: 'working',
+    };
+    const khaledWorkingDup: User = {
+      id: 'redgits-rep-khaled-2',
+      name: 'Khaled Afifi',
+      email: 'khaled2@inzanathletics.com',
+      role: 'manager',
+      status: 'working',
+    };
+
+    const recordedBy = filterRecordedByUsers([khaledLegacyDup, khaledWorkingDup, khaledActive]);
+    assert.strictEqual(recordedBy.length, 1);
+    assert.strictEqual(recordedBy[0]?.id, 'mKL0ZxZzh3NQTMMrgsR0cIcsNFk1');
   });
 
   it('resolves legacy client.salesName (SALES MAN) to matching user ID and locks assignment', () => {
@@ -189,15 +249,29 @@ describe('CRM Admin & Legacy salesName Rep Resolution Rules', () => {
     assert.strictEqual(res.isLegacyUnmatched, false);
   });
 
-  it('falls back to logged-in staff user when member has no assigned sales rep', () => {
+  it('never auto-defaults an unassigned member to a crm_admin user, while still falling back for regular sales reps', () => {
     const unassignedMember = {
       assignedTo: '',
       salesRep: '',
       salesName: '',
     };
-    const res = resolveClientSalesRep(unassignedMember, [otherStaff, simaryCrmAdmin], simaryCrmAdmin);
-    assert.strictEqual(res.hasAssignedRep, false);
-    assert.strictEqual(res.repId, 'u-simary');
-    assert.strictEqual(res.repName, 'Abdelrahman Simary');
+
+    const resForCreator = resolveClientSalesRepForForm(
+      unassignedMember,
+      [otherStaff, platformCreatorCrmAdmin],
+      platformCreatorCrmAdmin
+    );
+    assert.strictEqual(resForCreator.hasAssignedRep, false);
+    assert.strictEqual(resForCreator.repId, 'unassigned');
+    assert.strictEqual(resForCreator.repName, '');
+
+    const resForRep = resolveClientSalesRepForForm(
+      unassignedMember,
+      [otherStaff, platformCreatorCrmAdmin],
+      otherStaff
+    );
+    assert.strictEqual(resForRep.hasAssignedRep, false);
+    assert.strictEqual(resForRep.repId, 'u-rep-2');
+    assert.strictEqual(resForRep.repName, 'Marwan Emad');
   });
 });
