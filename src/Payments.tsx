@@ -2395,9 +2395,19 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
   return (
     <>
       {hasOpenedAdvancedPos && (
-        <div className={isNewPaymentOpen ? 'min-h-[calc(100vh-4rem)] space-y-6 pb-16' : 'hidden'}>
-        {/* Sticky Full-Screen Header Bar */}
-        <div className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-border/60 bg-background/95 backdrop-blur-xl px-5 py-4 shadow-lg">
+        <div
+          className={
+            isNewPaymentOpen
+              ? 'fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-5'
+              : 'hidden'
+          }
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsNewPaymentOpen(false);
+          }}
+        >
+        <div className="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl border border-border bg-card shadow-2xl space-y-5 pb-6 px-3 sm:px-5">
+        {/* Solid Sticky Modal Header Bar */}
+        <div className="sticky top-0 z-30 -mx-3 sm:-mx-5 flex flex-wrap items-center justify-between gap-4 border-b border-border bg-card px-5 py-4 shadow-sm rounded-t-2xl">
           <div className="flex items-center gap-3">
             <Button
               type="button"
@@ -2406,7 +2416,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
               className="gap-2 rounded-xl font-bold border-border/80 hover:bg-muted"
             >
               <ChevronLeft className="h-4 w-4" />
-              Back to Payments
+              Close
             </Button>
             <div>
               <h2 className="text-xl md:text-2xl font-extrabold tracking-tight flex items-center gap-2.5">
@@ -2414,7 +2424,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
                 {t('payments.record_payment')}
               </h2>
               <p className="text-xs text-muted-foreground hidden sm:block">
-                Full-screen Point of Sale &amp; Membership Entitlement Terminal
+                Record a new membership, PT, SGF, or walk-in payment
               </p>
             </div>
           </div>
@@ -4853,9 +4863,10 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
           </div>
         </div>
         </div>
+        </div>
       )}
 
-      <div className={isNewPaymentOpen ? 'hidden' : 'space-y-4'}>
+      <div className="space-y-4">
         <div className="flex flex-wrap justify-between items-center gap-2">
         <h2 className="text-2xl font-bold tracking-tight">{t('payments.title')}</h2>
         <div className="flex flex-wrap items-center gap-2">
