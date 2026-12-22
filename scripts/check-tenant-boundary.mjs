@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 
 const INZAN_ONLY_PATTERNS = [
   /^apps\/inzan-db\//,
+  /^apps\/inzan-dns-guard\//,
   /^apps\/inzan-management\//,
   /^scripts\/build-inzan-d1\.mjs$/,
   /^scripts\/prepare-inzan-pages\.mjs$/,

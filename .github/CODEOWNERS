@@ -8,6 +8,7 @@
 
 # --- INZAN Athletics ONLY ---
 /apps/inzan-db/ @michaelmagdy15
+/apps/inzan-dns-guard/ @michaelmagdy15
 /apps/inzan-management/ @michaelmagdy15
 /scripts/build-inzan-d1.mjs @michaelmagdy15
 /scripts/prepare-inzan-pages.mjs @michaelmagdy15

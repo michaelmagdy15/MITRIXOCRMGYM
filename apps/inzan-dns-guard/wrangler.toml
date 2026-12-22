@@ -1,0 +1,13 @@
+name = "inzan-dns-guard"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+workers_dev = true
+
+[vars]
+ZONE_NAME = "inzanathletics.com"
+
+# Required secrets (set via `wrangler secret put`, NEVER commit):
+#   OWNER_ACCESS_TOKEN  - Bearer token given to the INZAN owner's Claude account
+#   CF_DNS_API_TOKEN    - Scoped Cloudflare API Token: Zone:Zone:Read + Zone:DNS:Edit on inzanathletics.com ONLY
+# Optional secret:
+#   CF_ZONE_ID          - Pre-set Cloudflare Zone ID for inzanathletics.com (auto-resolved otherwise)
