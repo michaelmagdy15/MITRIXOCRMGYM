@@ -663,7 +663,7 @@ const INLINE_PARTIAL_INDEX_COLS = new Set([
   'packages',
 ]);
 
-const PG_COL_VERSION_CACHE_TTL_MS = 5_000;
+const PG_COL_VERSION_CACHE_TTL_MS = 20_000;
 const pgColVersionCache = new Map<string, { version: number; expiresAt: number }>();
 
 function fnv1aHash(str: string): string {
@@ -3456,12 +3456,22 @@ export default {
 
         if (primaryBackend === 'postgres' && !overlayIndex.cols[col]) {
           try {
+            const scopeParts: string[] = [];
+            if (isKitchenPaymentsScopedQuery) scopeParts.push('kitchen');
+            if (isSgfOwnerScopedQuery) scopeParts.push('sgf');
+            if (isSalesRepScopedQuery) {
+              scopeParts.push(`sales-${fnv1aHash([...salesScopeIds].sort().join('|'))}`);
+            }
+            if (isCoachRosterScopedQuery) {
+              scopeParts.push(
+                `coach-${fnv1aHash(
+                  `${user?.uid || ''}|${profile?.coachId || ''}|${profile?.coachDocId || ''}|${profile?.name || ''}`
+                )}`
+              );
+            }
+            const scopeCacheSegment = scopeParts.length > 0 ? scopeParts.join('+') : 'all';
             const isFullCacheable =
-              !isKitchenPaymentsScopedQuery &&
-              !isSalesRepScopedQuery &&
-              !isSgfOwnerScopedQuery &&
-              !isCoachRosterScopedQuery &&
-              (typeof body.sinceUpdatedAt !== 'number' || body.sinceUpdatedAt <= 0);
+              typeof body.sinceUpdatedAt !== 'number' || body.sinceUpdatedAt <= 0;
             const cacheStorage =
               typeof caches !== 'undefined' && (caches as { default?: Cache }).default
                 ? (caches as { default: Cache }).default
@@ -3494,7 +3504,7 @@ export default {
                 activeTenantId
               )}/${encodeURIComponent(col)}/v${cachedVerEntry.version}/${
                 profile?.isStaff ? 'staff' : 'pub'
-              }/${sig}`;
+              }/${encodeURIComponent(scopeCacheSegment)}/${sig}`;
               cacheReq = new Request(cacheUrl, { method: 'GET' });
               const edgeHit = await cacheStorage.match(cacheReq);
               if (edgeHit) {
@@ -3552,7 +3562,7 @@ export default {
                 activeTenantId
               )}/${encodeURIComponent(col)}/v${pgRes.version}/${
                 profile?.isStaff ? 'staff' : 'pub'
-              }/${fnv1aHash(
+              }/${encodeURIComponent(scopeCacheSegment)}/${fnv1aHash(
                 JSON.stringify({
                   f: body.filters ?? null,
                   o: body.orderBy ?? null,
@@ -3570,7 +3580,7 @@ export default {
                     status: 200,
                     headers: {
                       'Content-Type': 'application/json; charset=utf-8',
-                      'Cache-Control': 'public, max-age=120',
+                      'Cache-Control': 'public, max-age=300',
                     },
                   })
                 )
@@ -7460,6 +7470,63 @@ export default {
           return jsonResponse(request, { error: 'Forbidden: coaches can only view their own SGF account and clients.' }, 403);
         }
 
+        const sgfCacheStorage =
+          typeof caches !== 'undefined' && (caches as { default?: Cache }).default
+            ? (caches as { default: Cache }).default
+            : null;
+        const canEdgeCacheSgf =
+          primaryBackend === 'postgres' &&
+          !overlayIndex.cols.payments &&
+          !overlayIndex.cols.sessions &&
+          !overlayIndex.cols.users &&
+          Boolean(sgfCacheStorage);
+        let sgfCacheReq: Request | null = null;
+        if (canEdgeCacheSgf && sgfCacheStorage) {
+          const sgfCols = ['payments', 'sessions', 'users'] as const;
+          const nowVerMs = Date.now();
+          const missingCols: string[] = [];
+          const resolvedVers: Record<string, number> = {};
+          for (const c of sgfCols) {
+            const entry = pgColVersionCache.get(`${activeTenantId}|${c}`);
+            if (entry && entry.expiresAt > nowVerMs) {
+              resolvedVers[c] = entry.version;
+            } else {
+              missingCols.push(c);
+            }
+          }
+          if (missingCols.length > 0) {
+            const verMap = await pgSyncVersions(env, activeTenantId, missingCols);
+            for (const c of missingCols) {
+              const v = verMap[c] ?? 0;
+              resolvedVers[c] = v;
+              pgColVersionCache.set(`${activeTenantId}|${c}`, {
+                version: v,
+                expiresAt: nowVerMs + PG_COL_VERSION_CACHE_TTL_MS,
+              });
+            }
+          }
+          const sgfScopeKey = canAccessFullSgf ? 'owner' : `coach-${selfCoachNorm}`;
+          const sgfCacheUrl = `https://edge-cache.inzan.internal/v1/sgf/portal/${encodeURIComponent(
+            activeTenantId
+          )}/p${resolvedVers.payments ?? 0}-s${resolvedVers.sessions ?? 0}-u${
+            resolvedVers.users ?? 0
+          }/${encodeURIComponent(sgfScopeKey)}/${encodeURIComponent(month)}/${encodeURIComponent(
+            String(shareRate)
+          )}/${fnv1aHash(requestedCoach.toLowerCase())}`;
+          sgfCacheReq = new Request(sgfCacheUrl, { method: 'GET' });
+          const edgeHit = await sgfCacheStorage.match(sgfCacheReq);
+          if (edgeHit) {
+            return new Response(await edgeHit.text(), {
+              status: 200,
+              headers: {
+                ...corsHeaders(request),
+                'Content-Type': 'application/json; charset=utf-8',
+                'X-Edge-Cache': 'HIT',
+              },
+            });
+          }
+        }
+
         // Load payments for the requested month from PG (fast indexed) or fallback
         let sgfPayments: Array<{
           id: string;
@@ -7654,7 +7721,7 @@ export default {
         ) / 100;
         const distinctClients = new Set(sgfPayments.map((p) => p.clientId || p.clientName.toLowerCase())).size;
 
-        return jsonResponse(request, {
+        const sgfPayload = {
           month,
           shareRate,
           scopedToCoach: !canAccessFullSgf ? profile.name : null,
@@ -7682,7 +7749,31 @@ export default {
             revenue: excludedDuplicatesRevenue,
           },
           paymentsCount: sgfPayments.length,
-        });
+        };
+        if (canEdgeCacheSgf && sgfCacheStorage && sgfCacheReq) {
+          const serialized = JSON.stringify(sgfPayload);
+          scheduleBackground(
+            sgfCacheStorage.put(
+              sgfCacheReq,
+              new Response(serialized, {
+                status: 200,
+                headers: {
+                  'Content-Type': 'application/json; charset=utf-8',
+                  'Cache-Control': 'public, max-age=180',
+                },
+              })
+            )
+          );
+          return new Response(serialized, {
+            status: 200,
+            headers: {
+              ...corsHeaders(request),
+              'Content-Type': 'application/json; charset=utf-8',
+              'X-Edge-Cache': 'MISS',
+            },
+          });
+        }
+        return jsonResponse(request, sgfPayload);
       }
 
       // GET /v1/staff/:userId/history (Admin only)

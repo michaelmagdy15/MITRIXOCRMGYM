@@ -1870,6 +1870,75 @@ export async function pgQueryCollection(
   );
 }
 
+export function capUserNotificationBloat(
+  col: string,
+  data: Record<string, unknown>
+): Record<string, unknown> {
+  if (col !== 'users' || !data || typeof data !== 'object') return data;
+
+  const MAX_DISMISSED_IDS = 100;
+  const MAX_READ_IDS = 100;
+  const MAX_HISTORY_RECORDS = 30;
+
+  const dedupeTail = (arr: unknown[], maxLen: number): unknown[] => {
+    const seen = new Set<string>();
+    const outRev: unknown[] = [];
+    for (let i = arr.length - 1; i >= 0; i -= 1) {
+      const raw = arr[i];
+      const key = typeof raw === 'string' ? raw : String(raw ?? '');
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      outRev.push(raw);
+      if (outRev.length >= maxLen) break;
+    }
+    return outRev.reverse();
+  };
+
+  const pruneHistory = (arr: unknown[], maxLen: number): unknown[] => {
+    const withTs = arr
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => {
+        const rawTs = item.dismissedAt ?? item.date ?? 0;
+        const parsed =
+          typeof rawTs === 'number'
+            ? rawTs
+            : typeof rawTs === 'string'
+              ? Date.parse(rawTs)
+              : 0;
+        return { item, ts: Number.isFinite(parsed) ? parsed : 0 };
+      })
+      .sort((a, b) => b.ts - a.ts);
+
+    const seen = new Set<string>();
+    const out: Record<string, unknown>[] = [];
+    for (const entry of withTs) {
+      const id = typeof entry.item.id === 'string' ? entry.item.id : '';
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push(entry.item);
+      if (out.length >= maxLen) break;
+    }
+    return out;
+  };
+
+  const dismissed = data.dismissedNotifications;
+  const read = data.readNotifications;
+  const history = data.dismissedNotificationHistory;
+
+  const needsDismissed = Array.isArray(dismissed) && dismissed.length > MAX_DISMISSED_IDS;
+  const needsRead = Array.isArray(read) && read.length > MAX_READ_IDS;
+  const needsHistory = Array.isArray(history) && history.length > MAX_HISTORY_RECORDS;
+
+  if (!needsDismissed && !needsRead && !needsHistory) return data;
+
+  return {
+    ...data,
+    ...(needsDismissed ? { dismissedNotifications: dedupeTail(dismissed, MAX_DISMISSED_IDS) } : {}),
+    ...(needsRead ? { readNotifications: dedupeTail(read, MAX_READ_IDS) } : {}),
+    ...(needsHistory ? { dismissedNotificationHistory: pruneHistory(history, MAX_HISTORY_RECORDS) } : {}),
+  };
+}
+
 export async function pgApplyMutations(
   env: PostgresEnvBindings,
   tenantId: string,
@@ -1947,11 +2016,14 @@ export async function pgApplyMutations(
           };
         }
 
-        const nextData = applyFieldOps(
-          op.type === 'set' ? null : existing?.data ?? null,
-          op.data ?? {},
-          op.type,
-          nowMs
+        const nextData = capUserNotificationBloat(
+          op.col,
+          applyFieldOps(
+            op.type === 'set' ? null : existing?.data ?? null,
+            op.data ?? {},
+            op.type,
+            nowMs
+          )
         );
         if (options?.beforeApply) {
           const check = options.beforeApply({ op, existing, nextData });
