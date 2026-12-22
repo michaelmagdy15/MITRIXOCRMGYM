@@ -5,11 +5,9 @@ import {
   Check,
   ChevronDown,
   MapPin,
-  Menu,
   PhoneCall,
   Smartphone,
   Users,
-  X,
 } from 'lucide-react';
 import {
   STRIKE_BRANCH_COORDINATES,
@@ -277,7 +275,13 @@ function SpotlightCard({
 }
 
 /** Interactive 3-phone showcase using REAL dark-mode Strike app screenshots + 3D mouse-tilt */
-function StrikePhoneShowcase({ onStartTrial }: { onStartTrial: () => void }) {
+function StrikePhoneShowcase({
+  onStartTrial,
+  scrollOffset = 0,
+}: {
+  onStartTrial: () => void;
+  scrollOffset?: number;
+}) {
   const { ref, visible } = useRevealOnScroll<HTMLDivElement>(true);
   const [activePhone, setActivePhone] = useState<PhoneScreenId>('schedule');
   const [tilt, setTilt] = useState<{ rx: number; ry: number }>({ rx: 0, ry: 0 });
@@ -322,6 +326,20 @@ function StrikePhoneShowcase({ onStartTrial }: { onStartTrial: () => void }) {
       ref={ref}
       className="relative overflow-hidden bg-[#080a09] py-20 sm:py-28 border-t border-white/5"
     >
+      {/* Subtle editorial scroll-drift watermark typography */}
+      <div
+        className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 overflow-hidden select-none flex justify-center"
+        aria-hidden="true"
+      >
+        <span
+          className="text-[22vw] font-black tracking-[-0.06em] uppercase text-white/[0.025] leading-none whitespace-nowrap will-change-transform"
+          style={{
+            transform: `translate3d(${((scrollOffset % 1200) - 600) * -0.06}px, 0, 0)`,
+          }}
+        >
+          STRIKE
+        </span>
+      </div>
       {/* Ambient pulsing red glow behind the phones */}
       <div
         className="strike-glow-pulse pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(220,38,38,0.18),transparent_60%)]"
@@ -539,6 +557,7 @@ export default function StrikeLandingPage({
   const [appNotice, setAppNotice] = useState<string | null>(null);
   const [scrolled, setScrolled] = useState(false);
   const [scrollY, setScrollY] = useState(0);
+  const [scrollProgress, setScrollProgress] = useState(0);
 
   const howReveal = useRevealOnScroll<HTMLElement>();
   const programsReveal = useRevealOnScroll<HTMLElement>();
@@ -557,16 +576,31 @@ export default function StrikeLandingPage({
     const prefersReduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const onScroll = () => {
+    let rafId = 0;
+    const updateScroll = () => {
+      rafId = 0;
       const y = window.scrollY;
       setScrolled(y > 24);
-      if (!prefersReduced && y < 900) {
+      const maxScroll = Math.max(
+        document.documentElement.scrollHeight - window.innerHeight,
+        1
+      );
+      setScrollProgress(Math.min(Math.max(y / maxScroll, 0), 1));
+      if (!prefersReduced) {
         setScrollY(y);
       }
     };
-    onScroll();
+    const onScroll = () => {
+      if (!rafId) rafId = requestAnimationFrame(updateScroll);
+    };
+    updateScroll();
     window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    window.addEventListener('resize', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
   }, []);
 
   const initialConfirmed = useMemo(() => {
@@ -809,7 +843,46 @@ export default function StrikeLandingPage({
         .strike-btn-sheen:hover::after {
           animation: strikeSheen 0.85s ease forwards;
         }
+        @keyframes strikeMarquee {
+          0% { transform: translate3d(0, 0, 0); }
+          100% { transform: translate3d(-50%, 0, 0); }
+        }
+        .strike-marquee-track {
+          display: flex;
+          width: max-content;
+          animation: strikeMarquee 28s linear infinite;
+          will-change: transform;
+        }
+        .strike-marquee-wrap:hover .strike-marquee-track {
+          animation-play-state: paused;
+        }
+        /* Smooth morphing hamburger lines */
+        .strike-burger-line {
+          display: block;
+          width: 18px;
+          height: 1.75px;
+          border-radius: 999px;
+          background: currentColor;
+          transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+          transform-origin: center;
+        }
+        /* Smooth iOS-safe mobile drawer slide & fade */
+        .strike-drawer-backdrop {
+          transition: opacity 320ms cubic-bezier(0.22, 1, 0.36, 1), visibility 320ms ease;
+        }
+        .strike-drawer-panel {
+          transition:
+            transform 380ms cubic-bezier(0.22, 1, 0.36, 1),
+            opacity 280ms cubic-bezier(0.22, 1, 0.36, 1);
+          will-change: transform, opacity;
+        }
+        .strike-drawer-item {
+          transition:
+            transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
+            opacity 280ms cubic-bezier(0.22, 1, 0.36, 1);
+        }
         @media (prefers-reduced-motion: reduce) {
+          .strike-marquee-track,
           .strike-bg-zoom,
           .strike-pop-1,
           .strike-pop-2,
@@ -881,57 +954,110 @@ export default function StrikeLandingPage({
           <button
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
-            className="ios-btn inline-flex md:hidden h-10 w-10 items-center justify-center rounded-full border border-zinc-700 bg-white/[0.04] text-white shrink-0 backdrop-blur-md"
+            className="ios-btn inline-flex md:hidden h-10 w-10 flex-col items-center justify-center gap-[5px] rounded-full border border-white/15 bg-white/[0.06] text-white shrink-0 backdrop-blur-md"
             aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
             aria-expanded={mobileMenuOpen}
           >
-            {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            <span
+              className="strike-burger-line"
+              style={{
+                transform: mobileMenuOpen ? 'translateY(6.75px) rotate(45deg)' : 'none',
+              }}
+            />
+            <span
+              className="strike-burger-line"
+              style={{
+                opacity: mobileMenuOpen ? 0 : 1,
+                transform: mobileMenuOpen ? 'scaleX(0.4)' : 'none',
+              }}
+            />
+            <span
+              className="strike-burger-line"
+              style={{
+                transform: mobileMenuOpen ? 'translateY(-6.75px) rotate(-45deg)' : 'none',
+              }}
+            />
           </button>
         </div>
 
-        {/* Smooth animated mobile drawer (fade + slide) */}
+        {/* Continuous crimson scroll progress bar */}
         <div
-          className={`md:hidden grid transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            mobileMenuOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'
-          }`}
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-white/[0.05]"
+          aria-hidden="true"
         >
-          <div className="overflow-hidden border-t border-white/10 bg-[#080a09]/95 backdrop-blur-xl px-4">
-            <div className="pb-5 pt-3">
-              <nav className="flex flex-col space-y-1 mb-4" aria-label="Mobile Navigation">
-                {NAV_LINKS.map((link) => (
-                  <a
-                    key={link.href}
-                    href={link.href}
-                    onClick={() => setMobileMenuOpen(false)}
-                    className="ios-btn rounded-xl px-3 py-2.5 text-base font-medium text-zinc-200 hover:bg-white/[0.07]"
-                  >
-                    {link.label}
-                  </a>
-                ))}
-              </nav>
-              <div className="flex flex-col gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => scrollToTrialForm()}
-                  className="ios-btn ios-btn-primary strike-btn-sheen min-h-[46px] w-full rounded-full px-5 text-sm font-bold text-white"
-                >
-                  Start free trial
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    onMemberLogin();
-                  }}
-                  className="ios-btn ios-btn-glass min-h-[46px] w-full rounded-full px-5 text-sm font-semibold text-white"
-                >
-                  Log in
-                </button>
-              </div>
-            </div>
-          </div>
+          <div
+            className="h-full origin-left bg-gradient-to-r from-red-700 via-red-500 to-red-400 shadow-[0_0_10px_rgba(239,68,68,0.65)]"
+            style={{ transform: `scaleX(${scrollProgress})` }}
+          />
         </div>
       </header>
+
+      {/* Smooth full-screen frosted mobile drawer (works fluidly on iOS Safari) */}
+      <div
+        className={`strike-drawer-backdrop md:hidden fixed inset-0 top-16 z-40 ${
+          mobileMenuOpen ? 'opacity-100 visible pointer-events-auto' : 'opacity-0 invisible pointer-events-none'
+        }`}
+        aria-hidden={!mobileMenuOpen}
+      >
+        {/* Dimmed blurred backdrop */}
+        <div
+          className="absolute inset-0 bg-black/65 backdrop-blur-xl"
+          onClick={() => setMobileMenuOpen(false)}
+        />
+        {/* Sliding glass drawer sheet */}
+        <div
+          className="strike-drawer-panel relative mx-3 mt-3 rounded-3xl border border-white/12 bg-[#0c0d0f]/95 p-5 shadow-[0_24px_70px_rgba(0,0,0,0.85)] backdrop-blur-2xl"
+          style={{
+            transform: mobileMenuOpen ? 'translate3d(0, 0, 0) scale(1)' : 'translate3d(0, -18px, 0) scale(0.97)',
+            opacity: mobileMenuOpen ? 1 : 0,
+          }}
+        >
+          <nav className="flex flex-col space-y-1 mb-5" aria-label="Mobile Navigation">
+            {NAV_LINKS.map((link, idx) => (
+              <a
+                key={link.href}
+                href={link.href}
+                onClick={() => setMobileMenuOpen(false)}
+                className="strike-drawer-item ios-btn flex items-center justify-between rounded-2xl px-4 py-3.5 text-lg font-semibold text-zinc-100 hover:bg-white/[0.08]"
+                style={{
+                  transitionDelay: mobileMenuOpen ? `${60 + idx * 45}ms` : '0ms',
+                  opacity: mobileMenuOpen ? 1 : 0,
+                  transform: mobileMenuOpen ? 'translate3d(0, 0, 0)' : 'translate3d(-10px, 8px, 0)',
+                }}
+              >
+                <span>{link.label}</span>
+                <ArrowRight className="h-4 w-4 text-red-500/80" />
+              </a>
+            ))}
+          </nav>
+          <div
+            className="strike-drawer-item flex flex-col gap-2.5 pt-3 border-t border-white/10"
+            style={{
+              transitionDelay: mobileMenuOpen ? '250ms' : '0ms',
+              opacity: mobileMenuOpen ? 1 : 0,
+              transform: mobileMenuOpen ? 'translate3d(0, 0, 0)' : 'translate3d(0, 10px, 0)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => scrollToTrialForm()}
+              className="ios-btn ios-btn-primary strike-btn-sheen min-h-[48px] w-full rounded-full px-5 text-sm font-bold text-white"
+            >
+              Start free trial
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onMemberLogin();
+              }}
+              className="ios-btn ios-btn-glass min-h-[48px] w-full rounded-full px-5 text-sm font-semibold text-white"
+            >
+              Log in
+            </button>
+          </div>
+        </div>
+      </div>
 
       <main id="top">
         {/* ── 2. PLAYBALL-STYLE CENTERPIECE BOXING HERO ── */}
@@ -1024,13 +1150,20 @@ export default function StrikeLandingPage({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-8 lg:gap-7">
               {HOW_IT_WORKS.map((item, idx) => {
                 const Icon = item.icon;
+                const parallaxShift =
+                  idx === 1 ? Math.max(-22, Math.min(22, (scrollY - 620) * -0.045)) : 0;
                 return (
                   <SpotlightCard
                     key={item.title}
                     className={`group flex flex-col items-center text-center rounded-3xl border border-red-500/35 bg-gradient-to-b from-red-950/35 via-[#0e0f11] to-[#090a0b] px-7 pt-16 pb-10 transition-all duration-500 hover:-translate-y-2 hover:border-red-500/70 hover:shadow-[0_18px_50px_rgba(220,38,38,0.2)] ${
                       howReveal.visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-8'
                     }`}
-                    style={{ transitionDelay: `${idx * 90}ms` }}
+                    style={{
+                      transitionDelay: `${idx * 90}ms`,
+                      transform: howReveal.visible
+                        ? `translate3d(0, ${parallaxShift}px, 0)`
+                        : 'translate3d(0, 32px, 0)',
+                    }}
                   >
                     {/* Popped floating boxing badge */}
                     <div
@@ -1053,7 +1186,34 @@ export default function StrikeLandingPage({
         </section>
 
         {/* ── 4. "Your Rounds, [3 Phones] Your Progress." ── */}
-        <StrikePhoneShowcase onStartTrial={() => scrollToTrialForm()} />
+        <StrikePhoneShowcase onStartTrial={() => scrollToTrialForm()} scrollOffset={scrollY} />
+
+        {/* ── 4b. KINETIC MARQUEE RIBBON ── */}
+        <div
+          className="strike-marquee-wrap overflow-hidden bg-[#0e0f11] border-y border-white/10 py-3.5 select-none"
+          aria-hidden="true"
+        >
+          <div className="strike-marquee-track text-xs sm:text-sm font-extrabold uppercase tracking-[0.22em] text-zinc-300">
+            {[0, 1].map((dup) => (
+              <div key={dup} className="flex items-center gap-8 pr-8 shrink-0">
+                <span>Maxim Compound</span>
+                <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
+                <span>Mivida Compound</span>
+                <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
+                <span>Impact by Strike</span>
+                <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
+                <span className="text-white">Adults 16+</span>
+                <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
+                <span className="text-white">Juniors 11–15</span>
+                <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
+                <span className="text-white">Kids 5–10</span>
+                <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
+                <span className="text-red-400">Free Trial Available</span>
+                <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
+              </div>
+            ))}
+          </div>
+        </div>
 
         {/* ── 5. PROGRAMS ── */}
         <section
