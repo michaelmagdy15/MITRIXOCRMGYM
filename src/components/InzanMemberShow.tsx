@@ -84,7 +84,12 @@ import { isWrongEntryPackage } from '../utils/memberLifecycle';
 import { mergeMemberTimelineEntries } from '../utils/memberTimeline';
 import { Textarea } from '@/components/ui/textarea';
 import { auth, db, getTenantId } from '../firebase';
-import { filterAssignableCoachUsers } from '../utils/coachDirectory';
+import {
+  buildSgfInstructorsList,
+  filterAssignableCoachUsers,
+  shouldRestrictClientCoachToSgf,
+} from '../utils/coachDirectory';
+import { isSgfAcademyClient, isSgfAcademyPackageName } from '../utils/sgfScope';
 import { uploadTenantAsset, resolveMemberPhotoUrl, getMemberPhotoFallbackUrl } from '../services/storageService';
 import { collection, query, where, onSnapshot, addDoc, orderBy, limit, getDocs, getDoc, doc, updateDoc } from 'firebase/firestore';
 import { SalesTransferLog, TrainerTransferLog } from '../types';
@@ -181,7 +186,7 @@ export function InzanMemberShow({
   setRenewPkgName,
   setRenewStartDate
 }: InzanMemberShowProps) {
-  const { createClientAccount, resetClientPortalPassword, allClients: ctxAllClients, setActiveClientId, setActiveTab: setAppActiveTab } = useAppContext();
+  const { createClientAccount, resetClientPortalPassword, allClients: ctxAllClients, coaches, setActiveClientId, setActiveTab: setAppActiveTab } = useAppContext();
   const [activeTab, setActiveTabState] = useState<TabType>(() => {
     if (typeof window === 'undefined') return 'member_data';
     const sec = new URLSearchParams(window.location.search).get('section') as TabType | null;
@@ -1449,10 +1454,56 @@ export function InzanMemberShow({
 
   const isInzanTenant = getTenantId().toLowerCase().includes('inzan');
 
-  // Initialize edit form
-  const assignableCoaches = React.useMemo(() => {
+  const isClientSgfScoped = React.useMemo(
+    () => isInzanTenant && shouldRestrictClientCoachToSgf(client, packages || []),
+    [isInzanTenant, client, packages]
+  );
+  const isClientHybridSgfAndPt = React.useMemo(
+    () =>
+      isInzanTenant &&
+      !isClientSgfScoped &&
+      isSgfAcademyClient(client, packages || []),
+    [isInzanTenant, isClientSgfScoped, client, packages]
+  );
+  const sgfInstructors = React.useMemo(
+    () => (isInzanTenant ? buildSgfInstructorsList(coaches || [], users || [], currentUser) : []),
+    [isInzanTenant, coaches, users, currentUser]
+  );
+  const regularAssignableCoaches = React.useMemo(() => {
     return filterAssignableCoachUsers(users, isInzanTenant);
   }, [users, isInzanTenant]);
+
+  // Initialize edit form
+  const assignableCoaches = React.useMemo(() => {
+    if (isClientSgfScoped) {
+      return sgfInstructors.map((inst) => ({
+        id: inst.id,
+        name: inst.name,
+        email: inst.email || 'SGF Academy',
+        role: 'coach' as const,
+        coachId: inst.coachId,
+      }));
+    }
+    if (isClientHybridSgfAndPt) {
+      const merged = [
+        ...sgfInstructors.map((inst) => ({
+          id: inst.id,
+          name: inst.name,
+          email: 'SGF Academy',
+          role: 'coach' as const,
+          coachId: inst.coachId,
+        })),
+        ...regularAssignableCoaches,
+      ];
+      const seen = new Set<string>();
+      return merged.filter((m) => {
+        if (seen.has(m.id)) return false;
+        seen.add(m.id);
+        return true;
+      });
+    }
+    return regularAssignableCoaches;
+  }, [isClientSgfScoped, isClientHybridSgfAndPt, sgfInstructors, regularAssignableCoaches]);
 
   const [isQuickAssigningCoach, setIsQuickAssigningCoach] = useState(false);
 
@@ -1471,17 +1522,30 @@ export function InzanMemberShow({
       }
 
       const selectedUser = users.find(u => u.id === coachUserId);
-      const resolved = await resolveCoachAssignmentInfo(selectedUser?.name || '', coachUserId);
-      const coachName = resolved?.coachName || selectedUser?.name || selectedUser?.email || 'Coach';
-      const effectiveCoachId = resolved?.coachUserId || coachUserId;
+      const selectedSgfInst = sgfInstructors.find(s => s.id === coachUserId);
+      const candidateName = selectedSgfInst?.name || selectedUser?.name || '';
+      const resolved = await resolveCoachAssignmentInfo(candidateName, coachUserId);
+      const coachName =
+        selectedSgfInst?.name ||
+        resolved?.coachName ||
+        selectedUser?.name ||
+        selectedUser?.email ||
+        'Coach';
+      const effectiveCoachId = resolved?.coachUserId || selectedSgfInst?.id || coachUserId;
+      const isAssigningSgfInstructor = Boolean(selectedSgfInst) || isClientSgfScoped;
 
       const updatedPackages = Array.isArray(client.packages)
         ? client.packages.map(p => {
+            const pkgIsSgf = isSgfAcademyPackageName(
+              p.packageName,
+              (p as any).packageCategory || (p as any).category
+            );
             const isPt =
               (p as any).type === 'Private' ||
               (p as any).hierarchy === 'Secondary' ||
               /pt|private|trainer/i.test(`${(p as any).category || ''} ${p.packageName || ''}`);
-            if (isPt && p.status === 'Active') {
+            const shouldStampPkg = isAssigningSgfInstructor ? pkgIsSgf : (isPt && !pkgIsSgf);
+            if (shouldStampPkg && p.status === 'Active') {
               return {
                 ...p,
                 coachId: effectiveCoachId,
@@ -2064,7 +2128,7 @@ export function InzanMemberShow({
             {/* 1-Click Quick Assign Coach Selector */}
             <div className="flex items-center gap-1.5 bg-muted/50 border border-border rounded-xl px-3 h-9">
               <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground shrink-0">
-                Coach:
+                {isClientSgfScoped ? 'SGF Coach:' : 'Coach:'}
               </span>
               <select
                 className="bg-transparent text-xs font-bold text-foreground focus:outline-none cursor-pointer disabled:opacity-50 max-w-[155px]"

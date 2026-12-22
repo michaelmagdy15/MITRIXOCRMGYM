@@ -1,4 +1,10 @@
-import type { Coach, User } from '../types';
+import type { Client, Coach, Package, User } from '../types';
+import {
+  isSgfAcademyClient,
+  isSgfAcademyPackageName,
+  isSgfOnlyInstructor,
+} from './sgfScope';
+import { isWrongEntryPackage } from './memberLifecycle';
 
 export function isSyntheticCoachPlaceholderEmail(email?: string): boolean {
   const clean = String(email || '').trim().toLowerCase();
@@ -31,6 +37,7 @@ function isCoachRoleUser(u: Partial<User>): boolean {
 export function filterAssignableCoachUsers(users: User[], isInzan: boolean): User[] {
   const activeCoachUsers = (users || []).filter((u) => {
     if (!u || u.status === 'nonworking') return false;
+    if (isInzan && isSgfOnlyInstructor(u)) return false;
     return isCoachRoleUser(u);
   });
 
@@ -113,6 +120,7 @@ export function buildAvailableCoachesList(
   for (const c of coaches || []) {
     if (c.active === false) continue;
     if ((c as any).status === 'nonworking') continue;
+    if (isInzan && isSgfOnlyInstructor(c)) continue;
     const rawEmail = String(c.email || '').trim();
     if (isInzan && hasCanonicalInzanCoach) {
       if (isSyntheticCoachPlaceholderEmail(rawEmail)) continue;
@@ -158,6 +166,185 @@ export function buildAvailableCoachesList(
   }
 
   return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Build canonical working SGF Academy instructors list from `coaches` and `users`.
+ * Deduplicates by normalized name / 9-digit phone using the same canonical priority as SGF Academy Portal,
+ * completely isolated from regular INZAN gym coaches.
+ */
+export function buildSgfInstructorsList(
+  coaches: Coach[],
+  users: User[],
+  currentUser?: User | null
+): AvailableCoachOption[] {
+  const normNameKey = (raw?: string | null) =>
+    String(raw || '')
+      .toLowerCase()
+      .replace(/^c\s*\/\s*/i, '')
+      .replace(/\(sgf\)/gi, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+
+  const normPhoneKey = (raw?: string | null) => {
+    const d = String(raw || '').replace(/\D/g, '');
+    return d.length >= 9 ? d.slice(-9) : '';
+  };
+
+  const scoreRecord = (p: Partial<User & Coach>) => {
+    const email = String(p.email || '').toLowerCase();
+    const id = String(p.id || '');
+    if (email === 'ezzat@sgf.com') return 100;
+    if ((p as any).role === 'sgf_owner') return 90;
+    if (id && !id.startsWith('redgits-') && !id.startsWith('sgf-coach-')) return 80;
+    if (id.startsWith('redgits-staff-')) return 50;
+    if (id.startsWith('sgf-coach-')) return 40;
+    if (id.startsWith('redgits-rep-')) return 20;
+    return 30;
+  };
+
+  const rawCandidates: Array<{ rec: Partial<User & Coach>; fromCoachDoc: boolean }> = [];
+  for (const u of users || []) {
+    if (u && isSgfOnlyInstructor(u)) {
+      rawCandidates.push({ rec: u, fromCoachDoc: false });
+    }
+  }
+  for (const c of coaches || []) {
+    if (c && isSgfOnlyInstructor(c)) {
+      rawCandidates.push({ rec: c, fromCoachDoc: true });
+    }
+  }
+  if (currentUser?.id && /ezzat\s+(heidar|haidar)/i.test(currentUser.name || '')) {
+    rawCandidates.push({
+      rec: {
+        ...currentUser,
+        academyScope: 'sgf',
+        isSgfInstructor: true,
+        status: currentUser.status || 'working',
+      } as any,
+      fromCoachDoc: false,
+    });
+  }
+
+  const byKey = new Map<string, Partial<User & Coach> & { _coachDocId?: string; _userId?: string }>();
+  const keyByPhone = new Map<string, string>();
+
+  for (const { rec: cand, fromCoachDoc } of rawCandidates.sort(
+    (a, b) => scoreRecord(b.rec) - scoreRecord(a.rec)
+  )) {
+    if ((cand as any).excludeFromSgfRoster === true) continue;
+    const nameKey = normNameKey(cand.name);
+    const phoneKey = normPhoneKey(cand.phone);
+    const existingKey =
+      (nameKey && byKey.has(nameKey) ? nameKey : '') ||
+      (phoneKey && keyByPhone.get(phoneKey)) ||
+      '';
+
+    if (existingKey && byKey.has(existingKey)) {
+      const prev = byKey.get(existingKey)!;
+      byKey.set(existingKey, {
+        ...cand,
+        ...prev,
+        email: prev.email || cand.email,
+        phone: prev.phone || cand.phone,
+        specialty: (prev as any).specialty || (cand as any).specialty,
+        archivedAt:
+          (prev as any).archivedAt && scoreRecord(prev) < 60
+            ? (cand as any).archivedAt
+            : (prev as any).archivedAt,
+        _coachDocId: prev._coachDocId || (fromCoachDoc ? cand.id : undefined),
+        _userId: prev._userId || (!fromCoachDoc ? cand.id : (cand as any).userId),
+      });
+      if (phoneKey) keyByPhone.set(phoneKey, existingKey);
+      continue;
+    }
+
+    const k = nameKey || String(cand.id || '');
+    if (!k) continue;
+    byKey.set(k, {
+      ...cand,
+      _coachDocId: fromCoachDoc ? cand.id : undefined,
+      _userId: !fromCoachDoc ? cand.id : (cand as any).userId,
+    });
+    if (phoneKey) keyByPhone.set(phoneKey, k);
+  }
+
+  const options: AvailableCoachOption[] = [];
+  for (const entry of byKey.values()) {
+    const isWorking =
+      String((entry as any).status || 'working').toLowerCase() !== 'nonworking' &&
+      (entry as any).active !== false &&
+      !(entry as any).archivedAt;
+    if (!isWorking) continue;
+    const cleanName = String(entry.name || entry.email || '')
+      .replace(/\s*\(sgf\)\s*/gi, ' ')
+      .trim();
+    if (!cleanName) continue;
+    const id = String(entry._userId || entry.id || cleanName);
+    options.push({
+      id,
+      userId: entry._userId,
+      coachDocId: entry._coachDocId,
+      coachId: (entry as any).coachId,
+      name: cleanName,
+      email: entry.email || undefined,
+      branch: (entry as any).branch || 'SGF Academy',
+    });
+  }
+
+  return options.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Returns true if the member currently holds an active non-SGF Personal Training package on INZAN.
+ */
+export function clientHasActiveNonSgfPtPackage(
+  client: Client | null | undefined,
+  packages: Package[] = []
+): boolean {
+  if (!client) return false;
+  const checkPkg = (name?: string, cat?: string, type?: string) => {
+    if (!name && !cat && !type) return false;
+    if (isSgfAcademyPackageName(name, cat)) return false;
+    if (String(type || '').toLowerCase() === 'private') return true;
+    const combined = `${name || ''} ${cat || ''}`;
+    return /\bpt\b|personal\s*training|private\s*session/i.test(combined);
+  };
+
+  for (const cp of client.packages || []) {
+    if (isWrongEntryPackage(cp)) continue;
+    const st = String(cp.status || '').toLowerCase();
+    if (st !== 'active' && st !== 'hold' && st !== 'frozen') continue;
+    const catMatch = packages.find(
+      (p) => p.name.trim().toLowerCase() === String(cp.packageName || '').trim().toLowerCase()
+    );
+    if (
+      checkPkg(
+        cp.packageName,
+        (cp as any).packageCategory || (cp as any).category || catMatch?.category,
+        (cp as any).type || catMatch?.type
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true when a member's profile Coach selector on INZAN should show ONLY SGF Academy instructors:
+ * - Q-prefixed SGF member IDs (#Q...), OR
+ * - Any member holding an SGF package who does NOT also hold an active regular INZAN PT package.
+ */
+export function shouldRestrictClientCoachToSgf(
+  client: Client | null | undefined,
+  packages: Package[] = []
+): boolean {
+  if (!client || !isSgfAcademyClient(client, packages)) return false;
+  const memberId = String(client.memberId || '').trim().toUpperCase();
+  const prefix = String(client.memberCodePrefix || '').trim().toUpperCase();
+  if (prefix === 'Q' || /^Q\d+/i.test(memberId)) return true;
+  return !clientHasActiveNonSgfPtPackage(client, packages);
 }
 
 export function findMatchingExistingCoachUser(

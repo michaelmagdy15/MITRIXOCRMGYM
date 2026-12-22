@@ -1,10 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildAvailableCoachesList,
+  buildSgfInstructorsList,
   filterAssignableCoachUsers,
   findMatchingExistingCoachUser,
   isCanonicalInzanCoachEmail,
   isSyntheticCoachPlaceholderEmail,
+  shouldRestrictClientCoachToSgf,
 } from './coachDirectory';
 import type { Coach, User } from '../types';
 
@@ -49,5 +51,68 @@ describe('coachDirectory', () => {
     expect(match?.id).toBe('u1');
     const byEmail = findMatchingExistingCoachUser(sampleUsers, 'Akram Hammad', 'akram@inzan.com');
     expect(byEmail?.id).toBe('u3');
+  });
+
+  it('isolates SGF instructors from INZAN gym coaches and detects SGF clients', () => {
+    const usersWithSgf: User[] = [
+      ...sampleUsers,
+      {
+        id: 'sgf-ezzat',
+        name: 'Ezzat Heidar',
+        email: 'ezzat@sgf.com',
+        role: 'coach',
+        status: 'working',
+        academyScope: 'sgf',
+        isSgfInstructor: true,
+      } as any,
+    ];
+    const coachesWithSgf: Coach[] = [
+      ...sampleCoaches,
+      {
+        id: 'sgf-c1',
+        name: 'Amr El Shaer',
+        active: true,
+        status: 'working',
+        academyScope: 'sgf',
+        isSgfInstructor: true,
+      } as any,
+    ];
+
+    const regularInzanCoaches = buildAvailableCoachesList(coachesWithSgf, usersWithSgf, true);
+    expect(regularInzanCoaches.some((c) => c.name === 'Ezzat Heidar')).toBe(false);
+    expect(regularInzanCoaches.some((c) => c.name === 'Amr El Shaer')).toBe(false);
+
+    const sgfOnlyList = buildSgfInstructorsList(coachesWithSgf, usersWithSgf);
+    expect(sgfOnlyList.map((c) => c.name)).toEqual(['Amr El Shaer', 'Ezzat Heidar']);
+
+    expect(
+      shouldRestrictClientCoachToSgf({
+        id: 'cl-1',
+        name: 'Yousef hamzawy',
+        memberId: 'Q1783',
+        status: 'Active',
+      } as any)
+    ).toBe(true);
+
+    expect(
+      shouldRestrictClientCoachToSgf({
+        id: 'cl-2',
+        name: 'Gym Member With SGF Add-On',
+        memberId: '1420',
+        status: 'Active',
+        packages: [{ packageName: 'SGF - 12 Sessions Group Class', status: 'Active' }],
+      } as any)
+    ).toBe(true);
+
+    expect(
+      shouldRestrictClientCoachToSgf({
+        id: 'cl-3',
+        name: 'Regular Gym Member',
+        memberId: '1421',
+        status: 'Active',
+        packageType: 'Annual Membership',
+        packages: [{ packageName: 'Annual Membership', status: 'Active' }],
+      } as any)
+    ).toBe(false);
   });
 });

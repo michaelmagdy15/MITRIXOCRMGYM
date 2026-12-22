@@ -43,7 +43,11 @@ import SimpleSaleWizardModal from './components/simple/SimpleSaleWizardModal';
 import { SplitTenderBuilder } from './components/SplitTenderBuilder';
 import { buildPaymentTenderPayload } from './utils/paymentTenders';
 import { splitInstallmentsEvenly } from './utils/installmentSplitter';
-import { buildAvailableCoachesList } from './utils/coachDirectory';
+import {
+  buildAvailableCoachesList,
+  buildSgfInstructorsList,
+  shouldRestrictClientCoachToSgf,
+} from './utils/coachDirectory';
 import { resolveEffectiveUiMode } from './utils/uiMode';
 import {
   resolveInzanPackagePrice,
@@ -218,6 +222,13 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
     const isInzanForCoaches = isTenantInzan() || getTenantId().toLowerCase().includes('inzan');
     return buildAvailableCoachesList(coaches || [], users || [], isInzanForCoaches);
   }, [coaches, users]);
+
+  const sgfInstructors = React.useMemo(() => {
+    const isInzanForCoaches = isTenantInzan() || getTenantId().toLowerCase().includes('inzan');
+    return isInzanForCoaches
+      ? buildSgfInstructorsList(coaches || [], users || [], currentUser)
+      : [];
+  }, [coaches, users, currentUser]);
 
   const isPtPackageSelection = React.useCallback((pkgName: string, categoryFilter?: string) => {
     if (categoryFilter === 'Personal Training') return true;
@@ -705,6 +716,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
   const [upgradeCorporateId, setUpgradeCorporateId] = useState('');
   const [upgradeCreditMode, setUpgradeCreditMode] = useState<UpgradeCreditMode>('full_paid');
   const [upgradeCustomCredit, setUpgradeCustomCredit] = useState('');
+  const [upgradeCoachName, setUpgradeCoachName] = useState('');
 
   const [renewDialogClientId, setRenewDialogClientId] = useState<string | null>(null);
   const [renewPkgName, setRenewPkgName] = useState('');
@@ -712,6 +724,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
   const [renewPaymentMethod, setRenewPaymentMethod] = useState('Cash');
   const [renewInstapayRef, setRenewInstapayRef] = useState('');
   const [renewSalesRep, setRenewSalesRep] = useState('unassigned');
+  const [renewCoachName, setRenewCoachName] = useState('');
   const [renewPricing, setRenewPricing] = useState<PricingControlsState>(DEFAULT_PRICING_STATE);
   const [renewNationalId, setRenewNationalId] = useState('');
   const [renewIdScanUrl, setRenewIdScanUrl] = useState('');
@@ -752,6 +765,11 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
       resetUpgradeOperationId();
       setUpgradeCreditMode('full_paid');
       setUpgradeCustomCredit('');
+      const target = findMemberById(upgradeDialogClientId);
+      const existingCoach = String(
+        target?.assignedCoachName || (target as any)?.trainerName || ''
+      ).trim();
+      setUpgradeCoachName(existingCoach);
     }
   }, [upgradeDialogClientId, resetUpgradeOperationId]);
   const findMatchingPackage = (rawName?: string | null) => {
@@ -787,6 +805,27 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
       setRenewInstallmentCount(2);
       setRenewFirstDueDate(format(addDays(new Date(), 30), 'yyyy-MM-dd'));
       setRenewNotes('');
+      const target = findMemberById(renewDialogClientId);
+      const activeSgfPkgCoach = (target?.packages || []).find(
+        (cp) =>
+          cp.status === 'Active' &&
+          isSgfAcademyPackageName(cp.packageName, (cp as any).packageCategory || (cp as any).category) &&
+          ((cp as any).coachName || cp.trainerName)
+      );
+      const seededCoach = String(
+        (activeSgfPkgCoach as any)?.coachName ||
+          activeSgfPkgCoach?.trainerName ||
+          target?.assignedCoachName ||
+          (target as any)?.trainerName ||
+          ''
+      ).trim();
+      const pkgIsSgf =
+        isInzanTenant && Boolean(matchedPkg && isSgfAcademyPackageName(matchedPkg.name, matchedPkg.category));
+      const pool = pkgIsSgf ? sgfInstructors : availableCoaches;
+      const validMatch = pool.find(
+        (c) => c.name.toLowerCase() === seededCoach.toLowerCase() || c.id === seededCoach
+      );
+      setRenewCoachName(validMatch ? validMatch.name : '');
     }
   }, [renewDialogClientId, resetRenewOperationId]);
 
@@ -1227,7 +1266,11 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
         const repId = newMemberAssignedTo !== 'unassigned' && newMemberAssignedTo ? newMemberAssignedTo : (currentUser?.id || '');
         const repName = users.find(u => u.id === repId)?.name || '';
 
-        const selectedEnrollCoach = availableCoaches.find(
+        const enrollPkgForCoach = packages.find((p) => p.name === enrollPackageName);
+        const isEnrollSgfPkg =
+          isInzanTenant && isSgfAcademyPackageName(enrollPackageName, enrollPkgForCoach?.category);
+        const enrollCoachPool = isEnrollSgfPkg ? sgfInstructors : availableCoaches;
+        const selectedEnrollCoach = enrollCoachPool.find(
           c => c.name.toLowerCase() === (enrollCoachName || '').toLowerCase() || c.id === enrollCoachName
         );
         const cleanEnrollCoachName =
@@ -1284,7 +1327,11 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
           packageType: enrollPackageName,
           packageCategory: resolvePaymentCategory(enrollPackageName),
           coachId: selectedEnrollCoach?.id,
+          coachId: selectedEnrollCoach?.id,
           coachName: cleanEnrollCoachName,
+          ...(isEnrollSgfPkg && cleanEnrollCoachName
+            ? { instructorName: cleanEnrollCoachName, academyScope: 'sgf' as const }
+            : {}),
           notes: `${enrollNotes || ''}${enrollTenderPayload.splitNoteSuffix || ''}`.trim() || undefined,
           receiptSerial: enrollReceiptSerial.trim() || undefined,
           sales_rep_id: repId,
@@ -1460,6 +1507,22 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
       return;
     }
 
+    const isUpgradeSgfPkg = isInzanTenant && isSgfAcademyPackageName(pkg.name, pkg.category);
+    const upgradeCoachPool = isUpgradeSgfPkg ? sgfInstructors : availableCoaches;
+    const selectedUpgradeCoach = upgradeCoachPool.find(
+      (c) =>
+        c.name.toLowerCase() === (upgradeCoachName || '').toLowerCase() ||
+        c.id === upgradeCoachName
+    );
+    const cleanUpgradeCoachName =
+      upgradeCoachName && upgradeCoachName !== 'unassigned' && selectedUpgradeCoach
+        ? selectedUpgradeCoach.name
+        : undefined;
+    if (isUpgradeSgfPkg && !cleanUpgradeCoachName) {
+      alert('Please select an SGF Instructor for this SGF package upgrade.');
+      return;
+    }
+
     if (isInzanTenant) {
       const idCheck = validateMemberNationalIdAndScan(client, upgradeNationalId, upgradeIdScanUrl, {
         requireScan: false,
@@ -1580,6 +1643,11 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
         notes: `${upgradeNotes || ''}${upgradeTenderPayload.splitNoteSuffix || ''}`.trim() || undefined,
         packageType: pkg.name,
         packageCategory: resolvePaymentCategory(pkg.name),
+        coachId: selectedUpgradeCoach?.id,
+        coachName: cleanUpgradeCoachName,
+        ...(isUpgradeSgfPkg && cleanUpgradeCoachName
+          ? { instructorName: cleanUpgradeCoachName, academyScope: 'sgf' as const }
+          : {}),
         sales_rep_id: repId,
         salesName: repName,
         recordedBy: currentUser?.id || '',
@@ -1717,6 +1785,22 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
       return;
     }
 
+    const isRenewSgfPkg = isInzanTenant && isSgfAcademyPackageName(pkg.name, pkg.category);
+    const renewCoachPool = isRenewSgfPkg ? sgfInstructors : availableCoaches;
+    const selectedRenewCoach = renewCoachPool.find(
+      (c) =>
+        c.name.toLowerCase() === (renewCoachName || '').toLowerCase() ||
+        c.id === renewCoachName
+    );
+    const cleanRenewCoachName =
+      renewCoachName && renewCoachName !== 'unassigned' && selectedRenewCoach
+        ? selectedRenewCoach.name
+        : undefined;
+    if (isRenewSgfPkg && !cleanRenewCoachName) {
+      alert('Please select an SGF Instructor for this SGF renewal.');
+      return;
+    }
+
     if (isInzanTenant) {
       const idCheck = validateMemberNationalIdAndScan(client, renewNationalId, renewIdScanUrl, {
         requireScan: false,
@@ -1838,6 +1922,11 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
         installments: renewGeneratedInstallments,
         packageType: pkg.name,
         packageCategory: resolvePaymentCategory(pkg.name),
+        coachId: selectedRenewCoach?.id,
+        coachName: cleanRenewCoachName,
+        ...(isRenewSgfPkg && cleanRenewCoachName
+          ? { instructorName: cleanRenewCoachName, academyScope: 'sgf' as const }
+          : {}),
         notes: `${renewNotes || ''}${renewTenderPayload.splitNoteSuffix || ''}`.trim() || undefined,
         sales_rep_id: repId,
         salesName: repName,
@@ -1892,6 +1981,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
       setRenewInstallmentCount(2);
       setRenewNotes('');
       setRenewSalesRep('unassigned');
+      setRenewCoachName('');
       setRenewPricing(DEFAULT_PRICING_STATE);
       isSubmittingMemberActionRef.current = false;
       setIsSubmittingMemberAction(false);
@@ -1948,13 +2038,19 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
     const isAlreadyActive =
       !isStackableSessionPkg &&
       (client.packages || []).some(p => p.status === 'Active' && p.packageName === pkg.name);
-    const selectedAddCoach = availableCoaches.find(
+    const isAddSgfPkg = isInzanTenant && isSgfAcademyPackageName(pkg.name, pkg.category);
+    const addCoachPool = isAddSgfPkg ? sgfInstructors : availableCoaches;
+    const selectedAddCoach = addCoachPool.find(
       c => c.name.toLowerCase() === (addPackageCoachName || '').toLowerCase() || c.id === addPackageCoachName
     );
     const cleanAddCoachName =
-      addPackageCoachName && addPackageCoachName !== 'unassigned'
-        ? (selectedAddCoach?.name || addPackageCoachName)
+      addPackageCoachName && addPackageCoachName !== 'unassigned' && selectedAddCoach
+        ? selectedAddCoach.name
         : undefined;
+    if (isAddSgfPkg && !cleanAddCoachName) {
+      alert('Please select an SGF Instructor for this SGF package.');
+      return;
+    }
 
     if (isInzanTenant) {
       const idCheck = validateMemberNationalIdAndScan(client, addPackageNationalId, addPackageIdScanUrl, {
@@ -2082,6 +2178,9 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
           packageCategory: resolvePaymentCategory(pkg.name),
           coachId: selectedAddCoach?.id,
           coachName: cleanAddCoachName,
+          ...(isAddSgfPkg && cleanAddCoachName
+            ? { instructorName: cleanAddCoachName, academyScope: 'sgf' as const }
+            : {}),
           notes: `${addPackageNotes || ''}${tenderPayload.splitNoteSuffix || ''}`.trim() || undefined,
           sales_rep_id: repId,
           salesName: repName,
@@ -3634,23 +3733,36 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
       return;
     }
 
-    const matchedCoach = availableCoaches.find(
+    const allCoachCandidates = [...sgfInstructors, ...availableCoaches];
+    const matchedCoach = allCoachCandidates.find(
       c => c.id === coachIdOrName || c.name.toLowerCase() === coachIdOrName.toLowerCase()
+    );
+    const isAssigningSgfInst = sgfInstructors.some(
+      s => s.id === coachIdOrName || s.name.toLowerCase() === coachIdOrName.toLowerCase()
     );
     const resolved = await resolveCoachAssignmentInfo(matchedCoach?.name || coachIdOrName, matchedCoach?.id || coachIdOrName);
     const effectiveCoachId = resolved?.coachUserId || matchedCoach?.userId || matchedCoach?.id || resolved?.effectiveCoachId || coachIdOrName;
-    const effectiveCoachName = resolved?.coachName || matchedCoach?.name || coachIdOrName;
+    const effectiveCoachName =
+      (isAssigningSgfInst ? matchedCoach?.name : undefined) ||
+      resolved?.coachName ||
+      matchedCoach?.name ||
+      coachIdOrName;
     const coachDocId = resolved?.coachDocId || matchedCoach?.coachDocId;
     const coachCustomId = resolved?.coachCustomId || matchedCoach?.coachId;
 
     const updatedPackages = Array.isArray(client.packages)
       ? client.packages.map(p => {
           const pAny = p as any;
+          const pkgIsSgf = isSgfAcademyPackageName(
+            p.packageName,
+            pAny.packageCategory || pAny.category
+          );
           const isPt =
             pAny.type === 'Private' ||
             pAny.hierarchy === 'Secondary' ||
             /pt|private|trainer/i.test(`${pAny.category || ''} ${p.packageName || ''}`);
-          if (isPt && p.status === 'Active') {
+          const shouldStamp = isAssigningSgfInst ? pkgIsSgf : (isPt && !pkgIsSgf);
+          if (shouldStamp && p.status === 'Active') {
             return {
               ...p,
               coachId: effectiveCoachId,
@@ -4930,29 +5042,48 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                       </div>
                     </div>
 
-                    {enrollPackageName && isPtPackageSelection(enrollPackageName) && (
-                      <div className="space-y-2">
-                        <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Assigned Coach (PT)</Label>
-                        <Select
-                          value={enrollCoachName || 'unassigned'}
-                          onValueChange={(val) => setEnrollCoachName(val === 'unassigned' ? '' : (val || ''))}
-                        >
-                          <SelectTrigger className="h-11 rounded-xl bg-background/80">
-                            <SelectValue placeholder="Select Coach (optional)">
-                              {enrollCoachName && enrollCoachName !== 'unassigned' ? enrollCoachName : 'Select Coach (optional)'}
-                            </SelectValue>
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="unassigned">None / Unassigned</SelectItem>
-                            {availableCoaches.map(c => (
-                              <SelectItem key={c.id} value={c.name}>
-                                {c.name}{c.branch ? ` (${c.branch})` : ''}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    )}
+                    {enrollPackageName && (() => {
+                      const enrollPkgObj = packages.find((p) => p.name === enrollPackageName);
+                      const isEnrollSgf =
+                        isInzanTenant && isSgfAcademyPackageName(enrollPackageName, enrollPkgObj?.category);
+                      const isEnrollPt = !isEnrollSgf && isPtPackageSelection(enrollPackageName);
+                      if (!isEnrollSgf && !isEnrollPt) return null;
+                      const enrollPool = isEnrollSgf ? sgfInstructors : availableCoaches;
+                      return (
+                        <div className="space-y-2">
+                          <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                            {isEnrollSgf ? 'SGF Instructor (Required) *' : 'Assigned Coach (PT)'}
+                          </Label>
+                          <Select
+                            value={enrollCoachName || 'unassigned'}
+                            onValueChange={(val) => setEnrollCoachName(val === 'unassigned' ? '' : (val || ''))}
+                          >
+                            <SelectTrigger className="h-11 rounded-xl bg-background/80">
+                              <SelectValue
+                                placeholder={
+                                  isEnrollSgf ? 'Select SGF Instructor *' : 'Select Coach (optional)'
+                                }
+                              >
+                                {enrollCoachName && enrollCoachName !== 'unassigned'
+                                  ? enrollCoachName
+                                  : isEnrollSgf
+                                    ? 'Select SGF Instructor *'
+                                    : 'Select Coach (optional)'}
+                              </SelectValue>
+                            </SelectTrigger>
+                            <SelectContent>
+                              {!isEnrollSgf && <SelectItem value="unassigned">None / Unassigned</SelectItem>}
+                              {enrollPool.map((c) => (
+                                <SelectItem key={c.id} value={c.name}>
+                                  {c.name}
+                                  {!isEnrollSgf && c.branch ? ` (${c.branch})` : ''}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      );
+                    })()}
 
                     {enrollInPackage && (() => {
                       const enrollGrossNum = enrollAmount ? Number(enrollAmount) : (packages.find(p => p.name === enrollPackageName)?.price || 0);
@@ -6346,32 +6477,59 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                           </select>
                         </div>
                         <div className="space-y-1 sm:col-span-2 lg:col-span-2">
-                          <Label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Assigned Coach / Trainer</Label>
-                          <select
-                            className="flex h-9 w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-                            value={
-                              activeClient.assignedCoachId && availableCoaches.some(c => c.id === activeClient.assignedCoachId)
-                                ? activeClient.assignedCoachId
-                                : availableCoaches.find(c => c.name.toLowerCase() === (activeClient.assignedCoachName || (activeClient as any).trainerName || '').toLowerCase())?.id || 'unassigned'
-                            }
-                            onChange={async (e) => {
-                              const val = e.target.value;
-                              await assignMemberToCoach(activeClient.id, val);
-                              const cObj = availableCoaches.find(c => c.id === val);
-                              toast.success(
-                                val === 'unassigned'
-                                  ? 'Coach unassigned from member.'
-                                  : `Assigned ${activeClient.name} to Coach ${cObj?.name || val}!`
-                              );
-                            }}
-                          >
-                            <option value="unassigned">Unassigned</option>
-                            {availableCoaches.map((coach) => (
-                              <option key={coach.id} value={coach.id}>
-                                {coach.name}{coach.branch ? ` (${coach.branch})` : ''}
-                              </option>
-                            ))}
-                          </select>
+                          {(() => {
+                            const isActiveClientSgfOnly =
+                              isInzanTenant && shouldRestrictClientCoachToSgf(activeClient, packages);
+                            const drawerCoachOptions = isActiveClientSgfOnly
+                              ? sgfInstructors
+                              : availableCoaches;
+                            return (
+                              <>
+                                <Label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                                  {isActiveClientSgfOnly
+                                    ? 'Assigned SGF Instructor'
+                                    : 'Assigned Coach / Trainer'}
+                                </Label>
+                                <select
+                                  className="flex h-9 w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                                  value={
+                                    activeClient.assignedCoachId &&
+                                    drawerCoachOptions.some((c) => c.id === activeClient.assignedCoachId)
+                                      ? activeClient.assignedCoachId
+                                      : drawerCoachOptions.find(
+                                          (c) =>
+                                            c.name.toLowerCase() ===
+                                            (
+                                              activeClient.assignedCoachName ||
+                                              (activeClient as any).trainerName ||
+                                              ''
+                                            ).toLowerCase()
+                                        )?.id || 'unassigned'
+                                  }
+                                  onChange={async (e) => {
+                                    const val = e.target.value;
+                                    await assignMemberToCoach(activeClient.id, val);
+                                    const cObj = drawerCoachOptions.find((c) => c.id === val);
+                                    toast.success(
+                                      val === 'unassigned'
+                                        ? 'Coach unassigned from member.'
+                                        : `Assigned ${activeClient.name} to ${
+                                            isActiveClientSgfOnly ? 'SGF Instructor' : 'Coach'
+                                          } ${cObj?.name || val}!`
+                                    );
+                                  }}
+                                >
+                                  <option value="unassigned">Unassigned</option>
+                                  {drawerCoachOptions.map((coach) => (
+                                    <option key={coach.id} value={coach.id}>
+                                      {coach.name}
+                                      {!isActiveClientSgfOnly && coach.branch ? ` (${coach.branch})` : ''}
+                                    </option>
+                                  ))}
+                                </select>
+                              </>
+                            );
+                          })()}
                         </div>
                         <div className="space-y-2 sm:col-span-2 lg:col-span-2">
                           <div className="flex items-center justify-between">
@@ -9568,6 +9726,61 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                                     className="h-10 rounded-xl text-xs"
                                   />
                                 </div>
+
+                                {pkg && (() => {
+                                  const isUpgradeSgf =
+                                    isInzanTenant && isSgfAcademyPackageName(pkg.name, pkg.category);
+                                  const isUpgradePt = !isUpgradeSgf && isPtPackageSelection(pkg.name);
+                                  if (!isUpgradeSgf && !isUpgradePt) return null;
+                                  const pool = isUpgradeSgf ? sgfInstructors : availableCoaches;
+                                  const validSelected = pool.find(
+                                    (c) =>
+                                      c.name.toLowerCase() === (upgradeCoachName || '').toLowerCase() ||
+                                      c.id === upgradeCoachName
+                                  );
+                                  return (
+                                    <div className="space-y-1.5 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
+                                      <Label className="text-xs font-bold">
+                                        {isUpgradeSgf
+                                          ? 'SGF Instructor (Required) *'
+                                          : 'Assigned Coach (PT)'}
+                                      </Label>
+                                      <Select
+                                        value={validSelected ? validSelected.name : 'unassigned'}
+                                        onValueChange={(val) =>
+                                          setUpgradeCoachName(val === 'unassigned' ? '' : val || '')
+                                        }
+                                      >
+                                        <SelectTrigger className="h-10 rounded-xl">
+                                          <SelectValue
+                                            placeholder={
+                                              isUpgradeSgf
+                                                ? 'Select SGF Instructor *'
+                                                : 'Select INZAN Coach'
+                                            }
+                                          >
+                                            {validSelected
+                                              ? validSelected.name
+                                              : isUpgradeSgf
+                                                ? 'Select SGF Instructor *'
+                                                : 'Select INZAN Coach'}
+                                          </SelectValue>
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                          {!isUpgradeSgf && (
+                                            <SelectItem value="unassigned">Unassigned</SelectItem>
+                                          )}
+                                          {pool.map((c) => (
+                                            <SelectItem key={c.id} value={c.name}>
+                                              {c.name}
+                                              {!isUpgradeSgf && c.branch ? ` (${c.branch})` : ''}
+                                            </SelectItem>
+                                          ))}
+                                        </SelectContent>
+                                      </Select>
+                                    </div>
+                                  );
+                                })()}
                               </div>
                             );
                           })()}
@@ -9992,12 +10205,18 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                             (currentUser && u.id === currentUser.id && u.role !== 'client')
                         );
                         const hasSelectedUser = renewSalesRep === 'unassigned' || selectableReps.some(u => u.id === renewSalesRep);
-                        const selectedRepLabel =
+                        const rawRepLabel =
                           renewSalesRep === 'unassigned'
                             ? 'Unassigned'
                             : (users.find(u => u.id === renewSalesRep)?.name ||
                                 users.find(u => u.id === renewSalesRep)?.email ||
                                 (renewSalesRep === resolvedClientRep.repId ? resolvedClientRep.repName : renewSalesRep));
+                        const selectedRepLabel = String(rawRepLabel || '').startsWith('redgits-')
+                          ? String(rawRepLabel)
+                              .replace(/^redgits-(?:rep|staff)-/i, '')
+                              .replace(/-/g, ' ')
+                              .replace(/\b\w/g, (ch) => ch.toUpperCase())
+                          : rawRepLabel;
                         return (
                           <div className="space-y-1.5">
                             <div className="flex items-center justify-between">
@@ -10056,6 +10275,71 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                           className="h-10 rounded-xl text-xs"
                         />
                       </div>
+
+                      {pkg && (() => {
+                        const isRenewSgf =
+                          isInzanTenant && isSgfAcademyPackageName(pkg.name, pkg.category);
+                        const isRenewPt = !isRenewSgf && isPtPackageSelection(pkg.name);
+                        if (!isRenewSgf && !isRenewPt) return null;
+                        const pool = isRenewSgf ? sgfInstructors : availableCoaches;
+                        const validSelected = pool.find(
+                          (c) =>
+                            c.name.toLowerCase() === (renewCoachName || '').toLowerCase() ||
+                            c.id === renewCoachName
+                        );
+                        return (
+                          <div className="space-y-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <Label className="text-xs font-bold">
+                                {isRenewSgf
+                                  ? 'SGF Instructor (Required) *'
+                                  : 'Assigned Coach (PT)'}
+                              </Label>
+                              {isRenewSgf && (
+                                <Badge
+                                  variant="outline"
+                                  className="text-[10px] border-amber-500/40 text-amber-500"
+                                >
+                                  SGF Academy Only
+                                </Badge>
+                              )}
+                            </div>
+                            <Select
+                              value={validSelected ? validSelected.name : 'unassigned'}
+                              onValueChange={(val) =>
+                                setRenewCoachName(val === 'unassigned' ? '' : val || '')
+                              }
+                            >
+                              <SelectTrigger className="h-11 rounded-xl bg-background">
+                                <SelectValue
+                                  placeholder={
+                                    isRenewSgf
+                                      ? 'Select SGF Instructor *'
+                                      : 'Select INZAN Coach'
+                                  }
+                                >
+                                  {validSelected
+                                    ? validSelected.name
+                                    : isRenewSgf
+                                      ? 'Select SGF Instructor *'
+                                      : 'Select INZAN Coach'}
+                                </SelectValue>
+                              </SelectTrigger>
+                              <SelectContent>
+                                {!isRenewSgf && (
+                                  <SelectItem value="unassigned">Unassigned</SelectItem>
+                                )}
+                                {pool.map((c) => (
+                                  <SelectItem key={c.id} value={c.name}>
+                                    {c.name}
+                                    {!isRenewSgf && c.branch ? ` (${c.branch})` : ''}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        );
+                      })()}
                     </>
                   );
                 })()}
@@ -10298,29 +10582,65 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
 
               {/* Right Column: Coach assignment & Payment settlement */}
               <div className="space-y-4">
-                {addPackageName && isPtPackageSelection(addPackageName) && (
-                  <div className="space-y-1.5">
-                    <Label className="text-sm font-semibold">Assigned Coach (PT)</Label>
-                    <Select
-                      value={addPackageCoachName || 'unassigned'}
-                      onValueChange={(val) => setAddPackageCoachName(val === 'unassigned' ? '' : (val || ''))}
-                    >
-                      <SelectTrigger className="h-11 rounded-xl">
-                        <SelectValue placeholder="Select Coach">
-                          {addPackageCoachName && addPackageCoachName !== 'unassigned' ? addPackageCoachName : 'Select Coach'}
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="unassigned">Unassigned</SelectItem>
-                        {availableCoaches.map(c => (
-                          <SelectItem key={c.id} value={c.name}>
-                            {c.name}{c.branch ? ` (${c.branch})` : ''}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
+                {addPackageName && (() => {
+                  const addPkgObj = packages.find((p) => p.name === addPackageName);
+                  const isAddSgf =
+                    isInzanTenant && isSgfAcademyPackageName(addPackageName, addPkgObj?.category);
+                  const isAddPt = !isAddSgf && isPtPackageSelection(addPackageName);
+                  if (!isAddSgf && !isAddPt) return null;
+                  const pool = isAddSgf ? sgfInstructors : availableCoaches;
+                  const validSelected = pool.find(
+                    (c) =>
+                      c.name.toLowerCase() === (addPackageCoachName || '').toLowerCase() ||
+                      c.id === addPackageCoachName
+                  );
+                  return (
+                    <div className="space-y-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <Label className="text-sm font-semibold">
+                          {isAddSgf ? 'SGF Instructor (Required) *' : 'Assigned Coach (PT)'}
+                        </Label>
+                        {isAddSgf && (
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] border-amber-500/40 text-amber-500"
+                          >
+                            SGF Academy Only
+                          </Badge>
+                        )}
+                      </div>
+                      <Select
+                        value={validSelected ? validSelected.name : 'unassigned'}
+                        onValueChange={(val) =>
+                          setAddPackageCoachName(val === 'unassigned' ? '' : val || '')
+                        }
+                      >
+                        <SelectTrigger className="h-11 rounded-xl bg-background">
+                          <SelectValue
+                            placeholder={
+                              isAddSgf ? 'Select SGF Instructor *' : 'Select INZAN Coach'
+                            }
+                          >
+                            {validSelected
+                              ? validSelected.name
+                              : isAddSgf
+                                ? 'Select SGF Instructor *'
+                                : 'Select INZAN Coach'}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          {!isAddSgf && <SelectItem value="unassigned">Unassigned</SelectItem>}
+                          {pool.map((c) => (
+                            <SelectItem key={c.id} value={c.name}>
+                              {c.name}
+                              {!isAddSgf && c.branch ? ` (${c.branch})` : ''}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  );
+                })()}
 
                 <div className="rounded-2xl border border-border/50 bg-muted/20 p-4 space-y-3.5">
                   <label className="flex items-center gap-2.5 cursor-pointer text-xs font-semibold">

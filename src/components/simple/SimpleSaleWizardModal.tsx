@@ -57,7 +57,11 @@ import {
 } from '../PricingDiscountControls';
 import { notifyPaymentWithWhatsAppReceipt } from '../../utils/whatsappTemplates';
 import { getTenantId } from '../../firebase';
-import { buildAvailableCoachesList } from '../../utils/coachDirectory';
+import {
+  buildAvailableCoachesList,
+  buildSgfInstructorsList,
+} from '../../utils/coachDirectory';
+import { isSgfAcademyPackageName } from '../../utils/sgfScope';
 import { MEMBER_CATEGORIES, MemberCategory } from '../../utils/memberCategories';
 import { predictNextMemberId, type MemberCodePrefix } from '../../utils/memberIdPredictor';
 import type { Client, PaymentTenderLeg } from '../../types';
@@ -299,14 +303,21 @@ function SimpleSaleWizardModalInner({
     [visiblePackages, selectedPackageId]
   );
 
+  const isSgf = useMemo(() => {
+    if (!isInzanTenant || !selectedPackage) return false;
+    return isSgfAcademyPackageName(selectedPackage.name, selectedPackage.category);
+  }, [isInzanTenant, selectedPackage]);
+
   const isPt = useMemo(() => {
-    if (!selectedPackage) return false;
+    if (!selectedPackage || isSgf) return false;
     return (
       String(getEffectivePackageCategory(selectedPackage) || '') === 'Personal Training' ||
       resolvePaymentCategory(selectedPackage.name) === 'PT' ||
       selectedPackage.name.toLowerCase().includes('pt')
     );
-  }, [selectedPackage]);
+  }, [selectedPackage, isSgf]);
+
+  const requiresCoachSelection = isSgf || isPt;
 
   React.useEffect(() => {
     if (!open || selectedClient || !selectedPackage) {
@@ -334,6 +345,34 @@ function SimpleSaleWizardModalInner({
   const availableCoaches = useMemo(() => {
     return buildAvailableCoachesList(coaches || [], users || [], isInzanTenant);
   }, [coaches, users, isInzanTenant]);
+
+  const sgfInstructors = useMemo(() => {
+    return isInzanTenant
+      ? buildSgfInstructorsList(coaches || [], users || [], currentUser)
+      : [];
+  }, [coaches, users, isInzanTenant, currentUser]);
+
+  const activeCoachOptions = isSgf ? sgfInstructors : availableCoaches;
+
+  React.useEffect(() => {
+    if (!requiresCoachSelection) {
+      if (selectedCoachId) setSelectedCoachId('');
+      return;
+    }
+    if (selectedCoachId && activeCoachOptions.some((c) => c.id === selectedCoachId)) {
+      return;
+    }
+    const existingName = String(
+      selectedClient?.assignedCoachName || (selectedClient as any)?.trainerName || ''
+    )
+      .trim()
+      .toLowerCase();
+    const existingId = String(selectedClient?.assignedCoachId || '').trim();
+    const preMatch = activeCoachOptions.find(
+      (c) => (existingId && c.id === existingId) || (existingName && c.name.toLowerCase() === existingName)
+    );
+    setSelectedCoachId(preMatch ? preMatch.id : '');
+  }, [requiresCoachSelection, isSgf, activeCoachOptions, selectedClient, selectedCoachId]);
 
   const forcedNewPrefix = useMemo(() => {
     if (!isInzanTenant || !isCreatingMember) return null;
@@ -389,6 +428,10 @@ function SimpleSaleWizardModalInner({
   const handleCompleteSale = async () => {
     if (!selectedPackage) {
       toast.error('Choose a package first');
+      return;
+    }
+    if (isSgf && !selectedCoachId) {
+      toast.error('Select an SGF Instructor for this SGF package');
       return;
     }
     if (isPt && !selectedCoachId) {
@@ -489,7 +532,7 @@ function SimpleSaleWizardModalInner({
 
       if (!targetClient?.id) throw new Error('Could not resolve member account');
 
-      const coachObj = availableCoaches.find((c) => c.id === selectedCoachId);
+      const coachObj = activeCoachOptions.find((c) => c.id === selectedCoachId);
       const opId = `simple-sale-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
       await processPaymentTransaction({
@@ -513,6 +556,9 @@ function SimpleSaleWizardModalInner({
         packageCategory: resolvePaymentCategory(selectedPackage.name),
         coachId: coachObj?.id,
         coachName: coachObj?.name,
+        ...(isSgf && coachObj?.name
+          ? { instructorName: coachObj.name, academyScope: 'sgf' as const }
+          : {}),
         sales_rep_id: targetClient.assignedTo || currentUser?.id || '',
         salesName: currentUser?.name || currentUser?.email || 'Front Desk',
         recordedBy: currentUser?.id || '',
@@ -1109,17 +1155,25 @@ function SimpleSaleWizardModalInner({
               })}
             </div>
 
-            {isPt && (
+            {requiresCoachSelection && (
               <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/5 space-y-1.5">
-                <Label className="text-xs font-bold">Select Coach (Required for PT) *</Label>
+                <Label className="text-xs font-bold">
+                  {isSgf
+                    ? 'Select SGF Instructor (Required for SGF) *'
+                    : 'Select Coach (Required for PT) *'}
+                </Label>
                 <select
                   value={selectedCoachId}
                   onChange={(e) => setSelectedCoachId(e.target.value)}
                   className="w-full h-11 rounded-md border bg-background px-3 text-sm"
                 >
-                  <option value="">-- Choose Coach --</option>
-                  {availableCoaches.map((c) => (
-                    <option key={c.id} value={c.id}>{c.name}</option>
+                  <option value="">
+                    {isSgf ? '-- Choose SGF Instructor --' : '-- Choose INZAN Coach --'}
+                  </option>
+                  {activeCoachOptions.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
                   ))}
                 </select>
               </div>
@@ -1162,7 +1216,7 @@ function SimpleSaleWizardModalInner({
               </Button>
               <Button
                 type="button"
-                disabled={!selectedPackage || (isPt && !selectedCoachId)}
+                disabled={!selectedPackage || (requiresCoachSelection && !selectedCoachId)}
                 onClick={() => setStep(3)}
                 className="h-11 px-6 font-bold"
               >

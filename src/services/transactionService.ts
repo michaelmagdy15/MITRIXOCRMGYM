@@ -1323,16 +1323,23 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       if (params.salesName) {
         clientUpdate.salesName = params.salesName;
       }
-      if (resolvedCoachInfo) {
-        clientUpdate.assignedCoachId = resolvedCoachInfo.effectiveCoachId;
-        clientUpdate.assignedCoachName = resolvedCoachInfo.coachName;
-        clientUpdate.trainerName = resolvedCoachInfo.coachName;
-        clientUpdate.coach = resolvedCoachInfo.coachName;
+      const fallbackExplicitCoachName =
+        (params.coachName && params.coachName !== 'unassigned' ? params.coachName.trim() : '') ||
+        (params.instructorName && params.instructorName !== 'unassigned' ? params.instructorName.trim() : '');
+      const effectiveAssignedCoachName = resolvedCoachInfo?.coachName || fallbackExplicitCoachName;
+      const effectiveAssignedCoachId =
+        resolvedCoachInfo?.effectiveCoachId ||
+        (params.coachId && params.coachId !== 'unassigned' ? params.coachId : effectiveAssignedCoachName);
+      if (effectiveAssignedCoachName) {
+        clientUpdate.assignedCoachId = effectiveAssignedCoachId;
+        clientUpdate.assignedCoachName = effectiveAssignedCoachName;
+        clientUpdate.trainerName = effectiveAssignedCoachName;
+        clientUpdate.coach = effectiveAssignedCoachName;
         clientUpdate.staffAssignments = {
           ...(clientData.staffAssignments || {}),
           coach: {
-            staffId: resolvedCoachInfo.effectiveCoachId,
-            staffName: resolvedCoachInfo.coachName,
+            staffId: effectiveAssignedCoachId,
+            staffName: effectiveAssignedCoachName,
           },
         };
       }
