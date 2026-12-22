@@ -2758,6 +2758,11 @@ function AppContent() {
           <React.Suspense fallback={<PortalLoadingFallback />}>
             <GuestPortal
               onSwitchToCRM={() => setShowPortalOverride('crm')}
+              onLogoClick={() => {
+                if (!detectNativeApp() && !detectStandalonePwa()) {
+                  setShowPortalOverride(null);
+                }
+              }}
             />
           </React.Suspense>
         );

@@ -159,6 +159,7 @@ export default function StrikeLandingPage({
   const [selectedBranch, setSelectedBranch] = useState<string>('Maxim Compound');
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
   const [appNotice, setAppNotice] = useState<string | null>(null);
+  const [logoError, setLogoError] = useState(false);
 
   useEffect(() => {
     captureStrikeAttribution();
@@ -244,46 +245,98 @@ export default function StrikeLandingPage({
   };
 
   return (
-    <div className="min-h-screen bg-white text-zinc-950 font-sans antialiased selection:bg-red-600 selection:text-white">
-      {/* ── 1. STICKY MINIMAL NAVBAR ── */}
-      <header className="sticky top-0 z-50 border-b border-zinc-200/80 bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex h-16 sm:h-18 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-white text-zinc-950 font-sans antialiased selection:bg-red-600 selection:text-white pb-20 md:pb-0">
+      {/* Dynamic Playball-inspired keyframes (zero JS animation bloat) */}
+      <style>{`
+        @keyframes strikeMarquee {
+          0% { transform: translateX(0); }
+          100% { transform: translateX(-50%); }
+        }
+        @keyframes strikeKenBurns {
+          0% { transform: scale(1) translate3d(0, 0, 0); }
+          50% { transform: scale(1.07) translate3d(-1%, -1%, 0); }
+          100% { transform: scale(1) translate3d(0, 0, 0); }
+        }
+        @keyframes strikeFloat {
+          0%, 100% { transform: translateY(0px); }
+          50% { transform: translateY(-10px); }
+        }
+        @keyframes strikeFloatSlow {
+          0%, 100% { transform: translateY(0px); }
+          50% { transform: translateY(-6px); }
+        }
+        .strike-marquee-track {
+          display: flex;
+          width: max-content;
+          animation: strikeMarquee 26s linear infinite;
+        }
+        .strike-marquee-track:hover {
+          animation-play-state: paused;
+        }
+        .strike-kenburns {
+          animation: strikeKenBurns 18s ease-in-out infinite;
+        }
+        .strike-float {
+          animation: strikeFloat 5s ease-in-out infinite;
+        }
+        .strike-float-slow {
+          animation: strikeFloatSlow 6.5s ease-in-out infinite;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .strike-marquee-track, .strike-kenburns, .strike-float, .strike-float-slow {
+            animation: none !important;
+          }
+        }
+      `}</style>
+
+      {/* ── 1. STICKY FLOATING PLAYBALL-STYLE NAVBAR ── */}
+      <header className="sticky top-0 z-50 border-b border-zinc-200/70 bg-white/90 backdrop-blur-xl shadow-xs">
+        <div className="mx-auto flex h-16 sm:h-20 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
           <a
             href="#top"
-            className="flex items-center gap-2 shrink-0 focus:outline-none"
+            className="inline-flex items-center gap-2 shrink-0 min-w-[126px] focus:outline-none group"
             aria-label="Strike Boxing Club Home"
           >
-            <img
-              src="/strikelogo.png"
-              alt="Strike Boxing Club"
-              className="h-9 sm:h-10 w-auto object-contain"
-            />
+            {!logoError ? (
+              <img
+                src="/strikelogo.png"
+                alt="Strike Boxing Club"
+                width={152}
+                height={38}
+                onError={() => setLogoError(true)}
+                className="block h-8 sm:h-9 w-[128px] sm:w-[152px] object-contain object-left transition-transform duration-200 group-hover:scale-[1.03]"
+              />
+            ) : (
+              <span className="font-black text-xl sm:text-2xl tracking-[0.22em] text-zinc-950 uppercase">
+                STRIKE
+              </span>
+            )}
           </a>
 
-          <nav className="hidden md:flex items-center gap-7" aria-label="Primary">
+          <nav className="hidden md:flex items-center gap-1 rounded-full border border-zinc-200/80 bg-zinc-50/90 px-2 py-1.5" aria-label="Primary">
             {NAV_LINKS.map((link) => (
               <a
                 key={link.href}
                 href={link.href}
-                className="text-sm font-bold text-zinc-700 transition hover:text-zinc-950"
+                className="rounded-full px-4 py-1.5 text-sm font-bold text-zinc-700 transition hover:bg-white hover:text-zinc-950 hover:shadow-xs"
               >
                 {link.label}
               </a>
             ))}
           </nav>
 
-          <div className="hidden md:flex items-center gap-3">
+          <div className="hidden md:flex items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={onMemberLogin}
-              className="min-h-[42px] rounded-full px-4 text-sm font-bold text-zinc-800 transition hover:bg-zinc-100"
+              className="min-h-[42px] rounded-full border border-zinc-200 bg-white px-4 text-sm font-bold text-zinc-900 transition hover:bg-zinc-100"
             >
               Member Login
             </button>
             <button
               type="button"
               onClick={() => scrollToTrialForm()}
-              className="min-h-[44px] inline-flex items-center gap-1.5 rounded-full bg-red-600 px-5 text-sm font-extrabold uppercase tracking-wide text-white shadow-sm transition hover:bg-red-700"
+              className="min-h-[44px] inline-flex items-center gap-1.5 rounded-full bg-red-600 px-5 text-sm font-extrabold uppercase tracking-wide text-white shadow-md shadow-red-600/25 transition duration-200 hover:scale-[1.03] hover:bg-red-700 active:scale-[0.98]"
             >
               Book Free Trial
               <ArrowRight className="h-4 w-4" />
@@ -293,7 +346,7 @@ export default function StrikeLandingPage({
           <button
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
-            className="inline-flex md:hidden h-11 w-11 items-center justify-center rounded-full border border-zinc-200 text-zinc-900"
+            className="inline-flex md:hidden h-11 w-11 items-center justify-center rounded-full border border-zinc-200 text-zinc-900 shrink-0"
             aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
             aria-expanded={mobileMenuOpen}
           >
@@ -320,7 +373,7 @@ export default function StrikeLandingPage({
               <button
                 type="button"
                 onClick={() => scrollToTrialForm()}
-                className="min-h-[48px] w-full rounded-full bg-red-600 px-5 text-sm font-extrabold uppercase tracking-wide text-white"
+                className="min-h-[48px] w-full rounded-full bg-red-600 px-5 text-sm font-extrabold uppercase tracking-wide text-white shadow-md shadow-red-600/25"
               >
                 Book Free Trial
               </button>
@@ -340,86 +393,164 @@ export default function StrikeLandingPage({
       </header>
 
       <main id="top">
-        {/* ── 2. HERO ── */}
+        {/* ── 2. DYNAMIC PLAYBALL-INSPIRED HERO ── */}
         <section className="relative overflow-hidden bg-zinc-950 text-white">
           <img
             src="/strike_slide_outdoor.png"
             alt="Strike Boxing Club outdoor training session"
-            className="absolute inset-0 h-full w-full object-cover object-center opacity-50"
+            className="strike-kenburns absolute inset-0 h-full w-full object-cover object-center opacity-70"
           />
           <div
-            className="absolute inset-0 bg-gradient-to-r from-zinc-950 via-zinc-950/80 to-zinc-950/35"
+            className="absolute inset-0 bg-gradient-to-r from-zinc-950/95 via-zinc-950/75 to-zinc-950/35"
             aria-hidden="true"
           />
           <div
-            className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-transparent to-zinc-950/40"
+            className="absolute inset-0 bg-gradient-to-t from-zinc-950/90 via-transparent to-zinc-950/25"
+            aria-hidden="true"
+          />
+          {/* Dynamic red energy glow */}
+          <div
+            className="pointer-events-none absolute -top-24 -right-24 h-96 w-96 rounded-full bg-red-600/25 blur-3xl"
             aria-hidden="true"
           />
 
-          <div className="relative mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 pt-20 pb-20 sm:pt-28 sm:pb-28">
-            <div className="max-w-2xl">
-              <div className="inline-flex items-center gap-2 rounded-full bg-red-600/20 border border-red-500/40 px-4 py-1.5 text-xs font-extrabold uppercase tracking-[0.2em] text-red-400 mb-6">
-                <Sparkles className="h-3.5 w-3.5" />
-                New Cairo&apos;s Boxing Club
-              </div>
+          <div className="relative mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 pt-14 pb-16 sm:pt-20 sm:pb-24 lg:py-24">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-8 items-center">
+              <div className="lg:col-span-7">
+                <div className="inline-flex items-center gap-2 rounded-full bg-white/10 border border-white/20 px-4 py-1.5 text-xs font-extrabold uppercase tracking-[0.2em] text-white backdrop-blur-md mb-6">
+                  <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-80" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500" />
+                  </span>
+                  New Cairo&apos;s Boxing Club · 3 Live Branches
+                </div>
 
-              <h1
-                className="font-black uppercase tracking-[-0.03em] leading-[0.98] text-white mb-6"
-                style={{ fontSize: 'clamp(2.5rem, 6vw, 4.75rem)' }}
-              >
-                Train Like a Fighter.{' '}
-                <span className="text-red-500">Book Your Free Trial.</span>
-              </h1>
-
-              <p className="text-base sm:text-xl text-zinc-200 leading-relaxed max-w-xl mb-9">
-                High-energy boxing for <strong className="text-white">Adults</strong>,{' '}
-                <strong className="text-white">Juniors</strong>, and{' '}
-                <strong className="text-white">Kids</strong> across Maxim, Mivida, and
-                Impact by Strike. All levels welcome — zero experience required.
-              </p>
-
-              <div className="flex flex-col sm:flex-row gap-3.5">
-                <button
-                  type="button"
-                  onClick={() => scrollToTrialForm()}
-                  className="min-h-[54px] inline-flex items-center justify-center gap-2 rounded-full bg-red-600 px-8 text-sm sm:text-base font-black uppercase tracking-wider text-white shadow-lg shadow-red-600/30 transition hover:bg-red-700"
+                <h1
+                  className="font-black uppercase tracking-[-0.04em] leading-[0.94] text-white mb-6"
+                  style={{ fontSize: 'clamp(2.75rem, 6.2vw, 5.25rem)' }}
                 >
-                  Book Free Trial
-                  <ArrowRight className="h-5 w-5" />
-                </button>
-                <a
-                  href="#app"
-                  className="min-h-[54px] inline-flex items-center justify-center gap-2 rounded-full border-2 border-white/75 bg-white/10 px-8 text-sm sm:text-base font-extrabold uppercase tracking-wider text-white backdrop-blur-sm transition hover:bg-white hover:text-zinc-950"
-                >
-                  <Smartphone className="h-5 w-5" />
-                  Get the App
-                </a>
-              </div>
-            </div>
+                  Train Like a Fighter.{' '}
+                  <span className="relative inline-block text-red-500">
+                    Book Free.
+                    <span
+                      className="absolute left-0 -bottom-1 h-1.5 w-full rounded-full bg-red-600/80"
+                      aria-hidden="true"
+                    />
+                  </span>
+                </h1>
 
-            {/* Trust Strip */}
-            <div className="mt-14 grid grid-cols-3 gap-4 sm:gap-8 max-w-2xl border-t border-white/15 pt-7">
-              <div>
-                <p className="text-2xl sm:text-3xl font-black text-white">3</p>
-                <p className="text-xs sm:text-sm font-semibold text-zinc-300 mt-0.5">
-                  New Cairo Branches
+                <p className="text-base sm:text-xl text-zinc-200 leading-relaxed max-w-xl mb-9">
+                  High-energy boxing for <strong className="text-white">Adults</strong>,{' '}
+                  <strong className="text-white">Juniors</strong>, and{' '}
+                  <strong className="text-white">Kids</strong> across Maxim, Mivida, and
+                  Impact by Strike. All levels welcome — zero experience required.
                 </p>
+
+                <div className="flex flex-col sm:flex-row gap-3.5">
+                  <button
+                    type="button"
+                    onClick={() => scrollToTrialForm()}
+                    className="min-h-[56px] inline-flex items-center justify-center gap-2 rounded-full bg-red-600 px-9 text-sm sm:text-base font-black uppercase tracking-wider text-white shadow-xl shadow-red-600/35 transition duration-200 hover:scale-[1.03] hover:bg-red-700 active:scale-[0.98]"
+                  >
+                    Book Free Trial
+                    <ArrowRight className="h-5 w-5" />
+                  </button>
+                  <a
+                    href="#app"
+                    className="min-h-[56px] inline-flex items-center justify-center gap-2 rounded-full border-2 border-white/75 bg-white/10 px-8 text-sm sm:text-base font-extrabold uppercase tracking-wider text-white backdrop-blur-md transition duration-200 hover:scale-[1.03] hover:bg-white hover:text-zinc-950"
+                  >
+                    <Smartphone className="h-5 w-5" />
+                    Get the App
+                  </a>
+                </div>
+
+                {/* Trust Strip */}
+                <div className="mt-12 grid grid-cols-3 gap-4 sm:gap-8 max-w-xl border-t border-white/20 pt-7">
+                  <div>
+                    <p className="text-2xl sm:text-4xl font-black text-white tracking-tight">3</p>
+                    <p className="text-xs sm:text-sm font-semibold text-zinc-300 mt-0.5">
+                      New Cairo Branches
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-2xl sm:text-4xl font-black text-white tracking-tight">5–60+</p>
+                    <p className="text-xs sm:text-sm font-semibold text-zinc-300 mt-0.5">
+                      Kids, Juniors &amp; Adults
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-2xl sm:text-4xl font-black text-white tracking-tight">100%</p>
+                    <p className="text-xs sm:text-sm font-semibold text-zinc-300 mt-0.5">
+                      Certified Coaches
+                    </p>
+                  </div>
+                </div>
               </div>
-              <div>
-                <p className="text-2xl sm:text-3xl font-black text-white">5–60+</p>
-                <p className="text-xs sm:text-sm font-semibold text-zinc-300 mt-0.5">
-                  Kids, Juniors &amp; Adults
-                </p>
-              </div>
-              <div>
-                <p className="text-2xl sm:text-3xl font-black text-white">100%</p>
-                <p className="text-xs sm:text-sm font-semibold text-zinc-300 mt-0.5">
-                  Certified Coaches
-                </p>
+
+              {/* Right Dynamic Action Collage (Playball kinetic energy) */}
+              <div className="hidden lg:block lg:col-span-5 relative h-[480px]">
+                <div className="strike-float-slow absolute right-0 top-0 w-[86%] h-[340px] overflow-hidden rounded-[2rem] border border-white/20 shadow-2xl shadow-black/60 rotate-[2deg] transition duration-300 hover:rotate-0">
+                  <img
+                    src="/strike-packages/hero-adults.jpg"
+                    alt="Strike Adults Boxing training"
+                    className="h-full w-full object-cover object-center"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent" />
+                  <span className="absolute left-4 bottom-4 rounded-full bg-red-600 px-3.5 py-1 text-[11px] font-black uppercase tracking-widest text-white shadow">
+                    Adults · Group &amp; PT
+                  </span>
+                </div>
+
+                <div className="strike-float absolute left-0 bottom-0 w-[56%] h-[210px] overflow-hidden rounded-[1.75rem] border-2 border-white/25 shadow-2xl shadow-black/70 -rotate-[3deg] transition duration-300 hover:rotate-0">
+                  <img
+                    src="/strike_kids_outdoor.png"
+                    alt="Strike Kids & Juniors Boxing"
+                    className="h-full w-full object-cover object-center"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent" />
+                  <span className="absolute left-3.5 bottom-3.5 rounded-full bg-white px-3 py-1 text-[10px] font-black uppercase tracking-wider text-zinc-950 shadow">
+                    Kids &amp; Juniors
+                  </span>
+                </div>
+
+                <div className="absolute right-4 bottom-8 rounded-2xl border border-white/25 bg-zinc-950/80 px-4 py-3 backdrop-blur-xl shadow-2xl">
+                  <p className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-red-400">
+                    Free Trial
+                  </p>
+                  <p className="text-sm font-black text-white mt-0.5">
+                    Confirmed by Call
+                  </p>
+                </div>
               </div>
             </div>
           </div>
         </section>
+
+        {/* ── 2b. KINETIC MARQUEE TICKER (Playball Energy) ── */}
+        <div className="overflow-hidden bg-red-600 py-3.5 text-white border-y border-red-500/40 select-none" aria-hidden="true">
+          <div className="strike-marquee-track text-xs sm:text-sm font-black uppercase tracking-[0.22em]">
+            {[0, 1].map((dup) => (
+              <div key={dup} className="flex items-center gap-8 pr-8">
+                <span>Adults Boxing</span>
+                <Sparkles className="h-3.5 w-3.5 opacity-80" />
+                <span>Juniors Pathway</span>
+                <Sparkles className="h-3.5 w-3.5 opacity-80" />
+                <span>Kids Boxing</span>
+                <Sparkles className="h-3.5 w-3.5 opacity-80" />
+                <span>Maxim Compound</span>
+                <Sparkles className="h-3.5 w-3.5 opacity-80" />
+                <span>Mivida Compound</span>
+                <Sparkles className="h-3.5 w-3.5 opacity-80" />
+                <span>Impact by Strike</span>
+                <Sparkles className="h-3.5 w-3.5 opacity-80" />
+                <span>1-on-1 Private Coaching</span>
+                <Sparkles className="h-3.5 w-3.5 opacity-80" />
+                <span>Book Your Free Trial</span>
+                <Sparkles className="h-3.5 w-3.5 opacity-80" />
+              </div>
+            ))}
+          </div>
+        </div>
 
         {/* ── 3. PROGRAMS GRID ── */}
         <section id="programs" className="py-20 sm:py-28 bg-white">
@@ -868,6 +999,27 @@ export default function StrikeLandingPage({
           </div>
         </div>
       </footer>
+
+      {/* Sticky Mobile Quick-CTA Bar */}
+      <div className="fixed inset-x-0 bottom-0 z-40 md:hidden border-t border-zinc-200 bg-white/95 px-4 py-3 backdrop-blur-xl shadow-[0_-8px_24px_rgba(0,0,0,0.08)]">
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => scrollToTrialForm()}
+            className="min-h-[48px] flex-1 inline-flex items-center justify-center gap-2 rounded-full bg-red-600 px-5 text-sm font-black uppercase tracking-wide text-white shadow-md shadow-red-600/30"
+          >
+            Book Free Trial
+            <ArrowRight className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onMemberLogin}
+            className="min-h-[48px] rounded-full border border-zinc-300 bg-white px-4 text-xs font-extrabold uppercase tracking-wide text-zinc-900"
+          >
+            Login
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

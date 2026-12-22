@@ -25,6 +25,18 @@ import {
   trackTelemetryFunnelStep,
 } from '../services/liveTelemetryService';
 import { format, addDays, parseISO, isToday, isSameDay, startOfDay } from 'date-fns';
+import {
+  buildBranchDirectionsUrl,
+  isIosUserAgent,
+  openBranchDirections,
+  resolveBranchCoordinates,
+} from '../utils/branchDirections';
+import { isRunningInNativeApp } from '../utils/nativeBridge';
+import {
+  sanitizePhoneDigits,
+  validateCheckoutName,
+  validateCheckoutPhone,
+} from '../utils/checkoutValidation';
 
 const STRIKE_STORAGE_IMG = {
   adult10s: "https://firebasestorage.googleapis.com/v0/b/strike-production-f5242.firebasestorage.app/o/strike-packages%2Fadult-10s.jpg?alt=media&token=4887c4d0-6b8d-48bd-a565-5d5f0026d496",
@@ -151,58 +163,37 @@ export function getPackageTypeLabel(packageName: string): string | null {
 }
 
 export function getBranchDetails(branchName: string, storefrontConfig?: StorefrontConfig) {
-  const nameLower = branchName.toLowerCase();
-  
-  if (storefrontConfig?.branchLocations) {
-    const customLoc = storefrontConfig.branchLocations.find(
-      loc => loc.branchName.toLowerCase() === nameLower
-    );
-    if (customLoc) {
-      return {
-        displayName: customLoc.displayName,
-        address: customLoc.address,
-        mapUrl: customLoc.mapUrl || null
-      };
-    }
-  }
+  const nameLower = String(branchName || '').toLowerCase();
+  const coords = resolveBranchCoordinates(branchName);
+  const customLoc = storefrontConfig?.branchLocations?.find(
+    (loc) => loc.branchName.toLowerCase() === nameLower
+  );
 
-  // Fallbacks:
-  if (nameLower.includes('complex') || nameLower.includes('maxim compound') || nameLower.includes('maxim country')) {
-    return {
-      displayName: 'Maxim Compound Branch',
-      address: 'Maxim Country Club',
-      mapUrl: 'https://maps.app.goo.gl/8BPj5eG8EtsZD66c8'
-    };
-  }
-  if (nameLower.includes('mivida') || nameLower.includes('mvida')) {
-    return {
-      displayName: 'Mivida Compound Branch',
-      address: 'Lake District',
-      mapUrl: 'https://maps.app.goo.gl/hEM2eFL4fF2bqS8F7'
-    };
-  }
-  if (nameLower.includes('impact') || nameLower.includes('strike')) {
-    return {
-      displayName: 'Impact by Strike',
-      address: 'Maxim Mall',
-      mapUrl: 'https://maps.app.goo.gl/4VnA5jAgiZx1RhjQ8'
-    };
-  }
+  const displayName = customLoc?.displayName || coords?.displayName || branchName;
+  const address = customLoc?.address || coords?.address || `${branchName}, Egypt`;
+  const directionsUrl = coords
+    ? buildBranchDirectionsUrl(coords, isIosUserAgent())
+    : customLoc?.mapUrl || null;
+
   return {
-    displayName: branchName,
-    address: `${branchName}, Egypt`,
-    mapUrl: null
+    displayName,
+    address,
+    lat: coords?.lat ?? null,
+    lng: coords?.lng ?? null,
+    mapUrl: directionsUrl,
+    directionsUrl,
   };
 }
 
 interface GuestPortalProps {
   onSwitchToCRM: (tab?: string) => void;
+  onLogoClick?: () => void;
   isLeadPending?: boolean;
   client?: Client | null;
   initialPackageId?: string | null;
 }
 
-export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, client = null, initialPackageId = null }: GuestPortalProps) {
+export default function GuestPortal({ onSwitchToCRM, onLogoClick, isLeadPending = false, client = null, initialPackageId = null }: GuestPortalProps) {
   const { t } = useLanguage();
   const { packages, branding, branches, coaches } = useAppContext();
   const { currentUser, logout } = useAuth();
@@ -316,9 +307,15 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
   const handleTrialLeadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = trialName.trim();
-    const cleanPhone = trialPhone.trim();
-    if (!cleanName || cleanPhone.replace(/\D/g, '').length < 8) {
-      setTrialError('Please enter your name and a valid phone number.');
+    const cleanPhone = sanitizePhoneDigits(trialPhone);
+    const nameErr = validateCheckoutName(cleanName);
+    if (nameErr) {
+      setTrialError(nameErr);
+      return;
+    }
+    const phoneErr = validateCheckoutPhone(cleanPhone);
+    if (phoneErr) {
+      setTrialError(phoneErr);
       return;
     }
     setTrialSubmitting(true);
@@ -415,13 +412,31 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
   const [selectedDate, setSelectedDate] = useState<Date>(startOfDay(new Date()));
   const [loadingClasses, setLoadingClasses] = useState(true);
 
-  // Generate date range: 7 days before and 14 days after today
-  const dateRange = Array.from({ length: 21 }, (_, i) => addDays(new Date(), i - 7));
+  // Generate date range starting from today (today + 14 days ahead; no past days)
+  const dateRange = useMemo(
+    () => Array.from({ length: 15 }, (_, i) => addDays(startOfDay(new Date()), i)),
+    []
+  );
+
+  // When opening Schedule tab, ensure selectedDate is not in the past and scroll Today to start
+  useEffect(() => {
+    if (activeTab !== 'schedule') return;
+    const todayStart = startOfDay(new Date());
+    setSelectedDate((prev) => (startOfDay(prev) < todayStart ? todayStart : prev));
+    const t = window.setTimeout(() => {
+      const el = dateScrollRef.current;
+      const todayBtn = el?.querySelector('[data-today="true"]');
+      if (todayBtn && 'scrollIntoView' in todayBtn) {
+        todayBtn.scrollIntoView({ behavior: 'auto', inline: 'start', block: 'nearest' });
+      }
+    }, 50);
+    return () => window.clearTimeout(t);
+  }, [activeTab]);
 
   useEffect(() => {
-    // Cost Optimization: Query strictly within the active 21-day window
-    const minDateStr = format(addDays(new Date(), -7), 'yyyy-MM-dd');
-    const maxDateStr = format(addDays(new Date(), 14), 'yyyy-MM-dd');
+    // Cost Optimization: Query strictly from today through the next 14 days
+    const minDateStr = format(startOfDay(new Date()), 'yyyy-MM-dd');
+    const maxDateStr = format(addDays(startOfDay(new Date()), 14), 'yyyy-MM-dd');
 
     const q = query(
       collection(db, 'classSchedules'),
@@ -741,7 +756,7 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
       return { label: 'PROGRAM 4 • FIGHTER TEAM', colorClass: 'bg-primary/15 text-primary border-primary/30' };
     }
     if (n.includes('kids mivida')) {
-      return { label: 'MIVIDA COMPOUND', colorClass: 'bg-amber-500/15 text-amber-400 border-amber-500/30' };
+      return { label: 'MIVIDA COMPOUND', colorClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30' };
     }
     if (n.includes('extra ')) {
       return {
@@ -753,7 +768,7 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
       const perSession = pkg.sessions > 0 ? Math.round(pkg.price / pkg.sessions) : pkg.price;
       return {
         label: `1-ON-1 PT • ${perSession.toLocaleString()} LE / SESSION`,
-        colorClass: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
+        colorClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30',
       };
     }
     if (n.includes('6 month')) {
@@ -816,7 +831,7 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
               </span>
             )}
           </div>
-          <h3 className={`font-black text-xs sm:text-sm uppercase leading-snug ${isFeaturedGold ? 'text-amber-400' : 'text-foreground'}`}>
+          <h3 className={`font-black text-xs sm:text-sm uppercase leading-snug ${isFeaturedGold ? 'text-amber-700 dark:text-amber-400' : 'text-foreground'}`}>
             {formatCleanPackageName(pkg.name)}
           </h3>
           <p className="text-[11px] text-muted-foreground mt-0.5 font-semibold">
@@ -824,11 +839,11 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
           </p>
           <div className="mt-2.5 flex items-center justify-between gap-2">
             <div className="flex flex-col">
-              <span className={`font-black text-base leading-none ${isFeaturedGold ? 'text-amber-400' : 'text-primary'}`}>
+              <span className={`font-black text-base leading-none ${isFeaturedGold ? 'text-amber-700 dark:text-amber-400' : 'text-primary'}`}>
                 {pkg.price.toLocaleString()} {t('payments.currency_le')}
               </span>
               {isFeaturedGold && (
-                <span className="text-[9px] text-amber-400/80 font-bold mt-0.5">
+                <span className="text-[9px] text-amber-700/80 dark:text-amber-400/80 font-bold mt-0.5">
                   Save 1,500 LE vs buying Programs 1, 2 & 3 separately
                 </span>
               )}
@@ -864,14 +879,14 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
         {/* Section Title */}
         <div className="flex items-end justify-between">
           <div>
-            <span className="text-[10px] font-black uppercase tracking-widest text-amber-400 block mb-0.5">
+            <span className="text-[10px] font-black uppercase tracking-widest text-amber-700 dark:text-amber-400 block mb-0.5">
               YOUTH ACADEMY • COMPLEX & MIVIDA
             </span>
             <h2 className="text-xl font-black tracking-tight uppercase leading-none">
               {bannerTitle || 'Kids & Juniors Programs'}
             </h2>
           </div>
-          <Badge variant="outline" className="text-[10px] font-bold border-amber-500/30 text-amber-400">
+          <Badge variant="outline" className="text-[10px] font-bold border-amber-500/30 text-amber-700 dark:text-amber-400">
             4-Step Path
           </Badge>
         </div>
@@ -899,7 +914,7 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
                   { ring: 'bg-emerald-500 text-black', tag: 'STEP 01 • NEW MEMBER WELCOME', text: 'text-emerald-400' },
                   { ring: 'bg-sky-500 text-black', tag: 'STEP 02 • 2-MONTH FOUNDATION', text: 'text-sky-400' },
                   { ring: 'bg-purple-500 text-white', tag: 'STEP 03 • 3-MONTH PRO LEVEL', text: 'text-purple-400' },
-                ][idx] || { ring: 'bg-primary text-white', tag: `STEP 0${idx + 1}`, text: 'text-primary' };
+                ][idx] || { ring: 'bg-primary text-primary-foreground', tag: `STEP 0${idx + 1}`, text: 'text-primary' };
 
                 return (
                   <div
@@ -1076,7 +1091,7 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent" />
                       {isBest && (
-                        <span className="absolute top-1.5 right-1.5 bg-primary text-white text-[8px] font-black uppercase px-1.5 py-0.5 rounded-md">
+                        <span className="absolute top-1.5 right-1.5 bg-primary text-primary-foreground text-[8px] font-black uppercase px-1.5 py-0.5 rounded-md">
                           PRO PICK
                         </span>
                       )}
@@ -1111,14 +1126,14 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
           <div className="rounded-3xl bg-card border p-4 space-y-3 shadow-sm">
             <div className="flex items-center justify-between">
               <div>
-                <span className="text-[10px] font-black uppercase tracking-widest text-amber-400 block">
+                <span className="text-[10px] font-black uppercase tracking-widest text-amber-700 dark:text-amber-400 block">
                   MIVIDA COMPOUND BRANCH
                 </span>
                 <h3 className="text-sm font-black uppercase text-foreground">
                   Kids Group Packages (Mivida)
                 </h3>
               </div>
-              <Badge variant="outline" className="text-[9px] font-bold border-amber-500/30 text-amber-400">
+              <Badge variant="outline" className="text-[9px] font-bold border-amber-500/30 text-amber-700 dark:text-amber-400">
                 Unchanged Rates
               </Badge>
             </div>
@@ -1160,7 +1175,7 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
                       <span className="font-black text-xs sm:text-sm text-foreground block">
                         {pkg.price.toLocaleString()} {t('payments.currency_le')}
                       </span>
-                      <span className="text-[9px] text-amber-400 font-bold block">
+                      <span className="text-[9px] text-amber-700 dark:text-amber-400 font-bold block">
                         {perSess} LE / session
                       </span>
                     </div>
@@ -1315,7 +1330,7 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/35 to-transparent" />
                       {pkg.sessions === 20 && (
-                        <span className="absolute top-2 right-2 bg-primary text-white text-[8px] font-black uppercase px-2 py-0.5 rounded-full">
+                        <span className="absolute top-2 right-2 bg-primary text-primary-foreground text-[8px] font-black uppercase px-2 py-0.5 rounded-full">
                           POPULAR
                         </span>
                       )}
@@ -1360,9 +1375,9 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') setSelectedPackage(adultSixMonth);
                 }}
-                className="relative rounded-2xl overflow-hidden border border-primary/40 bg-gradient-to-r from-zinc-950 via-zinc-900 to-zinc-950 p-4 flex items-center gap-4 cursor-pointer active:scale-[0.99] shadow-md"
+                className="relative rounded-2xl overflow-hidden border border-white/15 bg-gradient-to-r from-zinc-950 via-zinc-900 to-zinc-950 p-4 flex items-center gap-4 cursor-pointer active:scale-[0.99] shadow-md"
               >
-                <div className="h-16 w-16 rounded-xl overflow-hidden shrink-0 border border-primary/30">
+                <div className="h-16 w-16 rounded-xl overflow-hidden shrink-0 border border-white/20">
                   <img
                     src={adultSixMonth.imageUrl || getPackageImage(adultSixMonth.name, adultSixMonth.sessions)}
                     alt={adultSixMonth.name}
@@ -1370,7 +1385,7 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
                   />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <span className="inline-block text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-primary text-white mb-1">
+                  <span className="inline-block text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-white/15 text-white border border-white/20 mb-1">
                     6 MONTHS MEMBERSHIP • 180 DAYS
                   </span>
                   <h4 className="text-white font-black text-sm uppercase truncate">
@@ -1381,7 +1396,7 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
                   </p>
                 </div>
                 <div className="text-right shrink-0">
-                  <span className="font-black text-base text-primary block">
+                  <span className="font-black text-base text-white block">
                     {adultSixMonth.price.toLocaleString()} {t('payments.currency_le')}
                   </span>
                   <span className="text-[9px] text-zinc-400 font-bold">~1,966 LE / mo</span>
@@ -1396,7 +1411,7 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
           <div className="rounded-3xl bg-card border p-4 space-y-3.5 shadow-sm">
             <div className="flex items-center justify-between">
               <div>
-                <span className="text-[10px] font-black uppercase tracking-widest text-amber-400 block">
+                <span className="text-[10px] font-black uppercase tracking-widest text-amber-700 dark:text-amber-400 block">
                   1-ON-1 PERSONAL TRAINING • ALL BRANCHES
                 </span>
                 <h3 className="text-sm font-black uppercase text-foreground">
@@ -1407,7 +1422,7 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
                 <button
                   type="button"
                   onClick={() => setSelectedPackage(ptDropIn)}
-                  className="text-[10px] font-black uppercase px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400 shrink-0"
+                  className="text-[10px] font-black uppercase px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-600/30 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 shrink-0"
                 >
                   1 PT Drop-In: {ptDropIn.price.toLocaleString()} LE →
                 </button>
@@ -1448,14 +1463,14 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
                     </div>
                     <div className="p-2.5 flex items-center justify-between">
                       <div>
-                        <span className="text-[10px] font-black text-amber-400 block">
+                        <span className="text-[10px] font-black text-amber-700 dark:text-amber-400 block">
                           {perSess} LE / session
                         </span>
                         <span className="text-xs font-extrabold text-foreground">
                           Total: {pkg.price.toLocaleString()} {t('payments.currency_le')}
                         </span>
                       </div>
-                      <ChevronRight className="h-4 w-4 text-amber-400 shrink-0" />
+                      <ChevronRight className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0" />
                     </div>
                   </div>
                 );
@@ -1532,7 +1547,7 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
       
       {/* ── LEADS PENDING BANNER ── */}
       {isLeadPending && (
-        <div className="bg-yellow-500/10 border-b border-yellow-500/20 text-yellow-500 text-xs px-4 pb-3 pt-[calc(0.75rem+var(--safe-top))] text-center font-bold flex items-center justify-center gap-2 animate-in slide-in-from-top duration-300">
+        <div className="bg-yellow-500/10 border-b border-yellow-500/20 text-amber-700 dark:text-yellow-400 text-xs px-4 pb-3 pt-[calc(0.75rem+var(--safe-top))] text-center font-bold flex items-center justify-center gap-2 animate-in slide-in-from-top duration-300">
           <ShieldAlert className="h-4 w-4 shrink-0" />
           <span>Account Pending Activation. Pay at branch to unlock member features.</span>
         </div>
@@ -1542,7 +1557,8 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
       <header className="sticky top-0 z-40 bg-background/95 backdrop-blur-xl border-b px-4 min-h-[calc(3.75rem+var(--safe-top))] pt-[var(--safe-top)] flex items-center justify-between">
         <div 
           className="flex items-center gap-2 cursor-pointer hover:opacity-80 transition-opacity"
-          onClick={() => setActiveTab('book')}
+          onClick={() => (onLogoClick ? onLogoClick() : setActiveTab('book'))}
+          title={onLogoClick ? 'Back to Strike Home' : undefined}
         >
           {branding.logoUrl ? (
             <img src={branding.logoUrl} alt={branding.companyName || 'CRM'} className="h-8 w-auto object-contain dark:brightness-0 dark:invert" referrerPolicy="no-referrer" />
@@ -2063,11 +2079,17 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
                   <div className="pt-2 border-t text-[11px] space-y-1 text-muted-foreground font-semibold">
                     <p>
                       📍 Location:{' '}
-                      {details.mapUrl ? (
-                        <a 
-                          href={details.mapUrl} 
-                          target="_blank" 
-                          rel="noopener noreferrer" 
+                      {details.directionsUrl ? (
+                        <a
+                          href={details.directionsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => {
+                            if (isRunningInNativeApp()) {
+                              e.preventDefault();
+                              openBranchDirections(details.directionsUrl!, true);
+                            }
+                          }}
                           className="text-primary hover:underline inline-flex items-center gap-0.5"
                         >
                           {details.address} <ArrowUpRight className="h-3 w-3" />
@@ -2079,16 +2101,22 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
                     <p>⏰ Timings: 6:00 AM - 11:00 PM</p>
                     <p>📞 Contact: {branding.companyName} Reception</p>
                   </div>
-                  
-                  {details.mapUrl && (
-                    <Button 
-                      variant="outline" 
-                      size="sm" 
-                      className="w-full mt-2 rounded-xl text-xs font-bold bg-primary/5 text-primary border-primary/10 hover:bg-primary/10 flex items-center justify-center gap-1.5"
-                      onClick={() => window.open(details.mapUrl!, '_blank', 'noopener,noreferrer')}
+
+                  {details.directionsUrl && (
+                    <a
+                      href={details.directionsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => {
+                        if (isRunningInNativeApp()) {
+                          e.preventDefault();
+                          openBranchDirections(details.directionsUrl!, true);
+                        }
+                      }}
+                      className="w-full mt-2 h-9 rounded-xl text-xs font-bold bg-primary/5 text-primary border border-primary/20 hover:bg-primary/10 inline-flex items-center justify-center gap-1.5 transition-colors"
                     >
                       <Map className="h-3.5 w-3.5" /> Get Directions
-                    </Button>
+                    </a>
                   )}
                 </div>
               );
@@ -2120,6 +2148,8 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
               >
                 {dateRange.map((date, idx) => {
                   const dateKey = format(date, 'yyyy-MM-dd');
+                  const todayStart = startOfDay(new Date());
+                  const isPast = startOfDay(date) < todayStart;
                   const isSelected = isSameDay(date, selectedDate);
                   const today = isToday(date);
                   const hasClasses = classes.some(c => c.date === dateKey);
@@ -2127,10 +2157,17 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
                   return (
                     <button
                       key={idx}
+                      type="button"
+                      disabled={isPast}
                       data-today={today ? 'true' : undefined}
-                      onClick={() => setSelectedDate(startOfDay(date))}
+                      onClick={() => {
+                        if (isPast) return;
+                        setSelectedDate(startOfDay(date));
+                      }}
                       className={`flex flex-col items-center min-w-[48px] py-2 px-1 rounded-xl transition-all duration-200 shrink-0 ${
-                        isSelected
+                        isPast
+                          ? 'opacity-40 pointer-events-none'
+                          : isSelected
                           ? 'bg-primary text-primary-foreground shadow-lg shadow-primary/30 scale-105'
                           : today
                           ? 'bg-primary/10 text-primary border border-primary/20'
@@ -2485,8 +2522,9 @@ export default function GuestPortal({ onSwitchToCRM, isLeadPending = false, clie
                 <Input
                   id="trial-lead-phone"
                   type="tel"
+                  inputMode="numeric"
                   value={trialPhone}
-                  onChange={(e) => setTrialPhone(e.target.value)}
+                  onChange={(e) => setTrialPhone(sanitizePhoneDigits(e.target.value))}
                   placeholder="01xxxxxxxxx"
                   required
                   className="h-10 text-xs bg-background rounded-xl"
