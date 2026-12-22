@@ -67,6 +67,11 @@ import { canUserAccessAdvancedMode, resolveEffectiveUiMode } from './utils/uiMod
 import { applyAppUpdateNow, isChunkLoadErrorMessage } from './utils/appUpdateManager';
 import { RoleGuidedTour } from './components/RoleGuidedTour';
 import { resolveTourRoleTrack, type RoleTourStep, type TourRoleTrack } from './config/roleTourSteps';
+import {
+  detectNativeApp,
+  detectStandalonePwa,
+  shouldShowStrikeLandingPage,
+} from './utils/strikeAnalytics';
 import type { UiDisplayMode } from './types';
 
 
@@ -181,6 +186,7 @@ const CoachPortal = lazyRetry(() => import('./coach/CoachPortal'));
 const InstructorPortal = lazyRetry(() => import('./coach/InstructorPortal'));
 const MemberPortal = lazyRetry(() => import('./member/MemberPortal'));
 const GuestPortal = lazyRetry(() => import('./member/GuestPortal'));
+const StrikeLandingPage = lazyRetry(() => import('./member/StrikeLandingPage'));
 const CorporateAccountManager = lazyRetry(() => import('./components/CorporateAccountManager'));
 const InzanLoyaltyHub = lazyRetry(() => import('./components/InzanLoyaltyHub'));
 const InzanLockerConsole = lazyRetry(() => import('./components/InzanLockerConsole'));
@@ -2746,6 +2752,42 @@ function AppContent() {
       );
     }
     const isExplicitLogin = showPortalOverride === 'crm' || window.location.pathname === '/login';
+    if (isStrike) {
+      if (showPortalOverride === 'store' || showPortalOverride === 'member') {
+        return (
+          <React.Suspense fallback={<PortalLoadingFallback />}>
+            <GuestPortal
+              onSwitchToCRM={() => setShowPortalOverride('crm')}
+            />
+          </React.Suspense>
+        );
+      }
+      const showStrikeLanding =
+        !isExplicitLogin &&
+        shouldShowStrikeLandingPage({
+          isStrike: true,
+          isNativeApp: detectNativeApp(),
+          isStandalonePwa: detectStandalonePwa(),
+          isAuthenticated: false,
+          search: window.location.search,
+          pathname: window.location.pathname,
+        });
+      if (showStrikeLanding) {
+        return (
+          <React.Suspense fallback={<PortalLoadingFallback />}>
+            <StrikeLandingPage
+              onMemberLogin={() => setShowPortalOverride('crm')}
+              onStaffLogin={() => setShowPortalOverride('crm')}
+            />
+          </React.Suspense>
+        );
+      }
+      return (
+        <React.Suspense fallback={<PortalLoadingFallback />}>
+          <Login onSwitchToMemberStore={() => setShowPortalOverride('store')} />
+        </React.Suspense>
+      );
+    }
     if (!isExplicitLogin || showPortalOverride === 'store' || showPortalOverride === 'member') {
       return (
         <React.Suspense fallback={<PortalLoadingFallback />}>
