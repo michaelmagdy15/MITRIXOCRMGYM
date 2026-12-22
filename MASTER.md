@@ -1,3 +1,152 @@
+# Mitrixo Multi-Tenant Engineering Playbook — Strike Gym vs. INZAN Athletics (Updated 2026-12-22)
+
+> **Golden Rule:** Both gyms share one React/TypeScript frontend in `src/`, **but run on completely separate backends, databases, Firebase Auth projects, domains, and deployment pipelines.** Never assume a change in `src/` affects only one gym unless it is explicitly isolated by file boundary or tenant guard.
+
+---
+
+## 1. Architecture at a Glance (1 Repo, 2 Isolated Stacks)
+
+| Layer | **INZAN Athletics** | **Strike Boxing Club** |
+|---|---|---|
+| **Tenant ID** | `inzanathletics` | `strike` |
+| **Web Hosting** | Cloudflare Pages (`inzan-crm`, branch `master`) → `admin.inzanathletics.com` | Firebase Hosting (`strike-production-f5242`) → `strikeboxing-eg.pro` / `strike-egy.com` |
+| **API / Backend** | Cloudflare Worker (`apps/inzan-db`) → `db.inzanathletics.com` | Cloud Run (`strike-crm-platform`, `server.ts`, `STANDALONE_MODE=true`) |
+| **Primary Database** | Neon Postgres (Hyperdrive) + Cloudflare D1 (`inzan-crm-db`) mirror | Firebase Firestore (`firestore-tenant.rules`) |
+| **Firebase Auth Project** | `inzan-crm-spark-26` (`src/config/inzanFirebaseConfig.ts`) | `strike-production-f5242` (`src/config/strikeDedicatedConfig.ts`) |
+| **Frontend Build** | `npm run build:inzan-pages` → `dist-inzan/` (`VITE_DB_BACKEND=d1`) | `npm run build:strike` → `dist/` (Firestore) |
+| **Mobile App** | Separate config | `mobile/` & `mobile-native/` |
+| **CI / Deploy Gate** | Auto-CI on `master` (`.github/workflows/ci-inzan.yml`) | **Manual only** (`.github/workflows/deploy-strike-dedicated.yml` requires typing `DEPLOY_STRIKE`) |
+
+---
+
+## 2. How to Prevent Feature Overlap (Strict Boundary Rules)
+
+Any unguarded change in a shared screen (`Payments.tsx`, `Clients.tsx`, `Leads.tsx`, `Dashboard.tsx`, `App.tsx`, `AuthContext.tsx`, `context.tsx`, `permissions.ts`) ships to **BOTH** gyms.
+
+Follow these 4 rules without exception:
+
+1. **Put tenant-specific code in tenant-specific files:**
+   - **INZAN-only backend logic:** always lives in `apps/inzan-db/worker/` (Strike never executes this Worker).
+   - **INZAN-only UI / business rules:** place in dedicated components and utilities (e.g., `src/components/Inzan*.tsx`, `src/components/Sgf*.tsx`, `src/utils/inzan*.ts`, `src/utils/sgfScope.ts`).
+   - **Strike-only backend / mobile / rules:** lives in `server.ts`, `firestore-tenant.rules`, `mobile/`, `mobile-native/`, `src/member/*`.
+2. **Gate any tenant-specific behavior inside shared screens:**
+   - Always check `isTenantInzan()` (`src/utils/inzanOrg.ts`), `getTenantId()` (`src/firebase.ts`), or tenant feature flags (`features.*`) before enabling a gym-specific workflow, policy, or label inside a shared file.
+   - Example: INZAN's 24-hour payment edit lock, sales rep reassignment lock, SGF Academy instructor requirement, and 4-color button palette are gated so Strike's workflow is unaffected (verified by `npm run test:sales-rules`).
+3. **Never change shared data contracts destructively:**
+   - Only add **optional** fields to shared types (`src/types.ts`) and Firestore/Postgres documents (e.g., `excludeFromTotals?`, `sharedPhone?`, `instructorName?`, `duplicateOverrideReason?`).
+   - Never rename or remove an existing field that the other tenant's UI, mobile app, or `firestore-tenant.rules` reads.
+4. **Preserve the Firestore ↔ D1/Postgres adapter contract:**
+   - Strike calls Firebase Firestore directly. INZAN intercepts calls through `src/lib/d1FirestoreAdapter.ts` (`isD1AdapterActive()`).
+   - Any feature that calls a custom INZAN Worker endpoint (`/v1/sgf/portal`, `/v1/payments/page`, `/v1/staff/:id/delete`, etc.) **must** check `isD1AdapterActive()` and degrade gracefully when `false` (Strike).
+
+---
+
+## 3. Day-to-Day Git & Development Flow
+
+### Rule 1: One Tenant Per Branch, One Tenant Per PR
+Never mix Strike changes and INZAN changes in the same branch or commit.
+- `feat/inzan-<slug>` or `fix/inzan-<slug>` — INZAN only
+- `feat/strike-<slug>` or `fix/strike-<slug>` — Strike only
+- `feat/core-<slug>` — shared platform change (**must be tested on BOTH tenants**)
+
+### Rule 2: Local Testing Uses Explicit Tenant Selection
+In `npm run dev`, always switch tenants explicitly via query string (`src/firebase.ts`):
+- **INZAN:** `http://localhost:5173/?tenant=inzan`
+- **Strike:** `http://localhost:5173/?tenant=strike`
+
+Never rely on whatever tenant was last cached in `sessionStorage` (`__dev_tenant__`). Verify the active tenant header/badge before testing writes.
+
+### Rule 3: Never Commit or Deploy From a Dirty Mixed Working Tree
+A common hazard in this repo is having local WIP edits for Strike in the working tree while building/deploying INZAN (or vice versa):
+- **Never run `git add .` or `git add -A`.** Always stage explicit file paths (`git add -- path/to/file1 path/to/file2`).
+- **Never deploy from a dirty working tree.** Always build production bundles from a **clean `git worktree` (or CI clean clone)** checked out at `HEAD`, matching `.github/workflows/ci-inzan.yml` (`Clean-clone production build check`). Otherwise, an uncommitted Strike edit (or an import pointing to an untracked local file) will silently ship into INZAN or break the build.
+
+### Rule 4: Never Commit Secrets or Local Artifacts
+- Keep `.env`, `.env.local`, service account JSONs, CSV/SQL dumps, and temporary scripts untracked.
+- Scan `git diff --cached` for secrets/tokens/credentials before every commit.
+
+---
+
+## 4. Database & Data-Safety Rules
+
+1. **Scope every query and script by tenant:**
+   - On Neon Postgres, **every** query and update MUST filter `WHERE tenant_id = 'inzanathletics'`.
+   - Always run a **dry-run first** printing exact row counts and totals before passing `--apply`.
+2. **Never delete production records to fix display or duplicate issues:**
+   - Use reversible metadata flags (`isDuplicate: true`, `excludeFromTotals: true`, `status: 'nonworking'`, `archivedAt`) instead of `DELETE`.
+   - Every duplicate override (`installment`, `correction`, `second_package`, shared phone, duplicate expense) must write a permanent `auditLogs` entry.
+3. **Cloudflare D1 safety (INZAN):**
+   - Never run full-table `LIKE` scans against remote D1 `fs_docs` (causes D1 overload `code: 7429`).
+   - Run analytical queries against Neon Postgres and use targeted `WHERE col_path = ? AND doc_id = ?` SQL files for D1 mirrors.
+4. **Hot-path Postgres queries in the Worker:**
+   - Any validation inside `POST /v1/doc`, `PATCH /v1/doc`, or `POST /v1/batch` must use indexed, `LIMIT`-bounded SQL queries — never load full `clients` or `payments` collections on every write.
+
+---
+
+## 5. Safe Deployment Flow
+
+### Deploying **INZAN Athletics** (never touches Strike)
+1. **Verify Worker:**
+   ```bash
+   cd apps/inzan-db
+   npx tsc -p tsconfig.json --noEmit
+   npx vitest run
+   ```
+2. **Verify Frontend & Shared Rules:**
+   ```bash
+   npm run test:sales-rules
+   npx tsx src/utils/duplicateEntryValidation.test.ts
+   npx tsx src/utils/incompleteRecords.test.ts
+   ```
+3. **Deploy Worker (if `apps/inzan-db/` changed):**
+   ```bash
+   cd apps/inzan-db && npx wrangler deploy
+   # Smoke check: GET https://db.inzanathletics.com/v1/health -> 200 ok
+   ```
+4. **Deploy Frontend (from a clean `git worktree` on `HEAD`):**
+   ```bash
+   npm run build:inzan-pages
+   npx wrangler pages deploy dist-inzan --project-name=inzan-crm --branch=master
+   # Verify: GET https://admin.inzanathletics.com/version.json matches commit SHA
+   ```
+   > **Windows note:** When cleaning up a temporary worktree with a `node_modules` junction, always unlink the junction first (`cmd /c "rmdir <wt>\node_modules"`) before running `git worktree remove --force <wt>`.
+
+### Deploying **Strike Gym** (never touches INZAN)
+1. **Verify Strike build & shared rules:**
+   ```bash
+   npm run build:strike
+   npm run test:sales-rules
+   ```
+2. **Deploy via GitHub Actions (preferred):**
+   - Run `.github/workflows/deploy-strike-dedicated.yml` manually (`workflow_dispatch`) and enter `DEPLOY_STRIKE`.
+   - Or locally (from a clean worktree only): `npm run deploy:strike` (`--project strike-production-f5242`).
+3. **Hard runtime guard:** `src/firebase.ts` throws an explicit error if INZAN ever attempts to boot inside Strike's standalone deployment.
+
+---
+
+## 6. PR Review Checklist (Before Merging Any Change)
+
+Every reviewer should verify all 7 items before approving:
+
+1. **Tenant scope declared:** Is this PR `INZAN-only`, `Strike-only`, or `Shared Core`?
+2. **Zero cross-tenant leakage:** If touching shared files (`Payments.tsx`, `Clients.tsx`, `Leads.tsx`, `Dashboard.tsx`, `App.tsx`, `AuthContext.tsx`, `permissions.ts`), is tenant-specific logic guarded with `isTenantInzan()`, `isD1AdapterActive()`, or feature flags?
+3. **No unintended files:** Does `git diff --name-only` contain *only* files belonging to this PR? (No accidental `mobile/*`, `firestore-tenant.rules`, `server.ts` in an INZAN PR, and no `apps/inzan-db/*` in a Strike PR.)
+4. **Both sides tested on shared rules:** e.g., `npm run test:sales-rules` verifies INZAN locks apply on INZAN **and** do NOT lock Strike.
+5. **Clean-clone build passes:** `.github/workflows/ci-inzan.yml` is green on GitHub before deploying.
+6. **Backend parity:** Any UI guard (role scoping, duplicate validation, archive/delete protection, required instructor) is also enforced server-side (`apps/inzan-db/worker/` for INZAN; `firestore-tenant.rules` / `server.ts` for Strike).
+7. **Reversible data changes:** Any backfill/cleanup script has a dry-run mode, tenant filter, and zero hard deletes.
+
+---
+
+## 7. Recommended Repo-Level Upgrades
+
+Two small additions make accidental cross-tenant mistakes mechanically impossible:
+
+1. **GitHub `CODEOWNERS` + CI path-guard check:** Fail any PR that mixes `apps/inzan-db/**` with `mobile/**`, `server.ts`, or `firestore-tenant.rules` unless explicitly labeled `cross-tenant`.
+2. **Add `npm run test:strike` in CI:** Run both INZAN and Strike regression tests automatically on every PR to `master` before merge.
+
+---
+
 # MASTER.md — MitrixoGYM CRM Platform Agent Brief
 
 **This is the only file you need to be handed.** It tells you everything about using the other documents to work fully autonomously on the MitrixoGYM CRM platform until it is production-ready. You never ask for permission. You start now, you decide, you ship, you report.
