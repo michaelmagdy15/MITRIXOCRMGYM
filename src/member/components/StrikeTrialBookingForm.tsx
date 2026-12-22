@@ -47,6 +47,7 @@ export interface StrikeTrialBookingFormProps {
   initialConfirmed?: boolean;
   onMemberLogin?: () => void;
   onProgramChange?: (program: StrikeProgramOption) => void;
+  onBranchChange?: (branch: string) => void;
 }
 
 interface ConfirmedSummary {
@@ -77,6 +78,7 @@ export default function StrikeTrialBookingForm({
   initialConfirmed = false,
   onMemberLogin,
   onProgramChange,
+  onBranchChange,
 }: StrikeTrialBookingFormProps) {
   const [branch, setBranch] = useState<string>(
     selectedBranch || STRIKE_TRIAL_BRANCHES[0].label
@@ -375,7 +377,10 @@ export default function StrikeTrialBookingForm({
         <select
           id="strike-trial-branch"
           value={branch}
-          onChange={(e) => setBranch(e.target.value)}
+          onChange={(e) => {
+            setBranch(e.target.value);
+            onBranchChange?.(e.target.value);
+          }}
           className="w-full min-h-[48px] rounded-xl border border-zinc-300 bg-white px-4 py-2.5 text-sm font-semibold text-zinc-950 outline-none transition focus:border-zinc-950 focus:ring-2 focus:ring-zinc-950/10"
         >
           {STRIKE_TRIAL_BRANCHES.map((b) => (
