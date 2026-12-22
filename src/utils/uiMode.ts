@@ -78,3 +78,65 @@ export function resolveEffectiveUiMode(
   }
   return 'advanced';
 }
+
+/**
+ * Returns true when the tenant uses the unified single-mode Dad-Proof POS & Members experience
+ * (eliminating the Simple vs Advanced POS split on INZAN while preserving Strike behavior).
+ */
+export function isUnifiedSinglePosMode(isInzanTenant: boolean): boolean {
+  return Boolean(isInzanTenant);
+}
+
+/**
+ * Formats raw or legacy-prefixed sales rep identifiers into a clean human-readable name.
+ */
+export function formatCleanSalesRepLabel(raw?: string | null): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'unassigned') return 'Unassigned';
+  if (/^redgits-/i.test(trimmed)) {
+    return trimmed
+      .replace(/^redgits-(?:rep|staff|user)-/i, '')
+      .replace(/[-_]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+  if (trimmed.includes('@') && !trimmed.includes(' ')) {
+    const local = trimmed.split('@')[0] || trimmed;
+    return local
+      .replace(/[._-]+/g, ' ')
+      .trim()
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+  return trimmed;
+}
+
+/**
+ * Builds a concise live badge label for collapsed Discount / Corporate drawers.
+ */
+export function formatActiveDiscountBadge(params: {
+  discountType?: string | null;
+  discountValue?: string | number | null;
+  discountAmount?: number | null;
+  corporateName?: string | null;
+  currency?: string;
+}): string | null {
+  const currency = params.currency || 'LE';
+  const parts: string[] = [];
+  const corp = String(params.corporateName || '').trim();
+  if (corp) {
+    parts.push(`Corporate: ${corp}`);
+  }
+  const discAmt = Number(params.discountAmount || 0);
+  const discVal = Number(params.discountValue || 0);
+  if (params.discountType === 'percentage' && discVal > 0) {
+    parts.push(
+      discAmt > 0
+        ? `${discVal}% Discount (-${Math.round(discAmt).toLocaleString()} ${currency})`
+        : `${discVal}% Discount`
+    );
+  } else if (discAmt > 0) {
+    parts.push(`-${Math.round(discAmt).toLocaleString()} ${currency} Discount`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}

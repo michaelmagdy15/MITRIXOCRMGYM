@@ -24,7 +24,17 @@ import {
   normalizePaymentTenders,
   paymentIncludesMethod,
 } from './utils/paymentTenders';
-import { resolveEffectiveUiMode } from './utils/uiMode';
+import { isUnifiedSinglePosMode, resolveEffectiveUiMode } from './utils/uiMode';
+import { buildAvailableCoachesList, buildSgfInstructorsList } from './utils/coachDirectory';
+import { isSgfAcademyPackageName } from './utils/sgfScope';
+import { resolveInzanPackagePrice } from './utils/inzanPricingEngine';
+import {
+  PosOptionalExtrasDrawer,
+  DadProofStepCard,
+  DadProofPaymentSummaryAndMethods,
+  formatCleanSalesRepLabel,
+  formatActiveDiscountBadge,
+} from './components/PosOptionalExtrasDrawer';
 import { resolveUserDisplay } from './utils/resolveUserDisplay';
 import { calculatePricing, computeFixedDiscountFromTargetPrice, formatCurrencyAmount, getEffectivePaymentCollected, buildSyncedPaymentAmountUpdates, buildSyncedEditPaymentUpdates, resolveUpgradePreviousPaymentSummary, resolveSelectedUpgradeCredit, type UpgradeCreditMode } from './utils/pricing';
 import PricingDiscountControls, { QUICK_DISCOUNT_REASONS, DEFAULT_PRICING_STATE, validateDiscountJustification, validatePartialOrDiscountChoice, type PricingControlsState } from './components/PricingDiscountControls';
@@ -174,9 +184,18 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
 
   const isInzan = isTenantInzan(branding?.companyName) || getTenantId() === 'inzanathletics';
+  const availableCoaches = React.useMemo(
+    () => buildAvailableCoachesList(coaches || [], users || [], isInzan),
+    [coaches, users, isInzan]
+  );
+  const sgfInstructors = React.useMemo(
+    () => (isInzan ? buildSgfInstructorsList(coaches || [], users || [], currentUser) : []),
+    [coaches, users, currentUser, isInzan]
+  );
   const simpleModeEnabled = features?.simpleModeSwitcher ?? isInzan;
   const showTenderBreakdown = features?.paymentsTenderBreakdown ?? isInzan;
   const resolvedSimpleMode = React.useMemo(() => {
+    if (isUnifiedSinglePosMode(isInzan)) return false;
     if (!simpleModeEnabled) return false;
     if (typeof propSimpleMode === 'boolean') return propSimpleMode;
     try {
@@ -772,7 +791,9 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
     const finalCategory: PaymentCategory = packageType === 'Custom' ? resolvePaymentCategory(customPackage) : paymentCategory;
     const isPT = finalCategory === 'PT';
     const resolvedCoachName = coachName === '__custom__' ? customCoachName.trim() : coachName;
-    const isSgfPkgPayment = isInzan && /\b(sgf|mma|boxing|kick[\s-]?box|muay|muythai|bjj|jiu[\s-]?jitsu|wing\s*chun|grappling|martial)\b/i.test(`${finalPackageType || ''} ${finalCategory || ''}`);
+    const matchedPkgForSgf = packages.find((p) => p.name === finalPackageType);
+    const isSgfPkgPayment =
+      isInzan && isSgfAcademyPackageName(finalPackageType, matchedPkgForSgf?.category || finalCategory);
     if ((isPT || isSgfPkgPayment) && !resolvedCoachName) {
       setAlertTitle('Missing Information');
       setAlertDescription(
@@ -949,6 +970,10 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
             }))
           : undefined;
 
+      const matchedPaymentCoach = (isSgfPkgPayment ? sgfInstructors : availableCoaches).find(
+        (c) => c.name.toLowerCase() === (resolvedCoachName || '').toLowerCase() || c.id === resolvedCoachName
+      );
+
       await processPaymentTransaction({
         clientId: isGuest ? 'WALK-IN-GUEST' : clientId,
         clientName: effectiveClientName,
@@ -965,6 +990,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
         instapayRef: tenderPayload.instapayRef,
         packageType: finalPackageType,
         packageCategory: finalCategory,
+        coachId: (isPT || isSgfPkgPayment) ? matchedPaymentCoach?.id : undefined,
         coachName: (isPT || isSgfPkgPayment) ? resolvedCoachName : undefined,
         ...(isSgfPkgPayment && resolvedCoachName ? { instructorName: resolvedCoachName, academyScope: 'sgf' } : {}),
         ...(liveDupMatches.length > 0 && paymentDupOverrideReason
@@ -2334,7 +2360,11 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
         return;
       }
       setPackageType(pkg.name);
-      setAmount(pkg.price.toString());
+      const selClient = !isWalkInGuest && clientId ? findClientById(clientId) || null : null;
+      const effectivePrice = isInzan
+        ? resolveInzanPackagePrice(pkg, selClient).effectivePrice
+        : pkg.price;
+      setAmount(effectivePrice.toString());
       setPaymentCategory(isPt ? 'PT' : resolvePaymentCategory(pkg.name, pkg.category));
       setOverridePaymentCategory(false);
       setStartDate((prevStart) => {
@@ -2345,7 +2375,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
         return prevStart;
       });
     },
-    []
+    [isInzan, isWalkInGuest, clientId, findClientById]
   );
 
   // Inzan pre-payment verification gate: payment stays blocked until member data is complete.
@@ -2389,25 +2419,8 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
             </div>
           </div>
 
-          {/* Mode Switcher + Live Financial Summary Badges */}
+          {/* Live Financial Summary Badges (Unified Single-Mode POS on INZAN) */}
           <div className="flex flex-wrap items-center gap-2">
-            {isInzan && (
-              <div className="inline-flex rounded-xl border bg-muted/60 p-0.5 text-xs font-bold">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const preClient = clientId ? findClientById(clientId) || null : null;
-                    setIsNewPaymentOpen(false);
-                    setSimpleWizardClient(preClient);
-                    setSimplePaymentOpen(true);
-                  }}
-                  className="px-3 py-1.5 rounded-lg text-muted-foreground hover:text-foreground cursor-pointer inline-flex items-center gap-1"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-emerald-500" /> Simple Mode
-                </button>
-                <span className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground">Advanced POS</span>
-              </div>
-            )}
             <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1.5 text-xs">
               <span className="text-muted-foreground font-semibold mr-1.5">Net Due:</span>
               <span className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
@@ -2415,14 +2428,14 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
               </span>
             </div>
             <div className="rounded-xl border border-primary/30 bg-primary/10 px-3.5 py-1.5 text-xs">
-              <span className="text-muted-foreground font-semibold mr-1.5">Paid Now:</span>
+              <span className="text-muted-foreground font-semibold mr-1.5">Paid Today:</span>
               <span className="font-mono font-extrabold text-primary">
                 {pricingBreakdown.amountPaid.toLocaleString()} LE
               </span>
             </div>
             {pricingBreakdown.remainingBalance > 0 && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-1.5 text-xs">
-                <span className="text-muted-foreground font-semibold mr-1.5">Remaining Debt:</span>
+                <span className="text-muted-foreground font-semibold mr-1.5">Remaining:</span>
                 <span className="font-mono font-extrabold text-amber-600 dark:text-amber-400">
                   {pricingBreakdown.remainingBalance.toLocaleString()} LE
                 </span>
@@ -2433,6 +2446,1224 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
 
         {/* Full-Screen POS Form Card */}
         <div className="rounded-3xl border border-border dark:border-white/10 bg-card dark:bg-card/60 p-5 md:p-8 shadow-xl">
+          {isInzan ? (() => {
+            const currentSelectedClient = !isWalkInGuest && clientId ? findClientById(clientId) || null : null;
+            const currentPkgObj = packages.find((p) => p.name === packageType) || null;
+            const finalPkgName = packageType === 'Custom' ? customPackage : packageType;
+            const isSgfPkg = Boolean(
+              finalPkgName &&
+                isSgfAcademyPackageName(finalPkgName, currentPkgObj?.category || paymentCategory)
+            );
+            const isPtPkg = !isSgfPkg && paymentCategory === 'PT';
+            const showCoachStep = Boolean(finalPkgName && (isSgfPkg || isPtPkg));
+            const coachPool = isSgfPkg ? sgfInstructors : availableCoaches;
+
+            const currentMemberMatchingPkg = currentSelectedClient?.packageType
+              ? visiblePackages.find(
+                  (p) => p.name.trim().toLowerCase() === String(currentSelectedClient.packageType || '').trim().toLowerCase()
+                )
+              : undefined;
+            const currentMemberMatchPrice = currentMemberMatchingPkg
+              ? resolveInzanPackagePrice(currentMemberMatchingPkg, currentSelectedClient).effectivePrice
+              : 0;
+
+            const todayStr = format(new Date(), 'yyyy-MM-dd');
+            const expStr = currentSelectedClient?.membershipExpiry
+              ? String(currentSelectedClient.membershipExpiry).slice(0, 10)
+              : '';
+            const isExpFuture = Boolean(expStr && expStr > todayStr);
+
+            const walletBal = Number((currentSelectedClient as any)?.walletBalance || 0);
+            const syncedLegs: PaymentTenderLeg[] =
+              paymentTenders.length >= 2
+                ? paymentTenders
+                : [
+                    {
+                      method: (paymentTenders[0]?.method || method) as Payment['method'],
+                      amount: pricingBreakdown.amountPaid,
+                      ...(paymentTenders[0]?.instapayRef || instapayRef
+                        ? { instapayRef: paymentTenders[0]?.instapayRef || instapayRef }
+                        : {}),
+                    },
+                  ];
+
+            const resolvedClientRep = resolveClientSalesRep(currentSelectedClient, users, currentUser);
+            const isRepLockedForForm = Boolean(
+              currentSelectedClient?.assignedTo || currentSelectedClient?.salesRep
+            );
+            const isRepFieldDisabled = isRepLockedForForm && !isSalesManager;
+            const cleanSalesRepSummary = formatCleanSalesRepLabel(
+              salesName || resolvedClientRep.repName || 'Unassigned'
+            );
+
+            const posDiscBadge = formatActiveDiscountBadge({
+              discountType: discountType || null,
+              discountValue,
+              discountAmount: pricingBreakdown.discountAmount,
+              corporateName: discountReason === 'Corporate' ? 'Corporate Partner' : null,
+            });
+
+            const updatePosPaidNow = (nextPaid: number) => {
+              const clamped = Math.max(0, Math.min(pricingBreakdown.netAmount, Math.round(nextPaid * 100) / 100));
+              if (clamped < pricingBreakdown.netAmount) {
+                setAllowPartialPayment(true);
+                setAmountPaid(String(clamped));
+              } else {
+                setAllowPartialPayment(false);
+                setAmountPaid('');
+              }
+              if (paymentTenders.length < 2) {
+                setPaymentTenders((prev) => [
+                  {
+                    method: (prev[0]?.method || method) as Payment['method'],
+                    amount: clamped,
+                    ...(prev[0]?.instapayRef ? { instapayRef: prev[0].instapayRef } : {}),
+                  },
+                ]);
+              }
+            };
+
+            return (
+              <div className="max-w-4xl mx-auto space-y-5">
+                {/* Step 1: Select Member & Package */}
+                <DadProofStepCard
+                  stepNumber={1}
+                  title="Step 1: Select Member & Choose Package"
+                  subtitle="Search by Member #ID, Name, or Phone, then choose their package below"
+                >
+                  <div className="space-y-4">
+                    <div className="space-y-2">
+                      <Label className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                        Member (or Walk-In Guest) *
+                      </Label>
+                      <div className="relative" ref={clientDropdownRef}>
+                        <div className="relative">
+                          <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground pointer-events-none" />
+                          <Input
+                            className="h-14 rounded-2xl bg-background border-input shadow-xs pl-12 pr-11 text-base sm:text-lg font-semibold focus-visible:ring-primary"
+                            placeholder="Type Member ID (e.g. 821), Name, or Phone..."
+                            value={clientSearch}
+                            onChange={(e) => {
+                              setClientSearch(e.target.value);
+                              setClientDropdownOpen(true);
+                              if (!e.target.value) setClientId('');
+                            }}
+                            onFocus={() => setClientDropdownOpen(true)}
+                            onKeyDown={(e) => {
+                              if (!clientDropdownOpen || isCreatingNew || matchedDropdownClients.length === 0) {
+                                if (e.key === 'Escape') setClientDropdownOpen(false);
+                                return;
+                              }
+                              if (e.key === 'ArrowDown') {
+                                e.preventDefault();
+                                setActiveClientIndex((i) => Math.min(i + 1, matchedDropdownClients.length - 1));
+                              } else if (e.key === 'ArrowUp') {
+                                e.preventDefault();
+                                setActiveClientIndex((i) => Math.max(i - 1, 0));
+                              } else if (e.key === 'Enter') {
+                                e.preventDefault();
+                                const chosen = matchedDropdownClients[activeClientIndex] || matchedDropdownClients[0];
+                                if (chosen) handleSelectPickerClient(chosen.client);
+                              } else if (e.key === 'Escape') {
+                                setClientDropdownOpen(false);
+                              }
+                            }}
+                          />
+                          {clientSearch && (
+                            <button
+                              type="button"
+                              aria-label="Clear selected client"
+                              onClick={() => {
+                                setClientSearch('');
+                                setClientId('');
+                                setIsWalkInGuest(false);
+                                setGuestClientName('');
+                                setClientDropdownOpen(true);
+                              }}
+                              className="absolute right-3.5 top-1/2 -translate-y-1/2 p-1.5 rounded-full text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
+
+                        {clientDropdownOpen && (
+                          <div className="absolute z-50 mt-1 w-full rounded-2xl border border-border bg-popover shadow-2xl overflow-hidden">
+                            {isCreatingNew ? (
+                              <div className="p-5 space-y-3">
+                                <p className="text-sm font-bold flex items-center gap-2">
+                                  <UserPlus className="h-4 w-4 text-primary" />
+                                  {t('members.add_member')}
+                                </p>
+                                <Input
+                                  placeholder={`${t('leads.table.name')} *`}
+                                  className="h-11 rounded-xl text-sm bg-background"
+                                  value={newClientName}
+                                  onChange={(e) => setNewClientName(e.target.value)}
+                                  autoFocus
+                                />
+                                <Input
+                                  placeholder={`${t('leads.table.phone')} *`}
+                                  className="h-11 rounded-xl text-sm bg-background"
+                                  value={newClientPhone}
+                                  onChange={(e) => setNewClientPhone(e.target.value)}
+                                />
+                                <select
+                                  className="flex h-11 w-full rounded-xl border border-input bg-background px-3 py-1.5 text-sm"
+                                  value={newClientGender}
+                                  onChange={(e) => setNewClientGender(e.target.value as any)}
+                                >
+                                  <option value="Male">Male</option>
+                                  <option value="Female">Female</option>
+                                  <option value="Other">Other</option>
+                                  <option value="Prefer not to say">Prefer not to say</option>
+                                </select>
+                                <select
+                                  className="flex h-11 w-full rounded-xl border border-input bg-background px-3 py-1.5 text-sm"
+                                  value={newClientCategory}
+                                  onChange={(e) => setNewClientCategory(e.target.value as any)}
+                                >
+                                  {MEMBER_CATEGORIES.map((cat) => (
+                                    <option key={cat} value={cat}>
+                                      {cat}
+                                    </option>
+                                  ))}
+                                </select>
+                                <Input
+                                  placeholder="National ID or Passport (Optional)"
+                                  className="h-11 rounded-xl text-sm bg-background"
+                                  value={newClientNationalId}
+                                  onChange={(e) => setNewClientNationalId(e.target.value)}
+                                />
+                                <label className="flex items-center gap-2 cursor-pointer text-xs text-muted-foreground">
+                                  <Checkbox
+                                    checked={newClientLinked}
+                                    onCheckedChange={(c) => setNewClientLinked(!!c)}
+                                  />
+                                  {t('members.linked_family_account')}
+                                </label>
+                                <div className="flex gap-2 pt-1">
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="flex-1 h-11 rounded-xl"
+                                    onMouseDown={() => setIsCreatingNew(false)}
+                                  >
+                                    {t('common.cancel')}
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    className="flex-1 h-11 rounded-xl font-bold"
+                                    onMouseDown={handleCreateNewClient}
+                                    disabled={!newClientName.trim() || !newClientPhone.trim()}
+                                  >
+                                    {t('common.create_and_select')}
+                                  </Button>
+                                </div>
+                              </div>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  className="w-full text-left px-5 py-3.5 hover:bg-primary/10 transition-colors flex items-center gap-3 border-b border-border cursor-pointer"
+                                  onMouseDown={() => setIsCreatingNew(true)}
+                                >
+                                  <UserPlus className="h-4 w-4 text-primary shrink-0" />
+                                  <span className="text-sm font-bold text-primary">
+                                    + Click Here to Create &amp; Select a New Member
+                                  </span>
+                                </button>
+                                {clientSearch.trim().length > 0 && (
+                                  <button
+                                    type="button"
+                                    className="w-full text-left px-5 py-3.5 hover:bg-emerald-500/10 transition-colors flex items-center gap-3 border-b border-border cursor-pointer"
+                                    onMouseDown={() => {
+                                      setClientId('WALK-IN-GUEST');
+                                      setGuestClientName(clientSearch.trim());
+                                      setIsWalkInGuest(true);
+                                      setClientSearch(clientSearch.trim());
+                                      if (!paymentBranch)
+                                        setPaymentBranch(
+                                          currentUser?.branch || (branches.length > 0 ? branches[0] : '') || ''
+                                        );
+                                      setClientDropdownOpen(false);
+                                    }}
+                                  >
+                                    <User className="h-4 w-4 text-emerald-500 shrink-0" />
+                                    <span className="text-sm font-bold text-emerald-600 dark:text-emerald-500">
+                                      Record as Walk-In / Drop Session Guest: &ldquo;{clientSearch.trim()}&rdquo;
+                                    </span>
+                                  </button>
+                                )}
+                                {searchingRemoteClients && (
+                                  <div className="px-5 py-1.5 text-[11px] text-muted-foreground border-b border-border bg-muted/40">
+                                    Checking member archive for exact ID match…
+                                  </div>
+                                )}
+                                <div className="max-h-[280px] overflow-y-auto custom-scrollbar divide-y divide-border/50">
+                                  {matchedDropdownClients.length === 0 ? (
+                                    <div className="px-5 py-4 text-sm text-muted-foreground text-center">
+                                      {t('members.no_members')}
+                                    </div>
+                                  ) : (
+                                    matchedDropdownClients.map(({ client, exact, matchReason }, idx) => {
+                                      const isHighlighted = idx === activeClientIndex;
+                                      const isExactIdMatch = exact && matchReason.toLowerCase().includes('id');
+                                      return (
+                                        <button
+                                          key={client.id}
+                                          type="button"
+                                          className={`w-full text-left px-5 py-3 transition-colors flex items-center justify-between gap-3 cursor-pointer ${
+                                            isHighlighted ? 'bg-primary/10' : 'hover:bg-muted/60'
+                                          }`}
+                                          onMouseDown={() => handleSelectPickerClient(client)}
+                                        >
+                                          <div className="min-w-0 flex-1">
+                                            <div className="flex items-center gap-2 flex-wrap">
+                                              <span className="font-bold text-sm text-foreground truncate">
+                                                {client.name}
+                                              </span>
+                                              {client.memberId && (
+                                                <span
+                                                  className={`text-[11px] font-mono px-1.5 py-0.5 rounded border ${
+                                                    isExactIdMatch
+                                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40 font-bold'
+                                                      : 'bg-muted text-foreground/80 border-border'
+                                                  }`}
+                                                >
+                                                  #{client.memberId}
+                                                </span>
+                                              )}
+                                            </div>
+                                            <div className="text-xs text-muted-foreground mt-0.5">
+                                              {[
+                                                client.phone,
+                                                client.packageType,
+                                                client.status && client.status !== 'Active' ? client.status : null,
+                                              ]
+                                                .filter(Boolean)
+                                                .join(' · ')}
+                                            </div>
+                                          </div>
+                                          {client.status === 'Expired' && (
+                                            <Badge
+                                              variant="outline"
+                                              className="text-[10px] shrink-0 border-amber-500/40 text-amber-600 dark:text-amber-400"
+                                            >
+                                              Expired
+                                            </Badge>
+                                          )}
+                                        </button>
+                                      );
+                                    })
+                                  )}
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {currentMemberMatchingPkg && (
+                      packageType === currentMemberMatchingPkg.name ? (
+                        <div className="w-full min-h-[52px] px-4 py-3 rounded-2xl border-2 border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-extrabold text-sm sm:text-base flex items-center justify-between gap-2">
+                          <span>✓ Selected Same Package: {currentMemberMatchingPkg.name}</span>
+                          <span className="font-mono font-black">
+                            {currentMemberMatchPrice.toLocaleString()} LE
+                          </span>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCascadePackageSelect(
+                              currentMemberMatchingPkg,
+                              resolvePaymentCategory(currentMemberMatchingPkg.name, currentMemberMatchingPkg.category) === 'PT'
+                            )
+                          }
+                          className="w-full min-h-[56px] px-4 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm sm:text-base shadow-md transition flex flex-wrap items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <RotateCcw className="h-5 w-5 shrink-0" />
+                          <span>
+                            Click Here: Renew Same Package — {currentMemberMatchingPkg.name} ({currentMemberMatchPrice.toLocaleString()} LE)
+                          </span>
+                        </button>
+                      )
+                    )}
+
+                    <CascadingPackageSelector
+                      packages={visiblePackages}
+                      selectedPackageName={packageType}
+                      initialCategory={
+                        currentSelectedClient?.memberCategory ||
+                        currentSelectedClient?.category ||
+                        (isCreatingNew ? newClientCategory : 'Adults')
+                      }
+                      initialBranch={
+                        paymentBranch ||
+                        currentSelectedClient?.branch ||
+                        (isCreatingNew ? newClientBranch : 'All Branches')
+                      }
+                      branches={branches}
+                      onCategoryChange={handleCascadeCategoryChange}
+                      onBranchChange={handleCascadeBranchChange}
+                      onPackageSelect={handleCascadePackageSelect}
+                    />
+
+                    {packageType === 'Custom' && (
+                      <div className="space-y-2">
+                        <Label className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                          {t('payments.custom_package_name')}
+                        </Label>
+                        <Input
+                          placeholder="e.g., 5 S GT Adults"
+                          className="h-12 rounded-xl bg-background text-base font-semibold"
+                          value={customPackage}
+                          onChange={(e) => setCustomPackage(e.target.value)}
+                        />
+                      </div>
+                    )}
+
+                    {(() => {
+                      const eligibility =
+                        !isWalkInGuest && currentSelectedClient && currentPkgObj
+                          ? validateMembershipEligibility(currentSelectedClient, currentPkgObj)
+                          : { allowed: true, reason: '' };
+                      if (eligibility.allowed) return null;
+                      return (
+                        <div className="p-3 bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 rounded-2xl text-xs font-semibold flex items-center gap-2">
+                          <ShieldAlert className="h-4 w-4 shrink-0 text-rose-500" />
+                          <span>
+                            <strong>Primary Membership Required:</strong> {eligibility.reason}
+                          </span>
+                        </div>
+                      );
+                    })()}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <Label className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                            Start Date
+                          </Label>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStartDate(todayStr);
+                                if (currentPkgObj) {
+                                  const end = safeAddDays(todayStr, currentPkgObj.expiryDays);
+                                  setEndDate(safeFormatDate(end, 'yyyy-MM-dd', ''));
+                                }
+                              }}
+                              className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
+                                startDate === todayStr
+                                  ? 'bg-primary text-primary-foreground border-primary'
+                                  : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                              }`}
+                            >
+                              Today
+                            </button>
+                            {isExpFuture && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setStartDate(expStr);
+                                  if (currentPkgObj) {
+                                    const end = safeAddDays(expStr, currentPkgObj.expiryDays);
+                                    setEndDate(safeFormatDate(end, 'yyyy-MM-dd', ''));
+                                  }
+                                }}
+                                className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
+                                  startDate === expStr
+                                    ? 'bg-emerald-600 text-white border-emerald-600'
+                                    : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                                }`}
+                              >
+                                After Expiry ({safeFormatDate(expStr, 'dd MMM')})
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <Input
+                          type="date"
+                          className="h-12 rounded-xl bg-background font-semibold"
+                          value={startDate}
+                          onChange={(e) => {
+                            setStartDate(e.target.value);
+                            if (currentPkgObj && e.target.value) {
+                              const end = safeAddDays(e.target.value, currentPkgObj.expiryDays);
+                              setEndDate(safeFormatDate(end, 'yyyy-MM-dd', ''));
+                            }
+                          }}
+                        />
+                      </div>
+
+                      <div className="space-y-2">
+                        <Label className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                          Package Price (LE) *
+                        </Label>
+                        <div className="relative">
+                          <Input
+                            type="number"
+                            placeholder="0"
+                            className="h-12 rounded-xl bg-background pl-10 pr-4 text-lg font-mono font-black text-emerald-600 dark:text-emerald-400"
+                            value={amount}
+                            onChange={(e) => {
+                              setAmount(e.target.value);
+                              setAllowPartialPayment(false);
+                            }}
+                          />
+                          <DollarSign className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </DadProofStepCard>
+
+                {/* Step 2: Instructor / Coach (Auto-shown ONLY when SGF or PT package is picked) */}
+                {showCoachStep && (
+                  <DadProofStepCard
+                    stepNumber={2}
+                    accent={isSgfPkg ? 'amber' : 'default'}
+                    title={
+                      isSgfPkg
+                        ? 'Step 2: Choose SGF Instructor (Required) *'
+                        : 'Step 2: Choose Assigned Coach (PT)'
+                    }
+                    subtitle={
+                      isSgfPkg
+                        ? 'Required for every SGF payment — showing SGF instructors only'
+                        : 'Select the INZAN PT coach assigned to this package'
+                    }
+                    rightSlot={
+                      isSgfPkg ? (
+                        <Badge
+                          variant="outline"
+                          className="text-xs font-bold border-amber-500/50 text-amber-600 dark:text-amber-300"
+                        >
+                          SGF Academy Only
+                        </Badge>
+                      ) : undefined
+                    }
+                  >
+                    <Select
+                      value={coachName}
+                      onValueChange={(v) => {
+                        if (!v) return;
+                        setCoachName(v);
+                        if (v !== '__custom__') setCustomCoachName('');
+                      }}
+                    >
+                      <SelectTrigger className="h-12 rounded-xl bg-background text-base font-bold">
+                        <SelectValue
+                          placeholder={
+                            isSgfPkg
+                              ? 'Click here to select SGF Instructor *'
+                              : 'Click here to select INZAN Coach *'
+                          }
+                        />
+                      </SelectTrigger>
+                      <SelectContent className="rounded-2xl">
+                        {coachPool.map((coach) => (
+                          <SelectItem
+                            key={coach.id}
+                            value={coach.name}
+                            className="py-2.5 text-sm font-semibold"
+                          >
+                            {coach.name}
+                            {!isSgfPkg && coach.branch ? ` (${coach.branch})` : ''}
+                          </SelectItem>
+                        ))}
+                        {!isSgfPkg && (
+                          <SelectItem value="__custom__" className="py-2.5 text-sm">
+                            Manual Entry...
+                          </SelectItem>
+                        )}
+                      </SelectContent>
+                    </Select>
+                    {!isSgfPkg && coachName === '__custom__' && (
+                      <Input
+                        placeholder="Enter coach name"
+                        className="h-12 rounded-xl bg-background mt-2 px-4"
+                        value={customCoachName}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                          setCustomCoachName(e.target.value)
+                        }
+                      />
+                    )}
+                  </DadProofStepCard>
+                )}
+
+                {/* Step 2/3: Payment & Method */}
+                <DadProofStepCard
+                  stepNumber={showCoachStep ? 3 : 2}
+                  title={`Step ${showCoachStep ? 3 : 2}: Enter Paid Amount & Payment Method`}
+                  subtitle="Tap Paid in Full or 50% Deposit, then tap Cash, Visa, or InstaPay"
+                >
+                  <DadProofPaymentSummaryAndMethods
+                    grossAmount={Number(amount) || 0}
+                    netAmount={pricingBreakdown.netAmount}
+                    discountAmount={pricingBreakdown.discountAmount}
+                    paidNow={pricingBreakdown.amountPaid}
+                    paidInputValue={amountPaid === '' ? pricingBreakdown.netAmount : amountPaid}
+                    remainingBalance={pricingBreakdown.remainingBalance}
+                    onPaidNowChange={updatePosPaidNow}
+                    tenders={syncedLegs}
+                    onTendersChange={(nextLegs) => {
+                      setPaymentTenders(nextLegs);
+                      if (nextLegs[0]?.method) setMethod(nextLegs[0].method);
+                      if (nextLegs.length === 2) {
+                        setUseSplitTender(true);
+                        setPrimaryTenderAmount(String(nextLegs[0]?.amount || 0));
+                        setSecondaryMethod(nextLegs[1]?.method || 'Credit Card');
+                      } else {
+                        setUseSplitTender(false);
+                      }
+                      const firstIpn = nextLegs.find((l) => l.method === 'Instapay' && l.instapayRef)?.instapayRef;
+                      setInstapayRef(firstIpn || '');
+                    }}
+                    installmentCount={installmentCount}
+                    onInstallmentCountChange={setInstallmentCount}
+                    firstInstallmentDueDate={firstInstallmentDueDate}
+                    onFirstInstallmentDueDateChange={setFirstInstallmentDueDate}
+                    showInstallments
+                    walletBalance={walletBal}
+                    sessionsLabel={
+                      currentPkgObj
+                        ? currentPkgObj.sessions === 0
+                          ? 'Unlimited'
+                          : String(currentPkgObj.sessions)
+                        : undefined
+                    }
+                    endDateLabel={endDate ? safeFormatDate(endDate, 'dd MMM yyyy') : undefined}
+                    canApplyDiscount={canApplyDiscount}
+                    onConvertRemainingToDiscount={() => {
+                      const totalFixedDiscount =
+                        Math.round((pricingBreakdown.discountAmount + pricingBreakdown.remainingBalance) * 100) / 100;
+                      setDiscountInputMode('amount');
+                      setTargetFinalPrice('');
+                      setDiscountType('amount');
+                      setDiscountValue(String(totalFixedDiscount));
+                      setAmountPaid('');
+                      setAllowPartialPayment(false);
+                    }}
+                    paidInputId="pos-dad-paid-input"
+                    extraMethodFooter={
+                      <>
+                        {paymentTenders.some((l) => l.method === 'Instapay') && (
+                          <div className="space-y-1.5 pt-1">
+                            <div className="flex items-center justify-between">
+                              <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                                Paste InstaPay SMS or 12-Digit Ref (Optional)
+                              </Label>
+                              {(() => {
+                                const waLink = buildWhatsAppPaymentLinkUrl({
+                                  clientName: currentSelectedClient?.name || guestClientName || 'Member',
+                                  clientPhone: currentSelectedClient?.phone || newClientPhone,
+                                  clubName: branding?.companyName || 'Inzan Athletics',
+                                  packageName: packageType || 'Membership',
+                                  amount: pricingBreakdown.amountPaid || Number(amount) || 0,
+                                  method: 'Instapay',
+                                });
+                                return waLink ? (
+                                  <a
+                                    href={waLink}
+                                    target="whatsapp_crm"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      openWhatsAppUrl(waLink);
+                                    }}
+                                    className="text-xs font-bold text-emerald-600 hover:underline flex items-center gap-1"
+                                  >
+                                    <MessageCircle className="h-3.5 w-3.5" />
+                                    Send IPA via WhatsApp
+                                  </a>
+                                ) : null;
+                              })()}
+                            </div>
+                            <Input
+                              placeholder="Paste InstaPay SMS or 12-digit IPN Ref..."
+                              className="h-12 rounded-xl bg-background font-mono text-sm"
+                              value={instapayRef}
+                              onChange={(e) => {
+                                const rawVal = e.target.value;
+                                const parsed = validateOrExtractInstapayRef(rawVal);
+                                const cleanRef = parsed.valid
+                                  ? parsed.normalizedRef
+                                  : rawVal.replace(/\D/g, '').slice(0, 16);
+                                setInstapayRef(cleanRef);
+                                setPaymentTenders((prev) =>
+                                  prev.map((l) => (l.method === 'Instapay' ? { ...l, instapayRef: cleanRef } : l))
+                                );
+                              }}
+                            />
+                          </div>
+                        )}
+
+                        {paymentTenders.some((l) =>
+                          (['ValU', 'Sympl', 'Souhoola'] as const).includes(l.method as any)
+                        ) && (
+                          <div className="p-3.5 rounded-2xl border border-purple-500/30 bg-purple-500/5 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-extrabold uppercase text-purple-600 dark:text-purple-400">
+                                {method} BNPL Plan
+                              </span>
+                              <div className="flex gap-1">
+                                {([3, 6, 9, 12] as const).map((m) => (
+                                  <button
+                                    key={m}
+                                    type="button"
+                                    onClick={() => setBnplMonths(m)}
+                                    className={`px-2 py-0.5 rounded text-[11px] font-bold border cursor-pointer ${
+                                      bnplMonths === m
+                                        ? 'bg-purple-600 text-white border-purple-600'
+                                        : 'bg-background text-muted-foreground border-border'
+                                    }`}
+                                  >
+                                    {m}M
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            {(() => {
+                              const plan = calculateBnplSchedule(
+                                pricingBreakdown.amountPaid || Number(amount) || 0,
+                                method as 'ValU' | 'Sympl' | 'Souhoola',
+                                bnplMonths
+                              );
+                              const waBnplUrl = buildWhatsAppPaymentLinkUrl({
+                                clientName: currentSelectedClient?.name || guestClientName || 'Member',
+                                clientPhone: currentSelectedClient?.phone || newClientPhone,
+                                clubName: branding?.companyName || 'Inzan Athletics',
+                                packageName: packageType || 'Membership',
+                                amount: pricingBreakdown.amountPaid || Number(amount) || 0,
+                                method: method as 'ValU' | 'Sympl' | 'Souhoola',
+                                bnplMonths,
+                              });
+                              return (
+                                <div className="text-xs space-y-1">
+                                  <div className="flex justify-between font-mono">
+                                    <span className="text-muted-foreground">Est. Monthly Installment:</span>
+                                    <span className="font-bold text-purple-600 dark:text-purple-400">
+                                      {plan.monthlyInstallment.toLocaleString()} EGP / mo ({plan.months} mos)
+                                    </span>
+                                  </div>
+                                  {waBnplUrl && (
+                                    <a
+                                      href={waBnplUrl}
+                                      target="whatsapp_crm"
+                                      onClick={(e) => {
+                                        e.preventDefault();
+                                        openWhatsAppUrl(waBnplUrl);
+                                      }}
+                                      className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600 hover:underline pt-1"
+                                    >
+                                      <MessageCircle className="h-3.5 w-3.5" />
+                                      Send {method} Checkout Link via WhatsApp
+                                    </a>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </div>
+                        )}
+                      </>
+                    }
+                  />
+                </DadProofStepCard>
+
+                {/* Collapsible Drawer 1: Discount or Corporate Deal */}
+                <PosOptionalExtrasDrawer
+                  title="Need a Discount or Corporate Deal? Click here"
+                  clickHint="Click here to apply Percentage / Fixed Discount or attach Corporate Partner proof"
+                  icon={<Tag className="h-5 w-5" />}
+                  isActive={Boolean(
+                    discountInputMode !== 'none' || discountType || discountReason === 'Corporate'
+                  )}
+                  badges={posDiscBadge ? [{ label: posDiscBadge, tone: 'amber' }] : []}
+                >
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap gap-2">
+                      <Select
+                        value={discountInputMode}
+                        disabled={!canApplyDiscount}
+                        onValueChange={(v) => {
+                          const mode = v as 'none' | 'percentage' | 'amount' | 'target_price';
+                          setDiscountInputMode(mode);
+                          setAllowPartialPayment(false);
+                          if (mode === 'none') {
+                            setDiscountType('');
+                            setDiscountValue('');
+                            setTargetFinalPrice('');
+                            setDiscountedAmount('');
+                            setAmountPaid('');
+                            setDiscountReasonText('');
+                            setDiscountReason('Standard');
+                          } else if (mode === 'target_price') {
+                            setDiscountType('amount');
+                            setTargetFinalPrice(
+                              discountType === 'amount' && discountValue !== ''
+                                ? String(pricingBreakdown.netAmount)
+                                : ''
+                            );
+                          } else {
+                            setTargetFinalPrice('');
+                            setDiscountType(mode);
+                            if (mode === 'percentage') {
+                              setDiscountValue('');
+                            }
+                          }
+                        }}
+                      >
+                        <SelectTrigger className="h-12 w-[175px] rounded-xl bg-background px-4 text-sm font-bold">
+                          <SelectValue placeholder="No Discount" />
+                        </SelectTrigger>
+                        <SelectContent className="rounded-2xl">
+                          <SelectItem value="none">No Discount</SelectItem>
+                          <SelectItem value="target_price">Final Price (LE)</SelectItem>
+                          <SelectItem value="amount">Fixed (LE)</SelectItem>
+                          <SelectItem value="percentage">Percent (%)</SelectItem>
+                        </SelectContent>
+                      </Select>
+
+                      {discountInputMode === 'target_price' && (
+                        <Input
+                          type="number"
+                          min={0}
+                          max={pricingBreakdown.chargeBeforeDiscount}
+                          step={0.01}
+                          placeholder="Final Price e.g. 4550"
+                          className="flex-1 min-w-[140px] h-12 rounded-xl bg-background px-4 text-base font-bold text-emerald-600 font-mono"
+                          value={targetFinalPrice}
+                          disabled={!canApplyDiscount}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setTargetFinalPrice(raw);
+                            setAllowPartialPayment(false);
+                            setAmountPaid('');
+                            setDiscountType('amount');
+                            if (raw.trim() === '') {
+                              setDiscountValue('');
+                              return;
+                            }
+                            const parsed = Number(raw);
+                            if (!Number.isFinite(parsed) || parsed < 0) return;
+                            const { discountAmount: dAmt } = computeFixedDiscountFromTargetPrice(
+                              pricingBreakdown.chargeBeforeDiscount,
+                              parsed
+                            );
+                            setDiscountValue(String(dAmt));
+                          }}
+                        />
+                      )}
+
+                      {discountInputMode === 'percentage' && (
+                        <Input
+                          type="number"
+                          placeholder="e.g. 15 (%)"
+                          className="flex-1 min-w-[120px] h-12 rounded-xl bg-background px-4 text-base font-bold text-amber-600"
+                          value={discountValue}
+                          disabled={!canApplyDiscount}
+                          onChange={(e) => {
+                            setDiscountValue(e.target.value);
+                            setAllowPartialPayment(false);
+                          }}
+                        />
+                      )}
+
+                      {discountInputMode === 'amount' && (
+                        <>
+                          <Input
+                            type="number"
+                            placeholder="Discount e.g. 500"
+                            className="flex-1 min-w-[120px] h-12 rounded-xl bg-background px-4 text-base font-bold text-amber-600"
+                            value={discountValue}
+                            disabled={!canApplyDiscount}
+                            onChange={(e) => {
+                              setDiscountValue(e.target.value);
+                              setTargetFinalPrice('');
+                              setAllowPartialPayment(false);
+                            }}
+                          />
+                          <Input
+                            type="number"
+                            placeholder="Or Final Price e.g. 4550"
+                            className="flex-1 min-w-[140px] h-12 rounded-xl bg-background px-4 text-base font-bold text-emerald-600 font-mono"
+                            value={
+                              targetFinalPrice ||
+                              (discountValue !== '' && Number.isFinite(Number(discountValue))
+                                ? String(pricingBreakdown.netAmount)
+                                : '')
+                            }
+                            disabled={!canApplyDiscount}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              setTargetFinalPrice(raw);
+                              setAllowPartialPayment(false);
+                              setAmountPaid('');
+                              if (raw.trim() === '') {
+                                setDiscountValue('');
+                                return;
+                              }
+                              const parsed = Number(raw);
+                              if (!Number.isFinite(parsed) || parsed < 0) return;
+                              const { discountAmount: dAmt } = computeFixedDiscountFromTargetPrice(
+                                pricingBreakdown.chargeBeforeDiscount,
+                                parsed
+                              );
+                              setDiscountValue(String(dAmt));
+                            }}
+                          />
+                        </>
+                      )}
+                    </div>
+
+                    {discountType && (
+                      <div className="space-y-3 pt-2 border-t border-border/40">
+                        <div className="space-y-1.5">
+                          <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                            Discount Category
+                          </Label>
+                          <Select value={discountReason} onValueChange={(v: any) => setDiscountReason(v)}>
+                            <SelectTrigger className="h-11 rounded-xl bg-background text-xs font-bold">
+                              <SelectValue placeholder="Discount Category" />
+                            </SelectTrigger>
+                            <SelectContent className="rounded-xl">
+                              <SelectItem value="Standard">Standard / Manager Discretion</SelectItem>
+                              {showCorporateDiscounts && (
+                                <SelectItem value="Corporate">Corporate Partner (Proof Required)</SelectItem>
+                              )}
+                              <SelectItem value="Referral">Member Referral</SelectItem>
+                              <SelectItem value="Promotional">Seasonal / Promotional Campaign</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+
+                        {Number(discountValue) > 0 && (
+                          <div className="space-y-2.5 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
+                            <div className="flex items-center justify-between">
+                              <Label
+                                htmlFor="payment-discount-reason-text"
+                                className="text-xs font-bold flex items-center gap-1.5"
+                              >
+                                <span>Discount Reason / Justification</span>
+                                <span className="text-rose-500 font-bold text-xs">* Required</span>
+                              </Label>
+                              {discountReasonText.trim().length >= 3 ? (
+                                <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold">
+                                  ✓ Validated
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-rose-500 font-bold">Reason Required</span>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap gap-1.5">
+                              {QUICK_DISCOUNT_REASONS.map((chip) => {
+                                const text = discountReasonText.trim();
+                                const isSelected =
+                                  text === chip || text.startsWith(`${chip} - `) || text.startsWith(`${chip}: `);
+                                return (
+                                  <button
+                                    key={chip}
+                                    type="button"
+                                    onClick={() => handleDiscountChipClick(chip)}
+                                    className={`text-xs px-3 py-1.5 rounded-full border transition-all font-bold cursor-pointer ${
+                                      isSelected
+                                        ? 'bg-amber-500 text-white border-amber-600 shadow-xs'
+                                        : 'bg-background hover:bg-muted border-border text-foreground'
+                                    }`}
+                                  >
+                                    {chip}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            <Input
+                              id="payment-discount-reason-text"
+                              type="text"
+                              placeholder="e.g. Approved by GM for CIB employee"
+                              className={`h-11 rounded-xl bg-background text-sm ${
+                                !discountReasonText || discountReasonText.trim().length < 3
+                                  ? 'border-rose-500/70 ring-1 ring-rose-500/30'
+                                  : 'border-emerald-500/50'
+                              }`}
+                              value={discountReasonText}
+                              onChange={(e) => setDiscountReasonText(e.target.value)}
+                            />
+                          </div>
+                        )}
+
+                        {discountReason === 'Corporate' && (
+                          <div className="p-3.5 rounded-xl border border-primary/30 bg-primary/5 text-xs space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-primary flex items-center gap-1.5">
+                                <Paperclip className="h-3.5 w-3.5" />
+                                Corporate Verification Document *
+                              </span>
+                              {corporateProofUrl && (
+                                <Badge className="bg-emerald-500 text-white text-[10px]">Proof Attached</Badge>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-muted-foreground">
+                              Upload National ID or Corporate Work Badge (Image / PDF). Required to authorize corporate pricing.
+                            </p>
+                            <Input
+                              type="file"
+                              accept=".png,.jpg,.jpeg,.pdf"
+                              disabled={isUploadingCorporateProof}
+                              onChange={async (e) => {
+                                const file = e.target.files?.[0];
+                                if (!file) return;
+                                const okType =
+                                  /^image\/(png|jpe?g)$/.test(file.type) || file.type === 'application/pdf';
+                                if (!okType || file.size > 5 * 1024 * 1024) {
+                                  setAlertTitle('Invalid Document');
+                                  setAlertDescription('Upload a PNG, JPG or PDF file up to 5MB.');
+                                  setAlertOpen(true);
+                                  e.target.value = '';
+                                  return;
+                                }
+                                setIsUploadingCorporateProof(true);
+                                try {
+                                  const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '');
+                                  const path = `corporate_proofs/${clientId || 'guest'}_${Date.now()}_${cleanName}`;
+                                  const url = await uploadTenantAsset(path, file, {
+                                    contentType: file.type,
+                                    kind: 'document',
+                                    fileName: file.name,
+                                  });
+                                  setCorporateProofUrl(url);
+                                  setCorporateProofFileName(file.name);
+                                } catch (err: any) {
+                                  console.error('Upload proof failed:', err);
+                                  setAlertTitle('Upload Failed');
+                                  setAlertDescription(err?.message || 'Failed to upload document.');
+                                  setAlertOpen(true);
+                                } finally {
+                                  setIsUploadingCorporateProof(false);
+                                }
+                              }}
+                              className="h-10 text-xs bg-background"
+                            />
+                            {corporateProofFileName && (
+                              <p className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+                                Attached: {corporateProofFileName}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </PosOptionalExtrasDrawer>
+
+                {/* Collapsible Drawer 2: National ID, Sales Rep, Dates & Receipt Note */}
+                <PosOptionalExtrasDrawer
+                  title="National ID, Sales Rep & Receipt Note"
+                  clickHint="Click here to view or edit Sales Rep, Receipt #, Internal Note, National ID, or Payment Date"
+                  icon={<User className="h-5 w-5" />}
+                  badges={[
+                    {
+                      label: `Sales Rep: ${cleanSalesRepSummary}${
+                        isRepLockedForForm && !isSalesManager ? ' 🔒' : ''
+                      }`,
+                      tone: 'primary',
+                    },
+                    ...(receiptNumber.trim()
+                      ? [{ label: `Receipt: ${receiptNumber.trim()}`, tone: 'amber' as const }]
+                      : []),
+                    ...(notes.trim() ? [{ label: 'Note Added', tone: 'muted' as const }] : []),
+                    ...(currentSelectedClient?.nationalId?.trim()
+                      ? [{ label: 'ID on File', tone: 'emerald' as const }]
+                      : []),
+                  ]}
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <Label className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                          {t('payments.sales_person')}
+                        </Label>
+                        {isRepLockedForForm && !isSalesManager ? (
+                          <Badge variant="outline" className="text-[10px] text-amber-500 border-amber-500/30">
+                            🔒 Locked to Assigned Rep
+                          </Badge>
+                        ) : isSalesManager && isRepLockedForForm ? (
+                          <Badge variant="outline" className="text-[10px] text-emerald-500 border-emerald-500/30">
+                            Sales Manager Authority
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <Select
+                        value={salesName}
+                        disabled={isRepFieldDisabled}
+                        onValueChange={(v) => {
+                          if (!v) return;
+                          if (isSalesManager && salesName && salesName !== v) {
+                            setPendingSalesName(v);
+                            setReassignPaymentTarget({ isEdit: false, oldName: salesName, newName: v });
+                            setSalesReassignConfirmOpen(true);
+                          } else {
+                            setSalesName(v);
+                          }
+                        }}
+                      >
+                        <SelectTrigger className="h-12 rounded-xl bg-background font-semibold disabled:opacity-60 disabled:cursor-not-allowed">
+                          <SelectValue placeholder="For commission" />
+                        </SelectTrigger>
+                        <SelectContent className="rounded-2xl">
+                          {uniqueSalesNames.map((name: string) => (
+                            <SelectItem key={name} value={name}>
+                              {name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                        {t('payments.receipt_no')} (Optional)
+                      </Label>
+                      <Input
+                        placeholder="Optional receipt / invoice #"
+                        className="h-12 rounded-xl bg-background"
+                        value={receiptNumber}
+                        onChange={(e) => setReceiptNumber(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <Label className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                        {t('payments.internal_notes')} (Optional)
+                      </Label>
+                      <Input
+                        placeholder="Add descriptive notes for this transaction..."
+                        className="h-12 rounded-xl bg-background"
+                        value={notes}
+                        onChange={(e) => setNotes(e.target.value)}
+                      />
+                    </div>
+
+                    {clientId && clientId !== 'WALK-IN-GUEST' && !currentSelectedClient?.nationalId?.trim() && (
+                      <div className="sm:col-span-2 p-3.5 rounded-xl border border-border bg-muted/30 text-xs space-y-2">
+                        <div className="flex items-center justify-between gap-2 font-bold text-foreground">
+                          <span>Optional: Add National ID / Passport to Member Profile</span>
+                          <span className="text-[11px] text-muted-foreground font-normal">
+                            Not required to complete payment
+                          </span>
+                        </div>
+                        <div className="flex gap-2">
+                          <Input
+                            placeholder="Egyptian National ID (14 digits) or Passport..."
+                            value={inlineNationalId}
+                            onChange={(e) => setInlineNationalId(e.target.value)}
+                            className="h-11 text-sm bg-background"
+                          />
+                          <Button
+                            size="sm"
+                            type="button"
+                            variant="outline"
+                            disabled={!inlineNationalId.trim() || isSavingNationalId}
+                            onClick={async () => {
+                              if (clientId && inlineNationalId.trim()) {
+                                setIsSavingNationalId(true);
+                                try {
+                                  await updateClient(clientId, { nationalId: inlineNationalId.trim() });
+                                  setAlertTitle('Saved');
+                                  setAlertDescription('National ID saved to member profile.');
+                                  setAlertOpen(true);
+                                } finally {
+                                  setIsSavingNationalId(false);
+                                }
+                              }
+                            }}
+                            className="h-11 px-4 text-xs font-bold shrink-0 rounded-xl"
+                          >
+                            {isSavingNationalId ? 'Saving...' : 'Save ID'}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                        {t('payments.payment_date')}
+                      </Label>
+                      <Input
+                        type="date"
+                        className="h-12 rounded-xl bg-background"
+                        value={paymentDate}
+                        max={format(new Date(), 'yyyy-MM-dd')}
+                        onChange={(e) => setPaymentDate(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                        {t('payments.end_date')}
+                      </Label>
+                      <Input
+                        type="date"
+                        className="h-12 rounded-xl bg-background"
+                        value={endDate}
+                        onChange={(e) => setEndDate(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                        Accounting Category
+                      </Label>
+                      <Select
+                        value={paymentCategory}
+                        onValueChange={(v) => {
+                          if (!v) return;
+                          setOverridePaymentCategory(true);
+                          setPaymentCategory(v as PaymentCategory);
+                        }}
+                      >
+                        <SelectTrigger className="h-12 rounded-xl bg-background">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent className="rounded-2xl">
+                          {PAYMENT_CATEGORIES.map((cat) => (
+                            <SelectItem key={cat} value={cat}>
+                              {cat}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                        {t('payments.recorded_by')}
+                      </Label>
+                      <Select value={recordedById} onValueChange={(v) => v && setRecordedById(v)}>
+                        <SelectTrigger className="h-12 rounded-xl bg-background">
+                          <SelectValue placeholder="Staff member">
+                            {adminUsers.find((u) => u.id === recordedById)?.name || undefined}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent className="rounded-2xl">
+                          {adminUsers.map((u) => (
+                            <SelectItem key={u.id} value={u.id}>
+                              {u.name || u.email}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                </PosOptionalExtrasDrawer>
+              </div>
+            );
+          })() : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-6 md:gap-x-8 gap-y-5 md:gap-y-6">
             <div className="md:col-span-2 lg:col-span-3 bg-primary/5 border border-primary/20 rounded-2xl p-4 text-xs text-muted-foreground flex items-start gap-3">
               <Receipt className="h-5 w-5 text-primary shrink-0 mt-0.5" />
@@ -3542,6 +4773,7 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
               />
             </div>
           </div>
+          )}
 
           {inzanGateIssues.length > 0 && (
             <div className="mt-6 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-700 dark:text-amber-400">
@@ -3594,11 +4826,11 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
             className="mt-6"
           />
 
-          <div className="mt-8 flex flex-wrap gap-3">
+          <div className={`mt-8 flex flex-wrap gap-3 ${isInzan ? 'max-w-4xl mx-auto' : ''}`}>
             <Button 
               variant="outline" 
               disabled={isSubmittingPayment}
-              className="h-12 md:h-14 px-6 md:px-10 rounded-xl md:rounded-2xl text-sm md:text-base font-bold border-border dark:border-white/10 hover:bg-muted/50 transition-all"
+              className="h-14 px-6 md:px-10 rounded-2xl text-base font-bold border-border dark:border-white/10 hover:bg-muted/50 transition-all"
               onClick={() => setIsNewPaymentOpen(false)}
             >
               {t('common.cancel')}
@@ -3606,9 +4838,17 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
             <Button 
               onClick={handleAddPayment} 
               disabled={inzanGateIssues.length > 0 || isUploadingCorporateProof || isSubmittingPayment}
-              className="flex-1 h-12 md:h-14 rounded-xl md:rounded-2xl text-base md:text-lg font-extrabold shadow-xl shadow-primary/30 hover:shadow-primary/50 transition-all"
+              className={`flex-1 h-14 rounded-2xl text-base md:text-lg font-extrabold shadow-xl transition-all ${
+                isInzan
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-600/25'
+                  : 'shadow-primary/30 hover:shadow-primary/50'
+              }`}
             >
-              {isSubmittingPayment ? 'Processing Transaction…' : t('payments.complete_transaction')}
+              {isSubmittingPayment
+                ? 'Processing Transaction…'
+                : isInzan
+                  ? 'Complete & Record Payment'
+                  : t('payments.complete_transaction')}
             </Button>
           </div>
         </div>
@@ -3669,44 +4909,14 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
             Shift Z-Report (80mm)
           </Button>
           {isInzan ? (
-            <div className="flex items-center gap-1.5">
-              <Button
-                type="button"
-                onClick={() => {
-                  setSimpleWizardClient(null);
-                  if (resolvedSimpleMode) {
-                    setSimplePaymentOpen(true);
-                  } else {
-                    setIsNewPaymentOpen(true);
-                  }
-                }}
-                className="gap-2 font-bold shadow-md shadow-primary/20 bg-emerald-600 hover:bg-emerald-700 text-white"
-              >
-                {resolvedSimpleMode ? <Sparkles className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-                {t('payments.record_payment')}
-              </Button>
-              <div className="inline-flex rounded-xl border bg-muted/50 p-0.5 text-[11px] font-bold">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSimpleWizardClient(null);
-                    setSimplePaymentOpen(true);
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg hover:bg-emerald-600 hover:text-white transition cursor-pointer"
-                  title="Open 3-step Simple Payment Flow"
-                >
-                  Simple
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsNewPaymentOpen(true)}
-                  className="px-2.5 py-1.5 rounded-lg hover:bg-primary hover:text-primary-foreground transition cursor-pointer"
-                  title="Open Full Advanced POS Form"
-                >
-                  Advanced
-                </button>
-              </div>
-            </div>
+            <Button
+              type="button"
+              onClick={() => setIsNewPaymentOpen(true)}
+              className="h-11 px-4 rounded-xl gap-2 font-extrabold shadow-md bg-emerald-600 hover:bg-emerald-700 text-white"
+            >
+              <Plus className="h-4 w-4" />
+              {t('payments.record_payment')}
+            </Button>
           ) : (
             <Button
               type="button"

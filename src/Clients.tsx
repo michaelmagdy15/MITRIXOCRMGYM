@@ -48,7 +48,14 @@ import {
   buildSgfInstructorsList,
   shouldRestrictClientCoachToSgf,
 } from './utils/coachDirectory';
-import { resolveEffectiveUiMode } from './utils/uiMode';
+import { isUnifiedSinglePosMode, resolveEffectiveUiMode } from './utils/uiMode';
+import {
+  PosOptionalExtrasDrawer,
+  DadProofStepCard,
+  DadProofPaymentSummaryAndMethods,
+  formatCleanSalesRepLabel,
+  formatActiveDiscountBadge,
+} from './components/PosOptionalExtrasDrawer';
 import {
   resolveInzanPackagePrice,
   inferRecommendedAccountPrefix,
@@ -522,6 +529,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
   const [simpleWizardClient, setSimpleWizardClient] = useState<Client | null>(null);
   const [forceFullTableInSimple, setForceFullTableInSimple] = useState(false);
   const resolvedSimpleMode = React.useMemo(() => {
+    if (isUnifiedSinglePosMode(isInzanTenant)) return false;
     if (!simpleModeEnabled) return false;
     if (typeof propSimpleMode === 'boolean') return propSimpleMode;
     try {
@@ -1326,7 +1334,6 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
           installments: enrollGeneratedInstallments,
           packageType: enrollPackageName,
           packageCategory: resolvePaymentCategory(enrollPackageName),
-          coachId: selectedEnrollCoach?.id,
           coachId: selectedEnrollCoach?.id,
           coachName: cleanEnrollCoachName,
           ...(isEnrollSgfPkg && cleanEnrollCoachName
@@ -4576,22 +4583,20 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5 w-full sm:w-auto">
-          {isInzanTenant && (
-            <Button
-              type="button"
-              size="sm"
-              className="font-bold shadow-sm bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5"
-              onClick={() => {
-                setSimpleWizardClient(null);
-                setSimpleWizardOpen(true);
-              }}
-            >
-              <Sparkles className="h-4 w-4" /> Guided Sale / Renewal
-            </Button>
-          )}
-          {/* Primary Action: Add Member */}
+          {/* Primary Action: Add Member (Unified Single-Mode Enrollment on INZAN) */}
           <Dialog open={isNewMemberOpen} onOpenChange={setIsNewMemberOpen}>
-            <DialogTrigger render={<Button size="sm" className="font-semibold shadow-sm" />}>
+            <DialogTrigger
+              render={
+                <Button
+                  size="sm"
+                  className={
+                    isInzanTenant
+                      ? 'h-11 px-4 rounded-xl font-extrabold shadow-sm bg-emerald-600 hover:bg-emerald-700 text-white'
+                      : 'font-semibold shadow-sm'
+                  }
+                />
+              }
+            >
               <Plus className="mr-1.5 h-4 w-4" /> {t('members.add_member')}
             </DialogTrigger>
 
@@ -4851,30 +4856,36 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
               </div>
 
               {isInzanTenant && (
-                <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-6">
-                  <NationalIdVerificationControl
-                    client={null}
-                    nationalId={newMemberNationalId}
-                    onNationalIdChange={setNewMemberNationalId}
-                    scanUrl={newMemberIdScanUrl}
-                    onScanUrlChange={setNewMemberIdScanUrl}
-                    idPrefix="new-member-natid"
-                    required={false}
-                    requireIdNumber={false}
-                  />
-                  <CorporateDealSelector
-                    companies={corporateCompanies}
-                    selectedCompanyId={newMemberCorporateId}
-                    onSelectCompany={(comp) => {
-                      setNewMemberCorporateId(comp?.id || '');
-                      applyCorporateDealToPricing(comp, setEnrollPricing);
-                    }}
-                    onOpenManager={() => setIsCorporateManagerOpen(true)}
-                  />
+                <div className="mt-6">
+                  <PosOptionalExtrasDrawer
+                    title="Optional: National ID & Document Scan"
+                    clickHint="Click here to add National ID or Passport scan"
+                    icon={<FileText className="h-5 w-5" />}
+                    isActive={Boolean(newMemberNationalId.trim() || newMemberIdScanUrl)}
+                    badges={[
+                      ...(newMemberNationalId.trim()
+                        ? [{ label: 'National ID Added', tone: 'emerald' as const }]
+                        : []),
+                      ...(newMemberIdScanUrl
+                        ? [{ label: 'ID Scan Attached', tone: 'primary' as const }]
+                        : []),
+                    ]}
+                  >
+                    <NationalIdVerificationControl
+                      client={null}
+                      nationalId={newMemberNationalId}
+                      onNationalIdChange={setNewMemberNationalId}
+                      scanUrl={newMemberIdScanUrl}
+                      onScanUrlChange={setNewMemberIdScanUrl}
+                      idPrefix="new-member-natid"
+                      required={false}
+                      requireIdNumber={false}
+                    />
+                  </PosOptionalExtrasDrawer>
                 </div>
               )}
 
-              <div className="mt-8 p-5 rounded-2xl border border-dashed border-muted-foreground/30 bg-muted/10 space-y-3">
+              <div className="mt-6 p-5 rounded-2xl border border-dashed border-muted-foreground/30 bg-muted/10 space-y-3">
                 <label className="flex items-start gap-4 cursor-pointer">
                   <Checkbox
                     checked={newMemberLinked}
@@ -4919,16 +4930,18 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                   </div>
                 )}
               </div>
-              <div className="mt-6 p-6 rounded-2xl border border-emerald-500/20 bg-emerald-500/5 space-y-4">
-                <label className="flex items-center gap-3 cursor-pointer">
+              <div className="mt-6 p-5 sm:p-6 rounded-2xl border-2 border-emerald-500/30 bg-emerald-500/5 space-y-4">
+                <label className="flex items-center gap-3.5 cursor-pointer min-h-[48px]">
                   <Checkbox
                     checked={enrollInPackage}
                     onCheckedChange={(checked) => setEnrollInPackage(!!checked)}
-                    className="h-5 w-5 data-[state=checked]:bg-emerald-600 data-[state=checked]:border-emerald-600"
+                    className="h-6 w-6 data-[state=checked]:bg-emerald-600 data-[state=checked]:border-emerald-600"
                   />
                   <div>
-                    <p className="text-sm font-bold text-emerald-950 dark:text-emerald-300">
-                      Enroll in Package & Record Initial Payment (Walk-In / Direct Purchase)
+                    <p className="text-base font-extrabold text-emerald-950 dark:text-emerald-300">
+                      {isInzanTenant
+                        ? 'Click Here to Choose a Package & Record Payment Today'
+                        : 'Enroll in Package & Record Initial Payment (Walk-In / Direct Purchase)'}
                     </p>
                     <p className="text-xs text-muted-foreground">
                       Automatically assigns the membership or package, records payment in financials, and awards loyalty points.
@@ -4936,19 +4949,75 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                   </div>
                 </label>
 
-                {enrollInPackage && (
-                  <div className="pt-4 border-t border-emerald-500/20 space-y-4">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div className="space-y-2 sm:col-span-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Select Package *</Label>
-                          {isInzanTenant && newMemberCodePrefix && (
-                            <div className="flex items-center gap-2 text-[11px]">
+                {enrollInPackage && (isInzanTenant ? (() => {
+                  const enrollPkgObj = packages.find((p) => p.name === enrollPackageName);
+                  const isEnrollSgf = isSgfAcademyPackageName(enrollPackageName, enrollPkgObj?.category);
+                  const isEnrollPt = !isEnrollSgf && isPtPackageSelection(enrollPackageName);
+                  const showEnrollCoachStep = Boolean(enrollPackageName && (isEnrollSgf || isEnrollPt));
+                  const enrollPool = isEnrollSgf ? sgfInstructors : availableCoaches;
+                  const enrollGrossNum = enrollAmount
+                    ? Number(enrollAmount)
+                    : (enrollPkgObj?.price || 0);
+                  const enrollCalc = calculatePricing({
+                    grossAmount: enrollGrossNum,
+                    discountType: enrollPricing.discountType,
+                    discountValue: enrollPricing.discountValue ? Number(enrollPricing.discountValue) : undefined,
+                    amountPaid: enrollPricing.amountPaid ? Number(enrollPricing.amountPaid) : undefined,
+                    discountReasonText: enrollPricing.discountReasonText || enrollPricing.discountExplanation,
+                  });
+                  const activeEnrollTenders: PaymentTenderLeg[] =
+                    enrollTenders.length >= 2
+                      ? enrollTenders
+                      : [
+                          {
+                            method: (enrollTenders[0]?.method || enrollPaymentMethod || 'Cash') as any,
+                            amount: enrollCalc.amountPaid,
+                            ...(enrollTenders[0]?.instapayRef || enrollInstapayRef
+                              ? { instapayRef: enrollTenders[0]?.instapayRef || enrollInstapayRef }
+                              : {}),
+                          },
+                        ];
+                  const selectedCorpObj = corporateCompanies.find((c) => c.id === newMemberCorporateId) || null;
+                  const enrollDiscBadge = formatActiveDiscountBadge({
+                    discountType: enrollPricing.discountType,
+                    discountValue: enrollPricing.discountValue,
+                    discountAmount: enrollCalc.discountAmount,
+                    corporateName: selectedCorpObj ? (selectedCorpObj.code || selectedCorpObj.name) : null,
+                  });
+                  const todayStr = format(new Date(), 'yyyy-MM-dd');
+                  const updateEnrollPaidNow = (nextPaid: number) => {
+                    const clamped = Math.max(0, Math.min(enrollCalc.netAmount, Math.round(nextPaid * 100) / 100));
+                    setEnrollPricing((prev) => ({
+                      ...prev,
+                      amountPaid: String(clamped),
+                      allowPartialPayment: clamped < enrollCalc.netAmount,
+                    }));
+                    if (enrollTenders.length < 2) {
+                      setEnrollTenders((prev) => [
+                        {
+                          method: (prev[0]?.method || enrollPaymentMethod || 'Cash') as any,
+                          amount: clamped,
+                          ...(prev[0]?.instapayRef ? { instapayRef: prev[0].instapayRef } : {}),
+                        },
+                      ]);
+                    }
+                  };
+
+                  return (
+                    <div className="pt-4 border-t border-emerald-500/20 space-y-4">
+                      <DadProofStepCard
+                        stepNumber={1}
+                        title="Step 1: Choose Package & Start Date"
+                        subtitle="Pick the member's package below — price and expiry calculate automatically"
+                      >
+                        <div className="space-y-3">
+                          {newMemberCodePrefix && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                               <span
-                                className={`px-2 py-0.5 rounded-full font-semibold border ${
+                                className={`px-2.5 py-1 rounded-full font-bold border ${
                                   overrideAccountPkgFilter
                                     ? 'border-border text-muted-foreground bg-muted/40'
-                                    : 'border-emerald-500/40 text-emerald-400 bg-emerald-500/10'
+                                    : 'border-emerald-500/40 text-emerald-600 dark:text-emerald-300 bg-emerald-500/10'
                                 }`}
                               >
                                 {overrideAccountPkgFilter
@@ -4964,6 +5033,270 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                               </button>
                             </div>
                           )}
+
+                          <CascadingPackageSelector
+                            compact
+                            packages={enrollCandidatePackages}
+                            accountTypeHint={newMemberCodePrefix}
+                            selectedPackageName={enrollPackageName}
+                            initialCategory={newMemberCodePrefix === 'O' ? 'Junior Only' : (newMemberCategory || 'Adults')}
+                            initialBranch={newMemberBranch || 'All Branches'}
+                            branches={branches}
+                            onPackageSelect={(pkg) => {
+                              if (pkg) {
+                                setEnrollPackageName(pkg.name);
+                                const effectivePreviewPrefix =
+                                  isPrimaryGymMembershipPackage(pkg) && newMemberCodePrefix !== 'P'
+                                    ? null
+                                    : (newMemberCodePrefix || inferRecommendedAccountPrefix(pkg));
+                                const resolved = resolveInzanPackagePrice(pkg, null, {
+                                  forcedPrefix: effectivePreviewPrefix || null,
+                                });
+                                setEnrollAmount(String(resolved.effectivePrice));
+                              } else {
+                                setEnrollPackageName('');
+                              }
+                            }}
+                          />
+
+                          {enrollPackageName && (() => {
+                            const selPkg = dedupedVisiblePackages.find((p) => p.name === enrollPackageName);
+                            if (!selPkg) return null;
+                            const previewPrefix =
+                              isPrimaryGymMembershipPackage(selPkg) && newMemberCodePrefix !== 'P'
+                                ? ''
+                                : (newMemberCodePrefix || inferRecommendedAccountPrefix(selPkg) || '');
+                            const autoIdLabel =
+                              previewPrefix === 'Q'
+                                ? 'Auto-ID: Q-ID (SGF / Outsider · Outsider Rate)'
+                                : previewPrefix === 'O'
+                                  ? 'Auto-ID: O-ID (PT Youth / Kids)'
+                                  : previewPrefix === 'C'
+                                    ? 'Auto-ID: C-ID (Cure Clinic Physio)'
+                                    : previewPrefix === 'P'
+                                      ? 'Auto-ID: P-ID (Partner / Owner Family)'
+                                      : 'Auto-ID: Regular Numeric #ID (Full Gym Member)';
+                            return (
+                              <div className="inline-flex flex-wrap items-center gap-1.5 px-3 py-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-bold">
+                                {predictedMemberId && (
+                                  <span className="font-mono bg-emerald-500/20 px-2 py-0.5 rounded-full text-emerald-800 dark:text-emerald-200">
+                                    Predicted ID: {previewPrefix ? predictedMemberId : `#${predictedMemberId}`}
+                                  </span>
+                                )}
+                                <span>{autoIdLabel}</span>
+                              </div>
+                            );
+                          })()}
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <Label className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                                  Start Date
+                                </Label>
+                                <button
+                                  type="button"
+                                  onClick={() => setEnrollStartDate(todayStr)}
+                                  className={`px-3 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
+                                    enrollStartDate === todayStr
+                                      ? 'bg-emerald-600 text-white border-emerald-600'
+                                      : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                                  }`}
+                                >
+                                  Start Today
+                                </button>
+                              </div>
+                              <Input
+                                type="date"
+                                className="h-12 rounded-xl bg-background font-semibold"
+                                value={enrollStartDate}
+                                onChange={(e) => setEnrollStartDate(e.target.value)}
+                              />
+                            </div>
+
+                            <div className="space-y-2">
+                              <Label className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                                Package Price (LE)
+                              </Label>
+                              <Input
+                                type="number"
+                                placeholder="Amount in LE"
+                                className="h-12 rounded-xl bg-background font-mono font-black text-base"
+                                value={enrollAmount}
+                                onChange={(e) => setEnrollAmount(e.target.value)}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      </DadProofStepCard>
+
+                      {showEnrollCoachStep && (
+                        <DadProofStepCard
+                          stepNumber={2}
+                          accent={isEnrollSgf ? 'amber' : 'default'}
+                          title={
+                            isEnrollSgf
+                              ? 'Step 2: Choose SGF Instructor (Required) *'
+                              : 'Step 2: Choose Assigned Coach (PT)'
+                          }
+                          subtitle={
+                            isEnrollSgf
+                              ? 'Required for SGF Academy packages — showing SGF instructors only'
+                              : 'Select the INZAN PT coach assigned to this member'
+                          }
+                          rightSlot={
+                            isEnrollSgf ? (
+                              <Badge variant="outline" className="text-xs font-bold border-amber-500/50 text-amber-600 dark:text-amber-300">
+                                SGF Academy Only
+                              </Badge>
+                            ) : undefined
+                          }
+                        >
+                          <Select
+                            value={enrollCoachName || 'unassigned'}
+                            onValueChange={(val) => setEnrollCoachName(val === 'unassigned' ? '' : (val || ''))}
+                          >
+                            <SelectTrigger className="h-12 rounded-xl bg-background text-base font-bold">
+                              <SelectValue
+                                placeholder={isEnrollSgf ? 'Click here to select SGF Instructor *' : 'Click here to select Coach'}
+                              >
+                                {enrollCoachName && enrollCoachName !== 'unassigned'
+                                  ? enrollCoachName
+                                  : isEnrollSgf
+                                    ? 'Click here to select SGF Instructor *'
+                                    : 'Click here to select Coach (optional)'}
+                              </SelectValue>
+                            </SelectTrigger>
+                            <SelectContent>
+                              {!isEnrollSgf && <SelectItem value="unassigned">None / Unassigned</SelectItem>}
+                              {enrollPool.map((c) => (
+                                <SelectItem key={c.id} value={c.name} className="py-2.5 text-sm font-semibold">
+                                  {c.name}
+                                  {!isEnrollSgf && c.branch ? ` (${c.branch})` : ''}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </DadProofStepCard>
+                      )}
+
+                      <DadProofStepCard
+                        stepNumber={showEnrollCoachStep ? 3 : 2}
+                        title={`Step ${showEnrollCoachStep ? 3 : 2}: Enter Paid Amount & Payment Method`}
+                        subtitle="Tap Paid in Full or 50% Deposit, then tap Cash, Visa, or InstaPay"
+                      >
+                        <DadProofPaymentSummaryAndMethods
+                          grossAmount={enrollGrossNum}
+                          netAmount={enrollCalc.netAmount}
+                          discountAmount={enrollCalc.discountAmount}
+                          paidNow={enrollCalc.amountPaid}
+                          paidInputValue={enrollPricing.amountPaid === '' ? enrollCalc.netAmount : enrollPricing.amountPaid}
+                          remainingBalance={enrollCalc.remainingBalance}
+                          onPaidNowChange={updateEnrollPaidNow}
+                          tenders={activeEnrollTenders}
+                          onTendersChange={(nextLegs) => {
+                            setEnrollTenders(nextLegs);
+                            setEnrollPaymentMethod(nextLegs[0]?.method || 'Cash');
+                            setEnrollInstapayRef(nextLegs.find((l) => l.method === 'Instapay')?.instapayRef || '');
+                          }}
+                          installmentCount={enrollInstallmentCount}
+                          onInstallmentCountChange={setEnrollInstallmentCount}
+                          firstInstallmentDueDate={enrollFirstDueDate}
+                          onFirstInstallmentDueDateChange={setEnrollFirstDueDate}
+                          showInstallments
+                          sessionsLabel={
+                            enrollPkgObj
+                              ? enrollPkgObj.sessions === 0
+                                ? 'Unlimited'
+                                : String(enrollPkgObj.sessions)
+                              : undefined
+                          }
+                          endDateLabel={
+                            enrollPkgObj && enrollStartDate
+                              ? safeFormatDate(safeAddDays(enrollStartDate, enrollPkgObj.expiryDays), 'dd MMM yyyy')
+                              : undefined
+                          }
+                          paidInputId="enroll-dad-paid-input"
+                        />
+                      </DadProofStepCard>
+
+                      <PosOptionalExtrasDrawer
+                        title="Need a Discount or Corporate Deal? Click here"
+                        clickHint="Click here to apply Percentage / Fixed Discount or Corporate Partner deal"
+                        icon={<Tag className="h-5 w-5" />}
+                        isActive={Boolean(
+                          (enrollPricing.discountType && enrollPricing.discountType !== 'none') ||
+                          newMemberCorporateId
+                        )}
+                        badges={enrollDiscBadge ? [{ label: enrollDiscBadge, tone: 'amber' }] : []}
+                      >
+                        <CorporateDealSelector
+                          companies={corporateCompanies}
+                          selectedCompanyId={newMemberCorporateId}
+                          onSelectCompany={(comp) => {
+                            setNewMemberCorporateId(comp?.id || '');
+                            applyCorporateDealToPricing(comp, setEnrollPricing);
+                          }}
+                          onOpenManager={() => setIsCorporateManagerOpen(true)}
+                        />
+                        <PricingDiscountControls
+                          grossAmount={enrollGrossNum}
+                          value={enrollPricing}
+                          onChange={setEnrollPricing}
+                          canApplyDiscount={canApplyDiscount}
+                          showAmountPaid={false}
+                          showReason
+                          idPrefix="enroll"
+                        />
+                      </PosOptionalExtrasDrawer>
+
+                      <PosOptionalExtrasDrawer
+                        title="Receipt Number & Registration Notes (Optional)"
+                        clickHint="Click here to add paper receipt serial # or internal note"
+                        icon={<FileText className="h-5 w-5" />}
+                        isActive={Boolean(enrollReceiptSerial.trim() || enrollNotes.trim())}
+                        badges={[
+                          ...(enrollReceiptSerial.trim()
+                            ? [{ label: `Receipt: ${enrollReceiptSerial.trim()}`, tone: 'primary' as const }]
+                            : []),
+                          ...(enrollNotes.trim()
+                            ? [{ label: 'Note Added', tone: 'muted' as const }]
+                            : []),
+                        ]}
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          <div className="space-y-2">
+                            <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                              Receipt Number / Serial (Optional)
+                            </Label>
+                            <Input
+                              placeholder="e.g. REC-1049"
+                              className="h-12 rounded-xl bg-background"
+                              value={enrollReceiptSerial}
+                              onChange={(e) => setEnrollReceiptSerial(e.target.value)}
+                            />
+                          </div>
+                          <div className="space-y-2">
+                            <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                              Notes (Optional)
+                            </Label>
+                            <Input
+                              placeholder="Registration notes..."
+                              className="h-12 rounded-xl bg-background"
+                              value={enrollNotes}
+                              onChange={(e) => setEnrollNotes(e.target.value)}
+                            />
+                          </div>
+                        </div>
+                      </PosOptionalExtrasDrawer>
+                    </div>
+                  );
+                })() : (
+                  <div className="pt-4 border-t border-emerald-500/20 space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-2 sm:col-span-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Select Package *</Label>
                         </div>
                         <CascadingPackageSelector
                           compact
@@ -4976,47 +5309,12 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                           onPackageSelect={(pkg) => {
                             if (pkg) {
                               setEnrollPackageName(pkg.name);
-                              const effectivePreviewPrefix =
-                                isPrimaryGymMembershipPackage(pkg) && newMemberCodePrefix !== 'P'
-                                  ? null
-                                  : (newMemberCodePrefix || inferRecommendedAccountPrefix(pkg));
-                              const resolved = isInzanTenant
-                                ? resolveInzanPackagePrice(pkg, null, { forcedPrefix: effectivePreviewPrefix || null })
-                                : { effectivePrice: pkg.price };
-                              setEnrollAmount(String(resolved.effectivePrice));
+                              setEnrollAmount(String(pkg.price));
                             } else {
                               setEnrollPackageName('');
                             }
                           }}
                         />
-                        {isInzanTenant && enrollPackageName && (() => {
-                          const selPkg = dedupedVisiblePackages.find((p) => p.name === enrollPackageName);
-                          if (!selPkg) return null;
-                          const previewPrefix =
-                            isPrimaryGymMembershipPackage(selPkg) && newMemberCodePrefix !== 'P'
-                              ? ''
-                              : (newMemberCodePrefix || inferRecommendedAccountPrefix(selPkg) || '');
-                          const autoIdLabel =
-                            previewPrefix === 'Q'
-                              ? 'Auto-ID: Q-ID (SGF / Outsider · Outsider Rate)'
-                              : previewPrefix === 'O'
-                                ? 'Auto-ID: O-ID (PT Youth / Kids)'
-                                : previewPrefix === 'C'
-                                  ? 'Auto-ID: C-ID (Cure Clinic Physio)'
-                                  : previewPrefix === 'P'
-                                    ? 'Auto-ID: P-ID (Partner / Owner Family)'
-                                    : 'Auto-ID: Regular Numeric #ID (Full Gym Member)';
-                          return (
-                            <div className="inline-flex flex-wrap items-center gap-1.5 px-3 py-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold mt-1">
-                              {predictedMemberId && (
-                                <span className="font-mono bg-emerald-500/20 px-2 py-0.5 rounded-full text-emerald-800 dark:text-emerald-200">
-                                  Predicted ID: {previewPrefix ? predictedMemberId : `#${predictedMemberId}`}
-                                </span>
-                              )}
-                              <span>{autoIdLabel}</span>
-                            </div>
-                          );
-                        })()}
                       </div>
 
                       <div className="space-y-2">
@@ -5043,40 +5341,30 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                     </div>
 
                     {enrollPackageName && (() => {
-                      const enrollPkgObj = packages.find((p) => p.name === enrollPackageName);
-                      const isEnrollSgf =
-                        isInzanTenant && isSgfAcademyPackageName(enrollPackageName, enrollPkgObj?.category);
-                      const isEnrollPt = !isEnrollSgf && isPtPackageSelection(enrollPackageName);
-                      if (!isEnrollSgf && !isEnrollPt) return null;
-                      const enrollPool = isEnrollSgf ? sgfInstructors : availableCoaches;
+                      const isEnrollPt = isPtPackageSelection(enrollPackageName);
+                      if (!isEnrollPt) return null;
                       return (
                         <div className="space-y-2">
                           <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                            {isEnrollSgf ? 'SGF Instructor (Required) *' : 'Assigned Coach (PT)'}
+                            Assigned Coach (PT)
                           </Label>
                           <Select
                             value={enrollCoachName || 'unassigned'}
                             onValueChange={(val) => setEnrollCoachName(val === 'unassigned' ? '' : (val || ''))}
                           >
                             <SelectTrigger className="h-11 rounded-xl bg-background/80">
-                              <SelectValue
-                                placeholder={
-                                  isEnrollSgf ? 'Select SGF Instructor *' : 'Select Coach (optional)'
-                                }
-                              >
+                              <SelectValue placeholder="Select Coach (optional)">
                                 {enrollCoachName && enrollCoachName !== 'unassigned'
                                   ? enrollCoachName
-                                  : isEnrollSgf
-                                    ? 'Select SGF Instructor *'
-                                    : 'Select Coach (optional)'}
+                                  : 'Select Coach (optional)'}
                               </SelectValue>
                             </SelectTrigger>
                             <SelectContent>
-                              {!isEnrollSgf && <SelectItem value="unassigned">None / Unassigned</SelectItem>}
-                              {enrollPool.map((c) => (
+                              <SelectItem value="unassigned">None / Unassigned</SelectItem>
+                              {availableCoaches.map((c) => (
                                 <SelectItem key={c.id} value={c.name}>
                                   {c.name}
-                                  {!isEnrollSgf && c.branch ? ` (${c.branch})` : ''}
+                                  {c.branch ? ` (${c.branch})` : ''}
                                 </SelectItem>
                               ))}
                             </SelectContent>
@@ -5085,7 +5373,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                       );
                     })()}
 
-                    {enrollInPackage && (() => {
+                    {(() => {
                       const enrollGrossNum = enrollAmount ? Number(enrollAmount) : (packages.find(p => p.name === enrollPackageName)?.price || 0);
                       const enrollCalc = calculatePricing({
                         grossAmount: enrollGrossNum,
@@ -5166,7 +5454,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                       </div>
                     </div>
                   </div>
-                )}
+                ))}
               </div>
               <div className="mt-6 space-y-3">
                 <ActionProgressBar
@@ -9837,32 +10125,455 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
         <DialogContent className="w-[95vw] sm:max-w-2xl md:max-w-3xl lg:max-w-4xl max-h-[90vh] overflow-y-auto rounded-3xl p-6 md:p-8">
           <DialogHeader>
             <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
-              <DialogTitle className="text-xl md:text-2xl font-bold flex items-center gap-2.5">
+              <DialogTitle className="text-xl md:text-2xl font-extrabold flex items-center gap-2.5">
                 <RotateCcw className="h-6 w-6 text-emerald-600" />
-                Renew Package
+                {isInzanTenant ? 'Renew Member Package' : 'Renew Package'}
               </DialogTitle>
-              {isInzanTenant && (
-                <div className="inline-flex rounded-lg border bg-muted/60 p-0.5 text-[11px] font-bold">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = findMemberById(renewDialogClientId);
-                      setRenewDialogClientId(null);
-                      if (target) {
-                        setSimpleWizardClient(target);
-                        setSimpleWizardOpen(true);
-                      }
-                    }}
-                    className="px-2.5 py-1 rounded-md text-muted-foreground hover:text-foreground cursor-pointer"
-                  >
-                    Simple Mode (Fast)
-                  </button>
-                  <span className="px-2.5 py-1 rounded-md bg-primary text-primary-foreground">Advanced Mode</span>
-                </div>
-              )}
             </div>
           </DialogHeader>
 
+          {isInzanTenant ? (
+            (() => {
+              const renewClient = renewDialogClientId ? findMemberById(renewDialogClientId) : null;
+              if (!renewClient) return null;
+              const resolvedClientRep = resolveClientSalesRep(renewClient, users, currentUser);
+              const isRepLocked = resolvedClientRep.hasAssignedRep;
+              const canReassign = canReassignMemberSalesRep(currentUser);
+              const selectableReps = users.filter(
+                (u) =>
+                  (isAssignableSalesUser(u) && u.status !== 'nonworking') ||
+                  u.id === renewSalesRep ||
+                  (currentUser && u.id === currentUser.id && u.role !== 'client')
+              );
+              const hasSelectedUser =
+                renewSalesRep === 'unassigned' || selectableReps.some((u) => u.id === renewSalesRep);
+              const rawRepLabel =
+                renewSalesRep === 'unassigned'
+                  ? resolvedClientRep.repName || 'Unassigned'
+                  : users.find((u) => u.id === renewSalesRep)?.name ||
+                    users.find((u) => u.id === renewSalesRep)?.email ||
+                    (renewSalesRep === resolvedClientRep.repId ? resolvedClientRep.repName : renewSalesRep);
+              const selectedRepLabel = formatCleanSalesRepLabel(rawRepLabel);
+
+              const currentMatchingPkg = renewClient.packageType
+                ? findMatchingPackage(renewClient.packageType)
+                : undefined;
+              const currentMatchEffectivePrice = currentMatchingPkg
+                ? resolveInzanPackagePrice(currentMatchingPkg, renewClient).effectivePrice
+                : 0;
+              const lastExpiryStr = renewClient.membershipExpiry
+                ? safeFormatDate(renewClient.membershipExpiry, 'dd MMM yyyy')
+                : 'N/A';
+
+              const todayStr = format(new Date(), 'yyyy-MM-dd');
+              const expStr = renewClient.membershipExpiry ? String(renewClient.membershipExpiry).slice(0, 10) : '';
+              const isExpFuture = Boolean(expStr && expStr > todayStr);
+
+              const pkg = findMatchingPackage(renewPkgName) || null;
+              const effectiveGross = pkg ? resolveInzanPackagePrice(pkg, renewClient).effectivePrice : 0;
+              const endDate =
+                pkg && renewStartDate
+                  ? safeFormatDate(safeAddDays(renewStartDate, pkg.expiryDays), 'dd MMM yyyy')
+                  : 'Select package first';
+              const renewCalc = calculatePricing({
+                grossAmount: effectiveGross,
+                discountType: renewPricing.discountType,
+                discountValue: renewPricing.discountValue ? Number(renewPricing.discountValue) : undefined,
+                amountPaid: renewPricing.amountPaid !== '' ? Number(renewPricing.amountPaid) : undefined,
+              });
+
+              const isRenewSgf = Boolean(pkg && isSgfAcademyPackageName(pkg.name, pkg.category));
+              const isRenewPt = Boolean(pkg && !isRenewSgf && isPtPackageSelection(pkg.name));
+              const showRenewCoachStep = Boolean(pkg && (isRenewSgf || isRenewPt));
+              const coachPool = isRenewSgf ? sgfInstructors : availableCoaches;
+              const validSelectedCoach = coachPool.find(
+                (c) =>
+                  c.name.toLowerCase() === (renewCoachName || '').toLowerCase() ||
+                  c.id === renewCoachName
+              );
+
+              const activeRenewTenders: PaymentTenderLeg[] =
+                renewTenders.length >= 2
+                  ? renewTenders
+                  : [
+                      {
+                        method: (renewTenders[0]?.method || renewPaymentMethod || 'Cash') as any,
+                        amount: renewCalc.amountPaid,
+                        ...(renewTenders[0]?.instapayRef
+                          ? { instapayRef: renewTenders[0].instapayRef }
+                          : renewInstapayRef
+                            ? { instapayRef: renewInstapayRef }
+                            : {}),
+                      },
+                    ];
+
+              const updatePaidNow = (nextPaid: number) => {
+                const clamped = Math.max(0, Math.min(renewCalc.netAmount, Math.round(nextPaid * 100) / 100));
+                setRenewPricing((prev) => ({
+                  ...prev,
+                  amountPaid: String(clamped),
+                  allowPartialPayment: clamped < renewCalc.netAmount,
+                }));
+                if (renewTenders.length < 2) {
+                  setRenewTenders((prev) => [
+                    {
+                      method: (prev[0]?.method || renewPaymentMethod || 'Cash') as any,
+                      amount: clamped,
+                      ...(prev[0]?.instapayRef ? { instapayRef: prev[0].instapayRef } : {}),
+                    },
+                  ]);
+                }
+              };
+
+              const selectedCorpObj = corporateCompanies.find((c) => c.id === renewCorporateId) || null;
+              const renewDiscBadge = formatActiveDiscountBadge({
+                discountType: renewPricing.discountType,
+                discountValue: renewPricing.discountValue,
+                discountAmount: renewCalc.discountAmount,
+                corporateName: selectedCorpObj ? (selectedCorpObj.code || selectedCorpObj.name) : null,
+              });
+
+              return (
+                <div className="py-2 space-y-4">
+                  {/* Member Summary Strip */}
+                  <div className="rounded-2xl border border-border/70 bg-muted/40 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                      <span>
+                        Member: <strong className="text-foreground font-extrabold">{renewClient.name}</strong>{' '}
+                        <span className="font-mono text-muted-foreground">
+                          (#{getPreferredMemberCode(renewClient, true) || renewClient.memberId || 'N/A'})
+                        </span>
+                      </span>
+                      {renewClient.packageType && (
+                        <span>
+                          Current: <strong className="text-foreground font-bold">{renewClient.packageType}</strong>
+                        </span>
+                      )}
+                    </div>
+                    <span>
+                      Last Expiry: <strong className="text-rose-500 font-bold">{lastExpiryStr}</strong>
+                    </span>
+                  </div>
+
+                  {/* Step 1: Member & Package */}
+                  <DadProofStepCard
+                    stepNumber={1}
+                    title="Step 1: Choose Package & Start Date"
+                    subtitle={
+                      currentMatchingPkg
+                        ? 'Tap the green button for 1-click renewal, or search any package below'
+                        : 'Select the package to renew below'
+                    }
+                  >
+                    {currentMatchingPkg && (
+                      renewPkgName === currentMatchingPkg.name ? (
+                        <div className="w-full min-h-[52px] px-4 py-3 rounded-2xl border-2 border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-extrabold text-sm sm:text-base flex items-center justify-between gap-2">
+                          <span>
+                            ✓ Renewing Same Package: {currentMatchingPkg.name}
+                          </span>
+                          <span className="font-mono font-black">
+                            {currentMatchEffectivePrice.toLocaleString()} LE
+                          </span>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenewPkgName(currentMatchingPkg.name);
+                            setRenewPricing((prev) => ({ ...prev, amountPaid: '', allowPartialPayment: false }));
+                            setRenewTenders([
+                              { method: renewTenders[0]?.method || 'Cash', amount: currentMatchEffectivePrice },
+                            ]);
+                          }}
+                          className="w-full min-h-[56px] px-4 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm sm:text-base shadow-md transition flex flex-wrap items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <RotateCcw className="h-5 w-5 shrink-0" />
+                          <span>
+                            Click Here: Renew Same Package — {currentMatchingPkg.name} ({currentMatchEffectivePrice.toLocaleString()} LE)
+                          </span>
+                        </button>
+                      )
+                    )}
+
+                    <CascadingPackageSelector
+                      packages={visiblePackages}
+                      selectedPackageName={renewPkgName}
+                      initialCategory={renewClient.memberCategory || renewClient.category || 'Adults'}
+                      initialBranch={renewClient.branch || 'All Branches'}
+                      branches={branches}
+                      onPackageSelect={(selPkg) => {
+                        if (selPkg) {
+                          setRenewPkgName(selPkg.name);
+                          const resolved = resolveInzanPackagePrice(selPkg, renewClient);
+                          setRenewPricing((prev) => ({ ...prev, amountPaid: '', allowPartialPayment: false }));
+                          setRenewTenders([
+                            { method: renewTenders[0]?.method || 'Cash', amount: resolved.effectivePrice },
+                          ]);
+                        }
+                      }}
+                    />
+
+                    {pkg && getUpgradableAccountPrefix(renewClient) && isPrimaryGymMembershipPackage(pkg) && (
+                      <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-300 font-medium">
+                        ✨ <strong>Auto-Upgrade to Gym Member:</strong> Completing this renewal will assign a new Numeric Gym Member <strong>#ID</strong>, preserve <strong>#{getPreferredMemberCode(renewClient) || renewClient.memberId}</strong> in secondary barcodes, and unlock <strong>Member Rates</strong> on future SGF &amp; Class packages.
+                      </div>
+                    )}
+
+                    <div className="space-y-2 pt-1">
+                      <Label className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                        When Should the Renewal Start?
+                      </Label>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setRenewStartDate(todayStr)}
+                          className={`min-h-[48px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold border transition cursor-pointer ${
+                            renewStartDate === todayStr
+                              ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                              : 'bg-background text-foreground border-border hover:bg-muted'
+                          }`}
+                        >
+                          Start Today ({safeFormatDate(todayStr, 'dd MMM')})
+                        </button>
+                        {isExpFuture && (
+                          <button
+                            type="button"
+                            onClick={() => setRenewStartDate(expStr)}
+                            className={`min-h-[48px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold border transition cursor-pointer ${
+                              renewStartDate === expStr
+                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                                : 'bg-background text-foreground border-border hover:bg-muted'
+                            }`}
+                          >
+                            After Expiry ({safeFormatDate(expStr, 'dd MMM')})
+                          </button>
+                        )}
+                        <Input
+                          type="date"
+                          className={`h-12 rounded-xl font-semibold ${isExpFuture ? '' : 'sm:col-span-2'}`}
+                          value={renewStartDate}
+                          onChange={(e) => setRenewStartDate(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  </DadProofStepCard>
+
+                  {/* Step 2: Instructor / Coach (Auto-shown ONLY when SGF or PT package is picked) */}
+                  {showRenewCoachStep && (
+                    <DadProofStepCard
+                      stepNumber={2}
+                      accent={isRenewSgf ? 'amber' : 'default'}
+                      title={
+                        isRenewSgf
+                          ? 'Step 2: Choose SGF Instructor (Required) *'
+                          : 'Step 2: Choose Assigned Coach (PT)'
+                      }
+                      subtitle={
+                        isRenewSgf
+                          ? 'Required for every SGF renewal — showing SGF instructors only'
+                          : 'Select the INZAN PT coach for this renewal'
+                      }
+                      rightSlot={
+                        isRenewSgf ? (
+                          <Badge variant="outline" className="text-xs font-bold border-amber-500/50 text-amber-600 dark:text-amber-300">
+                            SGF Academy Only
+                          </Badge>
+                        ) : undefined
+                      }
+                    >
+                      <Select
+                        value={validSelectedCoach ? validSelectedCoach.name : 'unassigned'}
+                        onValueChange={(val) =>
+                          setRenewCoachName(val === 'unassigned' ? '' : val || '')
+                        }
+                      >
+                        <SelectTrigger className="h-12 rounded-xl bg-background text-base font-bold">
+                          <SelectValue
+                            placeholder={
+                              isRenewSgf
+                                ? 'Click here to select SGF Instructor *'
+                                : 'Click here to select INZAN Coach'
+                            }
+                          >
+                            {validSelectedCoach
+                              ? validSelectedCoach.name
+                              : isRenewSgf
+                                ? 'Click here to select SGF Instructor *'
+                                : 'Click here to select INZAN Coach'}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          {!isRenewSgf && <SelectItem value="unassigned">Unassigned</SelectItem>}
+                          {coachPool.map((c) => (
+                            <SelectItem key={c.id} value={c.name} className="py-2.5 text-sm font-semibold">
+                              {c.name}
+                              {!isRenewSgf && c.branch ? ` (${c.branch})` : ''}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </DadProofStepCard>
+                  )}
+
+                  {/* Step 2/3: Payment & Method */}
+                  <DadProofStepCard
+                    stepNumber={showRenewCoachStep ? 3 : 2}
+                    title={`Step ${showRenewCoachStep ? 3 : 2}: Enter Paid Amount & Payment Method`}
+                    subtitle="Tap Paid in Full or 50% Deposit, then tap Cash, Visa, or InstaPay"
+                  >
+                    {!pkg && (
+                      <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-700 dark:text-amber-300 font-semibold">
+                        👆 Choose a package in Step 1 first (or click the green <strong>Renew Same Package</strong> button above).
+                      </div>
+                    )}
+                    <DadProofPaymentSummaryAndMethods
+                      grossAmount={effectiveGross}
+                      netAmount={renewCalc.netAmount}
+                      discountAmount={renewCalc.discountAmount}
+                      paidNow={renewCalc.amountPaid}
+                      paidInputValue={renewPricing.amountPaid === '' ? renewCalc.netAmount : renewPricing.amountPaid}
+                      remainingBalance={renewCalc.remainingBalance}
+                      onPaidNowChange={updatePaidNow}
+                      tenders={activeRenewTenders}
+                      onTendersChange={(nextLegs) => {
+                        setRenewTenders(nextLegs);
+                        setRenewPaymentMethod(nextLegs[0]?.method || 'Cash');
+                        setRenewInstapayRef(nextLegs.find((l) => l.method === 'Instapay')?.instapayRef || '');
+                      }}
+                      installmentCount={renewInstallmentCount}
+                      onInstallmentCountChange={setRenewInstallmentCount}
+                      firstInstallmentDueDate={renewFirstDueDate}
+                      onFirstInstallmentDueDateChange={setRenewFirstDueDate}
+                      showInstallments
+                      walletBalance={Number(renewClient.walletBalance || 0)}
+                      sessionsLabel={pkg ? (pkg.sessions === 0 ? 'Unlimited' : String(pkg.sessions)) : '—'}
+                      endDateLabel={endDate}
+                      canApplyDiscount={canApplyDiscount}
+                      onConvertRemainingToDiscount={() => {
+                        const nextDisc = Math.round((renewCalc.discountAmount + renewCalc.remainingBalance) * 100) / 100;
+                        setRenewPricing((prev) => ({
+                          ...prev,
+                          discountType: 'amount',
+                          discountValue: String(nextDisc),
+                          amountPaid: '',
+                          allowPartialPayment: false,
+                        }));
+                      }}
+                      paidInputId="renew-paid-input"
+                    />
+                  </DadProofStepCard>
+
+                  {/* Optional Collapsible Drawer 1: Discount or Corporate Deal */}
+                  <PosOptionalExtrasDrawer
+                    title="Need a Discount or Corporate Deal? Click here"
+                    clickHint="Click here to apply a Percentage / Fixed Discount or Corporate Partner deal"
+                    icon={<Tag className="h-5 w-5" />}
+                    isActive={Boolean(
+                      (renewPricing.discountType && renewPricing.discountType !== 'none') ||
+                      renewCorporateId
+                    )}
+                    badges={renewDiscBadge ? [{ label: renewDiscBadge, tone: 'amber' }] : []}
+                  >
+                    <CorporateDealSelector
+                      companies={corporateCompanies}
+                      selectedCompanyId={renewCorporateId}
+                      onSelectCompany={(comp) => {
+                        setRenewCorporateId(comp?.id || '');
+                        applyCorporateDealToPricing(comp, setRenewPricing);
+                      }}
+                      onOpenManager={() => setIsCorporateManagerOpen(true)}
+                    />
+                    <PricingDiscountControls
+                      grossAmount={effectiveGross}
+                      value={renewPricing}
+                      onChange={setRenewPricing}
+                      canApplyDiscount={canApplyDiscount}
+                      showAmountPaid={false}
+                      showReason
+                      idPrefix="renew"
+                    />
+                  </PosOptionalExtrasDrawer>
+
+                  {/* Optional Collapsible Drawer 2: National ID, Sales Rep & Receipt Note */}
+                  <PosOptionalExtrasDrawer
+                    title="National ID, Sales Rep & Receipt Note"
+                    clickHint="Click here to view or edit Sales Rep, Receipt Serial / Notes, or National ID"
+                    icon={<User className="h-5 w-5" />}
+                    badges={[
+                      {
+                        label: `Sales Rep: ${selectedRepLabel}${isRepLocked && !canReassign ? ' 🔒' : ''}`,
+                        tone: 'primary',
+                      },
+                      ...(renewNotes.trim() ? [{ label: 'Note Added', tone: 'amber' as const }] : []),
+                      ...(renewNationalId.trim() || renewClient.nationalId
+                        ? [{ label: 'ID on File', tone: 'emerald' as const }]
+                        : []),
+                    ]}
+                  >
+                    <div className="space-y-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label className="text-sm font-bold">Sales Representative</Label>
+                          {isRepLocked && (
+                            <Badge variant="outline" className="text-[10px] text-amber-500 border-amber-500/30">
+                              🔒 Locked to Assigned Rep
+                            </Badge>
+                          )}
+                        </div>
+                        <Select
+                          value={renewSalesRep}
+                          disabled={isRepLocked && !canReassign}
+                          onValueChange={(val) => val && setRenewSalesRep(val)}
+                        >
+                          <SelectTrigger className="h-12 rounded-xl disabled:opacity-70 disabled:cursor-not-allowed">
+                            <SelectValue placeholder="Select Sales Rep">{selectedRepLabel}</SelectValue>
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="unassigned">Unassigned</SelectItem>
+                            {!hasSelectedUser && (
+                              <SelectItem value={renewSalesRep}>{selectedRepLabel}</SelectItem>
+                            )}
+                            {selectableReps.map((rep) => (
+                              <SelectItem key={rep.id} value={rep.id}>
+                                {rep.name || rep.email || 'Unknown User'}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        {isRepLocked && !canReassign && (
+                          <p className="text-[11px] text-muted-foreground">
+                            Member is locked to assigned sales rep. Only the Sales Manager can reassign.
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label className="text-sm font-bold">Receipt Serial / Renewal Notes (Optional)</Label>
+                        <Input
+                          value={renewNotes}
+                          onChange={(e) => setRenewNotes(e.target.value)}
+                          placeholder="e.g. Receipt # or renewal note"
+                          className="h-12 rounded-xl text-sm"
+                        />
+                      </div>
+
+                      <NationalIdVerificationControl
+                        client={renewClient}
+                        nationalId={renewNationalId}
+                        onNationalIdChange={setRenewNationalId}
+                        scanUrl={renewIdScanUrl}
+                        onScanUrlChange={setRenewIdScanUrl}
+                        idPrefix="renew-natid"
+                        required={false}
+                        requireIdNumber={false}
+                      />
+                    </div>
+                  </PosOptionalExtrasDrawer>
+                </div>
+              );
+            })()
+          ) : (
+          <>
           <div className="bg-emerald-500/5 border border-emerald-500/20 rounded-2xl p-3.5 my-2 text-xs text-muted-foreground flex items-start gap-2.5">
             <RotateCcw className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
             <div>
@@ -9938,11 +10649,8 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                         onPackageSelect={(pkg) => {
                           if (pkg) {
                             setRenewPkgName(pkg.name);
-                            const resolved = isInzanTenant
-                              ? resolveInzanPackagePrice(pkg, renewClient)
-                              : { effectivePrice: pkg.price };
                             setRenewPricing((prev) => ({ ...prev, amountPaid: '', allowPartialPayment: false }));
-                            setRenewTenders([{ method: renewTenders[0]?.method || 'Cash', amount: resolved.effectivePrice }]);
+                            setRenewTenders([{ method: renewTenders[0]?.method || 'Cash', amount: pkg.price }]);
                           }
                         }}
                       />
@@ -9995,40 +10703,13 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                     onChange={e => setRenewStartDate(e.target.value)}
                   />
                 </div>
-
-                {isInzanTenant && (
-                  <div className="space-y-3 pt-1">
-                    <NationalIdVerificationControl
-                      client={findMemberById(renewDialogClientId) || null}
-                      nationalId={renewNationalId}
-                      onNationalIdChange={setRenewNationalId}
-                      scanUrl={renewIdScanUrl}
-                      onScanUrlChange={setRenewIdScanUrl}
-                      idPrefix="renew-natid"
-                      required={false}
-                      requireIdNumber={false}
-                    />
-                    <CorporateDealSelector
-                      companies={corporateCompanies}
-                      selectedCompanyId={renewCorporateId}
-                      onSelectCompany={(comp) => {
-                        setRenewCorporateId(comp?.id || '');
-                        applyCorporateDealToPricing(comp, setRenewPricing);
-                      }}
-                      onOpenManager={() => setIsCorporateManagerOpen(true)}
-                    />
-                  </div>
-                )}
               </div>
 
               {/* Right Column: Package Cost / Paid / Unpaid Summary & Multi-Method Payments */}
               <div className="space-y-4">
                 {(() => {
                   const pkg = findMatchingPackage(renewPkgName) || null;
-                  const renewClientObj = renewDialogClientId ? findMemberById(renewDialogClientId) : null;
-                  const effectiveGross = pkg
-                    ? (isInzanTenant ? resolveInzanPackagePrice(pkg, renewClientObj).effectivePrice : pkg.price)
-                    : 0;
+                  const effectiveGross = pkg ? pkg.price : 0;
                   const endDate =
                     pkg && renewStartDate
                       ? safeFormatDate(safeAddDays(renewStartDate, pkg.expiryDays), 'dd MMM yyyy')
@@ -10076,11 +10757,6 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                       {!pkg && (
                         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300 font-medium">
                           Select a package on the left (or click <strong>Quick Renew Same Package</strong> above) to auto-fill Package Cost &amp; End Date.
-                        </div>
-                      )}
-                      {pkg && isInzanTenant && renewClientObj && getUpgradableAccountPrefix(renewClientObj) && isPrimaryGymMembershipPackage(pkg) && (
-                        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300 font-medium">
-                          ✨ <strong>Auto-Upgrade to Gym Member:</strong> Completing this renewal will assign a new Numeric Gym Member <strong>#ID</strong>, preserve <strong>#{getPreferredMemberCode(renewClientObj) || renewClientObj.memberId}</strong> in secondary barcodes, and unlock <strong>Member Rates</strong> on all future SGF &amp; Class packages.
                         </div>
                       )}
 
@@ -10167,7 +10843,6 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                         </div>
                       </div>
 
-                      {/* Multi-Method Split Payment Builder (+ More button & 50/50 Cash + Visa) */}
                       <SplitTenderBuilder
                         totalDue={renewCalc.netAmount}
                         paidNow={renewCalc.amountPaid}
@@ -10196,8 +10871,6 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                       {(() => {
                         const client = findMemberById(renewDialogClientId);
                         const resolvedClientRep = resolveClientSalesRep(client, users, currentUser);
-                        const isRepLocked = isInzanTenant && resolvedClientRep.hasAssignedRep;
-                        const canReassign = isInzanTenant ? canReassignMemberSalesRep(currentUser) : true;
                         const selectableReps = users.filter(
                           u =>
                             (isAssignableSalesUser(u) && u.status !== 'nonworking') ||
@@ -10211,28 +10884,17 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                             : (users.find(u => u.id === renewSalesRep)?.name ||
                                 users.find(u => u.id === renewSalesRep)?.email ||
                                 (renewSalesRep === resolvedClientRep.repId ? resolvedClientRep.repName : renewSalesRep));
-                        const selectedRepLabel = String(rawRepLabel || '').startsWith('redgits-')
-                          ? String(rawRepLabel)
-                              .replace(/^redgits-(?:rep|staff)-/i, '')
-                              .replace(/-/g, ' ')
-                              .replace(/\b\w/g, (ch) => ch.toUpperCase())
-                          : rawRepLabel;
+                        const selectedRepLabel = formatCleanSalesRepLabel(rawRepLabel);
                         return (
                           <div className="space-y-1.5">
                             <div className="flex items-center justify-between">
                               <Label className="text-sm font-semibold">Sales Representative</Label>
-                              {isRepLocked && (
-                                <Badge variant="outline" className="text-[10px] text-amber-500 border-amber-500/30">
-                                  🔒 Locked to Assigned Rep
-                                </Badge>
-                              )}
                             </div>
                             <Select
                               value={renewSalesRep}
-                              disabled={isRepLocked && !canReassign}
                               onValueChange={(val) => val && setRenewSalesRep(val)}
                             >
-                              <SelectTrigger className="h-11 rounded-xl disabled:opacity-70 disabled:cursor-not-allowed">
+                              <SelectTrigger className="h-11 rounded-xl">
                                 <SelectValue placeholder="Select Sales Rep">
                                   {selectedRepLabel}
                                 </SelectValue>
@@ -10247,11 +10909,6 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                                 ))}
                               </SelectContent>
                             </Select>
-                            {isRepLocked && !canReassign && (
-                              <p className="text-[10px] text-muted-foreground">
-                                Member is locked to assigned sales rep. Only the Sales Manager can reassign.
-                              </p>
-                            )}
                           </div>
                         );
                       })()}
@@ -10276,34 +10933,15 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                         />
                       </div>
 
-                      {pkg && (() => {
-                        const isRenewSgf =
-                          isInzanTenant && isSgfAcademyPackageName(pkg.name, pkg.category);
-                        const isRenewPt = !isRenewSgf && isPtPackageSelection(pkg.name);
-                        if (!isRenewSgf && !isRenewPt) return null;
-                        const pool = isRenewSgf ? sgfInstructors : availableCoaches;
-                        const validSelected = pool.find(
+                      {pkg && isPtPackageSelection(pkg.name) && (() => {
+                        const validSelected = availableCoaches.find(
                           (c) =>
                             c.name.toLowerCase() === (renewCoachName || '').toLowerCase() ||
                             c.id === renewCoachName
                         );
                         return (
                           <div className="space-y-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3">
-                            <div className="flex items-center justify-between gap-2">
-                              <Label className="text-xs font-bold">
-                                {isRenewSgf
-                                  ? 'SGF Instructor (Required) *'
-                                  : 'Assigned Coach (PT)'}
-                              </Label>
-                              {isRenewSgf && (
-                                <Badge
-                                  variant="outline"
-                                  className="text-[10px] border-amber-500/40 text-amber-500"
-                                >
-                                  SGF Academy Only
-                                </Badge>
-                              )}
-                            </div>
+                            <Label className="text-xs font-bold">Assigned Coach (PT)</Label>
                             <Select
                               value={validSelected ? validSelected.name : 'unassigned'}
                               onValueChange={(val) =>
@@ -10311,28 +10949,16 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                               }
                             >
                               <SelectTrigger className="h-11 rounded-xl bg-background">
-                                <SelectValue
-                                  placeholder={
-                                    isRenewSgf
-                                      ? 'Select SGF Instructor *'
-                                      : 'Select INZAN Coach'
-                                  }
-                                >
-                                  {validSelected
-                                    ? validSelected.name
-                                    : isRenewSgf
-                                      ? 'Select SGF Instructor *'
-                                      : 'Select INZAN Coach'}
+                                <SelectValue placeholder="Select Coach">
+                                  {validSelected ? validSelected.name : 'Select Coach'}
                                 </SelectValue>
                               </SelectTrigger>
                               <SelectContent>
-                                {!isRenewSgf && (
-                                  <SelectItem value="unassigned">Unassigned</SelectItem>
-                                )}
-                                {pool.map((c) => (
+                                <SelectItem value="unassigned">Unassigned</SelectItem>
+                                {availableCoaches.map((c) => (
                                   <SelectItem key={c.id} value={c.name}>
                                     {c.name}
-                                    {!isRenewSgf && c.branch ? ` (${c.branch})` : ''}
+                                    {c.branch ? ` (${c.branch})` : ''}
                                   </SelectItem>
                                 ))}
                               </SelectContent>
@@ -10346,6 +10972,8 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
               </div>
             </div>
           </div>
+          </>
+          )}
 
           <ActionProgressBar
             active={isSubmittingMemberAction}
@@ -10358,7 +10986,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
             <Button
               variant="outline"
               disabled={isSubmittingMemberAction}
-              className="flex-1 rounded-xl h-11"
+              className={`rounded-xl font-bold ${isInzanTenant ? 'sm:w-36 h-14 text-base' : 'flex-1 h-11'}`}
               onClick={() => {
                 setRenewDialogClientId(null);
                 setRenewPkgName('');
@@ -10375,11 +11003,15 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
               Cancel
             </Button>
             <Button
-              className="flex-1 rounded-xl font-bold h-11 bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
+              className={`flex-1 rounded-xl font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm ${isInzanTenant ? 'h-14 text-base sm:text-lg' : 'h-11'}`}
               disabled={!renewPkgName || isSubmittingMemberAction}
               onClick={handleRenewPackage}
             >
-              {isSubmittingMemberAction ? 'Processing…' : 'Confirm Renewal'}
+              {isSubmittingMemberAction
+                ? 'Processing…'
+                : isInzanTenant
+                  ? 'Complete & Record Renewal Payment'
+                  : 'Confirm Renewal'}
             </Button>
           </div>
         </DialogContent>
@@ -10403,32 +11035,443 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
         <DialogContent className="w-[95vw] sm:max-w-2xl md:max-w-3xl lg:max-w-4xl max-h-[90vh] overflow-y-auto rounded-3xl p-6 md:p-8">
           <DialogHeader>
             <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
-              <DialogTitle className="text-xl md:text-2xl font-bold flex items-center gap-2.5">
+              <DialogTitle className="text-xl md:text-2xl font-extrabold flex items-center gap-2.5">
                 <Plus className="h-6 w-6 text-emerald-600" />
-                Add Package & Record Payment
+                Add Package &amp; Record Payment
               </DialogTitle>
-              {isInzanTenant && (
-                <div className="inline-flex rounded-lg border bg-muted/60 p-0.5 text-[11px] font-bold">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = findMemberById(addPackageDialogClientId);
-                      setAddPackageDialogClientId(null);
-                      if (target) {
-                        setSimpleWizardClient(target);
-                        setSimpleWizardOpen(true);
-                      }
-                    }}
-                    className="px-2.5 py-1 rounded-md text-muted-foreground hover:text-foreground cursor-pointer"
-                  >
-                    Simple Mode (Fast)
-                  </button>
-                  <span className="px-2.5 py-1 rounded-md bg-primary text-primary-foreground">Advanced Mode</span>
-                </div>
-              )}
             </div>
           </DialogHeader>
 
+          {isInzanTenant ? (
+            (() => {
+              const client = addPackageDialogClientId ? findMemberById(addPackageDialogClientId) : null;
+              if (!client) return null;
+              const resolvedClientRep = resolveClientSalesRep(client, users, currentUser);
+              const isRepLocked = resolvedClientRep.hasAssignedRep;
+              const canReassign = canReassignMemberSalesRep(currentUser);
+              const selectableReps = users.filter(
+                (u) =>
+                  (isAssignableSalesUser(u) && u.status !== 'nonworking') ||
+                  u.id === addPackageSalesRep ||
+                  (currentUser && u.id === currentUser.id && u.role !== 'client')
+              );
+              const hasSelectedUser =
+                addPackageSalesRep === 'unassigned' || selectableReps.some((u) => u.id === addPackageSalesRep);
+              const rawRepLabel =
+                addPackageSalesRep === 'unassigned'
+                  ? resolvedClientRep.repName || 'Unassigned'
+                  : users.find((u) => u.id === addPackageSalesRep)?.name ||
+                    users.find((u) => u.id === addPackageSalesRep)?.email ||
+                    (addPackageSalesRep === resolvedClientRep.repId ? resolvedClientRep.repName : addPackageSalesRep);
+              const selectedRepLabel = formatCleanSalesRepLabel(rawRepLabel);
+
+              const addPkgObj = packages.find((p) => p.name === addPackageName) || null;
+              const todayStr = format(new Date(), 'yyyy-MM-dd');
+              const endDate =
+                addPkgObj && addPackageStartDate
+                  ? safeFormatDate(safeAddDays(addPackageStartDate, addPkgObj.expiryDays), 'dd MMM yyyy')
+                  : 'Select package first';
+              const isAlreadyActive =
+                addPkgObj &&
+                (client.packages || []).some((p) => p.status === 'Active' && p.packageName === addPkgObj.name);
+              const eligibility =
+                addPkgObj ? validateMembershipEligibility(client, addPkgObj) : { allowed: true, reason: '' };
+
+              const isAddSgf = Boolean(addPkgObj && isSgfAcademyPackageName(addPackageName, addPkgObj.category));
+              const isAddPt = Boolean(addPackageName && !isAddSgf && isPtPackageSelection(addPackageName));
+              const showAddCoachStep = Boolean(addPackageName && (isAddSgf || isAddPt));
+              const coachPool = isAddSgf ? sgfInstructors : availableCoaches;
+              const validSelectedCoach = coachPool.find(
+                (c) =>
+                  c.name.toLowerCase() === (addPackageCoachName || '').toLowerCase() ||
+                  c.id === addPackageCoachName
+              );
+
+              const grossBase = addPackageAmount
+                ? Number(addPackageAmount)
+                : (addPkgObj ? resolveInzanPackagePrice(addPkgObj, client).effectivePrice : 0);
+              const pricingCalc = calculatePricing({
+                grossAmount: grossBase,
+                discountType: addPackagePricing.discountType,
+                discountValue: addPackagePricing.discountValue ? Number(addPackagePricing.discountValue) : undefined,
+                amountPaid: addPackagePricing.amountPaid !== '' ? Number(addPackagePricing.amountPaid) : undefined,
+                discountReasonText: addPackagePricing.discountReasonText || addPackagePricing.discountExplanation,
+              });
+              const syncedTenders: PaymentTenderLeg[] =
+                addPackageTenders.length >= 2
+                  ? addPackageTenders
+                  : [
+                      {
+                        method: (addPackageTenders[0]?.method || addPackageMethod || 'Cash') as any,
+                        amount: pricingCalc.amountPaid,
+                        ...(addPackageTenders[0]?.instapayRef
+                          ? { instapayRef: addPackageTenders[0].instapayRef }
+                          : addPackageInstapayRef
+                            ? { instapayRef: addPackageInstapayRef }
+                            : {}),
+                      },
+                    ];
+
+              const updateAddPaidNow = (nextPaid: number) => {
+                const clamped = Math.max(0, Math.min(pricingCalc.netAmount, Math.round(nextPaid * 100) / 100));
+                setAddPackagePricing((prev) => ({
+                  ...prev,
+                  amountPaid: String(clamped),
+                  allowPartialPayment: clamped < pricingCalc.netAmount,
+                }));
+                if (addPackageTenders.length < 2) {
+                  setAddPackageTenders((prev) => [
+                    {
+                      method: (prev[0]?.method || addPackageMethod || 'Cash') as any,
+                      amount: clamped,
+                      ...(prev[0]?.instapayRef ? { instapayRef: prev[0].instapayRef } : {}),
+                    },
+                  ]);
+                }
+              };
+
+              const selectedCorpObj = corporateCompanies.find((c) => c.id === addPackageCorporateId) || null;
+              const addDiscBadge = formatActiveDiscountBadge({
+                discountType: addPackagePricing.discountType,
+                discountValue: addPackagePricing.discountValue,
+                discountAmount: pricingCalc.discountAmount,
+                corporateName: selectedCorpObj ? (selectedCorpObj.code || selectedCorpObj.name) : null,
+              });
+
+              return (
+                <div className="py-2 space-y-4">
+                  {/* Member Summary Strip */}
+                  <div className="rounded-2xl border border-border/70 bg-muted/40 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm">
+                    <span>
+                      Member: <strong className="text-foreground font-extrabold">{client.name}</strong>{' '}
+                      <span className="font-mono text-muted-foreground">
+                        (#{getPreferredMemberCode(client, true) || client.memberId || 'N/A'})
+                      </span>
+                    </span>
+                    <span>
+                      Status: <strong className="text-foreground font-bold">{client.status || 'Active'}</strong>
+                    </span>
+                  </div>
+
+                  {/* Step 1: Choose Package & Start Date */}
+                  <DadProofStepCard
+                    stepNumber={1}
+                    title="Step 1: Choose Package & Start Date"
+                    subtitle="Select the package below — price, sessions, and expiry fill in automatically"
+                  >
+                    <CascadingPackageSelector
+                      compact
+                      packages={dedupedVisiblePackages}
+                      selectedPackageName={addPackageName}
+                      initialCategory={client.memberCategory || client.category || 'Adults'}
+                      initialBranch={client.branch || 'All Branches'}
+                      branches={branches}
+                      onPackageSelect={(selPkg) => {
+                        if (selPkg) {
+                          setAddPackageName(selPkg.name);
+                          const resolved = resolveInzanPackagePrice(selPkg, client);
+                          setAddPackageAmount(String(resolved.effectivePrice));
+                          setAddPackagePricing((prev) => ({ ...prev, amountPaid: '', allowPartialPayment: false }));
+                          setAddPackageTenders([
+                            { method: addPackageTenders[0]?.method || 'Cash', amount: resolved.effectivePrice },
+                          ]);
+                        } else {
+                          setAddPackageName('');
+                        }
+                      }}
+                    />
+
+                    {addPkgObj && !eligibility.allowed && (
+                      <div className="text-xs bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 p-3 rounded-xl font-semibold">
+                        ⚠️ <strong>Primary Membership Required:</strong> {eligibility.reason}
+                      </div>
+                    )}
+                    {addPkgObj && getUpgradableAccountPrefix(client) && isPrimaryGymMembershipPackage(addPkgObj) && (
+                      <div className="text-xs bg-emerald-500/10 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 p-3 rounded-xl font-medium">
+                        ✨ <strong>Auto-Upgrade to Gym Member:</strong> Completing this purchase will assign a new Numeric Gym Member <strong>#ID</strong>, preserve <strong>#{getPreferredMemberCode(client) || client.memberId}</strong> in secondary barcodes, and unlock <strong>Member Rates</strong> on future SGF &amp; Class packages.
+                      </div>
+                    )}
+                    {isAlreadyActive && (
+                      <div className="text-xs bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 p-3 rounded-xl font-medium">
+                        ℹ️ Member already has an active cycle of this package. Confirming will extend/renew their package.
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <Label className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                            Start Date
+                          </Label>
+                          <button
+                            type="button"
+                            onClick={() => setAddPackageStartDate(todayStr)}
+                            className={`px-3 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
+                              addPackageStartDate === todayStr
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                            }`}
+                          >
+                            Start Today
+                          </button>
+                        </div>
+                        <Input
+                          type="date"
+                          className="h-12 rounded-xl font-semibold"
+                          value={addPackageStartDate}
+                          onChange={(e) => setAddPackageStartDate(e.target.value)}
+                        />
+                      </div>
+
+                      <div className="space-y-2">
+                        <Label className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                          Package Price (LE)
+                        </Label>
+                        <Input
+                          type="number"
+                          placeholder="Amount in LE"
+                          className="h-12 rounded-xl font-mono font-black text-base"
+                          value={addPackageAmount}
+                          onChange={(e) => setAddPackageAmount(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  </DadProofStepCard>
+
+                  {/* Step 2: Instructor / Coach (Auto-shown ONLY when SGF or PT package is picked) */}
+                  {showAddCoachStep && (
+                    <DadProofStepCard
+                      stepNumber={2}
+                      accent={isAddSgf ? 'amber' : 'default'}
+                      title={
+                        isAddSgf
+                          ? 'Step 2: Choose SGF Instructor (Required) *'
+                          : 'Step 2: Choose Assigned Coach (PT)'
+                      }
+                      subtitle={
+                        isAddSgf
+                          ? 'Required for every SGF package — showing SGF instructors only'
+                          : 'Select the INZAN PT coach assigned to this package'
+                      }
+                      rightSlot={
+                        isAddSgf ? (
+                          <Badge variant="outline" className="text-xs font-bold border-amber-500/50 text-amber-600 dark:text-amber-300">
+                            SGF Academy Only
+                          </Badge>
+                        ) : undefined
+                      }
+                    >
+                      <Select
+                        value={validSelectedCoach ? validSelectedCoach.name : 'unassigned'}
+                        onValueChange={(val) =>
+                          setAddPackageCoachName(val === 'unassigned' ? '' : val || '')
+                        }
+                      >
+                        <SelectTrigger className="h-12 rounded-xl bg-background text-base font-bold">
+                          <SelectValue
+                            placeholder={
+                              isAddSgf
+                                ? 'Click here to select SGF Instructor *'
+                                : 'Click here to select INZAN Coach'
+                            }
+                          >
+                            {validSelectedCoach
+                              ? validSelectedCoach.name
+                              : isAddSgf
+                                ? 'Click here to select SGF Instructor *'
+                                : 'Click here to select INZAN Coach'}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          {!isAddSgf && <SelectItem value="unassigned">Unassigned</SelectItem>}
+                          {coachPool.map((c) => (
+                            <SelectItem key={c.id} value={c.name} className="py-2.5 text-sm font-semibold">
+                              {c.name}
+                              {!isAddSgf && c.branch ? ` (${c.branch})` : ''}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </DadProofStepCard>
+                  )}
+
+                  {/* Step 2/3: Payment & Method */}
+                  <DadProofStepCard
+                    stepNumber={showAddCoachStep ? 3 : 2}
+                    title={`Step ${showAddCoachStep ? 3 : 2}: Enter Paid Amount & Payment Method`}
+                    subtitle="Tap Paid in Full or 50% Deposit, then tap Cash, Visa, or InstaPay"
+                  >
+                    <label className="flex items-center gap-2.5 cursor-pointer text-xs sm:text-sm font-bold">
+                      <Checkbox
+                        checked={addPackageRecordPayment}
+                        onCheckedChange={(checked) => setAddPackageRecordPayment(!!checked)}
+                        className="h-5 w-5"
+                      />
+                      <span>Record Payment in Financials (Recommended)</span>
+                    </label>
+
+                    {addPackageRecordPayment && (
+                      <DadProofPaymentSummaryAndMethods
+                        grossAmount={grossBase}
+                        netAmount={pricingCalc.netAmount}
+                        discountAmount={pricingCalc.discountAmount}
+                        paidNow={pricingCalc.amountPaid}
+                        paidInputValue={
+                          addPackagePricing.amountPaid === '' ? pricingCalc.netAmount : addPackagePricing.amountPaid
+                        }
+                        remainingBalance={pricingCalc.remainingBalance}
+                        onPaidNowChange={updateAddPaidNow}
+                        tenders={syncedTenders}
+                        onTendersChange={(nextLegs) => {
+                          setAddPackageTenders(nextLegs);
+                          if (nextLegs[0]?.method) setAddPackageMethod(nextLegs[0].method);
+                          const ipnRef = nextLegs.find((l) => l.method === 'Instapay' && l.instapayRef)?.instapayRef;
+                          setAddPackageInstapayRef(ipnRef || '');
+                        }}
+                        installmentCount={addPackageInstallmentCount}
+                        onInstallmentCountChange={setAddPackageInstallmentCount}
+                        firstInstallmentDueDate={addPackageFirstDueDate}
+                        onFirstInstallmentDueDateChange={setAddPackageFirstDueDate}
+                        showInstallments
+                        walletBalance={Number((client as any)?.walletBalance || 0)}
+                        sessionsLabel={
+                          addPkgObj
+                            ? addPkgObj.sessions === 0
+                              ? 'Unlimited'
+                              : String(addPkgObj.sessions)
+                            : '—'
+                        }
+                        endDateLabel={endDate}
+                        canApplyDiscount={canApplyDiscount}
+                        onConvertRemainingToDiscount={() => {
+                          const nextDisc =
+                            Math.round((pricingCalc.discountAmount + pricingCalc.remainingBalance) * 100) / 100;
+                          setAddPackagePricing((prev) => ({
+                            ...prev,
+                            discountType: 'amount',
+                            discountValue: String(nextDisc),
+                            amountPaid: '',
+                            allowPartialPayment: false,
+                          }));
+                        }}
+                        paidInputId="addpkg-paid-input"
+                      />
+                    )}
+                  </DadProofStepCard>
+
+                  {/* Collapsible Drawer 1: Discount or Corporate Deal */}
+                  {addPackageRecordPayment && (
+                    <PosOptionalExtrasDrawer
+                      title="Need a Discount or Corporate Deal? Click here"
+                      clickHint="Click here to apply a Percentage / Fixed Discount or Corporate Partner deal"
+                      icon={<Tag className="h-5 w-5" />}
+                      isActive={Boolean(
+                        (addPackagePricing.discountType && addPackagePricing.discountType !== 'none') ||
+                        addPackageCorporateId
+                      )}
+                      badges={addDiscBadge ? [{ label: addDiscBadge, tone: 'amber' }] : []}
+                    >
+                      <CorporateDealSelector
+                        companies={corporateCompanies}
+                        selectedCompanyId={addPackageCorporateId}
+                        onSelectCompany={(comp) => {
+                          setAddPackageCorporateId(comp?.id || '');
+                          applyCorporateDealToPricing(comp, setAddPackagePricing);
+                        }}
+                        onOpenManager={() => setIsCorporateManagerOpen(true)}
+                      />
+                      <PricingDiscountControls
+                        grossAmount={grossBase}
+                        value={addPackagePricing}
+                        onChange={setAddPackagePricing}
+                        canApplyDiscount={canApplyDiscount}
+                        showAmountPaid={false}
+                        hideSummaryCards
+                        showReason
+                        idPrefix="add-package"
+                      />
+                    </PosOptionalExtrasDrawer>
+                  )}
+
+                  {/* Collapsible Drawer 2: National ID, Sales Rep & Receipt Note */}
+                  <PosOptionalExtrasDrawer
+                    title="National ID, Sales Rep & Receipt Note"
+                    clickHint="Click here to view or edit Sales Rep, Receipt Serial / Notes, or National ID"
+                    icon={<User className="h-5 w-5" />}
+                    badges={[
+                      {
+                        label: `Sales Rep: ${selectedRepLabel}${isRepLocked && !canReassign ? ' 🔒' : ''}`,
+                        tone: 'primary',
+                      },
+                      ...(addPackageNotes.trim() ? [{ label: 'Note Added', tone: 'amber' as const }] : []),
+                      ...(addPackageNationalId.trim() || client.nationalId
+                        ? [{ label: 'ID on File', tone: 'emerald' as const }]
+                        : []),
+                    ]}
+                  >
+                    <div className="space-y-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label className="text-sm font-bold">Sales Representative</Label>
+                          {isRepLocked && (
+                            <Badge variant="outline" className="text-[10px] text-amber-500 border-amber-500/30">
+                              🔒 Locked to Assigned Rep
+                            </Badge>
+                          )}
+                        </div>
+                        <Select
+                          value={addPackageSalesRep}
+                          disabled={isRepLocked && !canReassign}
+                          onValueChange={(val) => val && setAddPackageSalesRep(val)}
+                        >
+                          <SelectTrigger className="h-12 rounded-xl disabled:opacity-70 disabled:cursor-not-allowed">
+                            <SelectValue placeholder="Select Sales Rep">{selectedRepLabel}</SelectValue>
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="unassigned">Unassigned</SelectItem>
+                            {!hasSelectedUser && (
+                              <SelectItem value={addPackageSalesRep}>{selectedRepLabel}</SelectItem>
+                            )}
+                            {selectableReps.map((rep) => (
+                              <SelectItem key={rep.id} value={rep.id}>
+                                {rep.name || rep.email || 'Unknown User'}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        {isRepLocked && !canReassign && (
+                          <p className="text-[11px] text-muted-foreground">
+                            Member is locked to assigned sales rep. Only the Sales Manager can reassign.
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label className="text-sm font-bold">Notes / Receipt Ref (Optional)</Label>
+                        <Input
+                          placeholder="Optional notes or receipt #"
+                          className="h-12 rounded-xl"
+                          value={addPackageNotes}
+                          onChange={(e) => setAddPackageNotes(e.target.value)}
+                        />
+                      </div>
+
+                      <NationalIdVerificationControl
+                        client={client}
+                        nationalId={addPackageNationalId}
+                        onNationalIdChange={setAddPackageNationalId}
+                        scanUrl={addPackageIdScanUrl}
+                        onScanUrlChange={setAddPackageIdScanUrl}
+                        idPrefix="addpkg-natid"
+                        required={false}
+                        requireIdNumber={false}
+                      />
+                    </div>
+                  </PosOptionalExtrasDrawer>
+                </div>
+              );
+            })()
+          ) : (
           <div className="py-3">
             {addPackageDialogClientId && (() => {
               const client = findMemberById(addPackageDialogClientId);
@@ -10458,10 +11501,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                         onPackageSelect={(pkg) => {
                           if (pkg) {
                             setAddPackageName(pkg.name);
-                            const resolved = isInzanTenant
-                              ? resolveInzanPackagePrice(pkg, addClient)
-                              : { effectivePrice: pkg.price };
-                            setAddPackageAmount(String(resolved.effectivePrice));
+                            setAddPackageAmount(String(pkg.price));
                           } else {
                             setAddPackageName('');
                           }
@@ -10481,52 +11521,15 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                   />
                 </div>
 
-                {isInzanTenant && (
-                  <div className="space-y-3 pt-1">
-                    <NationalIdVerificationControl
-                      client={findMemberById(addPackageDialogClientId) || null}
-                      nationalId={addPackageNationalId}
-                      onNationalIdChange={setAddPackageNationalId}
-                      scanUrl={addPackageIdScanUrl}
-                      onScanUrlChange={setAddPackageIdScanUrl}
-                      idPrefix="addpkg-natid"
-                      required={false}
-                      requireIdNumber={false}
-                    />
-                    <CorporateDealSelector
-                      companies={corporateCompanies}
-                      selectedCompanyId={addPackageCorporateId}
-                      onSelectCompany={(comp) => {
-                        setAddPackageCorporateId(comp?.id || '');
-                        applyCorporateDealToPricing(comp, setAddPackagePricing);
-                      }}
-                      onOpenManager={() => setIsCorporateManagerOpen(true)}
-                    />
-                  </div>
-                )}
-
                 {addPackageName && addPackageStartDate && (() => {
                   const pkg = packages.find(p => p.name === addPackageName);
                   if (!pkg) return null;
                   const endDate = safeFormatDate(safeAddDays(addPackageStartDate, pkg.expiryDays), 'dd MMM yyyy');
                   const client = findMemberById(addPackageDialogClientId);
                   const isAlreadyActive = (client?.packages || []).some(p => p.status === 'Active' && p.packageName === pkg.name);
-                  const eligibility = (isInzanTenant && client)
-                    ? validateMembershipEligibility(client, pkg)
-                    : { allowed: true, reason: '' };
 
                   return (
                     <div className="rounded-2xl bg-muted/30 border border-border/50 p-4 text-sm space-y-2">
-                      {isInzanTenant && !eligibility.allowed && (
-                        <div className="text-xs bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 p-2.5 rounded-xl font-medium mb-1">
-                          ⚠️ <strong>Primary Membership Required:</strong> {eligibility.reason}
-                        </div>
-                      )}
-                      {isInzanTenant && client && getUpgradableAccountPrefix(client) && isPrimaryGymMembershipPackage(pkg) && (
-                        <div className="text-xs bg-emerald-500/10 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 p-2.5 rounded-xl font-medium mb-1">
-                          ✨ <strong>Auto-Upgrade to Gym Member:</strong> Completing this purchase will assign a new Numeric Gym Member <strong>#ID</strong>, preserve <strong>#{getPreferredMemberCode(client) || client.memberId}</strong> in secondary barcodes, and unlock <strong>Member Rates</strong> on all future SGF &amp; Class packages.
-                        </div>
-                      )}
                       {isAlreadyActive && (
                         <div className="text-xs bg-amber-500/10 text-amber-600 dark:text-amber-400 p-2.5 rounded-xl font-medium mb-1">
                           ℹ️ Note: Member already has an active cycle of this package. Adding this will register a Renewal and extend their membership.
@@ -10582,33 +11585,15 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
 
               {/* Right Column: Coach assignment & Payment settlement */}
               <div className="space-y-4">
-                {addPackageName && (() => {
-                  const addPkgObj = packages.find((p) => p.name === addPackageName);
-                  const isAddSgf =
-                    isInzanTenant && isSgfAcademyPackageName(addPackageName, addPkgObj?.category);
-                  const isAddPt = !isAddSgf && isPtPackageSelection(addPackageName);
-                  if (!isAddSgf && !isAddPt) return null;
-                  const pool = isAddSgf ? sgfInstructors : availableCoaches;
-                  const validSelected = pool.find(
+                {addPackageName && isPtPackageSelection(addPackageName) && (() => {
+                  const validSelected = availableCoaches.find(
                     (c) =>
                       c.name.toLowerCase() === (addPackageCoachName || '').toLowerCase() ||
                       c.id === addPackageCoachName
                   );
                   return (
                     <div className="space-y-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <Label className="text-sm font-semibold">
-                          {isAddSgf ? 'SGF Instructor (Required) *' : 'Assigned Coach (PT)'}
-                        </Label>
-                        {isAddSgf && (
-                          <Badge
-                            variant="outline"
-                            className="text-[10px] border-amber-500/40 text-amber-500"
-                          >
-                            SGF Academy Only
-                          </Badge>
-                        )}
-                      </div>
+                      <Label className="text-sm font-semibold">Assigned Coach (PT)</Label>
                       <Select
                         value={validSelected ? validSelected.name : 'unassigned'}
                         onValueChange={(val) =>
@@ -10616,24 +11601,16 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                         }
                       >
                         <SelectTrigger className="h-11 rounded-xl bg-background">
-                          <SelectValue
-                            placeholder={
-                              isAddSgf ? 'Select SGF Instructor *' : 'Select INZAN Coach'
-                            }
-                          >
-                            {validSelected
-                              ? validSelected.name
-                              : isAddSgf
-                                ? 'Select SGF Instructor *'
-                                : 'Select INZAN Coach'}
+                          <SelectValue placeholder="Select Coach">
+                            {validSelected ? validSelected.name : 'Select Coach'}
                           </SelectValue>
                         </SelectTrigger>
                         <SelectContent>
-                          {!isAddSgf && <SelectItem value="unassigned">Unassigned</SelectItem>}
-                          {pool.map((c) => (
+                          <SelectItem value="unassigned">Unassigned</SelectItem>
+                          {availableCoaches.map((c) => (
                             <SelectItem key={c.id} value={c.name}>
                               {c.name}
-                              {!isAddSgf && c.branch ? ` (${c.branch})` : ''}
+                              {c.branch ? ` (${c.branch})` : ''}
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -10702,8 +11679,6 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                       {(() => {
                         const client = findMemberById(addPackageDialogClientId);
                         const resolvedClientRep = resolveClientSalesRep(client, users, currentUser);
-                        const isRepLocked = isInzanTenant && resolvedClientRep.hasAssignedRep;
-                        const canReassign = isInzanTenant ? canReassignMemberSalesRep(currentUser) : true;
                         const selectableReps = users.filter(
                           u =>
                             (isAssignableSalesUser(u) && u.status !== 'nonworking') ||
@@ -10711,28 +11686,23 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                             (currentUser && u.id === currentUser.id && u.role !== 'client')
                         );
                         const hasSelectedUser = addPackageSalesRep === 'unassigned' || selectableReps.some(u => u.id === addPackageSalesRep);
-                        const selectedRepLabel =
+                        const selectedRepLabel = formatCleanSalesRepLabel(
                           addPackageSalesRep === 'unassigned'
                             ? 'Unassigned'
                             : (users.find(u => u.id === addPackageSalesRep)?.name ||
                                 users.find(u => u.id === addPackageSalesRep)?.email ||
-                                (addPackageSalesRep === resolvedClientRep.repId ? resolvedClientRep.repName : addPackageSalesRep));
+                                (addPackageSalesRep === resolvedClientRep.repId ? resolvedClientRep.repName : addPackageSalesRep))
+                        );
                         return (
                           <div className="space-y-1.5">
                             <div className="flex items-center justify-between">
                               <Label className="text-sm font-semibold">Sales Representative</Label>
-                              {isRepLocked && (
-                                <Badge variant="outline" className="text-[10px] text-amber-500 border-amber-500/30">
-                                  🔒 Locked to Assigned Rep
-                                </Badge>
-                              )}
                             </div>
                             <Select
                               value={addPackageSalesRep}
-                              disabled={isRepLocked && !canReassign}
                               onValueChange={(val) => val && setAddPackageSalesRep(val)}
                             >
-                              <SelectTrigger className="h-11 rounded-xl disabled:opacity-70 disabled:cursor-not-allowed">
+                              <SelectTrigger className="h-11 rounded-xl">
                                 <SelectValue placeholder="Select Sales Rep">
                                   {selectedRepLabel}
                                 </SelectValue>
@@ -10747,11 +11717,6 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                                 ))}
                               </SelectContent>
                             </Select>
-                            {isRepLocked && !canReassign && (
-                              <p className="text-[10px] text-muted-foreground">
-                                Member is locked to assigned sales rep. Only the Sales Manager can reassign.
-                              </p>
-                            )}
                           </div>
                         );
                       })()}
@@ -10772,6 +11737,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
               </div>
             </div>
           </div>
+          )}
 
           <ActionProgressBar
             active={isSubmittingMemberAction}
@@ -10784,7 +11750,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
             <Button
               variant="outline"
               disabled={isSubmittingMemberAction}
-              className="flex-1 rounded-xl h-11"
+              className={`rounded-xl font-bold ${isInzanTenant ? 'sm:w-36 h-14 text-base' : 'flex-1 h-11'}`}
               onClick={() => { 
                 setAddPackageDialogClientId(null); 
                 setAddPackageName(''); 
@@ -10798,11 +11764,15 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
               Cancel
             </Button>
             <Button
-              className="flex-1 rounded-xl font-bold h-11 bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
+              className={`flex-1 rounded-xl font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm ${isInzanTenant ? 'h-14 text-base sm:text-lg' : 'h-11'}`}
               disabled={!addPackageName || isSubmittingMemberAction}
               onClick={handleAddPackageToMember}
             >
-              {isSubmittingMemberAction ? 'Processing…' : 'Confirm & Add Package'}
+              {isSubmittingMemberAction
+                ? 'Processing…'
+                : isInzanTenant
+                  ? 'Complete & Add Package'
+                  : 'Confirm & Add Package'}
             </Button>
           </div>
         </DialogContent>

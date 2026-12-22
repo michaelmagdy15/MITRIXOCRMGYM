@@ -3162,7 +3162,7 @@ function AppContent() {
   const uiMode: UiDisplayMode = !simpleModeSwitcherEnabled
     ? 'advanced'
     : isInzan
-    ? resolveEffectiveUiMode(currentUser, localUiMode)
+    ? resolveEffectiveUiMode(currentUser, null)
     : (canToggleAdvanced
         ? (localUiMode === 'simple' || localUiMode === 'advanced'
             ? localUiMode
@@ -3913,7 +3913,7 @@ function AppContent() {
                   </div>
                 )}
 
-                {canToggleAdvanced && (
+                {canToggleAdvanced && !isInzan && (
                   <div className="pt-2 border-t border-border/60">
                     <div className="grid grid-cols-2 rounded-xl border bg-muted/60 p-1">
                       <button
@@ -4218,8 +4218,8 @@ function AppContent() {
                 </Button>
               )}
 
-              {/* Simple / Advanced Switcher (ONLY for unlocked users like Michael & Mr. Fady) */}
-              {canToggleAdvanced && (
+              {/* Simple / Advanced Switcher (Strike only — INZAN uses unified single-mode POS) */}
+              {canToggleAdvanced && !isInzan && (
                 <div data-tour="ui-mode-switch" className="hidden sm:inline-flex items-center rounded-xl border border-border bg-muted/60 p-0.5 shrink-0">
                   <button
                     type="button"

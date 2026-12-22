@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import {
   canUserAccessAdvancedMode,
+  formatActiveDiscountBadge,
+  formatCleanSalesRepLabel,
   getEffectiveUiModePolicy,
   isDefaultAdvancedOwner,
+  isUnifiedSinglePosMode,
   resolveEffectiveUiMode,
 } from './uiMode';
 import type { User } from '../types';
@@ -74,6 +77,34 @@ test('Explicit Users & Roles toggle unlocks Advanced Mode for any staff member a
   const relocked: User = { ...unlockedRep, uiModePolicy: 'simple_only' };
   assert.equal(canUserAccessAdvancedMode(relocked), false);
   assert.equal(resolveEffectiveUiMode(relocked, 'advanced'), 'simple');
+});
+
+test('INZAN uses unified single-mode POS while non-INZAN tenants preserve existing mode switcher', () => {
+  assert.equal(isUnifiedSinglePosMode(true), true);
+  assert.equal(isUnifiedSinglePosMode(false), false);
+});
+
+test('Dad-Proof POS drawer summary helpers format Sales Rep names and live Discount/Corporate badges cleanly', () => {
+  assert.equal(formatCleanSalesRepLabel('redgits-rep-mustafa-mahmoud'), 'Mustafa Mahmoud');
+  assert.equal(formatCleanSalesRepLabel('redgits-staff-nour_farid'), 'Nour Farid');
+  assert.equal(formatCleanSalesRepLabel('sama.mahmoud@inzan.com'), 'Sama Mahmoud');
+  assert.equal(formatCleanSalesRepLabel('unassigned'), 'Unassigned');
+  assert.equal(formatCleanSalesRepLabel(''), 'Unassigned');
+
+  assert.equal(
+    formatActiveDiscountBadge({ discountType: 'percentage', discountValue: '10', discountAmount: 500 }),
+    '10% Discount (-500 LE)'
+  );
+  assert.equal(
+    formatActiveDiscountBadge({
+      discountType: 'percentage',
+      discountValue: '15',
+      discountAmount: 750,
+      corporateName: 'CIB',
+    }),
+    'Corporate: CIB · 15% Discount (-750 LE)'
+  );
+  assert.equal(formatActiveDiscountBadge({ discountType: 'none', discountAmount: 0 }), null);
 });
 
 console.log(`ALL ${passed} UI MODE POLICY TESTS PASSED`);
