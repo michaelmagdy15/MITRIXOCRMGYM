@@ -304,7 +304,7 @@ export default function StrikeLandingPage({
                 width={152}
                 height={38}
                 onError={() => setLogoError(true)}
-                className="block h-8 sm:h-9 w-[128px] sm:w-[152px] object-contain object-left transition-transform duration-200 group-hover:scale-[1.03]"
+                className="block h-8 sm:h-9 w-[128px] sm:w-[152px] object-contain object-left brightness-0 transition-transform duration-200 group-hover:scale-[1.03]"
               />
             ) : (
               <span className="font-black text-xl sm:text-2xl tracking-[0.22em] text-zinc-950 uppercase">
