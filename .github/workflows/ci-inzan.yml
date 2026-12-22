@@ -41,6 +41,8 @@ jobs:
           npx tsx src/utils/salesIntelligence.test.ts
           npx tsx src/utils/salesPipelineBuckets.test.ts
           npx tsx src/utils/salesAnalyticsEngine.test.ts
+          npx tsx src/utils/duplicateEntryValidation.test.ts
+          npx tsx src/utils/incompleteRecords.test.ts
 
       - name: Verify frontend src/ TypeScript
         run: |

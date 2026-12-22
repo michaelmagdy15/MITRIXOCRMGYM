@@ -36,6 +36,8 @@
     "test:inzan-plans": "vite-node src/utils/inzanMonthlyPlanSchema.test.ts",
     "test:qa": "vite-node src/utils/inzanQAAutomation.test.ts",
     "test:sales-rules": "vite-node src/utils/salesAndPaymentRules.test.ts",
+    "test:strike": "npm run test:sales-rules && npm run test:pricing && npm run test:membership && npm run test:class-guardrail && npm run test:profile-locking && npm run test:shift && npm run test:pt && npx tsx src/utils/bookingCutoff.test.ts && npx tsx src/utils/duplicateEntryValidation.test.ts && npx tsx src/utils/incompleteRecords.test.ts",
+    "test:tenant-guard": "node scripts/check-tenant-boundary.test.mjs",
     "test:frontdesk-template": "vite-node src/utils/salesRepFrontDeskTemplate.test.ts",
     "test:guest-storefront": "tsx src/utils/storefrontGuestAccess.test.ts",
     "test:timezone": "tsx src/utils/timezoneShift.test.ts",

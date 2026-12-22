@@ -1,0 +1,44 @@
+# Mitrixo Multi-Tenant CODEOWNERS
+# Protect tenant boundaries between INZAN Athletics and Strike Boxing Club.
+# To delegate ownership later, append GitHub team or user handles (e.g. @org/inzan-team).
+# Enable "Require review from Code Owners" in GitHub branch protection for `master`.
+
+# Default fallback
+* @michaelmagdy15
+
+# --- INZAN Athletics ONLY ---
+/apps/inzan-db/ @michaelmagdy15
+/apps/inzan-management/ @michaelmagdy15
+/scripts/build-inzan-d1.mjs @michaelmagdy15
+/scripts/prepare-inzan-pages.mjs @michaelmagdy15
+/src/config/inzanFirebaseConfig.ts @michaelmagdy15
+/src/components/Inzan* @michaelmagdy15
+/src/components/Sgf* @michaelmagdy15
+/src/utils/inzan* @michaelmagdy15
+/src/utils/sgfScope.ts @michaelmagdy15
+/.github/workflows/ci-inzan.yml @michaelmagdy15
+
+# --- Strike Boxing Club ONLY ---
+/mobile/ @michaelmagdy15
+/mobile-native/ @michaelmagdy15
+/server.ts @michaelmagdy15
+/firestore-tenant.rules @michaelmagdy15
+/firebase.standalone.json @michaelmagdy15
+/src/config/strikeDedicatedConfig.ts @michaelmagdy15
+/src/member/ @michaelmagdy15
+/.github/workflows/deploy-strike-dedicated.yml @michaelmagdy15
+
+# --- Shared Core & Tenant Safety Gates (must be verified on BOTH tenants) ---
+/src/Payments.tsx @michaelmagdy15
+/src/Clients.tsx @michaelmagdy15
+/src/Leads.tsx @michaelmagdy15
+/src/Dashboard.tsx @michaelmagdy15
+/src/App.tsx @michaelmagdy15
+/src/context.tsx @michaelmagdy15
+/src/contexts/AuthContext.tsx @michaelmagdy15
+/src/firebase.ts @michaelmagdy15
+/src/utils/permissions.ts @michaelmagdy15
+/src/lib/d1FirestoreAdapter.ts @michaelmagdy15
+/scripts/check-tenant-boundary.mjs @michaelmagdy15
+/.github/ @michaelmagdy15
+/MASTER.md @michaelmagdy15

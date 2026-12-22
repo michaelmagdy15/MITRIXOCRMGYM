@@ -138,12 +138,17 @@ Every reviewer should verify all 7 items before approving:
 
 ---
 
-## 7. Recommended Repo-Level Upgrades
+## 7. Repo-Level Tenant Safety Gates (Implemented)
 
-Two small additions make accidental cross-tenant mistakes mechanically impossible:
+Both mechanical safety gates are active on `master`:
 
-1. **GitHub `CODEOWNERS` + CI path-guard check:** Fail any PR that mixes `apps/inzan-db/**` with `mobile/**`, `server.ts`, or `firestore-tenant.rules` unless explicitly labeled `cross-tenant`.
-2. **Add `npm run test:strike` in CI:** Run both INZAN and Strike regression tests automatically on every PR to `master` before merge.
+1. **GitHub `CODEOWNERS` + CI Path-Guard Check:**
+   - [`.github/CODEOWNERS`](.github/CODEOWNERS) maps INZAN-only, Strike-only, and Shared Core/CI paths to `@michaelmagdy15` (append team handles as your team grows, and enable *Require review from Code Owners* in GitHub branch protection for `master`).
+   - [`scripts/check-tenant-boundary.mjs`](scripts/check-tenant-boundary.mjs) + [`.github/workflows/tenant-boundary-guard.yml`](.github/workflows/tenant-boundary-guard.yml) fail any PR to `master` that mixes INZAN-only paths (`apps/inzan-db/**`, `apps/inzan-management/**`, `src/config/inzanFirebaseConfig.ts`, `src/components/Inzan*`, `src/components/Sgf*`, `src/utils/inzan*`, `src/utils/sgfScope.ts`) with Strike-only paths (`mobile/**`, `mobile-native/**`, `server.ts`, `firestore-tenant.rules`, `firebase.standalone.json`, `src/config/strikeDedicatedConfig.ts`, `.github/workflows/deploy-strike-dedicated.yml`) unless the PR is explicitly labeled **`cross-tenant`**.
+   - Local self-test: `npm run test:tenant-guard`.
+2. **Strike & Shared Regression Gate (`npm run test:strike`):**
+   - Runs automatically alongside `ci-inzan.yml` on every PR and push to `master` inside [`.github/workflows/tenant-boundary-guard.yml`](.github/workflows/tenant-boundary-guard.yml) (verifies `test:strike` + `build:strike` with **zero** Strike deployment).
+   - `ci-inzan.yml` also runs `duplicateEntryValidation.test.ts` and `incompleteRecords.test.ts`.
 
 ---
 

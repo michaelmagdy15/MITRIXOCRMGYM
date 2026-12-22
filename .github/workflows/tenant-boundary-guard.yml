@@ -1,0 +1,59 @@
+name: Tenant Boundary Guard & Strike Regression Gate
+
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [master]
+
+concurrency:
+  group: tenant-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tenant-path-guard:
+    name: Tenant Boundary Path Guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Run path-guard self-tests
+        run: npm run test:tenant-guard
+
+      - name: Check PR files do not mix INZAN and Strike without cross-tenant label
+        if: github.event_name == 'pull_request'
+        env:
+          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+        run: |
+          node scripts/check-tenant-boundary.mjs --base "origin/${{ github.base_ref }}"
+
+  strike-regression-gate:
+    name: Strike Regression Tests & Build (no deploy)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Run Strike & shared regression tests
+        run: npm run test:strike
+
+      - name: Verify Strike web build compiles cleanly
+        run: npm run build:strike
