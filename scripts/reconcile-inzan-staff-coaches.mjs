@@ -322,6 +322,7 @@ async function main() {
     new Set(
       [
         'ahmed@inzan.com',
+        'inzanathletics-coach-ahmed-010@mitrixogymcrm-coach.local',
         ...(Array.isArray(ahmedCanonicalUser.data?.emailAliases)
           ? ahmedCanonicalUser.data.emailAliases
           : []),
@@ -345,9 +346,11 @@ async function main() {
       phone: ahmedPhones.phone || '01151714366',
       secondaryPhone: ahmedPhones.secondaryPhone || '01554368339',
       coachId: 'COACH-009',
+      customId: 'COACH-009',
       coachDocId: coach009Doc.id,
       role: 'fitness_manager',
       isFitnessManager: true,
+      permissionTemplateId: ahmedCanonicalUser.data?.permissionTemplateId || 'sys-fitness-manager',
       department: 'Fitness',
       jobTitle: 'Fitness Manager',
       status: 'working',
@@ -363,9 +366,10 @@ async function main() {
       id: coach009Doc.id,
       userId: ahmedCanonicalUser.id,
       coachId: 'COACH-009',
+      customId: 'COACH-009',
       name: 'Ahmed Tarek',
       email: 'ahmedtarek@inzan.com',
-      emailAliases: ['ahmed@inzan.com'],
+      emailAliases: ahmedAliases,
       phone: ahmedPhones.phone || '01151714366',
       secondaryPhone: ahmedPhones.secondaryPhone || '01554368339',
       isFitnessManager: true,
