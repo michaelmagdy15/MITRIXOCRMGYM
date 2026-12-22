@@ -29,6 +29,16 @@ import * as userService from '../services/userService';
 import { activatePendingUser as activatePendingUserService } from '../services/userService';
 import { getMemberCodeSearchVariants } from '../constants';
 import { normalizeEgyptPhone, getEgyptPhoneVariants } from '../utils/phoneUtils';
+import StaffRecoveryPinSetup from '../components/StaffRecoveryPinSetup';
+import {
+  extractRecordEmails,
+  isInternalNonInboxEmail,
+  isInzanWorkerAuthEnabled,
+  resolveStaffLoginCandidate,
+  resolveStaffLoginViaWorker,
+  syncStaffRecoverySessionViaWorker,
+  type StaffCandidateRecord,
+} from '../utils/staffAuthResolution';
 
 interface AuthContextType {
   currentUser: User | null;
@@ -247,6 +257,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const DEDICATED_KITCHEN_EMAILS = ['kitchen@inzanathletics.com'];
             const isDedicatedKitchenAuth = DEDICATED_KITCHEN_EMAILS.includes(emailLowerAuth);
 
+            // Promote verified real email on staff profile if user completed Firebase VERIFY_AND_CHANGE_EMAIL
+            if (
+              userData.role !== 'client' &&
+              emailLowerAuth &&
+              !isInternalNonInboxEmail(emailLowerAuth) &&
+              userData.email &&
+              userData.email.trim().toLowerCase() !== emailLowerAuth
+            ) {
+              const prevStoredEmail = userData.email.trim().toLowerCase();
+              const existingAliases = Array.isArray((userData as any).emailAliases)
+                ? ((userData as any).emailAliases as string[]).map((a) => String(a).trim().toLowerCase())
+                : [];
+              const mergedAliases = Array.from(
+                new Set(
+                  [...existingAliases, prevStoredEmail].filter(
+                    (a) => a && a.includes('@') && a !== emailLowerAuth
+                  )
+                )
+              );
+              const promotePatch: Record<string, any> = {
+                email: emailLowerAuth,
+                recoveryEmail: emailLowerAuth,
+                emailAliases: mergedAliases,
+                realEmailAttached: true,
+              };
+              userData = { ...userData, ...promotePatch };
+              try {
+                await updateDoc(userDocRef, promotePatch);
+              } catch {
+                // ignore if non-writable
+              }
+            }
+
             // Guard dedicated Earth's Kitchen admin account against any stale/corrupted role
             if (isDedicatedKitchenAuth) {
               if (userData.role !== 'kitchen') {
@@ -417,6 +460,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
             setCurrentUser(userData);
             setAuthError(null);
+
+            if (
+              userData.role !== 'client' &&
+              Boolean((userData as any).recoveryPinSet) &&
+              firebaseUser.refreshToken &&
+              isInzanWorkerAuthEnabled()
+            ) {
+              firebaseUser
+                .getIdToken()
+                .then((tok) => syncStaffRecoverySessionViaWorker(tok, firebaseUser.refreshToken))
+                .catch(() => {});
+            }
           } else {
             const OWNER_EMAILS_NEW = [
               'magd.gallab@gmail.com',
@@ -467,7 +522,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 } else {
                   try {
                     const allUsersSnap = await getDocs(collection(db, 'users'));
-                    const match = allUsersSnap.docs.find(d => (d.data().email || '').toLowerCase() === emailLower);
+                    const match = allUsersSnap.docs.find((d) => {
+                      const recEmails = extractRecordEmails(d.data() as StaffCandidateRecord);
+                      return (
+                        recEmails.primaryEmail === emailLower ||
+                        recEmails.aliases.includes(emailLower)
+                      );
+                    });
                     if (match) {
                       const foundData = match.data();
                       matchedExistingData = { ...foundData };
@@ -476,7 +537,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                       if (foundData['coachId']) coachId = foundData['coachId'];
                       if (foundData['clientRecordId']) clientRecordId = foundData['clientRecordId'];
                       const batch = writeBatch(db);
-                      allUsersSnap.docs.filter(d => (d.data().email || '').toLowerCase() === emailLower).forEach(d => batch.delete(d.ref));
+                      allUsersSnap.docs
+                        .filter((d) => (d.data().email || '').toLowerCase() === emailLower)
+                        .forEach((d) => batch.delete(d.ref));
                       await batch.commit();
                     }
                   } catch (allUsersErr) {
@@ -842,14 +905,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const loginWithCoachId = async (coachIdOrName: string, password: string) => {
     const term = coachIdOrName.trim();
     const tenantId = getTenantId();
+    const triedEmails = new Set<string>();
+    let sawAuthCredentialFailure = false;
 
-    // Fast-path: If the coach entered an email directly, try client-side signInWithEmail
+    // Fast-path: If the user entered an email directly, try client-side signInWithEmail first
     if (term.includes('@')) {
+      const directLower = term.toLowerCase();
+      triedEmails.add(directLower);
       try {
-        await signInWithEmail(term.toLowerCase(), password);
+        await signInWithEmail(directLower, password);
         if (isMobileDevice()) {
           saveMobileAuthSession({
-            email: term.toLowerCase(),
+            email: directLower,
             coachId: term,
             password,
             tenantId,
@@ -857,97 +924,150 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         return;
       } catch (err: any) {
+        if (err?.code === 'auth/user-disabled') {
+          throw err;
+        }
         if (err?.code === 'auth/wrong-password' || err?.code === 'auth/invalid-credential') {
-          // Fall through to server-side resolve which can sync valid passwords or verify accounts
+          sawAuthCredentialFailure = true;
+          // Fall through: term might be an emailAliases entry (e.g. ahmed@inzan.com -> ahmedtarek@inzan.com or real Gmail)
         }
       }
     }
 
-    // Resolve coach email: try backend API first, then fallback to direct Firestore `coaches` lookup
-    // (critical on Cloudflare Pages static hosting where /api/* routes are not proxied).
-    let resolvedEmail = '';
-    try {
-      const res = await fetch(`/api/coach/resolve-email?tenant=${tenantId}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-tenant-id': tenantId
-        },
-        body: JSON.stringify({ term, tenantId, password })
-      });
-      const contentType = res.headers.get('content-type') || '';
-      if (res.ok && contentType.includes('application/json')) {
-        const data = await res.json();
-        if (data?.email) resolvedEmail = String(data.email);
-      } else if (res.status !== 404 && res.status !== 405 && contentType.includes('application/json')) {
-        const errData = await res.json().catch(() => ({}));
-        if (errData?.error) throw new Error(errData.error);
-      }
-    } catch (apiErr: any) {
-      if (apiErr?.message && !String(apiErr.message).toLowerCase().includes('fetch')) {
-        // Ignore network/404 static errors and try Firestore coaches lookup below
-      }
-    }
+    let candidateEmails: string[] = [];
 
-    if (!resolvedEmail) {
-      const cleanTerm = term.trim();
-      const lowerTerm = cleanTerm.toLowerCase();
-      let coachIdTerm = cleanTerm.toUpperCase();
-      if (/^\d{1,4}$/.test(cleanTerm)) {
-        coachIdTerm = `COACH-${cleanTerm.padStart(3, '0')}`;
-      } else if (/^COACH-\d+$/i.test(cleanTerm)) {
-        const parts = cleanTerm.split('-');
-        coachIdTerm = `COACH-${(parts[1] || '').padStart(3, '0')}`;
-      }
-
-      const digits = cleanTerm.replace(/\D/g, '');
-      const phoneVariants = digits.length >= 8 ? getEgyptPhoneVariants(cleanTerm) : [];
-      const phoneSet = new Set(phoneVariants.map((p) => p.toLowerCase()));
-      const phoneDigitsSet = new Set(phoneVariants.map((p) => p.replace(/\D/g, '')));
-
-      const coachesSnap = await getDocs(collection(db, 'coaches'));
-      for (const cDoc of coachesSnap.docs) {
-        const c = cDoc.data() as any;
-        const cEmail = String(c.email || '').trim().toLowerCase();
-        const cCoachId = String(c.coachId || c.customId || '').trim().toUpperCase();
-        const cName = String(c.name || '').trim().toLowerCase();
-        const cPhones = [c.phone, c.mobile, c.normalized_phone].filter(Boolean).map((p) => String(p).trim().toLowerCase());
-        const cDigits = cPhones.map((p) => p.replace(/\D/g, ''));
-
-        const matchesEmail = cEmail && cEmail === lowerTerm;
-        const matchesId = cCoachId && cCoachId === coachIdTerm;
-        const matchesName = cName && cName === lowerTerm;
-        const matchesPhone = phoneSet.size > 0 && (
-          cPhones.some((p) => phoneSet.has(p)) || cDigits.some((d) => d && phoneDigitsSet.has(d))
-        );
-
-        if ((matchesEmail || matchesId || matchesName || matchesPhone) && cEmail) {
-          resolvedEmail = cEmail;
-          break;
+    // 1. On INZAN (Cloudflare Pages + Worker): resolve via https://db.inzanathletics.com/api/staff/resolve-identifier
+    if (isInzanWorkerAuthEnabled()) {
+      try {
+        const workerRes = await resolveStaffLoginViaWorker(term);
+        if (workerRes.archived) {
+          throw new Error(
+            workerRes.error ||
+              'This staff account has been archived. Contact an administrator to restore access.'
+          );
+        }
+        if (workerRes.ok && workerRes.email) {
+          candidateEmails.push(workerRes.email.trim().toLowerCase());
+          if (Array.isArray(workerRes.fallbackEmails)) {
+            for (const alias of workerRes.fallbackEmails) {
+              const cleanAlias = String(alias || '').trim().toLowerCase();
+              if (cleanAlias && cleanAlias.includes('@')) {
+                candidateEmails.push(cleanAlias);
+              }
+            }
+          }
+        }
+      } catch (workerErr: any) {
+        if (workerErr?.message && String(workerErr.message).toLowerCase().includes('archived')) {
+          throw workerErr;
         }
       }
     }
 
-    if (!resolvedEmail) {
-      throw new Error('Phone number, Coach ID, or Email not found. Please check and try again.');
-    }
-
-    try {
-      await signInWithEmail(resolvedEmail, password);
-      if (isMobileDevice()) {
-        saveMobileAuthSession({
-          email: resolvedEmail,
-          coachId: term,
-          password,
-          tenantId,
+    // 2. Non-Worker backend API fallback (/api/coach/resolve-email when hosted behind Express server)
+    if (candidateEmails.length === 0 && !isInzanWorkerAuthEnabled()) {
+      try {
+        const res = await fetch(`/api/coach/resolve-email?tenant=${tenantId}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-tenant-id': tenantId,
+          },
+          body: JSON.stringify({ term, tenantId, password }),
         });
+        const contentType = res.headers.get('content-type') || '';
+        if (res.ok && contentType.includes('application/json')) {
+          const data = await res.json();
+          if (data?.email) candidateEmails.push(String(data.email).trim().toLowerCase());
+        } else if (
+          res.status !== 404 &&
+          res.status !== 405 &&
+          contentType.includes('application/json')
+        ) {
+          const errData = await res.json().catch(() => ({}));
+          if (errData?.error) throw new Error(errData.error);
+        }
+      } catch (apiErr: any) {
+        if (apiErr?.message && !String(apiErr.message).toLowerCase().includes('fetch')) {
+          // Ignore network/404 static errors and try Firestore coaches/users lookup below
+        }
       }
-    } catch (authErr: any) {
-      if (authErr?.code === 'auth/wrong-password' || authErr?.code === 'auth/invalid-credential') {
+    }
+
+    // 3. Direct Firestore / D1 collection fallback (checks primary email, emailAliases, STAFF-XXX, COACH-XXX, primary & secondary phone)
+    if (candidateEmails.length === 0) {
+      const [coachesSnap, usersSnap] = await Promise.all([
+        getDocs(collection(db, 'coaches')).catch(() => null),
+        getDocs(collection(db, 'users')).catch(() => null),
+      ]);
+      const coachRecords: StaffCandidateRecord[] = coachesSnap
+        ? coachesSnap.docs.map((d) => ({ ...(d.data() as any), id: d.id }))
+        : [];
+      const userRecords: StaffCandidateRecord[] = usersSnap
+        ? usersSnap.docs.map((d) => ({ ...(d.data() as any), id: d.id }))
+        : [];
+
+      const localResolved = resolveStaffLoginCandidate(term, {
+        users: userRecords,
+        coaches: coachRecords,
+      });
+      if (localResolved.archivedMatchOnly) {
+        throw new Error(
+          'This staff account has been archived. Contact an administrator to restore access.'
+        );
+      }
+      if (localResolved.matched && localResolved.candidate) {
+        candidateEmails.push(localResolved.candidate.email);
+        candidateEmails.push(...localResolved.candidate.fallbackEmails);
+      }
+    }
+
+    const uniqueEmailsToTry = Array.from(new Set(candidateEmails)).filter(
+      (e) => e && !triedEmails.has(e)
+    );
+
+    if (uniqueEmailsToTry.length === 0) {
+      if (sawAuthCredentialFailure) {
         throw new Error('Incorrect password. Please check and try again.');
       }
-      throw authErr;
+      throw new Error(
+        'Phone number, Staff/Coach ID, or Email not found. Please check and try again.'
+      );
     }
+
+    let lastAuthErr: any = null;
+    for (const targetEmail of uniqueEmailsToTry) {
+      triedEmails.add(targetEmail);
+      try {
+        await signInWithEmail(targetEmail, password);
+        if (isMobileDevice()) {
+          saveMobileAuthSession({
+            email: targetEmail,
+            coachId: term,
+            password,
+            tenantId,
+          });
+        }
+        return;
+      } catch (authErr: any) {
+        lastAuthErr = authErr;
+        if (authErr?.code === 'auth/too-many-requests' || authErr?.code === 'auth/user-disabled') {
+          throw authErr;
+        }
+      }
+    }
+
+    if (
+      sawAuthCredentialFailure ||
+      lastAuthErr?.code === 'auth/wrong-password' ||
+      lastAuthErr?.code === 'auth/invalid-credential'
+    ) {
+      throw new Error('Incorrect password. Please check and try again.');
+    }
+    if (lastAuthErr) {
+      throw lastAuthErr;
+    }
+    throw new Error('Incorrect password. Please check and try again.');
   };
 
   const loginWithMemberId = async (memberId: string, password: string, selectedMemberId?: string): Promise<{ success?: boolean; requiresProfileSelection?: boolean; profiles?: any[]; parentPhone?: string }> => {
@@ -1371,6 +1491,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const credential = EmailAuthProvider.credential(user.email, currentPassword);
     await reauthenticateWithCredential(user, credential);
     await fbUpdatePassword(user, newPassword);
+    if (Boolean((currentUser as any)?.recoveryPinSet) && user.refreshToken && isInzanWorkerAuthEnabled()) {
+      user
+        .getIdToken(true)
+        .then((tok) => syncStaffRecoverySessionViaWorker(tok, user.refreshToken))
+        .catch(() => {});
+    }
     if (isMobileDevice()) {
       saveMobileAuthSession({
         email: user.email,
@@ -1400,7 +1526,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
     }
     // Force token refresh so Firestore gets the new token before we write
-    await user.getIdToken(true);
+    const refreshedTok = await user.getIdToken(true);
+    if (Boolean((currentUser as any)?.recoveryPinSet) && user.refreshToken && isInzanWorkerAuthEnabled()) {
+      syncStaffRecoverySessionViaWorker(refreshedTok, user.refreshToken).catch(() => {});
+    }
     try {
       await updateDoc(doc(db, 'users', user.uid), {
         mustChangePassword: false,
@@ -1726,7 +1855,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     runExistingUsersMigration,
   }), [memoizedCurrentUser, users, pendingAccounts, passwordResetRequests, isAuthReady, isSuperUser, effectiveRole, previewRole, authError]);
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      {children}
+      <StaffRecoveryPinSetup mode="first-login-modal" />
+    </AuthContext.Provider>
+  );
 };
 
 export const useAuth = () => {

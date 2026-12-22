@@ -134,6 +134,32 @@ import {
   type WebPushPayload,
 } from './webPush';
 import {
+  attachFirebaseAuthRealEmail,
+  checkResetIpAllowed,
+  checkResolveIpRateLimit,
+  clearResetIpFailures,
+  convertArabicDigitsWorker,
+  decryptVaultRefreshToken,
+  encryptVaultRefreshToken,
+  extractClientIp,
+  extractPhonesFromDocWorker,
+  hasFirebaseServiceAccount,
+  hashRecoveryPinWorker,
+  isInternalNonInboxEmailWorker,
+  MAX_RESET_FAILURES,
+  normalizeStaffPhoneCoreWorker,
+  parseFirebaseServiceAccount,
+  PRIVATE_AUTH_RECOVERY_COL,
+  recordResetIpFailure,
+  RESET_LOCKOUT_WINDOW_MS,
+  resolveVaultSecret,
+  resolveWorkerStaffAccount,
+  updateFirebasePasswordViaAdminSa,
+  updateFirebasePasswordViaVaultedRefreshToken,
+  verifyRecoveryPinWorker,
+  type PrivateAuthRecoveryVaultDoc,
+} from './staffAuthRecovery';
+import {
   computeLatestInBodySummaryForWorker,
   fetchVisbodyReportLinks,
   fetchVisbodyScanDataItems,
@@ -465,6 +491,10 @@ export type AsyncQueueMessage =
 export interface Env {
   DB: D1Database;
   FIREBASE_PROJECT_ID: string;
+  FIREBASE_WEB_API_KEY?: string;
+  FIREBASE_SERVICE_ACCOUNT_JSON?: string;
+  FIREBASE_SA_INZAN_JSON?: string;
+  RECOVERY_VAULT_SECRET?: string;
   TENANT_FIREBASE_PROJECTS_JSON?: string;
   ENVIRONMENT?: string;
   D1_ADMIN_SECRET?: string;
@@ -775,6 +805,9 @@ const PRIVILEGED_USER_SELF_FIELDS = [
   'archivedAt',
   'accountDeleted',
   'coachId',
+  'staffId',
+  'recoveryPinHash',
+  'recoveryPinSalt',
 ];
 
 function isDedicatedKitchenEmail(email?: string | null): boolean {
@@ -1307,6 +1340,9 @@ function canReadDoc(
   profile: StaffProfile | null
 ): { allowed: boolean; status: number; reason?: string } {
   const c = normalizePath(col);
+  if (c === PRIVATE_AUTH_RECOVERY_COL) {
+    return { allowed: false, status: 403, reason: 'Direct access to auth recovery vault is forbidden' };
+  }
   if (isPublicDocRead(c, id)) {
     return { allowed: true, status: 200 };
   }
@@ -1360,6 +1396,10 @@ function canWriteDoc(
   profile: StaffProfile | null
 ): { allowed: boolean; status: number; reason?: string } {
   const c = normalizePath(col);
+
+  if (c === PRIVATE_AUTH_RECOVERY_COL) {
+    return { allowed: false, status: 403, reason: 'Direct writes to auth recovery vault are forbidden' };
+  }
 
   if (c === 'passwordResetRequests' || c === 'pendingAccounts') {
     if (profile?.isStaff) return { allowed: true, status: 200 };
@@ -1512,6 +1552,8 @@ export default {
       pathname !== '/v1/query' &&
       pathname !== '/v1/clients/transfer-filter' &&
       pathname !== '/v1/push/send' &&
+      pathname !== '/api/staff/resolve-identifier' &&
+      pathname !== '/v1/auth/resolve-staff-login' &&
       !pathname.startsWith('/v1/search/');
     const d1Session: D1DatabaseSession | null =
       typeof (env.DB as { withSession?: unknown })?.withSession === 'function'
@@ -1579,6 +1621,11 @@ export default {
           overlayPendingDocs: pendingDocs,
           circuitState: breakerStatus.state,
           circuitFailures: breakerStatus.failures,
+          authRecovery: {
+            enabled: true,
+            hasServiceAccount: hasFirebaseServiceAccount(env),
+            hasVaultSecret: Boolean(resolveVaultSecret(env)),
+          },
           ts: Date.now(),
         });
       }
@@ -2216,6 +2263,933 @@ export default {
         if (!d1Doc) return null;
         return { id: docId, data: d1Doc.data, createdAt: d1Doc.createdAt, updatedAt: d1Doc.createdAt };
       };
+
+      const persistInternalOpsWorker = async (
+        ops: Array<{ type: 'set' | 'merge'; col: string; id: string; data: Record<string, unknown> }>,
+        nowMs = Date.now()
+      ): Promise<void> => {
+        if (ops.length === 0) return;
+        let wrotePg = false;
+        if (primaryBackend === 'postgres') {
+          try {
+            await pgApplyMutations(env, activeTenantId, ops, nowMs);
+            wrotePg = true;
+          } catch (pgErr) {
+            if (!isTransientPgPrimaryError(pgErr)) throw pgErr;
+          }
+        }
+
+        if (activeTenantId === 'inzanathletics' || !wrotePg) {
+          const d1Stmts: D1PreparedStatement[] = [];
+          const touchedCols = new Set<string>();
+          for (const op of ops) {
+            touchedCols.add(op.col);
+            let finalData = op.data;
+            let createdAt = nowMs;
+            if (op.type === 'merge') {
+              const existingD1 = await readD1Doc(env.DB, op.col, op.id).catch(() => null);
+              if (existingD1) {
+                finalData = { ...existingD1.data, ...op.data };
+                createdAt = existingD1.createdAt;
+              }
+            }
+            d1Stmts.push(
+              env.DB.prepare(
+                `INSERT INTO fs_docs (col_path, doc_id, data, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(col_path, doc_id) DO UPDATE SET
+                   data = excluded.data,
+                   updated_at = excluded.updated_at`
+              ).bind(op.col, op.id, JSON.stringify(finalData), createdAt, nowMs)
+            );
+          }
+          for (const col of touchedCols) {
+            d1Stmts.push(buildBumpMetaStmt(env.DB, col, nowMs));
+            invalidateStaffProfileCacheForCol(col);
+          }
+          if (wrotePg) {
+            scheduleBackground(env.DB.batch(d1Stmts).catch(() => {}));
+          } else {
+            await env.DB.batch(d1Stmts);
+            if (secondary) {
+              dispatchAsyncMirror(secondary, activeTenantId, ops, nowMs);
+            }
+          }
+        } else {
+          for (const op of ops) {
+            invalidateStaffProfileCacheForCol(op.col);
+          }
+        }
+      };
+
+      // 2i. Multi-Identifier Staff & Coach Resolution (Email, emailAliases, STAFF-XXX, COACH-XXX, Primary/Secondary Phone)
+      if (
+        (pathname === '/api/staff/resolve-identifier' ||
+          pathname === '/v1/auth/resolve-staff-login') &&
+        request.method === 'POST'
+      ) {
+        const clientIp = extractClientIp(request);
+        if (!checkResolveIpRateLimit(clientIp)) {
+          return jsonResponse(
+            request,
+            { ok: false, error: 'Too many lookup attempts. Please wait a few minutes and try again.' },
+            429
+          );
+        }
+
+        const body = (await request.json().catch(() => ({}))) as {
+          identifier?: string;
+          term?: string;
+        };
+        const identifier = String(body.identifier ?? body.term ?? '').trim();
+        if (!identifier || identifier.length > 160) {
+          return jsonResponse(
+            request,
+            { ok: false, error: 'Please enter your Email, Staff/Coach ID, or Phone Number.' },
+            400
+          );
+        }
+
+        const [userDocs, coachDocs] = await Promise.all([
+          loadColDocsWorker('users'),
+          loadColDocsWorker('coaches'),
+        ]);
+
+        const resolved = resolveWorkerStaffAccount(identifier, userDocs, coachDocs);
+        if (!resolved.matched || !resolved.account) {
+          if (resolved.archivedMatchOnly) {
+            return jsonResponse(
+              request,
+              {
+                ok: false,
+                archived: true,
+                error:
+                  'This staff account has been archived. Contact an administrator to restore access.',
+              },
+              403
+            );
+          }
+          return jsonResponse(
+            request,
+            {
+              ok: false,
+              error: 'Account not found. Please check your Email, ID, or Phone Number.',
+            },
+            404
+          );
+        }
+
+        const acct = resolved.account;
+        const vaultDoc = await loadSingleDocWorker(PRIVATE_AUTH_RECOVERY_COL, acct.uid).catch(
+          () => null
+        );
+        const hasRecoveryPin = Boolean(vaultDoc?.data?.pinHash);
+
+        return jsonResponse(request, {
+          ok: true,
+          email: acct.email,
+          maskedEmail: acct.maskedEmail,
+          fallbackEmails: acct.fallbackEmails,
+          ...(acct.loginCode ? { loginCode: acct.loginCode } : {}),
+          hasRealEmail: acct.hasRealEmail,
+          hasRecoveryPin,
+          maskedPhoneLast2: acct.maskedPhoneLast2,
+          isInternalEmail: acct.isInternalEmail,
+        });
+      }
+
+      // 2j. Attach Real Personal Email to Staff/Coach Profile (updates Firebase Auth email + preserves old @inzan.com in emailAliases)
+      if (
+        (pathname === '/api/staff/attach-real-email' ||
+          pathname === '/v1/auth/attach-real-email') &&
+        request.method === 'POST'
+      ) {
+        if (!user) {
+          return jsonResponse(request, { ok: false, error: 'Authentication required' }, 401);
+        }
+        if (profile?.isArchived) {
+          return jsonResponse(
+            request,
+            { ok: false, error: 'This staff account has been archived.' },
+            403
+          );
+        }
+
+        const existingUserDoc = await loadSingleDocWorker('users', user.uid);
+        const existingRole = String(
+          existingUserDoc?.data?.role ?? profile?.role ?? ''
+        )
+          .trim()
+          .toLowerCase();
+        if (existingRole === 'client' || existingRole === 'member') {
+          return jsonResponse(
+            request,
+            { ok: false, error: 'Staff or coach account required.' },
+            403
+          );
+        }
+
+        const body = (await request.json().catch(() => ({}))) as {
+          realEmail?: string;
+          phone?: string;
+        };
+        const cleanRealEmail = String(body.realEmail || '')
+          .trim()
+          .toLowerCase();
+
+        if (
+          !cleanRealEmail ||
+          !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanRealEmail) ||
+          isInternalNonInboxEmailWorker(cleanRealEmail)
+        ) {
+          return jsonResponse(
+            request,
+            {
+              ok: false,
+              error:
+                'Please enter a real personal email inbox (like Gmail, iCloud, Outlook, or Yahoo) — not an @inzan.com internal ID.',
+            },
+            400
+          );
+        }
+
+        const allUsers = await loadColDocsWorker('users');
+        const conflictingUser = allUsers.find((u) => {
+          if (u.id === user.uid) return false;
+          const uEmail = String(u.data?.email || '').trim().toLowerCase();
+          if (uEmail !== cleanRealEmail) return false;
+          const status = String(u.data?.status || '').trim().toLowerCase();
+          const archived =
+            Boolean(u.data?.archivedAt) ||
+            u.data?.disabled === true ||
+            status === 'nonworking' ||
+            status === 'archived';
+          return !archived;
+        });
+        if (conflictingUser) {
+          return jsonResponse(
+            request,
+            { ok: false, error: 'That email address is already linked to another account.' },
+            409
+          );
+        }
+
+        const authHeader = request.headers.get('Authorization') || '';
+        const rawBearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        const targetProjectId = env.FIREBASE_PROJECT_ID || 'inzan-crm-spark-26';
+
+        let attachRes: { authEmailUpdated: boolean; verificationSent: boolean };
+        try {
+          attachRes = await attachFirebaseAuthRealEmail({
+            env,
+            projectId: targetProjectId,
+            uid: user.uid,
+            realEmail: cleanRealEmail,
+            callerBearerToken: rawBearerToken,
+          });
+        } catch (err) {
+          const code = err instanceof Error ? err.message : String(err);
+          if (code === 'EMAIL_EXISTS') {
+            return jsonResponse(
+              request,
+              {
+                ok: false,
+                error: 'That email address is already registered to another login.',
+              },
+              409
+            );
+          }
+          if (code === 'RECENT_LOGIN_REQUIRED') {
+            return jsonResponse(
+              request,
+              {
+                ok: false,
+                error:
+                  'For security, please log out and sign back in once before changing your login email.',
+              },
+              401
+            );
+          }
+          return jsonResponse(
+            request,
+            { ok: false, error: code || 'Could not link personal email right now.' },
+            500
+          );
+        }
+
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const uData = existingUserDoc?.data || {};
+        const aliasSet = new Set<string>();
+        if (Array.isArray(uData.emailAliases)) {
+          for (const a of uData.emailAliases) {
+            if (typeof a === 'string' && a.trim()) aliasSet.add(a.trim().toLowerCase());
+          }
+        }
+        const prevPrimary = String(uData.email || '').trim().toLowerCase();
+        const prevAuth = String(user.email || '').trim().toLowerCase();
+        if (prevPrimary && prevPrimary.includes('@') && prevPrimary !== cleanRealEmail) {
+          aliasSet.add(prevPrimary);
+        }
+        if (prevAuth && prevAuth.includes('@') && prevAuth !== cleanRealEmail) {
+          aliasSet.add(prevAuth);
+        }
+        aliasSet.delete(cleanRealEmail);
+        const nextAliases = Array.from(aliasSet);
+
+        const cleanOptionalPhone = String(body.phone || '').trim();
+        const optionalPhonePatch =
+          cleanOptionalPhone && normalizeStaffPhoneCoreWorker(cleanOptionalPhone) && !uData.phone
+            ? { phone: cleanOptionalPhone }
+            : {};
+
+        const mutations: Array<{
+          type: 'set' | 'merge';
+          col: string;
+          id: string;
+          data: Record<string, unknown>;
+        }> = [];
+
+        if (attachRes.authEmailUpdated) {
+          mutations.push({
+            type: 'merge',
+            col: 'users',
+            id: user.uid,
+            data: {
+              id: user.uid,
+              email: cleanRealEmail,
+              recoveryEmail: cleanRealEmail,
+              emailAliases: nextAliases,
+              realEmailAttached: true,
+              realEmailAttachedAt: nowIso,
+              ...optionalPhonePatch,
+              updatedAt: nowIso,
+            },
+          });
+
+          // Keep linked 1-to-1 coach document in sync so Coach directory & resolution match
+          const allCoaches = await loadColDocsWorker('coaches');
+          const userCoachId = String(uData.coachId || '').trim().toUpperCase();
+          for (const cDoc of allCoaches) {
+            const cUid = String(cDoc.data?.userId || '').trim();
+            const cCode = String(cDoc.data?.coachId || '').trim().toUpperCase();
+            const cEmail = String(cDoc.data?.email || '').trim().toLowerCase();
+            if (
+              cUid === user.uid ||
+              (userCoachId && cCode === userCoachId) ||
+              (prevPrimary && cEmail === prevPrimary)
+            ) {
+              const coachAliases = new Set<string>(nextAliases);
+              if (cEmail && cEmail.includes('@') && cEmail !== cleanRealEmail) {
+                coachAliases.add(cEmail);
+              }
+              mutations.push({
+                type: 'merge',
+                col: 'coaches',
+                id: cDoc.id,
+                data: {
+                  email: cleanRealEmail,
+                  recoveryEmail: cleanRealEmail,
+                  emailAliases: Array.from(coachAliases),
+                  realEmailAttached: true,
+                  ...optionalPhonePatch,
+                  updatedAt: nowIso,
+                },
+              });
+            }
+          }
+
+          await persistInternalOpsWorker(mutations, nowMs);
+          return jsonResponse(request, {
+            ok: true,
+            email: cleanRealEmail,
+            emailAliases: nextAliases,
+            realEmailAttached: true,
+            verificationSent: false,
+            message:
+              'Personal email linked! You can now get free password reset emails anytime, and your old login ID / phone still work.',
+          });
+        }
+
+        // Verification link sent fallback (when no Admin service account is bound yet)
+        mutations.push({
+          type: 'merge',
+          col: 'users',
+          id: user.uid,
+          data: {
+            id: user.uid,
+            recoveryEmail: cleanRealEmail,
+            pendingRealEmail: cleanRealEmail,
+            emailAliases: nextAliases,
+            ...optionalPhonePatch,
+            updatedAt: nowIso,
+          },
+        });
+        await persistInternalOpsWorker(mutations, nowMs);
+
+        return jsonResponse(request, {
+          ok: true,
+          email: cleanRealEmail,
+          emailAliases: nextAliases,
+          realEmailAttached: false,
+          verificationSent: true,
+          message: `We sent a 1-click confirmation email to ${cleanRealEmail}. Open your inbox and tap the link once to finish linking your email!`,
+        });
+      }
+
+      // 2k. Save Salted 6-Digit Personal Recovery PIN (authenticated staff/coach backup option)
+      if (
+        (pathname === '/v1/auth/recovery-pin' || pathname === '/api/staff/recovery-pin') &&
+        request.method === 'POST'
+      ) {
+        if (!user) {
+          return jsonResponse(request, { ok: false, error: 'Authentication required' }, 401);
+        }
+        if (profile?.isArchived) {
+          return jsonResponse(
+            request,
+            { ok: false, error: 'This staff account has been archived.' },
+            403
+          );
+        }
+
+        const existingUserDoc = await loadSingleDocWorker('users', user.uid);
+        const existingRole = String(
+          existingUserDoc?.data?.role ?? profile?.role ?? ''
+        )
+          .trim()
+          .toLowerCase();
+        if (existingRole === 'client' || existingRole === 'member') {
+          return jsonResponse(
+            request,
+            { ok: false, error: 'Staff or coach account required.' },
+            403
+          );
+        }
+
+        const body = (await request.json().catch(() => ({}))) as {
+          recoveryPin?: string;
+          recoveryEmail?: string;
+          phone?: string;
+          firebaseRefreshToken?: string;
+        };
+        const cleanPin = convertArabicDigitsWorker(body.recoveryPin || '').trim();
+        if (!/^\d{6}$/.test(cleanPin)) {
+          return jsonResponse(
+            request,
+            { ok: false, error: 'Please enter an exact 6-digit numeric PIN (e.g. 482915).' },
+            400
+          );
+        }
+
+        const uData = existingUserDoc?.data || {};
+        const suppliedPhone = String(body.phone || '').trim();
+        const suppliedPhoneCore = normalizeStaffPhoneCoreWorker(suppliedPhone);
+        const existingUserPhones = extractPhonesFromDocWorker(uData);
+
+        let linkedCoachPhones: string[] = [];
+        if (existingUserPhones.length === 0 && !suppliedPhoneCore) {
+          const allCoaches = await loadColDocsWorker('coaches');
+          const uCoachId = String(uData.coachId || '').trim().toUpperCase();
+          const uEmail = String(uData.email || user.email || '').trim().toLowerCase();
+          for (const cDoc of allCoaches) {
+            if (
+              String(cDoc.data?.userId || '').trim() === user.uid ||
+              (uCoachId && String(cDoc.data?.coachId || '').trim().toUpperCase() === uCoachId) ||
+              (uEmail && String(cDoc.data?.email || '').trim().toLowerCase() === uEmail)
+            ) {
+              linkedCoachPhones.push(...extractPhonesFromDocWorker(cDoc.data || {}));
+            }
+          }
+        }
+
+        const allKnownPhones = Array.from(
+          new Set([
+            ...existingUserPhones,
+            ...linkedCoachPhones,
+            ...(suppliedPhoneCore ? [suppliedPhoneCore] : []),
+          ])
+        );
+        if (allKnownPhones.length === 0) {
+          return jsonResponse(
+            request,
+            {
+              ok: false,
+              error:
+                'Please enter your mobile phone number so we can verify your identity when resetting your password.',
+            },
+            400
+          );
+        }
+
+        const hashed = await hashRecoveryPinWorker(cleanPin);
+        const existingVault = await loadSingleDocWorker(
+          PRIVATE_AUTH_RECOVERY_COL,
+          user.uid
+        ).catch(() => null);
+        const vaultSecret = resolveVaultSecret(env);
+        let encryptedRefreshToken =
+          typeof existingVault?.data?.encryptedRefreshToken === 'string'
+            ? existingVault.data.encryptedRefreshToken
+            : undefined;
+        if (
+          typeof body.firebaseRefreshToken === 'string' &&
+          body.firebaseRefreshToken.trim().length > 10 &&
+          vaultSecret
+        ) {
+          encryptedRefreshToken = await encryptVaultRefreshToken(
+            body.firebaseRefreshToken.trim(),
+            vaultSecret,
+            user.uid
+          );
+        }
+
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const vaultPayload: PrivateAuthRecoveryVaultDoc = {
+          uid: user.uid,
+          email: String(uData.email || user.email || '').trim().toLowerCase(),
+          pinHash: hashed.pinHash,
+          pinSalt: hashed.pinSalt,
+          pinIterations: hashed.pinIterations,
+          pinAlgo: 'PBKDF2-SHA256',
+          ...(encryptedRefreshToken ? { encryptedRefreshToken } : {}),
+          failedAttempts: 0,
+          windowStartedAtMs: 0,
+          lockedUntilMs: 0,
+          updatedAt: nowIso,
+        };
+
+        const cleanRecEmail = String(body.recoveryEmail || '')
+          .trim()
+          .toLowerCase();
+        const validRecEmail =
+          cleanRecEmail &&
+          /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanRecEmail) &&
+          !isInternalNonInboxEmailWorker(cleanRecEmail)
+            ? cleanRecEmail
+            : '';
+
+        const userUpdatePatch: Record<string, unknown> = {
+          id: user.uid,
+          recoveryPinSet: true,
+          recoveryPinUpdatedAt: nowIso,
+          ...(validRecEmail ? { recoveryEmail: validRecEmail } : {}),
+          ...(suppliedPhoneCore && !uData.phone ? { phone: suppliedPhone } : {}),
+          updatedAt: nowIso,
+        };
+
+        await persistInternalOpsWorker(
+          [
+            {
+              type: 'set',
+              col: PRIVATE_AUTH_RECOVERY_COL,
+              id: user.uid,
+              data: vaultPayload as unknown as Record<string, unknown>,
+            },
+            {
+              type: 'merge',
+              col: 'users',
+              id: user.uid,
+              data: userUpdatePatch,
+            },
+          ],
+          nowMs
+        );
+
+        const maskedLast2 = allKnownPhones[0] ? allKnownPhones[0].slice(-2) : '';
+        return jsonResponse(request, {
+          ok: true,
+          recoveryPinSet: true,
+          maskedPhoneLast2: maskedLast2,
+        });
+      }
+
+      // 2l. Silent Recovery Session Sync (keeps vaulted refresh token fresh after login / password change)
+      if (pathname === '/v1/auth/recovery-session-sync' && request.method === 'POST') {
+        if (!user) {
+          return jsonResponse(request, { ok: false, error: 'Authentication required' }, 401);
+        }
+        const vaultSecret = resolveVaultSecret(env);
+        if (!vaultSecret) {
+          return jsonResponse(request, { ok: true, skipped: true });
+        }
+        const existingVault = await loadSingleDocWorker(
+          PRIVATE_AUTH_RECOVERY_COL,
+          user.uid
+        ).catch(() => null);
+        if (!existingVault?.data?.pinHash) {
+          return jsonResponse(request, { ok: true, skipped: true });
+        }
+        const body = (await request.json().catch(() => ({}))) as {
+          firebaseRefreshToken?: string;
+        };
+        const rawRefresh = String(body.firebaseRefreshToken || '').trim();
+        if (rawRefresh.length < 10) {
+          return jsonResponse(request, { ok: true, skipped: true });
+        }
+        const encryptedRefreshToken = await encryptVaultRefreshToken(
+          rawRefresh,
+          vaultSecret,
+          user.uid
+        );
+        const nowMs = Date.now();
+        await persistInternalOpsWorker(
+          [
+            {
+              type: 'merge',
+              col: PRIVATE_AUTH_RECOVERY_COL,
+              id: user.uid,
+              data: {
+                encryptedRefreshToken,
+                updatedAt: new Date(nowMs).toISOString(),
+              },
+            },
+          ],
+          nowMs
+        );
+        return jsonResponse(request, { ok: true, synced: true });
+      }
+
+      // 2m. Public Rate-Limited Self-Service Password Reset via Registered Phone + 6-Digit Recovery PIN ($0 SMS Cost)
+      if (
+        (pathname === '/v1/auth/self-reset-password' ||
+          pathname === '/api/staff/self-reset-password') &&
+        request.method === 'POST'
+      ) {
+        const nowMs = Date.now();
+        const clientIp = extractClientIp(request);
+        const ipCheck = checkResetIpAllowed(clientIp, nowMs);
+        if (!ipCheck.allowed) {
+          return jsonResponse(
+            request,
+            {
+              ok: false,
+              error: `Too many failed reset attempts. Please wait ${ipCheck.retryAfterMinutes || 15} minutes and try again.`,
+            },
+            429
+          );
+        }
+
+        const body = (await request.json().catch(() => ({}))) as {
+          identifier?: string;
+          fullPhone?: string;
+          recoveryPin?: string;
+          newPassword?: string;
+        };
+        const identifier = String(body.identifier || '').trim();
+        const inputPhoneCore = normalizeStaffPhoneCoreWorker(body.fullPhone || '');
+        const cleanPin = convertArabicDigitsWorker(body.recoveryPin || '').trim();
+        const newPassword = String(body.newPassword || '');
+
+        if (!identifier || !inputPhoneCore) {
+          return jsonResponse(
+            request,
+            {
+              ok: false,
+              error: 'Please enter your login ID/email and your full registered phone number.',
+            },
+            400
+          );
+        }
+        if (!/^\d{6}$/.test(cleanPin)) {
+          return jsonResponse(
+            request,
+            { ok: false, error: 'Please enter your 6-digit Recovery PIN.' },
+            400
+          );
+        }
+        if (newPassword.length < 6) {
+          return jsonResponse(
+            request,
+            { ok: false, error: 'New password must be at least 6 characters long.' },
+            400
+          );
+        }
+
+        const [userDocs, coachDocs] = await Promise.all([
+          loadColDocsWorker('users'),
+          loadColDocsWorker('coaches'),
+        ]);
+        const resolved = resolveWorkerStaffAccount(identifier, userDocs, coachDocs);
+        if (!resolved.matched || !resolved.account) {
+          recordResetIpFailure(clientIp, nowMs);
+          return jsonResponse(
+            request,
+            {
+              ok: false,
+              error:
+                'Verification failed. Please check your ID/Email, registered phone number, and 6-digit PIN.',
+            },
+            403
+          );
+        }
+
+        const acct = resolved.account;
+        const vaultSnap = await loadSingleDocWorker(PRIVATE_AUTH_RECOVERY_COL, acct.uid).catch(
+          () => null
+        );
+        const vaultData = (vaultSnap?.data || null) as Partial<PrivateAuthRecoveryVaultDoc> | null;
+        if (!vaultData || !vaultData.pinHash || !vaultData.pinSalt) {
+          recordResetIpFailure(clientIp, nowMs);
+          return jsonResponse(
+            request,
+            {
+              ok: false,
+              error:
+                'No 6-Digit Recovery PIN is set up on this account yet. Use your attached email reset link or ask an administrator for a one-time reset.',
+            },
+            400
+          );
+        }
+
+        // Check persisted per-account lockout (survives across Worker isolates)
+        const lockedUntilMs = Number(vaultData.lockedUntilMs || 0);
+        if (lockedUntilMs > nowMs) {
+          const minsLeft = Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 60_000));
+          return jsonResponse(
+            request,
+            {
+              ok: false,
+              error: `This account is temporarily locked after 5 wrong attempts. Please wait ${minsLeft} minute${minsLeft === 1 ? '' : 's'} and try again.`,
+            },
+            429
+          );
+        }
+
+        const recordAccountFailure = async () => {
+          recordResetIpFailure(clientIp, nowMs);
+          const prevWindow = Number(vaultData.windowStartedAtMs || 0);
+          const inWindow = prevWindow > 0 && nowMs - prevWindow < RESET_LOCKOUT_WINDOW_MS;
+          const nextFailures = (inWindow ? Number(vaultData.failedAttempts || 0) : 0) + 1;
+          const nextWindowStart = inWindow ? prevWindow : nowMs;
+          const nextLockUntil =
+            nextFailures >= MAX_RESET_FAILURES ? nowMs + RESET_LOCKOUT_WINDOW_MS : 0;
+
+          await persistInternalOpsWorker(
+            [
+              {
+                type: 'merge',
+                col: PRIVATE_AUTH_RECOVERY_COL,
+                id: acct.uid,
+                data: {
+                  failedAttempts: nextFailures,
+                  windowStartedAtMs: nextWindowStart,
+                  lockedUntilMs: nextLockUntil,
+                  updatedAt: new Date(nowMs).toISOString(),
+                },
+              },
+            ],
+            nowMs
+          );
+          return Math.max(0, MAX_RESET_FAILURES - nextFailures);
+        };
+
+        const phoneMatches = acct.phoneCores.includes(inputPhoneCore);
+        const pinMatches = phoneMatches
+          ? await verifyRecoveryPinWorker(
+              cleanPin,
+              vaultData.pinHash,
+              vaultData.pinSalt,
+              Number(vaultData.pinIterations || 100_000)
+            )
+          : false;
+
+        if (!phoneMatches || !pinMatches) {
+          const remaining = await recordAccountFailure();
+          const suffix =
+            remaining > 0
+              ? ` (${remaining} attempt${remaining === 1 ? '' : 's'} remaining)`
+              : ' (Account locked for 15 minutes)';
+          return jsonResponse(
+            request,
+            {
+              ok: false,
+              error: `Incorrect registered phone number or 6-digit Recovery PIN.${suffix}`,
+            },
+            403
+          );
+        }
+
+        // Phone + Salted PIN verified! Now update Firebase Auth password using Engine 1 (Service Account) or Engine 2 (Vaulted Session)
+        const sa = parseFirebaseServiceAccount(env);
+        const vaultSecret = resolveVaultSecret(env);
+        const webApiKey = String(env.FIREBASE_WEB_API_KEY || '').trim();
+        const targetProjectId = env.FIREBASE_PROJECT_ID || 'inzan-crm-spark-26';
+
+        let updatedAuthEmail = acct.email;
+        let freshEncryptedRefreshToken: string | undefined;
+
+        try {
+          if (sa) {
+            const adminRes = await updateFirebasePasswordViaAdminSa({
+              sa,
+              projectId: targetProjectId,
+              uid: acct.uid,
+              email: acct.email,
+              fallbackEmails: acct.fallbackEmails,
+              newPassword,
+              displayName: acct.name,
+              webApiKey: webApiKey || undefined,
+            });
+            updatedAuthEmail = adminRes.email || acct.email;
+            if (adminRes.freshRefreshToken && vaultSecret) {
+              freshEncryptedRefreshToken = await encryptVaultRefreshToken(
+                adminRes.freshRefreshToken,
+                vaultSecret,
+                acct.uid
+              );
+            }
+          } else if (vaultData.encryptedRefreshToken && vaultSecret && webApiKey) {
+            const decryptedRefresh = await decryptVaultRefreshToken(
+              vaultData.encryptedRefreshToken,
+              vaultSecret,
+              acct.uid
+            );
+            const sessionRes = await updateFirebasePasswordViaVaultedRefreshToken({
+              refreshToken: decryptedRefresh,
+              webApiKey,
+              expectedUid: acct.uid,
+              newPassword,
+            });
+            if (sessionRes.email) updatedAuthEmail = sessionRes.email;
+            freshEncryptedRefreshToken = await encryptVaultRefreshToken(
+              sessionRes.freshRefreshToken,
+              vaultSecret,
+              acct.uid
+            );
+          } else {
+            return jsonResponse(
+              request,
+              {
+                ok: false,
+                error:
+                  'Self-service PIN reset requires an active recovery session or Firebase service account on the server. Please use your attached personal email reset link or contact your manager.',
+              },
+              503
+            );
+          }
+        } catch (resetErr) {
+          const errMsg = resetErr instanceof Error ? resetErr.message : String(resetErr);
+          if (errMsg === 'RECOVERY_SESSION_EXPIRED') {
+            return jsonResponse(
+              request,
+              {
+                ok: false,
+                error:
+                  'Your saved recovery session expired after a previous security change. Please use your personal email reset link or ask an admin for a one-time reset.',
+              },
+              503
+            );
+          }
+          return jsonResponse(
+            request,
+            {
+              ok: false,
+              error: `Could not update password in authentication service: ${errMsg}`,
+            },
+            502
+          );
+        }
+
+        clearResetIpFailures(clientIp);
+        const nowIso = new Date(nowMs).toISOString();
+        const postResetOps: Array<{
+          type: 'set' | 'merge';
+          col: string;
+          id: string;
+          data: Record<string, unknown>;
+        }> = [
+          {
+            type: 'merge',
+            col: PRIVATE_AUTH_RECOVERY_COL,
+            id: acct.uid,
+            data: {
+              failedAttempts: 0,
+              windowStartedAtMs: 0,
+              lockedUntilMs: 0,
+              lastSelfResetAt: nowIso,
+              updatedAt: nowIso,
+              ...(freshEncryptedRefreshToken
+                ? { encryptedRefreshToken: freshEncryptedRefreshToken }
+                : {}),
+            },
+          },
+        ];
+
+        if (acct.userDocExists) {
+          postResetOps.push({
+            type: 'merge',
+            col: 'users',
+            id: acct.uid,
+            data: {
+              mustChangePassword: false,
+              authActivated: true,
+              isPending: false,
+              updatedAt: nowIso,
+            },
+          });
+        }
+
+        await persistInternalOpsWorker(postResetOps, nowMs);
+
+        return jsonResponse(request, {
+          ok: true,
+          email: updatedAuthEmail,
+        });
+      }
+
+      // 2n. Admin Staff Firebase Auth Sync Endpoint (for 1-to-1 Staff/Coach email & password sync)
+      if (pathname === '/v1/auth/admin-sync-staff-auth' && request.method === 'POST') {
+        if (!profile?.isAdmin) {
+          return jsonResponse(
+            request,
+            { ok: false, error: 'Admin permission required' },
+            user ? 403 : 401
+          );
+        }
+        const sa = parseFirebaseServiceAccount(env);
+        if (!sa) {
+          return jsonResponse(
+            request,
+            {
+              ok: false,
+              code: 'service_account_not_configured',
+              error:
+                'FIREBASE_SERVICE_ACCOUNT_JSON secret is not configured on inzan-db Worker yet.',
+            },
+            503
+          );
+        }
+        const body = (await request.json().catch(() => ({}))) as {
+          uid?: string;
+          targetEmail?: string;
+          fallbackEmails?: string[];
+          newPassword?: string;
+          displayName?: string;
+        };
+        const targetEmail = String(body.targetEmail || '')
+          .trim()
+          .toLowerCase();
+        if (!targetEmail || !targetEmail.includes('@')) {
+          return jsonResponse(request, { ok: false, error: 'Valid targetEmail is required' }, 400);
+        }
+        const resSync = await updateFirebasePasswordViaAdminSa({
+          sa,
+          projectId: env.FIREBASE_PROJECT_ID || 'inzan-crm-spark-26',
+          uid: String(body.uid || '').trim(),
+          email: targetEmail,
+          fallbackEmails: Array.isArray(body.fallbackEmails) ? body.fallbackEmails : [],
+          newPassword: body.newPassword ? String(body.newPassword) : undefined,
+          syncEmail: true,
+          displayName: body.displayName ? String(body.displayName) : undefined,
+        });
+        return jsonResponse(request, {
+          ok: true,
+          uid: resSync.uid,
+          email: resSync.email,
+        });
+      }
 
       // 3. Single document read/write/delete
       if (pathname === '/v1/doc') {
@@ -3400,6 +4374,10 @@ export default {
           return jsonResponse(request, { error: 'Missing colPath' }, 400);
         }
 
+        // Security check: never expose server-only auth recovery vault via /v1/query
+        if (col === PRIVATE_AUTH_RECOVERY_COL) {
+          return jsonResponse(request, { error: 'Direct queries on auth recovery vault are forbidden' }, 403);
+        }
         // Security check: unauthenticated can only query public catalog collections or public settings subset
         if (!user && !isPublicCollectionQuery(col) && col !== 'settings') {
           return jsonResponse(request, { error: 'Authentication required' }, 401);

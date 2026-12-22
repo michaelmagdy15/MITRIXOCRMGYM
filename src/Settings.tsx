@@ -17,6 +17,7 @@ import UsersManagement from './Users';
 import Packages from './Packages';
 import Coaches from './Coaches';
 import MyProfile from './components/MyProfile';
+import StaffRecoveryPinSetup from './components/StaffRecoveryPinSetup';
 import CommissionReport from './components/CommissionReport';
 import { BadgePercent, QrCode, Printer, MapPin, Plus, Trophy, Bell } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
@@ -644,8 +645,9 @@ export default function Settings() {
 
   if (!canAccessSettings) {
     return (
-      <div className="space-y-6 max-w-md mx-auto py-8">
+      <div className="space-y-6 max-w-xl mx-auto py-8">
         <h2 className="text-2xl font-bold tracking-tight">My Account</h2>
+        <StaffRecoveryPinSetup mode="card" />
         {ChangePasswordCard}
       </div>
     );
@@ -853,6 +855,7 @@ export default function Settings() {
 
         {/* ── My Profile ── */}
         <TabsContent value="my-profile" className="space-y-6 animate-in fade-in-50 duration-500">
+          <StaffRecoveryPinSetup mode="card" />
           <MyProfile />
         </TabsContent>
 

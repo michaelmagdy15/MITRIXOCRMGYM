@@ -33,6 +33,7 @@ max_retries = 3
 
 [vars]
 FIREBASE_PROJECT_ID = "inzan-crm-spark-26"
+FIREBASE_WEB_API_KEY = "AIzaSyDP91b3aJ9GtZoLGmKbMNAnQHC6EANjCbs"
 ENVIRONMENT = "production"
 PRIMARY_BACKEND = "postgres"
 VAPID_SUBJECT = "mailto:admin@inzanathletics.com"
