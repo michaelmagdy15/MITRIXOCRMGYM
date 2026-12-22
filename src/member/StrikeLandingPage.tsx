@@ -328,10 +328,25 @@ function StrikePhoneShowcase({ onStartTrial }: { onStartTrial: () => void }) {
         aria-hidden="true"
       />
       <div className="relative mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <div className="grid grid-cols-1 lg:grid-cols-[1fr_auto_1fr] items-center gap-8 lg:gap-4">
-          {/* Left Headline */}
+        {/* Mobile/Tablet crisp stacked headline (avoids top/bottom phone collision) */}
+        <div
+          className={`lg:hidden text-center mb-8 transition-all duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-5'
+          }`}
+        >
+          <h2
+            className="font-extrabold tracking-[-0.03em] leading-[1.06] text-white"
+            style={{ fontSize: 'clamp(2.1rem, 8vw, 3rem)' }}
+          >
+            Your Rounds,{' '}
+            <span className="text-red-500 block sm:inline">Your Progress.</span>
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-[1fr_auto_1fr] items-center gap-6 lg:gap-6">
+          {/* Desktop Left Headline */}
           <div
-            className={`text-center lg:text-right transition-all duration-700 ${
+            className={`hidden lg:block text-right transition-all duration-700 ${
               visible ? 'opacity-100 translate-x-0' : 'opacity-0 -translate-x-6'
             }`}
           >
@@ -343,12 +358,12 @@ function StrikePhoneShowcase({ onStartTrial }: { onStartTrial: () => void }) {
             </h2>
           </div>
 
-          {/* Center Interactive 3-Phone Stage (real logged-in dark-mode app screenshots) */}
+          {/* Center Interactive 3-Phone Stage (real dark-mode Strike app screenshots) */}
           <div
             ref={stageRef}
             onMouseMove={handleStageMove}
             onMouseLeave={handleStageLeave}
-            className="relative flex items-center justify-center h-[450px] sm:h-[500px] lg:h-[540px] w-full max-w-[560px] mx-auto select-none"
+            className="relative flex items-center justify-center h-[535px] sm:h-[580px] lg:h-[605px] w-full max-w-[560px] mx-auto select-none"
             style={{ perspective: '1200px' }}
           >
             <div
@@ -366,8 +381,8 @@ function StrikePhoneShowcase({ onStartTrial }: { onStartTrial: () => void }) {
                 const transformStyle = isCenter
                   ? 'translate3d(0px, 0px, 40px) scale(1) rotate(0deg)'
                   : isLeft
-                    ? 'translate3d(-128px, 22px, 0px) scale(0.84) rotate(-9deg)'
-                    : 'translate3d(128px, 22px, 0px) scale(0.84) rotate(9deg)';
+                    ? 'translate3d(-126px, 20px, 0px) scale(0.84) rotate(-8deg)'
+                    : 'translate3d(126px, 20px, 0px) scale(0.84) rotate(8deg)';
 
                 return (
                   <button
@@ -376,41 +391,71 @@ function StrikePhoneShowcase({ onStartTrial }: { onStartTrial: () => void }) {
                     onClick={() => setActivePhone(screen.id)}
                     aria-label={`Focus ${screen.label} screen`}
                     aria-pressed={isCenter}
-                    className={`ios-btn absolute focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 rounded-[36px] transition-all duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    className={`ios-btn absolute focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 rounded-[40px] transition-all duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                       isCenter
                         ? 'z-30 cursor-default'
-                        : 'z-10 cursor-pointer opacity-70 hover:opacity-100 hidden sm:block'
+                        : 'z-10 cursor-pointer opacity-68 hover:opacity-100 hidden sm:block'
                     } ${visible ? '' : 'translate-y-12 opacity-0'}`}
                     style={{
                       transform: visible ? transformStyle : `${transformStyle} translateY(36px)`,
                     }}
                   >
-                    {/* Titanium iPhone Frame */}
+                    {/* Titanium iPhone 16 Pro Outer Metallic Rim */}
                     <div
-                      className={`relative w-[238px] sm:w-[244px] lg:w-[258px] aspect-[390/844] rounded-[36px] border-[6px] bg-black overflow-hidden transition-all duration-500 ${
+                      className={`w-[236px] sm:w-[248px] lg:w-[258px] rounded-[39px] p-[1.5px] transition-all duration-500 ${
                         isCenter
-                          ? 'border-zinc-500/90 shadow-[0_36px_90px_rgba(0,0,0,0.92),0_0_55px_rgba(220,38,38,0.18)]'
-                          : 'border-zinc-700/80 shadow-[0_24px_60px_rgba(0,0,0,0.85)]'
+                          ? 'bg-gradient-to-b from-zinc-400/90 via-zinc-600/70 to-zinc-500/80 shadow-[0_32px_80px_rgba(0,0,0,0.92),0_0_52px_rgba(220,38,38,0.18)]'
+                          : 'bg-gradient-to-b from-zinc-600/70 via-zinc-800/70 to-zinc-700/70 shadow-[0_22px_55px_rgba(0,0,0,0.85)]'
                       }`}
                     >
-                      {/* Dynamic Island */}
-                      <div
-                        className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-20 h-[18px] w-[72px] rounded-full bg-black/95 ring-1 ring-white/10"
-                        aria-hidden="true"
-                      />
-                      {/* Real Logged-In Strike App Screenshot */}
-                      <img
-                        src={screen.src}
-                        alt={screen.alt}
-                        loading="lazy"
-                        draggable={false}
-                        className="h-full w-full object-cover object-top"
-                      />
-                      {/* Subtle glass specular highlight */}
-                      <div
-                        className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-transparent via-white/[0.03] to-white/[0.08]"
-                        aria-hidden="true"
-                      />
+                      {/* Inner Black Bezel */}
+                      <div className="rounded-[37.5px] bg-black p-[6px]">
+                        {/* Exact Screen Container (no cropping, no overlapping island) */}
+                        <div className="relative flex flex-col overflow-hidden rounded-[31.5px] bg-black">
+                          {/* Dedicated iOS Status Bar strip ABOVE screenshot */}
+                          <div
+                            className="flex h-6 shrink-0 items-center justify-between bg-black px-4 text-[9px] font-semibold tracking-tight text-white/85"
+                            aria-hidden="true"
+                          >
+                            <span className="tabular-nums">9:41</span>
+                            <span className="h-[13px] w-[54px] rounded-full bg-[#111214] ring-1 ring-white/[0.06]" />
+                            <span className="flex items-center gap-1">
+                              <span className="inline-flex items-end gap-[1.5px] h-[7px]">
+                                <span className="w-[1.5px] h-[3px] rounded-full bg-white/80" />
+                                <span className="w-[1.5px] h-[4.5px] rounded-full bg-white/80" />
+                                <span className="w-[1.5px] h-[6px] rounded-full bg-white/80" />
+                                <span className="w-[1.5px] h-[7px] rounded-full bg-white/80" />
+                              </span>
+                              <span className="h-[7px] w-[13px] rounded-[2px] border border-white/60 p-[1px] flex items-center">
+                                <span className="h-full w-full rounded-[0.5px] bg-white/85" />
+                              </span>
+                            </span>
+                          </div>
+
+                          {/* Full Uncropped Logged-In Strike App Screenshot */}
+                          <img
+                            src={screen.src}
+                            alt={screen.alt}
+                            loading="lazy"
+                            draggable={false}
+                            className="block h-auto w-full"
+                          />
+
+                          {/* Dedicated iOS Home Indicator Bar */}
+                          <div
+                            className="flex h-3.5 shrink-0 items-center justify-center bg-black"
+                            aria-hidden="true"
+                          >
+                            <span className="h-[3px] w-[76px] rounded-full bg-white/30" />
+                          </div>
+
+                          {/* Subtle glass specular sheen */}
+                          <div
+                            className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-transparent via-white/[0.02] to-white/[0.06]"
+                            aria-hidden="true"
+                          />
+                        </div>
+                      </div>
                     </div>
                   </button>
                 );
@@ -418,9 +463,9 @@ function StrikePhoneShowcase({ onStartTrial }: { onStartTrial: () => void }) {
             </div>
           </div>
 
-          {/* Right Headline */}
+          {/* Desktop Right Headline */}
           <div
-            className={`text-center lg:text-left transition-all duration-700 ${
+            className={`hidden lg:block text-left transition-all duration-700 ${
               visible ? 'opacity-100 translate-x-0' : 'opacity-0 translate-x-6'
             }`}
           >
@@ -794,7 +839,7 @@ export default function StrikeLandingPage({
             aria-label="Strike Boxing Club Home"
           >
             <img
-              src="/strikelogo.png"
+              src="/strikelogo_white.png"
               alt="Strike Boxing Club"
               width={136}
               height={32}
@@ -916,7 +961,7 @@ export default function StrikeLandingPage({
             }}
           >
             <img
-              src="/strikelogo.png"
+              src="/strikelogo_white.png"
               alt="Strike Boxing Club"
               width={420}
               height={96}
@@ -1290,7 +1335,7 @@ export default function StrikeLandingPage({
           <div className="grid grid-cols-1 md:grid-cols-12 gap-10">
             <div className="md:col-span-5">
               <img
-                src="/strikelogo.png"
+                src="/strikelogo_white.png"
                 alt="Strike Boxing Club"
                 width={136}
                 height={32}
