@@ -37,6 +37,7 @@ import {
   CoachTargetRef,
   clientBelongsToCoach,
 } from './components/CoachRosterSchedulerModal';
+import { CoachScheduleCalendarBoard } from './components/coaches/CoachScheduleCalendarBoard';
 
 export default function Coaches() {
   const { currentUser, canAccessSettings, ptPackageRecords, clients, payments, users, features, coaches, addCoach, updateCoach, deleteCoach, createPortalAccountForCoach } = useAppContext();
@@ -61,6 +62,7 @@ export default function Coaches() {
 
   // Manage Coach State
   const [isManageOpen, setIsManageOpen] = useState(false);
+  const [manageActiveTab, setManageActiveTab] = useState<string>('profile');
   const [managingCoach, setManagingCoach] = useState<Coach | null>(null);
   const [coachSchedule, setCoachSchedule] = useState<Record<string, { enabled: boolean; startTime: string; endTime: string }>>({});
   const [loadingSchedule, setLoadingSchedule] = useState(false);
@@ -315,11 +317,21 @@ export default function Coaches() {
   };
 
   // Manage functions
-  const openManage = (coach: Coach) => {
+  const openManage = (coach: Coach, initialTab: string = 'profile') => {
     setManagingCoach(coach);
+    setManageActiveTab(initialTab);
     setIsManageOpen(true);
-    if (coach.userId) {
-      fetchCoachSchedule(coach.userId);
+    const linkedCoachUser =
+      (coach as UnifiedCoachRow).linkedUser ||
+      users.find(
+        (u) =>
+          u.id === coach.userId ||
+          ((u.role === 'coach' || u.role === 'fitness_manager') &&
+            u.name?.toLowerCase() === coach.name?.toLowerCase())
+      );
+    const scheduleDocId = coach.userId || linkedCoachUser?.id || coach.id;
+    if (scheduleDocId) {
+      fetchCoachSchedule(scheduleDocId);
     } else {
       setCoachSchedule({});
     }
@@ -330,8 +342,10 @@ export default function Coaches() {
     try {
       const ref = doc(db, 'coachSchedules', coachUserId);
       const snap = await getDoc(ref);
-      if (snap.exists()) {
+      if (snap.exists() && snap.data().days) {
         setCoachSchedule(snap.data().days || {});
+      } else if ((managingCoach as any)?.workingHours && typeof (managingCoach as any).workingHours === 'object') {
+        setCoachSchedule((managingCoach as any).workingHours);
       } else {
         const defaultSched = Object.fromEntries(
           DAYS.map(d => [d.key, { enabled: d.key !== 'sunday', startTime: '09:00', endTime: '21:00' }])
@@ -346,17 +360,25 @@ export default function Coaches() {
   };
 
   const handleSaveSchedule = async (coachUserId: string) => {
+    if (!coachUserId) return;
     setIsSavingSchedule(true);
     try {
+      const nowIso = new Date().toISOString();
       await setDoc(doc(db, 'coachSchedules', coachUserId), {
         coachId: coachUserId,
         days: coachSchedule,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
       }, { merge: true });
-      alert("Coach schedule saved successfully!");
+      if (managingCoach?.id) {
+        await setDoc(doc(db, 'coaches', managingCoach.id), {
+          workingHours: coachSchedule,
+          updatedAt: nowIso,
+        }, { merge: true }).catch(() => {});
+      }
+      toast.success("Weekly shift & availability hours saved!");
     } catch (err) {
       console.error("Error saving coach schedule:", err);
-      alert("Failed to save coach schedule.");
+      toast.error("Failed to save coach schedule.");
     } finally {
       setIsSavingSchedule(false);
     }
@@ -1141,27 +1163,53 @@ export default function Coaches() {
         </DialogContent>
       </Dialog>
 
-      {/* Manage Coach Dialog */}
+      {/* Manage Coach Dialog — Expands to full spacious Kanban Calendar workspace on Schedule tab */}
       <Dialog open={isManageOpen} onOpenChange={setIsManageOpen}>
-        <DialogContent className="sm:max-w-[640px] max-h-[85vh] flex flex-col p-0 overflow-hidden">
-          <DialogHeader className="p-6 pb-2">
-            <DialogTitle className="flex items-center gap-2 text-xl font-bold">
-              <Briefcase className="h-5 w-5 text-primary" />
-              Manage Coach: {managingCoach?.name}
+        <DialogContent
+          className={
+            manageActiveTab === 'schedule'
+              ? 'w-[96vw] max-w-7xl xl:max-w-[1480px] 2xl:max-w-[1600px] h-[92dvh] max-h-[92dvh] flex flex-col p-0 overflow-hidden gap-0'
+              : 'sm:max-w-[680px] max-h-[88dvh] flex flex-col p-0 overflow-hidden'
+          }
+        >
+          <DialogHeader className={manageActiveTab === 'schedule' ? 'px-5 pt-4 pb-2 shrink-0' : 'p-6 pb-2 shrink-0'}>
+            <DialogTitle className="flex flex-wrap items-center gap-2 text-lg sm:text-xl font-bold pr-8">
+              <Briefcase className="h-5 w-5 text-primary shrink-0" />
+              <span>Manage Coach: {managingCoach?.name}</span>
+              {effectiveCoachId && (
+                <Badge className="font-mono text-xs bg-primary/15 text-primary border border-primary/30">
+                  {effectiveCoachId.toUpperCase()}
+                </Badge>
+              )}
             </DialogTitle>
-            <DialogDescription>
-              View detailed statistics, clients roster, scheduling, and payment revenue.
-            </DialogDescription>
+            {manageActiveTab !== 'schedule' && (
+              <DialogDescription>
+                View detailed statistics, clients roster, drag-and-drop scheduling, and payment revenue.
+              </DialogDescription>
+            )}
           </DialogHeader>
 
-          <div className="flex-1 overflow-y-auto px-6 pb-6">
-            <Tabs defaultValue="profile" className="w-full">
-              <TabsList className="flex sm:grid w-full sm:grid-cols-5 mb-4 overflow-x-auto no-scrollbar">
+          <div
+            className={
+              manageActiveTab === 'schedule'
+                ? 'flex-1 min-h-0 flex flex-col px-4 sm:px-5 pb-3 overflow-y-auto lg:overflow-hidden'
+                : 'flex-1 overflow-y-auto px-6 pb-6'
+            }
+          >
+            <Tabs
+              value={manageActiveTab}
+              onValueChange={(val) => setManageActiveTab(String(val))}
+              className={manageActiveTab === 'schedule' ? 'w-full flex-1 min-h-0 flex flex-col' : 'w-full'}
+            >
+              <TabsList className="flex sm:grid w-full sm:grid-cols-5 mb-3 overflow-x-auto no-scrollbar shrink-0">
                 <TabsTrigger value="profile">Profile</TabsTrigger>
-                <TabsTrigger value="schedule">Schedule</TabsTrigger>
+                <TabsTrigger value="schedule" className="gap-1.5">
+                  <Calendar className="h-3.5 w-3.5" />
+                  <span>Schedule</span>
+                </TabsTrigger>
                 <TabsTrigger value="clients">Clients</TabsTrigger>
                 <TabsTrigger value="revenue">Revenue</TabsTrigger>
-                <TabsTrigger value="payouts">Payouts & Rates</TabsTrigger>
+                <TabsTrigger value="payouts">Payouts &amp; Rates</TabsTrigger>
               </TabsList>
 
               {/* Profile Tab */}
@@ -1338,77 +1386,25 @@ export default function Coaches() {
                 </div>
               </TabsContent>
 
-              {/* Schedule Tab */}
-              <TabsContent value="schedule" className="space-y-4">
-                {!managingCoach?.userId ? (
-                  <div className="flex flex-col items-center justify-center p-8 bg-muted/20 border border-dashed rounded-lg gap-2 text-center">
-                    <Calendar className="h-10 w-10 text-muted-foreground/50" />
-                    <p className="text-sm font-medium">No schedule available</p>
-                    <p className="text-xs text-muted-foreground max-w-sm">
-                      Schedules can only be managed for coaches with active portal accounts. Enable the coach to create one.
-                    </p>
-                  </div>
-                ) : loadingSchedule ? (
-                  <div className="flex items-center justify-center py-12">
-                    <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    <div className="flex justify-between items-center pb-2 border-b">
-                      <p className="text-sm text-muted-foreground">Set coach weekly hours and availability.</p>
-                      <Button 
-                        size="sm" 
-                        onClick={() => handleSaveSchedule(managingCoach.userId!)} 
-                        disabled={isSavingSchedule}
-                        className="gap-1.5 h-8 font-semibold"
-                      >
-                        <Save className="h-3.5 w-3.5" />
-                        {isSavingSchedule ? 'Saving...' : 'Save Schedule'}
-                      </Button>
-                    </div>
-
-                    <div className="space-y-2.5 max-h-[300px] overflow-y-auto pr-1">
-                      {DAYS.map(({ key, label }) => {
-                        const day = coachSchedule[key] || { enabled: false, startTime: '09:00', endTime: '21:00' };
-                        return (
-                          <div key={key} className={`flex items-center justify-between p-3 border rounded-lg bg-card/50 transition-opacity ${day.enabled ? '' : 'opacity-60'}`}>
-                            <div className="flex items-center gap-3">
-                              <Switch 
-                                checked={day.enabled}
-                                onCheckedChange={(v) => updateDay(key, 'enabled', v)}
-                              />
-                              <span className="text-sm font-semibold">{label}</span>
-                            </div>
-
-                            {day.enabled ? (
-                              <div className="flex items-center gap-3">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="text-[10px] text-muted-foreground">From</span>
-                                  <Input 
-                                    type="time" 
-                                    value={day.startTime || '09:00'} 
-                                    onChange={(e) => updateDay(key, 'startTime', e.target.value)} 
-                                    className="h-8 w-24 text-xs" 
-                                  />
-                                </div>
-                                <div className="flex items-center gap-1.5">
-                                  <span className="text-[10px] text-muted-foreground">To</span>
-                                  <Input 
-                                    type="time" 
-                                    value={day.endTime || '21:00'} 
-                                    onChange={(e) => updateDay(key, 'endTime', e.target.value)} 
-                                    className="h-8 w-24 text-xs" 
-                                  />
-                                </div>
-                              </div>
-                            ) : (
-                              <span className="text-xs text-muted-foreground italic mr-2">Unavailable / Off</span>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
+              {/* Schedule Tab — Interactive Kanban Drag-and-Drop Week/Month Calendar + Shift Hours */}
+              <TabsContent value="schedule" className="flex-1 min-h-0 flex flex-col mt-0">
+                {managingCoach && (
+                  <CoachScheduleCalendarBoard
+                    coach={managingCoach}
+                    effectiveUserId={effectiveUserId}
+                    effectiveCoachId={effectiveCoachId || rawEffectiveCoachId}
+                    effectiveEmail={effectiveEmail}
+                    currentUserName={currentUser?.name || 'Admin'}
+                    currentUserId={currentUser?.id}
+                    clients={clients}
+                    workingHours={coachSchedule}
+                    loadingWorkingHours={loadingSchedule}
+                    savingWorkingHours={isSavingSchedule}
+                    onUpdateWorkingDay={updateDay}
+                    onSaveWorkingHours={() =>
+                      handleSaveSchedule(effectiveUserId || managingCoach.id)
+                    }
+                  />
                 )}
               </TabsContent>
 
@@ -1502,8 +1498,8 @@ export default function Coaches() {
             </Tabs>
           </div>
 
-          <DialogFooter className="p-4 border-t bg-muted/30">
-            <Button onClick={() => setIsManageOpen(false)} className="w-full sm:w-auto font-semibold">
+          <DialogFooter className={manageActiveTab === 'schedule' ? 'px-5 py-2.5 border-t bg-muted/30 shrink-0' : 'p-4 border-t bg-muted/30 shrink-0'}>
+            <Button onClick={() => setIsManageOpen(false)} className="w-full sm:w-auto font-semibold h-9">
               Done / Close
             </Button>
           </DialogFooter>
