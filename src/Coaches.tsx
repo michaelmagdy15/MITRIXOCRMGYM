@@ -8,7 +8,16 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, Dialog
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Coach } from './types';
-import { Plus, Edit, Trash2, Calendar, Phone, DollarSign, Users, Shield, Save, Briefcase, Mail, RotateCcw, Sparkles, Copy, CheckCircle2, Search, X, Upload } from 'lucide-react';
+import { Plus, Edit, Trash2, Calendar, Phone, DollarSign, Users, Shield, Save, Briefcase, Mail, RotateCcw, Sparkles, Copy, CheckCircle2, Search, X, Upload, AlertTriangle, Link2 } from 'lucide-react';
+import { toast } from 'sonner';
+import {
+  buildUnifiedCoachRoster,
+  detectCoachStaffDuplicate,
+  isSyntheticCoachPlaceholderEmail,
+  mergeDistinctPhones,
+  type CoachStaffDuplicateMatch,
+  type UnifiedCoachRow,
+} from './utils/coachDirectory';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -44,8 +53,11 @@ export default function Coaches() {
 
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [secondaryPhone, setSecondaryPhone] = useState('');
+  const [coachEmail, setCoachEmail] = useState('');
   const [active, setActive] = useState(true);
   const [isFitnessManager, setIsFitnessManager] = useState(false);
+  const [isLinkingDuplicate, setIsLinkingDuplicate] = useState(false);
 
   // Manage Coach State
   const [isManageOpen, setIsManageOpen] = useState(false);
@@ -123,13 +135,109 @@ export default function Coaches() {
     { key: 'sunday',    label: 'Sunday' },
   ];
 
-  const handleAdd = async () => {
-    if (name) {
-      await addCoach({
+  const unifiedCoaches = React.useMemo(
+    () => buildUnifiedCoachRoster(coaches, users, isInzan),
+    [coaches, users, isInzan]
+  );
+
+  const addDuplicateMatches = React.useMemo(() => {
+    if (!isAddOpen) return [];
+    return detectCoachStaffDuplicate(
+      {
         name,
-        active,
+        email: coachEmail,
         phone,
-        isFitnessManager
+        secondaryPhone,
+        role: isFitnessManager ? 'fitness_manager' : 'coach',
+        isInzan,
+      },
+      users,
+      coaches,
+      clients
+    );
+  }, [isAddOpen, name, coachEmail, phone, secondaryPhone, isFitnessManager, isInzan, users, coaches, clients]);
+
+  const handleLinkDuplicateCoach = async (match: CoachStaffDuplicateMatch) => {
+    setIsLinkingDuplicate(true);
+    try {
+      const mergedPhones = mergeDistinctPhones(
+        match.phone,
+        match.secondaryPhone,
+        phone,
+        secondaryPhone
+      );
+      const cleanTypedName = name.trim();
+      const nextName =
+        cleanTypedName.split(/\s+/).filter(Boolean).length >
+        match.displayName.split(/\s+/).filter(Boolean).length
+          ? cleanTypedName
+          : match.displayName;
+      const cleanTypedEmail = coachEmail.trim();
+      const nextEmail =
+        cleanTypedEmail && !isSyntheticCoachPlaceholderEmail(cleanTypedEmail)
+          ? cleanTypedEmail
+          : match.email;
+      const nextFm = Boolean(isFitnessManager || match.isFitnessManager);
+
+      if (match.coachDocId) {
+        await updateCoach(match.coachDocId, {
+          name: nextName,
+          ...(nextEmail ? { email: nextEmail } : {}),
+          ...(mergedPhones.phone ? { phone: mergedPhones.phone } : {}),
+          ...(mergedPhones.secondaryPhone ? { secondaryPhone: mergedPhones.secondaryPhone } : {}),
+          ...(match.userId ? { userId: match.userId } : {}),
+          isFitnessManager: nextFm,
+          active: true,
+        });
+      } else if (match.userId) {
+        // Staff user existed without a coaches doc yet — create & link coaches doc directly
+        await updateCoach(match.user?.coachDocId || match.userId, {
+          name: nextName,
+          userId: match.userId,
+          coachId: match.coachId,
+          ...(nextEmail ? { email: nextEmail } : {}),
+          ...(mergedPhones.phone ? { phone: mergedPhones.phone } : {}),
+          ...(mergedPhones.secondaryPhone ? { secondaryPhone: mergedPhones.secondaryPhone } : {}),
+          isFitnessManager: nextFm,
+          active: true,
+        });
+      }
+
+      if (match.userId && (!match.coachDocId || !coaches.some((c) => c.id === match.coachDocId && c.userId === match.userId))) {
+        await updateDoc(doc(db, 'users', match.userId), {
+          name: nextName,
+          ...(mergedPhones.phone ? { phone: mergedPhones.phone } : {}),
+          ...(mergedPhones.secondaryPhone ? { secondaryPhone: mergedPhones.secondaryPhone } : {}),
+          isFitnessManager: nextFm,
+          role: nextFm ? 'fitness_manager' : (match.user?.role === 'rep' ? 'coach' : match.user?.role || 'coach'),
+          status: 'working',
+        }).catch(() => {});
+      }
+
+      toast.success(
+        mergedPhones.secondaryPhone
+          ? `Linked & saved ${mergedPhones.secondaryPhone} as 2nd phone on ${nextName} (${match.coachId || 'Coach'})!`
+          : `Linked & updated existing coach ${nextName} (${match.coachId || 'Coach'})!`
+      );
+      setIsAddOpen(false);
+      resetForm();
+    } catch (err: any) {
+      toast.error(`Failed to link existing coach: ${err?.message || String(err)}`);
+    } finally {
+      setIsLinkingDuplicate(false);
+    }
+  };
+
+  const handleAdd = async () => {
+    if (name.trim()) {
+      const phones = mergeDistinctPhones(phone, secondaryPhone);
+      await addCoach({
+        name: name.trim(),
+        active,
+        ...(phones.phone ? { phone: phones.phone } : {}),
+        ...(phones.secondaryPhone ? { secondaryPhone: phones.secondaryPhone } : {}),
+        ...(coachEmail.trim() ? { email: coachEmail.trim() } : {}),
+        isFitnessManager,
       });
       setIsAddOpen(false);
       resetForm();
@@ -137,12 +245,17 @@ export default function Coaches() {
   };
 
   const handleEdit = async () => {
-    if (editingCoach && name) {
+    if (editingCoach && name.trim()) {
+      const phones = mergeDistinctPhones(phone, secondaryPhone);
       await updateCoach(editingCoach.id, {
-        name,
+        name: name.trim(),
         active,
-        phone,
-        isFitnessManager
+        phone: phones.phone || '',
+        secondaryPhone: phones.secondaryPhone || '',
+        ...(coachEmail.trim() ? { email: coachEmail.trim() } : {}),
+        ...(editingCoach.userId ? { userId: editingCoach.userId } : {}),
+        ...(editingCoach.coachId ? { coachId: editingCoach.coachId } : {}),
+        isFitnessManager,
       });
       setIsEditOpen(false);
       setEditingCoach(null);
@@ -157,11 +270,11 @@ export default function Coaches() {
 
   const confirmDelete = async () => {
     if (coachToDelete) {
-      const target = coaches.find(c => c.id === coachToDelete);
+      const target = unifiedCoaches.find((c) => c.id === coachToDelete) || coaches.find((c) => c.id === coachToDelete);
       const hasLinkedUser = Boolean(target?.userId);
       if (hasLinkedUser) {
         // Archive coach by default instead of hard-deleting historical profile
-        await updateCoach(coachToDelete, { active: false, status: 'Inactive' } as any);
+        await updateCoach(coachToDelete, { active: false, status: 'Inactive', ...(target?.userId ? { userId: target.userId } : {}) } as any);
       } else {
         await deleteCoach(coachToDelete);
       }
@@ -169,19 +282,34 @@ export default function Coaches() {
     }
   };
 
-  const openEdit = (coach: Coach) => {
+  const openEdit = (coach: UnifiedCoachRow) => {
     setEditingCoach(coach);
     setName(coach.name);
     setActive(coach.active);
     setPhone(coach.phone || '');
-    const coachUser = users.find(u => u.id === coach.userId || ((u.role === 'coach' || u.role === 'fitness_manager') && u.name?.toLowerCase() === coach.name.toLowerCase()));
-    setIsFitnessManager(Boolean(coach.isFitnessManager || coachUser?.isFitnessManager || coachUser?.role === 'fitness_manager'));
+    setSecondaryPhone(coach.secondaryPhone || '');
+    setCoachEmail(
+      coach.email && !(isInzan && isSyntheticCoachPlaceholderEmail(coach.email)) ? coach.email : ''
+    );
+    const coachUser =
+      coach.linkedUser ||
+      users.find(
+        (u) =>
+          u.id === coach.userId ||
+          ((u.role === 'coach' || u.role === 'fitness_manager') &&
+            u.name?.toLowerCase() === coach.name.toLowerCase())
+      );
+    setIsFitnessManager(
+      Boolean(coach.isFitnessManager || coachUser?.isFitnessManager || coachUser?.role === 'fitness_manager')
+    );
     setIsEditOpen(true);
   };
 
   const resetForm = () => {
     setName('');
     setPhone('');
+    setSecondaryPhone('');
+    setCoachEmail('');
     setActive(true);
     setIsFitnessManager(false);
   };
@@ -307,18 +435,22 @@ export default function Coaches() {
 
   const rawEffectiveCoachId = managingCoach?.coachId || linkedUser?.coachId;
   const effectiveCoachId = rawEffectiveCoachId && /^COACH-\d+$/i.test(rawEffectiveCoachId) ? rawEffectiveCoachId : undefined;
-  const effectiveEmail = managingCoach?.email || linkedUser?.email;
+  const effectiveEmail =
+    (linkedUser?.email && !(isInzan && isSyntheticCoachPlaceholderEmail(linkedUser.email)) ? linkedUser.email : undefined) ||
+    (managingCoach?.email && !(isInzan && isSyntheticCoachPlaceholderEmail(managingCoach.email)) ? managingCoach.email : undefined) ||
+    (!isInzan ? managingCoach?.email || linkedUser?.email : undefined);
   const effectiveUserId = managingCoach?.userId || linkedUser?.id;
   const hasAccount = Boolean(effectiveUserId);
 
   const visibleCoaches = React.useMemo(() => {
     const q = coachSearch.trim().toLowerCase();
-    return coaches
+    return unifiedCoaches
       .filter((c) => {
         if (coachStatusFilter === 'active' && !c.active) return false;
         if (coachStatusFilter === 'inactive' && c.active) return false;
         if (q) {
-          const hay = `${c.name || ''} ${c.coachId || ''} ${c.phone || ''} ${c.email || ''} ${(c as any).specialty || ''} ${(c as any).department || ''}`.toLowerCase();
+          const aliasStr = Array.isArray(c.emailAliases) ? c.emailAliases.join(' ') : '';
+          const hay = `${c.name || ''} ${c.coachId || ''} ${c.phone || ''} ${c.secondaryPhone || ''} ${c.email || ''} ${aliasStr} ${(c as any).specialty || ''} ${(c as any).department || ''}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -327,10 +459,10 @@ export default function Coaches() {
         if (a.active !== b.active) return a.active ? -1 : 1;
         return String(a.name || '').localeCompare(String(b.name || ''));
       });
-  }, [coaches, coachSearch, coachStatusFilter]);
+  }, [unifiedCoaches, coachSearch, coachStatusFilter]);
 
-  const activeCoachCount = React.useMemo(() => coaches.filter(c => c.active).length, [coaches]);
-  const inactiveCoachCount = React.useMemo(() => coaches.filter(c => !c.active).length, [coaches]);
+  const activeCoachCount = React.useMemo(() => unifiedCoaches.filter(c => c.active).length, [unifiedCoaches]);
+  const inactiveCoachCount = React.useMemo(() => unifiedCoaches.filter(c => !c.active).length, [unifiedCoaches]);
 
   if (!canAccessSettings) {
     return (
@@ -372,9 +504,9 @@ export default function Coaches() {
       )}
 
       {activeCoachTab === 'assessments' ? (
-        <FitnessAssessmentQueue currentUser={currentUser} coaches={coaches} />
+        <FitnessAssessmentQueue currentUser={currentUser} coaches={unifiedCoaches} />
       ) : activeCoachTab === 'payroll' ? (
-        <GymPayrollHub coaches={coaches} onManageCoach={openManage} />
+        <GymPayrollHub coaches={unifiedCoaches} onManageCoach={openManage} />
       ) : (
 
         <>
@@ -383,31 +515,129 @@ export default function Coaches() {
             <h2 className="text-xl sm:text-2xl font-bold tracking-tight">Coach Management</h2>
             <div className="flex flex-wrap items-center gap-2">
               {isInzan && (
-                <Button variant="outline" onClick={() => setIsBulkAssignOpen(true)}>
+                <Button variant="outline" className="h-11 px-4 font-semibold" onClick={() => setIsBulkAssignOpen(true)}>
                   <Upload className="mr-2 h-4 w-4" /> Bulk Assign Sheet
                 </Button>
               )}
               <Dialog open={isAddOpen} onOpenChange={(open) => { setIsAddOpen(open); if (!open) resetForm(); }}>
-                <DialogTrigger render={<Button />}>
+                <DialogTrigger render={<Button className="h-11 px-5 font-bold" />}>
                   <Plus className="mr-2 h-4 w-4" /> Add Coach
                 </DialogTrigger>
           <DialogContent className="w-[95vw] sm:max-w-xl md:max-w-2xl max-h-[90vh] overflow-y-auto rounded-3xl p-6 md:p-8">
             <DialogHeader>
               <DialogTitle className="text-xl md:text-2xl font-bold">Add New Coach</DialogTitle>
+              <DialogDescription>
+                Automatically syncs 1-to-1 with Staff Accounts and creates their Coach ID login.
+              </DialogDescription>
             </DialogHeader>
             <div className="space-y-4 py-4">
               <div className="space-y-2">
-                <Label>Coach Name</Label>
-                <Input value={name} onChange={e => setName(e.target.value)} placeholder="e.g. SHADY YOUSSEF" />
+                <Label className="font-semibold">Coach Full Name *</Label>
+                <Input
+                  value={name}
+                  onChange={e => setName(e.target.value)}
+                  placeholder="e.g. Ahmed Tarek"
+                  className="h-11 rounded-xl text-base"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="space-y-2">
+                  <Label className="font-semibold">Primary Phone Number</Label>
+                  <Input
+                    type="tel"
+                    value={phone}
+                    onChange={e => setPhone(e.target.value)}
+                    placeholder="e.g. 01151714366"
+                    className="h-11 rounded-xl"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label className="font-semibold">Secondary Phone Number (Optional)</Label>
+                  <Input
+                    type="tel"
+                    value={secondaryPhone}
+                    onChange={e => setSecondaryPhone(e.target.value)}
+                    placeholder="2nd SIM / WhatsApp e.g. 01554368339"
+                    className="h-11 rounded-xl"
+                  />
+                </div>
               </div>
               <div className="space-y-2">
-                <Label>Phone Number</Label>
-                <Input value={phone} onChange={e => setPhone(e.target.value)} placeholder="e.g. +20 123 456 7890" />
+                <Label className="font-semibold">Email Address (Optional — Personal Gmail or @inzan.com)</Label>
+                <Input
+                  type="email"
+                  value={coachEmail}
+                  onChange={e => setCoachEmail(e.target.value)}
+                  placeholder="Leave blank to auto-generate @inzan.com login"
+                  className="h-11 rounded-xl"
+                />
               </div>
+
+              {addDuplicateMatches.length > 0 && (
+                <div className="rounded-2xl border-2 border-amber-500/60 bg-amber-500/10 p-4 space-y-3">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="text-sm font-extrabold text-amber-900 dark:text-amber-200">
+                        Stop — An existing Coach or Staff account already matches!
+                      </p>
+                      <p className="text-xs text-amber-800/90 dark:text-amber-300/90">
+                        Coaches often have 2 phone numbers. Link this number onto their existing profile instead of creating a duplicate:
+                      </p>
+                    </div>
+                  </div>
+                  <div className="space-y-2.5">
+                    {addDuplicateMatches.slice(0, 2).map((m) => (
+                      <div
+                        key={`${m.userId || ''}-${m.coachDocId || m.displayName}`}
+                        className="rounded-xl border border-amber-500/40 bg-background/95 p-3.5 space-y-2.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-sm text-foreground">{m.displayName}</span>
+                            {m.coachId && (
+                              <Badge className="font-mono text-xs bg-primary/15 text-primary border border-primary/30">
+                                {m.coachId}
+                              </Badge>
+                            )}
+                            {m.isFitnessManager && (
+                              <Badge className="bg-amber-600 text-white text-[10px]">
+                                Fitness Manager
+                              </Badge>
+                            )}
+                          </div>
+                          <Badge variant="outline" className="font-bold text-xs border-emerald-500/40 text-emerald-700 dark:text-emerald-300 bg-emerald-500/10">
+                            {m.assignedMembersCount} Assigned Member{m.assignedMembersCount === 1 ? '' : 's'}
+                          </Badge>
+                        </div>
+                        <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 font-mono">
+                          {m.email && <span>Email: <strong className="text-foreground">{m.email}</strong></span>}
+                          {m.phone && <span>Phone 1: <strong className="text-foreground">{m.phone}</strong></span>}
+                          {m.secondaryPhone && <span>Phone 2: <strong className="text-foreground">{m.secondaryPhone}</strong></span>}
+                        </div>
+                        <Button
+                          type="button"
+                          disabled={isLinkingDuplicate}
+                          onClick={() => void handleLinkDuplicateCoach(m)}
+                          className="w-full min-h-[48px] h-12 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs sm:text-sm gap-2 whitespace-normal py-2"
+                        >
+                          <Link2 className="h-4 w-4 shrink-0" />
+                          <span>
+                            {m.suggestedSecondPhone
+                              ? `Click Here: Link & Save ${m.suggestedSecondPhone} as 2nd Phone on ${m.displayName} (${m.coachId || 'Existing Coach'})`
+                              : `Click Here: Link & Update Existing Coach ${m.displayName} (${m.coachId || 'Existing'})`}
+                          </span>
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="space-y-2">
-                <Label>Active Status</Label>
+                <Label className="font-semibold">Active Status</Label>
                 <Select value={active ? "true" : "false"} onValueChange={v => v && setActive(v === "true")}>
-                  <SelectTrigger>
+                  <SelectTrigger className="h-11 rounded-xl">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -434,9 +664,9 @@ export default function Coaches() {
                 </div>
               )}
             </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setIsAddOpen(false)}>Cancel</Button>
-              <Button onClick={handleAdd}>Save Coach</Button>
+            <DialogFooter className="gap-2">
+              <Button variant="outline" className="h-11 px-5 rounded-xl font-semibold" onClick={() => setIsAddOpen(false)}>Cancel</Button>
+              <Button className="h-11 px-6 rounded-xl font-bold" onClick={handleAdd}>Save New Coach</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
@@ -464,7 +694,7 @@ export default function Coaches() {
         </div>
         <div className="grid grid-cols-3 sm:flex items-center gap-1 bg-muted/50 p-1 rounded-xl border w-full sm:w-fit">
           {([
-            { id: 'all', label: `All (${coaches.length})` },
+            { id: 'all', label: `All (${unifiedCoaches.length})` },
             { id: 'active', label: `Active (${activeCoachCount})` },
             { id: 'inactive', label: `Inactive (${inactiveCoachCount})` },
           ] as const).map((tab) => (
@@ -488,10 +718,13 @@ export default function Coaches() {
       {/* Responsive Mobile & Tablet Cards (< lg) — fits 320px foldables, iPhones & iPads with zero horizontal overflow */}
       <div className="lg:hidden space-y-3">
         {visibleCoaches.map((coach, idx) => {
-          const coachUser = users.find((u) => u.id === coach.userId || ((u.role === 'coach' || u.role === 'fitness_manager') && u.name?.toLowerCase() === coach.name.toLowerCase()));
+          const coachUser = coach.linkedUser || users.find((u) => u.id === coach.userId || ((u.role === 'coach' || u.role === 'fitness_manager') && u.name?.toLowerCase() === coach.name.toLowerCase()));
           const rawCoachId = coach.coachId || coachUser?.coachId;
-          const rowCoachId = rawCoachId && /^COACH-\d+$/i.test(rawCoachId) ? rawCoachId : undefined;
-          const rowEmail = coach.email || coachUser?.email;
+          const rowCoachId = rawCoachId && /^COACH-\d+$/i.test(rawCoachId) ? rawCoachId.toUpperCase() : undefined;
+          const rowEmail =
+            (coach.email && !(isInzan && isSyntheticCoachPlaceholderEmail(coach.email)) ? coach.email : undefined) ||
+            (coachUser?.email && !(isInzan && isSyntheticCoachPlaceholderEmail(coachUser.email)) ? coachUser.email : undefined) ||
+            (!isInzan ? coach.email || coachUser?.email : undefined);
           const rowUserId = coach.userId || coachUser?.id;
           const coachRef: CoachTargetRef = {
             id: rowUserId || coach.id,
@@ -585,10 +818,18 @@ export default function Coaches() {
                   {rowEmail && (
                     <p className="text-[11px] text-muted-foreground font-mono break-all">{rowEmail}</p>
                   )}
-                  <p className="text-xs font-mono text-foreground/80 flex items-center gap-1.5">
-                    <Phone className="h-3 w-3 text-muted-foreground shrink-0" />
-                    <span>{coach.phone || 'No phone on file'}</span>
-                  </p>
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-mono text-foreground/80 flex items-center gap-1.5">
+                      <Phone className="h-3 w-3 text-muted-foreground shrink-0" />
+                      <span>{coach.phone || 'No phone on file'}</span>
+                    </p>
+                    {coach.secondaryPhone && (
+                      <p className="text-[11px] font-mono text-muted-foreground flex items-center gap-1.5 pl-4">
+                        <span className="font-sans font-semibold text-primary/80">2nd:</span>
+                        <span>{coach.secondaryPhone}</span>
+                      </p>
+                    )}
+                  </div>
                 </div>
 
                 <div className="flex flex-col gap-2 pt-2.5 border-t border-border/60">
@@ -663,11 +904,14 @@ export default function Coaches() {
             </TableHeader>
             <TableBody>
               {visibleCoaches.map(coach => {
-                const coachUser = users.find(u => u.id === coach.userId || ((u.role === 'coach' || u.role === 'fitness_manager') && u.name?.toLowerCase() === coach.name.toLowerCase()));
+                const coachUser = coach.linkedUser || users.find(u => u.id === coach.userId || ((u.role === 'coach' || u.role === 'fitness_manager') && u.name?.toLowerCase() === coach.name.toLowerCase()));
                 const rawCoachId = coach.coachId || coachUser?.coachId;
                 // Only treat as a valid coach ID if it matches COACH-XXX pattern
-                const rowCoachId = rawCoachId && /^COACH-\d+$/i.test(rawCoachId) ? rawCoachId : undefined;
-                const rowEmail = coach.email || coachUser?.email;
+                const rowCoachId = rawCoachId && /^COACH-\d+$/i.test(rawCoachId) ? rawCoachId.toUpperCase() : undefined;
+                const rowEmail =
+                  (coach.email && !(isInzan && isSyntheticCoachPlaceholderEmail(coach.email)) ? coach.email : undefined) ||
+                  (coachUser?.email && !(isInzan && isSyntheticCoachPlaceholderEmail(coachUser.email)) ? coachUser.email : undefined) ||
+                  (!isInzan ? coach.email || coachUser?.email : undefined);
                 const rowUserId = coach.userId || coachUser?.id;
                 const rowHasAccount = Boolean(rowUserId);
                 const coachRef: CoachTargetRef = {
@@ -752,11 +996,20 @@ export default function Coaches() {
                           )}
                         </div>
                         {rowEmail && (
-                          <p className="text-[11px] text-muted-foreground font-mono truncate max-w-[180px]">{rowEmail}</p>
+                          <p className="text-[11px] text-muted-foreground font-mono truncate max-w-[220px]">{rowEmail}</p>
                         )}
                       </div>
                     </TableCell>
-                    <TableCell>{coach.phone || '-'}</TableCell>
+                    <TableCell>
+                      <div className="space-y-0.5 font-mono text-xs">
+                        <div>{coach.phone || '-'}</div>
+                        {coach.secondaryPhone && (
+                          <div className="text-[11px] text-muted-foreground">
+                            <span className="font-sans font-semibold text-primary/80">2nd:</span> {coach.secondaryPhone}
+                          </div>
+                        )}
+                      </div>
+                    </TableCell>
                     <TableCell>
                       {coach.active ? (
                         <Badge className="bg-green-500/10 text-green-500 hover:bg-green-500/20 border-green-500/20" variant="outline">Active</Badge>
@@ -805,7 +1058,7 @@ export default function Coaches() {
               {visibleCoaches.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={5} className="text-center text-muted-foreground py-8">
-                    {coaches.length === 0 ? 'No coaches found. Create one to get started.' : 'No coaches match your current search or filter.'}
+                    {unifiedCoaches.length === 0 ? 'No coaches found. Create one to get started.' : 'No coaches match your current search or filter.'}
                   </TableCell>
                 </TableRow>
               )}
@@ -820,21 +1073,41 @@ export default function Coaches() {
       <Dialog open={isEditOpen} onOpenChange={(open) => { setIsEditOpen(open); if (!open) resetForm(); }}>
         <DialogContent className="w-[95vw] sm:max-w-xl md:max-w-2xl max-h-[90vh] overflow-y-auto rounded-3xl p-6 md:p-8">
           <DialogHeader>
-            <DialogTitle className="text-xl md:text-2xl font-bold">Edit Coach</DialogTitle>
+            <DialogTitle className="text-xl md:text-2xl font-bold flex items-center gap-2">
+              <span>Edit Coach</span>
+              {editingCoach?.coachId && /^COACH-\d+$/i.test(editingCoach.coachId) && (
+                <Badge className="font-mono text-xs bg-primary/15 text-primary border border-primary/30">
+                  {editingCoach.coachId.toUpperCase()}
+                </Badge>
+              )}
+            </DialogTitle>
+            <DialogDescription>
+              Updates sync automatically with their linked Staff Account.
+            </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-4">
             <div className="space-y-2">
-              <Label>Coach Name</Label>
-              <Input value={name} onChange={e => setName(e.target.value)} />
+              <Label className="font-semibold">Coach Full Name *</Label>
+              <Input value={name} onChange={e => setName(e.target.value)} className="h-11 rounded-xl text-base" />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="space-y-2">
+                <Label className="font-semibold">Primary Phone Number</Label>
+                <Input type="tel" value={phone} onChange={e => setPhone(e.target.value)} placeholder="e.g. 01151714366" className="h-11 rounded-xl" />
+              </div>
+              <div className="space-y-2">
+                <Label className="font-semibold">Secondary Phone Number (Optional)</Label>
+                <Input type="tel" value={secondaryPhone} onChange={e => setSecondaryPhone(e.target.value)} placeholder="2nd SIM / WhatsApp" className="h-11 rounded-xl" />
+              </div>
             </div>
             <div className="space-y-2">
-              <Label>Phone Number</Label>
-              <Input value={phone} onChange={e => setPhone(e.target.value)} />
+              <Label className="font-semibold">Email Address</Label>
+              <Input type="email" value={coachEmail} onChange={e => setCoachEmail(e.target.value)} placeholder="e.g. ahmedtarek@inzan.com or personal Gmail" className="h-11 rounded-xl" />
             </div>
             <div className="space-y-2">
-              <Label>Active Status</Label>
+              <Label className="font-semibold">Active Status</Label>
               <Select value={active ? "true" : "false"} onValueChange={v => v && setActive(v === "true")}>
-                <SelectTrigger>
+                <SelectTrigger className="h-11 rounded-xl">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -861,9 +1134,9 @@ export default function Coaches() {
               </div>
             )}
           </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setIsEditOpen(false)}>Cancel</Button>
-            <Button onClick={handleEdit}>Update Coach</Button>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" className="h-11 px-5 rounded-xl font-semibold" onClick={() => setIsEditOpen(false)}>Cancel</Button>
+            <Button className="h-11 px-6 rounded-xl font-bold" onClick={handleEdit}>Update Coach</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -902,7 +1175,12 @@ export default function Coaches() {
                     </CardHeader>
                     <CardContent className="space-y-1">
                       <p className="text-sm font-semibold">{managingCoach?.name}</p>
-                      <p className="text-sm text-muted-foreground">{managingCoach?.phone || 'No phone recorded'}</p>
+                      <p className="text-sm text-muted-foreground font-mono">{managingCoach?.phone || 'No phone recorded'}</p>
+                      {managingCoach?.secondaryPhone && (
+                        <p className="text-xs text-muted-foreground font-mono">
+                          2nd Phone: {managingCoach.secondaryPhone}
+                        </p>
+                      )}
                       <div className="mt-2">
                         {managingCoach?.active ? (
                           <Badge className="bg-green-500/10 text-green-500 border-green-500/20" variant="outline">Active status</Badge>
@@ -1257,7 +1535,7 @@ export default function Coaches() {
         <BulkCoachAssignmentModal
           open={isBulkAssignOpen}
           onOpenChange={setIsBulkAssignOpen}
-          coaches={coaches}
+          coaches={unifiedCoaches}
           users={users}
           addCoach={addCoach}
           createPortalAccountForCoach={createPortalAccountForCoach}

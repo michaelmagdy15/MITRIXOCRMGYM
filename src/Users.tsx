@@ -13,7 +13,14 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Switch } from '@/components/ui/switch';
 import { UserRole, User, InzanDepartment, InzanJobTitle, UiModePolicy } from './types';
 import { canUserAccessAdvancedMode, getEffectiveUiModePolicy } from './utils/uiMode';
-import { Shield, User as UserIcon, Plus, Trash2, Edit, BarChart, Clock, KeyRound, Loader2, CheckCircle2, RotateCcw, Search, Building2, Sliders, SlidersHorizontal, Sparkles, Lock, Layers, Archive, ArchiveRestore, MoreVertical, Dumbbell, AlertCircle, Copy } from 'lucide-react';
+import { Shield, User as UserIcon, Plus, Trash2, Edit, BarChart, Clock, KeyRound, Loader2, CheckCircle2, RotateCcw, Search, Building2, Sliders, SlidersHorizontal, Sparkles, Lock, Layers, Archive, ArchiveRestore, MoreVertical, Dumbbell, AlertCircle, Copy, AlertTriangle, Link2, Mail } from 'lucide-react';
+import {
+  detectCoachStaffDuplicate,
+  isExplicitCoachOrFitnessManagerRole,
+  isRealPersonalEmail,
+  mergeDistinctPhones,
+  type CoachStaffDuplicateMatch,
+} from './utils/coachDirectory';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import Coaches from './Coaches';
 import { isArchivedStaff, type StaffHistorySummary } from './utils/staffLifecycle';
@@ -69,6 +76,8 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
     deletePermissionTemplate,
     can,
     features,
+    coaches,
+    clients,
   } = useAppContext();
   const { branches } = useSettings();
   const isInzan = getTenantId() === 'inzanathletics';
@@ -78,8 +87,11 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
   const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
   const [isCoachMappingOpen, setIsCoachMappingOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRecoveryEmail, setInviteRecoveryEmail] = useState('');
   const [inviteName, setInviteName] = useState('');
   const [invitePhone, setInvitePhone] = useState('');
+  const [inviteSecondaryPhone, setInviteSecondaryPhone] = useState('');
+  const [isLinkingInviteDuplicate, setIsLinkingInviteDuplicate] = useState(false);
   const [inviteRole, setInviteRole] = useState<UserRole>('rep');
   const [inviteBranch, setInviteBranch] = useState('');
   const [inviteTarget, setInviteTarget] = useState('');
@@ -156,6 +168,8 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
   const [editCanViewGlobalDashboard, setEditCanViewGlobalDashboard] = useState(false);
   const [editCanAccessSettings, setEditCanAccessSettings] = useState(false);
   const [editPhone, setEditPhone] = useState('');
+  const [editSecondaryPhone, setEditSecondaryPhone] = useState('');
+  const [editRecoveryEmail, setEditRecoveryEmail] = useState('');
   const [editClientRecordId, setEditClientRecordId] = useState('');
   const [editStatus, setEditStatus] = useState<'working' | 'nonworking'>('working');
   const [editDepartment, setEditDepartment] = useState<string>('');
@@ -192,6 +206,117 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
     [users]
   );
 
+  const linkedCoachByUserId = React.useMemo(() => {
+    const map = new Map<string, typeof coaches[number]>();
+    for (const c of coaches || []) {
+      if (c?.userId && !map.has(c.userId)) {
+        map.set(c.userId, c);
+      }
+    }
+    return map;
+  }, [coaches]);
+
+  const getEffectiveLoginBadgeId = React.useCallback(
+    (u: User): { label: string; kind: 'coach' | 'staff' } | null => {
+      const linkedCoach = linkedCoachByUserId.get(u.id);
+      const rawCoachId = linkedCoach?.coachId || u.coachId;
+      if (rawCoachId && /^COACH-\d+$/i.test(rawCoachId)) {
+        return { label: rawCoachId.toUpperCase(), kind: 'coach' };
+      }
+      if (isExplicitCoachOrFitnessManagerRole(u.role, u.isFitnessManager) && rawCoachId) {
+        return { label: String(rawCoachId).toUpperCase(), kind: 'coach' };
+      }
+      if (u.staffId && /^STAFF-\d+$/i.test(u.staffId)) {
+        return { label: u.staffId.toUpperCase(), kind: 'staff' };
+      }
+      return null;
+    },
+    [linkedCoachByUserId]
+  );
+
+  const inviteDuplicateMatches = React.useMemo(() => {
+    if (!isInviteOpen) return [];
+    return detectCoachStaffDuplicate(
+      {
+        name: inviteName,
+        email: inviteEmail,
+        phone: invitePhone,
+        secondaryPhone: inviteSecondaryPhone,
+        role: inviteRole,
+        isInzan,
+      },
+      users,
+      coaches,
+      clients
+    );
+  }, [
+    isInviteOpen,
+    inviteName,
+    inviteEmail,
+    invitePhone,
+    inviteSecondaryPhone,
+    inviteRole,
+    isInzan,
+    users,
+    coaches,
+    clients,
+  ]);
+
+  const handleLinkInviteDuplicate = async (match: CoachStaffDuplicateMatch) => {
+    if (!match.userId && !match.user) {
+      toast.error('Please link from the Coaches & Instructors tab to generate their Staff login first.');
+      return;
+    }
+    const targetUid = match.userId || match.user!.id;
+    const existingUser = users.find((u) => u.id === targetUid) || match.user;
+    setIsLinkingInviteDuplicate(true);
+    try {
+      const mergedPhones = mergeDistinctPhones(
+        existingUser?.phone,
+        existingUser?.secondaryPhone,
+        match.phone,
+        match.secondaryPhone,
+        invitePhone,
+        inviteSecondaryPhone
+      );
+      const typedName = inviteName.trim();
+      const nextName =
+        typedName.split(/\s+/).filter(Boolean).length >
+        String(existingUser?.name || match.displayName).split(/\s+/).filter(Boolean).length
+          ? typedName
+          : existingUser?.name || match.displayName;
+      const typedEmail = inviteEmail.trim().toLowerCase();
+      const existingEmail = String(existingUser?.email || match.email || '').trim().toLowerCase();
+      const nextAliases = Array.from(
+        new Set([
+          ...(Array.isArray(existingUser?.emailAliases) ? existingUser!.emailAliases! : []),
+          ...(typedEmail && typedEmail !== existingEmail ? [typedEmail] : []),
+        ])
+      );
+      const cleanRecovery = inviteRecoveryEmail.trim().toLowerCase();
+
+      await updateUser(targetUid, {
+        name: nextName,
+        ...(mergedPhones.phone ? { phone: mergedPhones.phone } : {}),
+        ...(mergedPhones.secondaryPhone ? { secondaryPhone: mergedPhones.secondaryPhone } : {}),
+        ...(nextAliases.length > 0 ? { emailAliases: nextAliases } : {}),
+        ...(cleanRecovery ? { recoveryEmail: cleanRecovery, realEmailAttached: isRealPersonalEmail(cleanRecovery) } : {}),
+        status: 'working',
+      });
+
+      toast.success(
+        mergedPhones.secondaryPhone
+          ? `Linked & saved ${mergedPhones.secondaryPhone} as 2nd phone on ${nextName} (${match.coachId || match.staffId || 'Existing Account'})!`
+          : `Updated existing account ${nextName} (${match.coachId || match.staffId || 'Staff'}) without creating a duplicate!`
+      );
+      setIsInviteOpen(false);
+    } catch (err: any) {
+      toast.error(`Failed to link existing account: ${err?.message || String(err)}`);
+    } finally {
+      setIsLinkingInviteDuplicate(false);
+    }
+  };
+
   const filteredStaffUsers = React.useMemo(() => {
     const q = staffSearchQuery.trim().toLowerCase();
     return users.filter(u => {
@@ -210,19 +335,23 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
       if (staffStatusFilter === 'never_logged_in' && (archived || loggedIn)) return false;
       if (staffHygieneFilter === 'ghost' && !isGhostOrUnassignedTeamMember(u)) return false;
       if (!q) return true;
-      const hay = `${u.name || ''} ${u.email || ''} ${u.phone || ''} ${u.role || ''} ${u.department || ''} ${u.jobTitle || ''} ${u.branch || ''}`.toLowerCase();
+      const linkedCoach = linkedCoachByUserId.get(u.id);
+      const aliasStr = Array.isArray(u.emailAliases) ? u.emailAliases.join(' ') : '';
+      const hay = `${u.name || ''} ${u.email || ''} ${u.recoveryEmail || ''} ${aliasStr} ${u.phone || ''} ${u.secondaryPhone || ''} ${linkedCoach?.phone || ''} ${linkedCoach?.secondaryPhone || ''} ${u.coachId || ''} ${linkedCoach?.coachId || ''} ${u.staffId || ''} ${u.role || ''} ${u.department || ''} ${u.jobTitle || ''} ${u.branch || ''}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [users, staffSearchQuery, staffRoleFilter, staffBranchFilter, staffStatusFilter, staffHygieneFilter]);
+  }, [users, staffSearchQuery, staffRoleFilter, staffBranchFilter, staffStatusFilter, staffHygieneFilter, linkedCoachByUserId]);
 
   const hiddenSearchMatchesCount = React.useMemo(() => {
     const q = staffSearchQuery.trim().toLowerCase();
     if (!q || staffStatusFilter === 'all') return 0;
-    const totalMatches = users.filter(u =>
-      `${u.name || ''} ${u.email || ''} ${u.phone || ''} ${u.role || ''} ${u.department || ''} ${u.jobTitle || ''} ${u.branch || ''}`.toLowerCase().includes(q)
-    ).length;
+    const totalMatches = users.filter(u => {
+      const linkedCoach = linkedCoachByUserId.get(u.id);
+      const aliasStr = Array.isArray(u.emailAliases) ? u.emailAliases.join(' ') : '';
+      return `${u.name || ''} ${u.email || ''} ${u.recoveryEmail || ''} ${aliasStr} ${u.phone || ''} ${u.secondaryPhone || ''} ${linkedCoach?.phone || ''} ${linkedCoach?.secondaryPhone || ''} ${u.coachId || ''} ${linkedCoach?.coachId || ''} ${u.staffId || ''} ${u.role || ''} ${u.department || ''} ${u.jobTitle || ''} ${u.branch || ''}`.toLowerCase().includes(q);
+    }).length;
     return Math.max(0, totalMatches - filteredStaffUsers.length);
-  }, [users, staffSearchQuery, staffStatusFilter, filteredStaffUsers.length]);
+  }, [users, staffSearchQuery, staffStatusFilter, filteredStaffUsers.length, linkedCoachByUserId]);
 
   const [performanceUser, setPerformanceUser] = useState<User | null>(null);
 
@@ -274,12 +403,23 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
   };
 
   const openEditDialog = (user: User) => {
+    const linkedCoach = linkedCoachByUserId.get(user.id);
+    const mergedPhones = mergeDistinctPhones(
+      user.phone,
+      user.secondaryPhone,
+      linkedCoach?.phone,
+      linkedCoach?.secondaryPhone
+    );
     setEditingUser(user);
     setEditName(user.name);
     setEditEmail(user.email);
     setEditBranch(user.branch || '');
     setEditTarget(user.salesTarget?.toString() || '');
-    setEditPhone(user.phone || '');
+    setEditPhone(mergedPhones.phone || '');
+    setEditSecondaryPhone(mergedPhones.secondaryPhone || '');
+    setEditRecoveryEmail(
+      user.recoveryEmail || (isRealPersonalEmail(user.email) ? user.email : '')
+    );
     setEditClientRecordId(user.clientRecordId || '');
     setEditStatus(user.status || 'working');
     setEditDepartment(user.department || '');
@@ -315,10 +455,20 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
 
   const handleUpdateUserDetails = () => {
     if (editingUser) {
+      const mergedPhones = mergeDistinctPhones(editPhone, editSecondaryPhone);
+      const cleanRecovery = editRecoveryEmail.trim().toLowerCase();
       const updates: Partial<User> = {
-        name: editName,
-        email: editEmail,
-        phone: editPhone.trim() || undefined
+        name: editName.trim() || editingUser.name,
+        email: editEmail.trim() || editingUser.email,
+        phone: mergedPhones.phone || undefined,
+        secondaryPhone: mergedPhones.secondaryPhone || '',
+        ...(editingUser.role !== 'client'
+          ? {
+              recoveryEmail: cleanRecovery || '',
+              realEmailAttached:
+                isRealPersonalEmail(editEmail.trim()) || isRealPersonalEmail(cleanRecovery),
+            }
+          : {}),
       };
 
       if (editingUser.role === 'client') {
@@ -553,8 +703,10 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
 
   const openInviteModal = () => {
     setInviteEmail('');
+    setInviteRecoveryEmail('');
     setInviteName('');
     setInvitePhone('');
+    setInviteSecondaryPhone('');
     setInviteRole('rep');
     setInviteBranch('');
     setInviteTarget('');
@@ -641,19 +793,25 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
         };
       }
 
+      const mergedInvitePhones = mergeDistinctPhones(invitePhone, inviteSecondaryPhone);
+      const cleanRecovery = inviteRecoveryEmail.trim().toLowerCase();
+
       await inviteUser(
         cleanEmail, 
         inviteRole, 
         cleanName, 
-        invitePhone.trim() || undefined,
+        mergedInvitePhones.phone,
         invitePermissionTemplateId || undefined,
         {
+          secondaryPhone: mergedInvitePhones.secondaryPhone,
+          recoveryEmail: cleanRecovery || (isRealPersonalEmail(cleanEmail) ? cleanEmail : undefined),
+          realEmailAttached: isRealPersonalEmail(cleanEmail) || isRealPersonalEmail(cleanRecovery),
           branch: inviteBranch || undefined,
           salesTarget: inviteTarget ? parseFloat(inviteTarget) : undefined,
           status: inviteStatus,
-          department: (inviteDepartment as InzanDepartment) || (inviteRole === 'fitness_manager' ? 'Fitness' : inviteRole === 'rep' ? 'Sales' : undefined),
+          department: (inviteDepartment as InzanDepartment) || (inviteRole === 'fitness_manager' || inviteRole === 'coach' ? 'Fitness' : inviteRole === 'rep' ? 'Sales' : undefined),
           jobTitle: (inviteJobTitle as InzanJobTitle) || (inviteRole === 'fitness_manager' ? 'Fitness Manager' : undefined),
-          trainerType: (inviteDepartment === 'Fitness' || inviteRole === 'fitness_manager') ? (inviteTrainerType as 'Full-Time' | 'Part-Time') : undefined,
+          trainerType: (inviteDepartment === 'Fitness' || inviteRole === 'fitness_manager' || inviteRole === 'coach') ? (inviteTrainerType as 'Full-Time' | 'Part-Time') : undefined,
           isFitnessManager: inviteRole === 'fitness_manager',
           uiModePolicy: inviteUiModePolicy,
           customPermissions,
@@ -765,7 +923,7 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                   <Button type="button" variant="outline" onClick={() => setIsBulkImportOpen(true)} className="h-10 rounded-xl shrink-0 text-xs font-semibold">
                     <Layers className="mr-1.5 h-4 w-4" /> Bulk Import CSV
                   </Button>
-                  <Button onClick={openInviteModal} className="h-10 rounded-xl shrink-0">
+                  <Button onClick={openInviteModal} className="h-11 px-5 rounded-xl font-bold shrink-0">
                     <Plus className="mr-2 h-4 w-4" /> Invite User
                   </Button>
                 </div>
@@ -860,27 +1018,120 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                             </div>
 
                             <div className="space-y-1.5">
-                              <Label className="text-xs font-semibold">Email Address *</Label>
+                              <Label className="text-xs font-semibold">Login Email Address *</Label>
                               <Input 
                                 type="email"
                                 value={inviteEmail} 
                                 onChange={(e) => setInviteEmail(e.target.value)} 
-                                placeholder="user@gymdomain.com"
-                                className="h-10 rounded-xl bg-background"
+                                placeholder="e.g. ahmed@gmail.com or user@inzan.com"
+                                className="h-11 rounded-xl bg-background"
                               />
+                              <p className="text-[11px] text-muted-foreground">
+                                Tip: Enter their real Gmail/Outlook here (or below) for $0 free automated email password resets!
+                              </p>
                             </div>
 
                             <div className="space-y-1.5">
-                              <Label className="text-xs font-semibold">Mobile Phone Number</Label>
-                              <Input 
-                                type="tel"
-                                value={invitePhone} 
-                                onChange={(e) => setInvitePhone(e.target.value)} 
-                                placeholder="e.g. +201000680580"
-                                className="h-10 rounded-xl bg-background"
+                              <Label className="text-xs font-semibold flex items-center gap-1.5">
+                                <Mail className="h-3.5 w-3.5 text-emerald-500" />
+                                Real Personal Email (Optional — Free Email Resets)
+                              </Label>
+                              <Input
+                                type="email"
+                                value={inviteRecoveryEmail}
+                                onChange={(e) => setInviteRecoveryEmail(e.target.value)}
+                                placeholder="e.g. staff.personal@gmail.com"
+                                className="h-11 rounded-xl bg-background"
                               />
-                              <p className="text-[11px] text-muted-foreground">Used for SMS password resets and OTP verification.</p>
                             </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
+                              <div className="space-y-1.5">
+                                <Label className="text-xs font-semibold">Primary Mobile Phone Number</Label>
+                                <Input 
+                                  type="tel"
+                                  value={invitePhone} 
+                                  onChange={(e) => setInvitePhone(e.target.value)} 
+                                  placeholder="e.g. 01151714366"
+                                  className="h-11 rounded-xl bg-background"
+                                />
+                              </div>
+
+                              <div className="space-y-1.5">
+                                <Label className="text-xs font-semibold">Secondary Phone Number (Optional)</Label>
+                                <Input 
+                                  type="tel"
+                                  value={inviteSecondaryPhone} 
+                                  onChange={(e) => setInviteSecondaryPhone(e.target.value)} 
+                                  placeholder="2nd SIM / WhatsApp e.g. 01554368339"
+                                  className="h-11 rounded-xl bg-background"
+                                />
+                                <p className="text-[11px] text-muted-foreground">Staff &amp; coaches can log in with either phone number, Staff/Coach ID, or email.</p>
+                              </div>
+                            </div>
+
+                            {inviteDuplicateMatches.length > 0 && (
+                              <div className="rounded-2xl border-2 border-amber-500/60 bg-amber-500/10 p-3.5 space-y-2.5">
+                                <div className="flex items-start gap-2">
+                                  <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                                  <div className="space-y-0.5">
+                                    <p className="text-xs font-extrabold text-amber-900 dark:text-amber-200">
+                                      Stop — Matching Coach or Staff Already Exists!
+                                    </p>
+                                    <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90">
+                                      Save their new phone on the existing profile instead of creating a duplicate:
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="space-y-2">
+                                  {inviteDuplicateMatches.slice(0, 2).map((m) => (
+                                    <div
+                                      key={`${m.userId || ''}-${m.coachDocId || m.displayName}`}
+                                      className="rounded-xl border border-amber-500/40 bg-background/95 p-3 space-y-2"
+                                    >
+                                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span className="font-bold text-xs text-foreground">{m.displayName}</span>
+                                          {(m.coachId || m.staffId) && (
+                                            <Badge className="font-mono text-[10px] bg-primary/15 text-primary border border-primary/30 px-1.5 py-0">
+                                              {m.coachId || m.staffId}
+                                            </Badge>
+                                          )}
+                                          {m.isFitnessManager && (
+                                            <Badge className="bg-amber-600 text-white text-[9px] px-1.5 py-0">
+                                              Fitness Manager
+                                            </Badge>
+                                          )}
+                                        </div>
+                                        {m.assignedMembersCount > 0 && (
+                                          <Badge variant="outline" className="text-[10px] font-bold border-emerald-500/40 text-emerald-700 dark:text-emerald-300 bg-emerald-500/10">
+                                            {m.assignedMembersCount} Member{m.assignedMembersCount === 1 ? '' : 's'}
+                                          </Badge>
+                                        )}
+                                      </div>
+                                      <div className="text-[11px] text-muted-foreground font-mono flex flex-wrap gap-x-2 gap-y-0.5">
+                                        {m.email && <span>{m.email}</span>}
+                                        {m.phone && <span>• {m.phone}</span>}
+                                        {m.secondaryPhone && <span>• 2nd: {m.secondaryPhone}</span>}
+                                      </div>
+                                      <Button
+                                        type="button"
+                                        disabled={isLinkingInviteDuplicate}
+                                        onClick={() => void handleLinkInviteDuplicate(m)}
+                                        className="w-full min-h-[48px] h-12 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs gap-1.5 whitespace-normal py-1.5"
+                                      >
+                                        <Link2 className="h-3.5 w-3.5 shrink-0" />
+                                        <span>
+                                          {m.suggestedSecondPhone
+                                            ? `Click Here: Link & Save ${m.suggestedSecondPhone} as 2nd Phone on ${m.displayName} (${m.coachId || m.staffId || 'Existing'})`
+                                            : `Click Here: Link & Update Existing ${m.displayName} (${m.coachId || m.staffId || 'Account'})`}
+                                        </span>
+                                      </Button>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
                           </div>
 
                           {/* Branch & Employment Group */}
@@ -1212,10 +1463,10 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                         <Shield className="h-3.5 w-3.5 text-primary" /> Changes will be saved to the staff registry.
                       </div>
                       <div className="flex items-center gap-2.5 ml-auto">
-                        <Button variant="outline" onClick={() => setIsInviteOpen(false)} disabled={isInviting} className="h-9 rounded-xl px-4">
+                        <Button variant="outline" onClick={() => setIsInviteOpen(false)} disabled={isInviting} className="h-11 rounded-xl px-5 font-semibold">
                           Cancel
                         </Button>
-                        <Button onClick={handleInvite} disabled={isInviting} className="h-9 rounded-xl px-5">
+                        <Button onClick={handleInvite} disabled={isInviting} className="h-11 rounded-xl px-6 font-bold">
                           {isInviting ? (
                             <>
                               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -1337,13 +1588,29 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                   No staff members match your search or filters.
                 </CardContent>
               </Card>
-            ) : filteredStaffUsers.map((user) => (
+            ) : filteredStaffUsers.map((user) => {
+              const loginBadge = getEffectiveLoginBadgeId(user);
+              const linkedCoach = linkedCoachByUserId.get(user.id);
+              const rowPhones = mergeDistinctPhones(user.phone, user.secondaryPhone, linkedCoach?.phone, linkedCoach?.secondaryPhone);
+              return (
               <Card key={`mobile-${user.id}`} className="overflow-hidden border border-border bg-card">
                 <CardContent className="p-3.5 space-y-2.5">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 space-y-0.5">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-bold text-sm text-foreground">{user.name}</span>
+                        {loginBadge && (
+                          <Badge
+                            variant="outline"
+                            className={`font-mono text-[10px] font-bold px-1.5 py-0 ${
+                              loginBadge.kind === 'coach'
+                                ? 'bg-primary/10 text-primary border-primary/30'
+                                : 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border-indigo-500/30'
+                            }`}
+                          >
+                            {loginBadge.label}
+                          </Badge>
+                        )}
                         {user.id === currentUser.id && <Badge variant="outline" className="text-[10px] px-1.5 py-0">You</Badge>}
                         {isArchivedStaff(user) ? (
                           <Badge className="bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/35 text-[10px] font-extrabold uppercase tracking-wide px-1.5 py-0">
@@ -1356,7 +1623,15 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                         )}
                       </div>
                       <p className="text-[11px] text-muted-foreground break-all">{user.email}</p>
-                      <p className="text-xs font-mono text-foreground/80">{user.phone || 'No Phone'}</p>
+                      {user.recoveryEmail && user.recoveryEmail.toLowerCase() !== String(user.email || '').toLowerCase() && (
+                        <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono break-all">
+                          Reset Email: {user.recoveryEmail}
+                        </p>
+                      )}
+                      <p className="text-xs font-mono text-foreground/80">
+                        {rowPhones.phone || 'No Phone'}
+                        {rowPhones.secondaryPhone ? ` · 2nd: ${rowPhones.secondaryPhone}` : ''}
+                      </p>
                     </div>
                     <div className="flex flex-col items-end gap-1 shrink-0">
                       {getRoleBadge(user.role)}
@@ -1455,7 +1730,8 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                   </div>
                 </CardContent>
               </Card>
-            ))}
+            );
+            })}
           </div>
 
           <Card className="hidden md:block overflow-hidden">
@@ -1478,7 +1754,11 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                         No staff members match your search or filters.
                       </TableCell>
                     </TableRow>
-                  ) : filteredStaffUsers.map(user => (
+                  ) : filteredStaffUsers.map(user => {
+                    const loginBadge = getEffectiveLoginBadgeId(user);
+                    const linkedCoach = linkedCoachByUserId.get(user.id);
+                    const rowPhones = mergeDistinctPhones(user.phone, user.secondaryPhone, linkedCoach?.phone, linkedCoach?.secondaryPhone);
+                    return (
                     <TableRow key={user.id} className="group hover:bg-muted/40 transition-colors">
                       {/* Column 1: Name + Status Badges + Email + Phone */}
                       <TableCell className="pl-4 py-3 align-top font-medium">
@@ -1486,6 +1766,18 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <UserIcon className="h-4 w-4 text-muted-foreground shrink-0" />
                             <span className="font-bold text-sm text-foreground">{user.name}</span>
+                            {loginBadge && (
+                              <Badge
+                                variant="outline"
+                                className={`font-mono text-[10px] font-bold px-2 py-0 ${
+                                  loginBadge.kind === 'coach'
+                                    ? 'bg-primary/10 text-primary border-primary/30'
+                                    : 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border-indigo-500/30'
+                                }`}
+                              >
+                                {loginBadge.label}
+                              </Badge>
+                            )}
                             {user.id === currentUser.id && <Badge variant="outline" className="text-[10px] px-1.5 py-0">You</Badge>}
                             {isArchivedStaff(user) ? (
                               <Badge className="bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/35 text-[10px] font-extrabold uppercase tracking-wide px-1.5 py-0">
@@ -1494,6 +1786,11 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                             ) : (
                               <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/35 text-[10px] font-extrabold uppercase tracking-wide px-1.5 py-0">
                                 WORKING
+                              </Badge>
+                            )}
+                            {(user.realEmailAttached || isRealPersonalEmail(user.email) || isRealPersonalEmail(user.recoveryEmail)) && (
+                              <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-emerald-500/35 text-emerald-600 dark:text-emerald-400 bg-emerald-500/5">
+                                Real Email Linked
                               </Badge>
                             )}
                             {user.isPending && (
@@ -1509,9 +1806,24 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                           )}
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
                             <span className="truncate max-w-[220px]">{user.email}</span>
+                            {user.recoveryEmail && user.recoveryEmail.toLowerCase() !== String(user.email || '').toLowerCase() && (
+                              <>
+                                <span>•</span>
+                                <span className="text-emerald-600 dark:text-emerald-400 font-mono text-[11px]" title="Personal Recovery Email">
+                                  {user.recoveryEmail}
+                                </span>
+                              </>
+                            )}
                             <span>•</span>
-                            {user.phone ? (
-                              <span className="font-mono text-xs text-foreground/80">{user.phone}</span>
+                            {rowPhones.phone ? (
+                              <span className="font-mono text-xs text-foreground/80">
+                                {rowPhones.phone}
+                                {rowPhones.secondaryPhone && (
+                                  <span className="text-muted-foreground ml-1.5">
+                                    (2nd: <span className="text-foreground/80">{rowPhones.secondaryPhone}</span>)
+                                  </span>
+                                )}
+                              </span>
                             ) : (
                               <span className="text-amber-600 text-[11px]">No Phone</span>
                             )}
@@ -1783,7 +2095,8 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                         </div>
                       </TableCell>
                     </TableRow>
-                  ))}
+                    );
+                  })}
                 </TableBody>
               </Table>
             </CardContent>
@@ -2063,8 +2376,13 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                   {editName ? editName.charAt(0).toUpperCase() : <UserIcon className="h-5 w-5" />}
                 </div>
                 <div>
-                  <DialogTitle className="text-lg sm:text-xl font-bold tracking-tight text-foreground flex items-center gap-2">
+                  <DialogTitle className="text-lg sm:text-xl font-bold tracking-tight text-foreground flex items-center gap-2 flex-wrap">
                     {editingUser?.name || 'Edit Staff Profile'}
+                    {editingUser && getEffectiveLoginBadgeId(editingUser) && (
+                      <Badge className="font-mono text-xs bg-primary/15 text-primary border border-primary/30">
+                        {getEffectiveLoginBadgeId(editingUser)!.label}
+                      </Badge>
+                    )}
                     {editingUser?.role && (
                       <Badge variant="outline" className="text-xs font-mono uppercase tracking-wider">
                         {editingUser.role}
@@ -2123,26 +2441,56 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                     </div>
 
                     <div className="space-y-1.5">
-                      <Label className="text-xs font-semibold">Email Address *</Label>
+                      <Label className="text-xs font-semibold">Login Email Address *</Label>
                       <Input 
                         type="email"
                         value={editEmail} 
                         onChange={(e) => setEditEmail(e.target.value)} 
-                        placeholder="User's email"
-                        className="h-10 rounded-xl bg-background"
+                        placeholder="User's login email"
+                        className="h-11 rounded-xl bg-background"
                       />
                     </div>
 
                     <div className="space-y-1.5">
-                      <Label className="text-xs font-semibold">Mobile Phone Number</Label>
-                      <Input 
-                        type="tel"
-                        value={editPhone} 
-                        onChange={(e) => setEditPhone(e.target.value)} 
-                        placeholder="e.g. +201000680580"
-                        className="h-10 rounded-xl bg-background"
+                      <Label className="text-xs font-semibold flex items-center gap-1.5">
+                        <Mail className="h-3.5 w-3.5 text-emerald-500" />
+                        Real Personal Email (Gmail / iCloud / Outlook)
+                      </Label>
+                      <Input
+                        type="email"
+                        value={editRecoveryEmail}
+                        onChange={(e) => setEditRecoveryEmail(e.target.value)}
+                        placeholder="e.g. staff.personal@gmail.com"
+                        className="h-11 rounded-xl bg-background"
                       />
-                      <p className="text-[11px] text-muted-foreground">Used for SMS password resets and login verification.</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Enables 100% free automated email password resets when they forget their password.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold">Primary Mobile Phone Number</Label>
+                        <Input 
+                          type="tel"
+                          value={editPhone} 
+                          onChange={(e) => setEditPhone(e.target.value)} 
+                          placeholder="e.g. 01151714366"
+                          className="h-11 rounded-xl bg-background"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold">Secondary Phone Number (Optional)</Label>
+                        <Input 
+                          type="tel"
+                          value={editSecondaryPhone} 
+                          onChange={(e) => setEditSecondaryPhone(e.target.value)} 
+                          placeholder="2nd SIM / WhatsApp e.g. 01554368339"
+                          className="h-11 rounded-xl bg-background"
+                        />
+                        <p className="text-[11px] text-muted-foreground">Can log in with either phone number, Staff/Coach ID, or email.</p>
+                      </div>
                     </div>
                   </div>
 
@@ -2539,10 +2887,10 @@ export default function Users({ initialTab = 'staff' }: { initialTab?: 'staff' |
                 <Shield className="h-3.5 w-3.5 text-primary" /> Changes will be saved and recorded to audit logs.
               </div>
               <div className="flex items-center gap-2.5 ml-auto">
-                <Button variant="outline" onClick={() => setEditingUser(null)} className="h-9 rounded-xl px-4">
+                <Button variant="outline" onClick={() => setEditingUser(null)} className="h-11 rounded-xl px-5 font-semibold">
                   Cancel
                 </Button>
-                <Button onClick={handleUpdateUserDetails} className="h-9 rounded-xl px-5">
+                <Button onClick={handleUpdateUserDetails} className="h-11 rounded-xl px-6 font-bold">
                   Save Changes
                 </Button>
               </div>

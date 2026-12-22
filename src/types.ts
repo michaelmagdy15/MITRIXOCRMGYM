@@ -146,6 +146,10 @@ export interface Coach {
   email?: string;
   userId?: string; // links to users collection when coach has a login account
   phone?: string;
+  secondaryPhone?: string;
+  emailAliases?: string[];
+  recoveryEmail?: string;
+  recoveryPinSet?: boolean;
   isFitnessManager?: boolean;
   specialties?: string[];
   academyScope?: 'sgf' | 'inzan';
@@ -340,10 +344,16 @@ export interface User {
   isPending?: boolean; // true = invited or transferred from RedGITS but hasn't logged in / been activated yet
   authActivated?: boolean; // true = Firebase Auth account has been provisioned
   sourceSystem?: string;
-  coachId?: string;    // e.g. 'COACH-001', only for role='coach'
+  coachId?: string;    // e.g. 'COACH-001', only for role='coach' | 'fitness_manager'
+  staffId?: string;    // e.g. 'STAFF-001', sequential login ID for non-coach staff
   clientRecordId?: string; // links to clients collection for role='client'
   clientDocId?: string;    // Firestore client document ID for role='client'
   phone?: string;
+  secondaryPhone?: string;
+  emailAliases?: string[];
+  recoveryEmail?: string;
+  recoveryPinSet?: boolean;
+  realEmailAttached?: boolean;
   mustChangePassword?: boolean; // true = forced change on next login
   photoURL?: string;           // avatar image URL
   dismissedNotifications?: string[];
