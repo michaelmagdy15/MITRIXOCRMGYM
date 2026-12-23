@@ -27,8 +27,47 @@ export function buildDashboardHref(currentSearch?: string, currentPathname?: str
   const { search, pathname } = resolveBaseSearchAndPath(currentSearch, currentPathname);
   const params = new URLSearchParams(search);
   params.set('tab', 'dashboard');
+  params.delete('salesSection');
   params.delete('member');
   params.delete('section');
+  params.delete('kpi');
+  const qs = params.toString();
+  return qs ? `${pathname}?${qs}` : pathname;
+}
+
+/**
+ * Builds an SPA href for any sidebar tab (and optional Sales Hub section / member / profile sub-tab),
+ * enabling native browser Ctrl+Click / Cmd+Click / Middle-Click / Right-Click -> Open in New Tab.
+ */
+export function buildTabHref(
+  tab: string,
+  opts?: { salesSection?: string; memberId?: string; section?: string },
+  currentSearch?: string,
+  currentPathname?: string
+): string {
+  const { search, pathname } = resolveBaseSearchAndPath(currentSearch, currentPathname);
+  const params = new URLSearchParams(search);
+  const normalizedTab = tab === 'advanced-reports' ? 'reports' : tab || 'dashboard';
+  params.set('tab', normalizedTab);
+
+  if (normalizedTab === 'leads' && opts?.salesSection) {
+    params.set('salesSection', opts.salesSection);
+  } else {
+    params.delete('salesSection');
+  }
+
+  if (normalizedTab === 'clients' && opts?.memberId) {
+    params.set('member', opts.memberId);
+    if (opts.section) {
+      params.set('section', opts.section);
+    } else {
+      params.delete('section');
+    }
+  } else {
+    params.delete('member');
+    params.delete('section');
+  }
+
   params.delete('kpi');
   const qs = params.toString();
   return qs ? `${pathname}?${qs}` : pathname;
@@ -46,6 +85,7 @@ export function buildMemberProfileHref(
   const { search, pathname } = resolveBaseSearchAndPath(currentSearch, currentPathname);
   const params = new URLSearchParams(search);
   params.set('tab', 'clients');
+  params.delete('salesSection');
   if (clientId) {
     params.set('member', clientId);
   } else {
@@ -55,6 +95,50 @@ export function buildMemberProfileHref(
   params.delete('kpi');
   const qs = params.toString();
   return qs ? `${pathname}?${qs}` : pathname;
+}
+
+/**
+ * Builds an SPA href pointing directly to a specific sub-tab/section inside a member profile
+ * (`?tab=clients&member=<id>&section=<section>`).
+ */
+export function buildMemberProfileSectionHref(
+  clientId: string,
+  section?: string,
+  currentSearch?: string,
+  currentPathname?: string
+): string {
+  return buildTabHref(
+    'clients',
+    { memberId: clientId, section: section || undefined },
+    currentSearch,
+    currentPathname
+  );
+}
+
+/**
+ * Opens an SPA href in a new browser tab (used by non-anchor clickable table rows/cards).
+ */
+export function openHrefInNewTab(href: string): void {
+  if (typeof window !== 'undefined' && href) {
+    window.open(href, '_blank', 'noopener');
+  }
+}
+
+/**
+ * Handles clicks on clickable rows/cards that wrap an entity link:
+ * Ctrl/Cmd/Shift/Alt/Middle-click opens the href in a new tab; normal click runs `onNavigate()`.
+ */
+export function handleInteractiveRowClick(
+  e: React.MouseEvent,
+  href: string,
+  onNavigate: () => void
+): void {
+  if (isModifiedNewTabClick(e)) {
+    e.preventDefault();
+    openHrefInNewTab(href);
+    return;
+  }
+  onNavigate();
 }
 
 /**

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {
   buildDashboardHref,
   buildMemberProfileHref,
+  buildMemberProfileSectionHref,
+  buildTabHref,
   isModifiedNewTabClick,
 } from './memberLink';
 
@@ -23,6 +25,32 @@ assert.equal(profParams.get('tab'), 'clients');
 assert.equal(profParams.get('member'), 'cli-999');
 assert.equal(profParams.get('lite'), '1');
 assert.equal(profParams.get('kpi'), null);
+
+// 2b. Tab href supports Sales Hub section & clears unrelated entity params
+const salesHref = buildTabHref('leads', { salesSection: 'kanban' }, '?tab=clients&member=m1&section=inbody&kpi=rev&tenant=inzanathletics', '/');
+const salesParams = new URLSearchParams(salesHref.split('?')[1]);
+assert.equal(salesParams.get('tab'), 'leads');
+assert.equal(salesParams.get('salesSection'), 'kanban');
+assert.equal(salesParams.get('tenant'), 'inzanathletics');
+assert.equal(salesParams.get('member'), null);
+assert.equal(salesParams.get('section'), null);
+assert.equal(salesParams.get('kpi'), null);
+
+// 2c. Non-sales tab href clears salesSection
+const payHref = buildTabHref('payments', undefined, '?tab=leads&salesSection=rates&tenant=inzanathletics', '/');
+const payParams = new URLSearchParams(payHref.split('?')[1]);
+assert.equal(payParams.get('tab'), 'payments');
+assert.equal(payParams.get('salesSection'), null);
+assert.equal(payParams.get('tenant'), 'inzanathletics');
+
+// 2d. Member profile section href targets ?tab=clients&member=<id>&section=<sec>
+const secHref = buildMemberProfileSectionHref('redgits-34748', 'package_data', '?tab=leads&salesSection=queue&lite=1', '/');
+const secParams = new URLSearchParams(secHref.split('?')[1]);
+assert.equal(secParams.get('tab'), 'clients');
+assert.equal(secParams.get('member'), 'redgits-34748');
+assert.equal(secParams.get('section'), 'package_data');
+assert.equal(secParams.get('salesSection'), null);
+assert.equal(secParams.get('lite'), '1');
 
 // 3. Modified clicks (Ctrl, Cmd, Shift, Middle button) trigger native new tab
 assert.equal(isModifiedNewTabClick({ ctrlKey: true, button: 0 }), true);

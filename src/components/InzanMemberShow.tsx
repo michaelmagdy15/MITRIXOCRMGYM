@@ -23,6 +23,7 @@ import { openWhatsAppChat } from '../utils/whatsappTemplates';
 import { format } from 'date-fns';
 import { ClientTrainingContextPanel } from './ClientTrainingContextPanel';
 import { evaluateClientIncomplete } from '../utils/incompleteRecords';
+import { buildMemberProfileSectionHref, handleSpaAnchorClick } from '../utils/memberLink';
 
 const MemberCoachSessionsInline: React.FC<{ clientId: string }> = ({ clientId }) => {
   const [rows, setRows] = React.useState<any[]>([]);
@@ -1919,10 +1920,12 @@ export function InzanMemberShow({
               { id: 'transfers', label: 'Transfers', fullLabel: 'Transfers' },
               { id: 'entitlements', label: 'Entitlements', fullLabel: 'Entitlements' }
             ].map(tab => (
-              <button
+              <a
                 key={tab.id}
-                onClick={() => setActiveTab(tab.id as TabType)}
-                className={`px-3 py-1 text-xs font-bold rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 ${
+                href={buildMemberProfileSectionHref(client.id, tab.id)}
+                onClick={(e) => handleSpaAnchorClick(e, () => setActiveTab(tab.id as TabType))}
+                title="Ctrl+Click to open this tab in a new browser tab"
+                className={`px-3 py-1 text-xs font-bold rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 no-underline inline-flex items-center cursor-pointer ${
                   activeTab === tab.id
                     ? 'bg-primary text-primary-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
@@ -1930,7 +1933,7 @@ export function InzanMemberShow({
               >
                 <span className="hidden md:inline">{tab.fullLabel}</span>
                 <span className="md:hidden">{tab.label}</span>
-              </button>
+              </a>
             ))}
           </div>
         </div>

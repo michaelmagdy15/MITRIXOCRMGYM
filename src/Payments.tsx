@@ -4867,14 +4867,20 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
       )}
 
       <div className="space-y-4">
-        <div className="flex flex-wrap justify-between items-center gap-2">
-        <h2 className="text-2xl font-bold tracking-tight">{t('payments.title')}</h2>
+        <div className="flex flex-wrap justify-between items-center gap-3">
+        <h2 className={isInzan ? 'inzan-display text-xl sm:text-2xl tracking-tight' : 'text-2xl font-bold tracking-tight'}>
+          {t('payments.title')}
+        </h2>
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             variant={showPaymentSheet ? 'default' : 'outline'}
             onClick={() => setShowPaymentSheet((v) => !v)}
-            className="gap-1.5 font-bold border-emerald-500/40"
+            className={
+              isInzan
+                ? 'h-12 px-5 rounded-2xl text-sm gap-2 font-bold'
+                : 'gap-1.5 font-bold border-emerald-500/40'
+            }
             title="Toggle Daily & Monthly Sales Payment Sheet (Cash/Visa/Instapay, Source/Gender/Age, VAT & Commission)"
           >
             <Receipt className="h-4 w-4" />
@@ -4893,7 +4899,11 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
               a.click();
               URL.revokeObjectURL(url);
             }}
-            className="gap-1.5 font-semibold border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
+            className={
+              isInzan
+                ? 'h-11 px-4 rounded-xl text-xs sm:text-sm gap-1.5 font-bold'
+                : 'gap-1.5 font-semibold border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10'
+            }
             title="Export Egyptian Tax Authority (ETA 14% VAT) CSV for Filtered Payments"
           >
             <Download className="h-4 w-4" />
@@ -4903,27 +4913,35 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
             type="button"
             variant="outline"
             onClick={() => setIsShiftHandoverOpen(true)}
-            className="gap-1.5 font-semibold border-primary/30 hover:bg-primary/5"
+            className={
+              isInzan
+                ? 'h-11 px-4 rounded-xl text-xs sm:text-sm gap-1.5 font-bold'
+                : 'gap-1.5 font-semibold border-primary/30 hover:bg-primary/5'
+            }
             title="Reconcile Cash Drawer, Visa Terminal Batch & InstaPay for Shift Handover"
           >
-            <Clock className="h-4 w-4 text-primary" />
+            <Clock className={isInzan ? 'h-4 w-4' : 'h-4 w-4 text-primary'} />
             Shift Handover
           </Button>
           <Button
             type="button"
             variant="outline"
             onClick={printCashierShiftZReport}
-            className="gap-1.5 font-semibold border-primary/30 hover:bg-primary/5"
+            className={
+              isInzan
+                ? 'h-11 px-4 rounded-xl text-xs sm:text-sm gap-1.5 font-bold'
+                : 'gap-1.5 font-semibold border-primary/30 hover:bg-primary/5'
+            }
             title="Print 80mm Thermal Cashier Shift Z-Report (Cash + Card + Instapay totals)"
           >
-            <Receipt className="h-4 w-4 text-primary" />
+            <Receipt className={isInzan ? 'h-4 w-4' : 'h-4 w-4 text-primary'} />
             Shift Z-Report (80mm)
           </Button>
           {isInzan ? (
             <Button
               type="button"
               onClick={() => setIsNewPaymentOpen(true)}
-              className="h-11 px-4 rounded-xl gap-2 font-extrabold shadow-md bg-emerald-600 hover:bg-emerald-700 text-white"
+              className="h-12 px-6 rounded-2xl text-sm gap-2 font-extrabold shadow-sm bg-foreground text-background hover:opacity-90"
             >
               <Plus className="h-4 w-4" />
               {t('payments.record_payment')}

@@ -75,6 +75,13 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 const ImportData = React.lazy(() => import('./ImportData'));
 const ImportHistory = React.lazy(() => import('./ImportHistory'));
 import { WhatsAppDialog } from './components/WhatsAppDialog';
+import {
+  buildMemberProfileHref,
+  buildMemberProfileSectionHref,
+  handleInteractiveRowClick,
+  handleSpaAnchorClick,
+  openHrefInNewTab,
+} from './utils/memberLink';
 import { MessageCircle, Tag } from 'lucide-react';
 const RenewalPipeline = React.lazy(() => import('./components/RenewalPipeline'));
 const ResyncAssignments = React.lazy(() => import('./components/ResyncAssignments'));
@@ -275,6 +282,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
     });
   }, [visiblePackages]);
   const [fetchedFallbackClient, setFetchedFallbackClient] = useState<Client | null>(null);
+  const [showMemberTools, setShowMemberTools] = useState(false);
 
   const rawActiveClient = React.useMemo(() => {
     if (!activeClientId) return null;
@@ -3965,7 +3973,8 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                   <div
                     key={client.id}
                     onPointerEnter={() => { if (isD1AdapterActive()) prefetchClientBundleD1(client.id); }}
-                    onClick={() => setActiveClientId(client.id)}
+                    onClick={(e) => handleInteractiveRowClick(e, buildMemberProfileHref(client.id), () => setActiveClientId(client.id))}
+                    onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); openHrefInNewTab(buildMemberProfileHref(client.id)); } }}
                     className="inzan-virtual-row p-4 rounded-2xl border bg-card hover:border-primary/40 shadow-xs transition cursor-pointer flex flex-col justify-between gap-3"
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -3974,7 +3983,14 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                           <span className="text-[11px] font-mono text-muted-foreground font-bold">#{prefCode}</span>
                           {getStatusBadge(client.status)}
                         </div>
-                        <p className="text-base font-extrabold truncate mt-1">{client.name}</p>
+                        <a
+                          href={buildMemberProfileHref(client.id)}
+                          onClick={(e) => { e.stopPropagation(); handleSpaAnchorClick(e, () => setActiveClientId(client.id)); }}
+                          className="block text-base font-extrabold truncate mt-1 text-foreground no-underline hover:underline"
+                          title="Ctrl+Click to open in new tab"
+                        >
+                          {client.name}
+                        </a>
                         <p className="text-xs text-muted-foreground truncate">
                           {client.packageType || 'No Active Package'}
                           {daysLeft !== null
@@ -4031,13 +4047,18 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                         <KeyRound className="h-3.5 w-3.5 mr-1" /> Locker
                       </Button>
                       <Button
-                        type="button"
+                        asChild
                         size="sm"
                         variant="secondary"
-                        className="h-10 text-xs font-bold"
-                        onClick={() => setActiveClientId(client.id)}
+                        className="h-10 text-xs font-bold no-underline"
                       >
-                        <User className="h-3.5 w-3.5 mr-1" /> Profile
+                        <a
+                          href={buildMemberProfileHref(client.id)}
+                          onClick={(e) => { e.stopPropagation(); handleSpaAnchorClick(e, () => setActiveClientId(client.id)); }}
+                          title="Ctrl+Click to open in new tab"
+                        >
+                          <User className="h-3.5 w-3.5 mr-1" /> Profile
+                        </a>
                       </Button>
                     </div>
                   </div>
@@ -4070,7 +4091,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
           })();
           const latestNote = resolveLatestMemberNote(client);
           return (
-            <div key={client.id} className="inzan-virtual-row flex items-center gap-3 px-4 py-3 cursor-pointer hover:bg-muted/30 transition-colors" onPointerEnter={() => { if (isD1AdapterActive()) prefetchClientBundleD1(client.id); }} onClick={() => setActiveClientId(client.id)}>
+            <div key={client.id} className="inzan-virtual-row flex items-center gap-3 px-4 py-3 cursor-pointer hover:bg-muted/30 transition-colors" onPointerEnter={() => { if (isD1AdapterActive()) prefetchClientBundleD1(client.id); }} onClick={(e) => handleInteractiveRowClick(e, buildMemberProfileHref(client.id), () => setActiveClientId(client.id))} onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); openHrefInNewTab(buildMemberProfileHref(client.id)); } }}>
               <div onClick={(e) => e.stopPropagation()}>
                 <Checkbox
                   checked={selectedClientIds.includes(client.id)}
@@ -4112,7 +4133,14 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                       🏢 {client.corporateCompanyName}
                     </Badge>
                   )}
-                  <span className="font-semibold text-sm truncate">{client.name}</span>
+                  <a
+                    href={buildMemberProfileHref(client.id)}
+                    onClick={(e) => { e.stopPropagation(); handleSpaAnchorClick(e, () => setActiveClientId(client.id)); }}
+                    className="font-semibold text-sm truncate text-foreground no-underline hover:underline"
+                    title="Ctrl+Click to open in new tab"
+                  >
+                    {client.name}
+                  </a>
                   {birthdayClientIds.has(client.id) && <Gift className="h-3.5 w-3.5 text-pink-500 shrink-0" />}
                 </div>
                 <div className="flex items-center gap-2 mt-0.5 flex-wrap">
@@ -4159,14 +4187,19 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                 >
                   <MessageCircle className="h-4 w-4" />
                 </Button>
-                <Button 
-                  variant="ghost" 
-                  size="icon" 
-                  className="h-8 w-8 text-muted-foreground hover:bg-muted"
-                  onClick={() => setActiveClientId(client.id)}
-                  title={t('common.manage') || 'Manage'}
+                <Button
+                  asChild
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8 text-muted-foreground hover:bg-muted no-underline"
+                  title={`${t('common.manage') || 'Manage'} (Ctrl+Click for new tab)`}
                 >
-                  <User className="h-4 w-4" />
+                  <a
+                    href={buildMemberProfileHref(client.id)}
+                    onClick={(e) => { e.stopPropagation(); handleSpaAnchorClick(e, () => setActiveClientId(client.id)); }}
+                  >
+                    <User className="h-4 w-4" />
+                  </a>
                 </Button>
                 {canDeleteRecords && (
                   <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => handleDeleteClient(client.id)}>
@@ -4213,7 +4246,7 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
             const effectivePkgName = lifecycle.effectivePrimaryPackage?.packageName || client.packageType;
 
             return (
-            <TableRow key={client.id} className="inzan-virtual-row cursor-pointer hover:bg-muted/40 transition-colors group" onPointerEnter={() => { if (isD1AdapterActive()) prefetchClientBundleD1(client.id); }} onClick={() => setActiveClientId(client.id)}>
+            <TableRow key={client.id} className="inzan-virtual-row cursor-pointer hover:bg-muted/40 transition-colors group" onPointerEnter={() => { if (isD1AdapterActive()) prefetchClientBundleD1(client.id); }} onClick={(e) => handleInteractiveRowClick(e, buildMemberProfileHref(client.id), () => setActiveClientId(client.id))} onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); openHrefInNewTab(buildMemberProfileHref(client.id)); } }}>
               <TableCell className="pl-3 py-3 align-top" onClick={(e) => e.stopPropagation()}>
                 <Checkbox
                   checked={selectedClientIds.includes(client.id)}
@@ -4265,7 +4298,14 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                         🏢 {client.corporateCompanyName}
                       </Badge>
                     )}
-                    <span className="font-bold text-sm text-foreground">{client.name}</span>
+                    <a
+                      href={buildMemberProfileHref(client.id)}
+                      onClick={(e) => { e.stopPropagation(); handleSpaAnchorClick(e, () => setActiveClientId(client.id)); }}
+                      className="font-bold text-sm text-foreground no-underline hover:underline"
+                      title="Ctrl+Click to open in new tab"
+                    >
+                      {client.name}
+                    </a>
                     {birthdayClientIds.has(client.id) && (
                       <Gift className="inline-block h-3.5 w-3.5 text-pink-500 shrink-0" />
                     )}
@@ -4311,22 +4351,24 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                         <SourceWithReferrerLink client={client} allClients={clients} compact />
                       )}
                       {client.latestInBody?.weight ? (
-                        <button
-                          type="button"
+                        <a
+                          href={buildMemberProfileSectionHref(client.id, 'inbody')}
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (typeof window !== 'undefined') {
-                              const params = new URLSearchParams(window.location.search);
-                              params.set('section', 'inbody');
-                              window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
-                            }
-                            setActiveClientId(client.id);
+                            handleSpaAnchorClick(e, () => {
+                              if (typeof window !== 'undefined') {
+                                const params = new URLSearchParams(window.location.search);
+                                params.set('section', 'inbody');
+                                window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
+                              }
+                              setActiveClientId(client.id);
+                            });
                           }}
-                          className="inline-flex items-center gap-1 rounded-full border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-bold text-cyan-600 dark:text-cyan-300 cursor-pointer"
-                          title="Open InBody / Visbody-M60 Report"
+                          className="inline-flex items-center gap-1 rounded-full border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-bold text-cyan-600 dark:text-cyan-300 cursor-pointer no-underline"
+                          title="Open InBody / Visbody-M60 Report (Ctrl+Click for new tab)"
                         >
                           InBody {client.latestInBody.inbodyScore ? `Score ${client.latestInBody.inbodyScore}` : `${client.latestInBody.weight}kg`}
-                        </button>
+                        </a>
                       ) : null}
                     </div>
                   </div>
@@ -4572,7 +4614,9 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
         <>
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h2 className="text-2xl font-bold tracking-tight">{t('members.title')}</h2>
+          <h2 className={isInzanTenant ? 'inzan-display text-xl sm:text-2xl tracking-tight' : 'text-2xl font-bold tracking-tight'}>
+            {t('members.title')}
+          </h2>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-xs text-muted-foreground font-semibold">
             <span className="text-muted-foreground/80">
               Loaded Members ({maleCount + femaleCount + otherGenderCount}):
@@ -4591,50 +4635,99 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
                   size="sm"
                   className={
                     isInzanTenant
-                      ? 'h-11 px-4 rounded-xl font-extrabold shadow-sm bg-emerald-600 hover:bg-emerald-700 text-white'
+                      ? 'h-12 px-6 rounded-2xl text-sm font-extrabold shadow-sm bg-foreground text-background hover:opacity-90 gap-2'
                       : 'font-semibold shadow-sm'
                   }
                 />
               }
             >
-              <Plus className="mr-1.5 h-4 w-4" /> {t('members.add_member')}
+              <Plus className={isInzanTenant ? 'h-4 w-4' : 'mr-1.5 h-4 w-4'} /> {t('members.add_member')}
             </DialogTrigger>
 
-          {/* Export & Import Tools */}
-          <div className="flex items-center gap-1.5">
-            <Button variant="outline" size="sm" onClick={exportToCSV}>
-              <Download className="mr-1.5 h-4 w-4" />
-              {t('leads.export_csv')}
-            </Button>
-            <React.Suspense fallback={null}>
-              <ImportData type="Active" />
-            </React.Suspense>
-          </div>
-
-          {/* Data Maintenance & Sync Toolbar */}
-          <div className="flex flex-wrap items-center gap-1 w-full sm:w-auto bg-muted/40 p-1 rounded-xl border border-border/50">
-            <Button 
-              variant="ghost" 
-              size="sm" 
-              className="h-8 text-xs font-medium text-muted-foreground hover:text-foreground"
-              onClick={() => setIsRecalculateConfirmOpen(true)}
-              disabled={isRecalculating}
-              title={t('members.recalculate_expiry')}
-            >
-              <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${isRecalculating ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">{t('members.recalculate_expiry')}</span>
-              <span className="sm:hidden">Recalc</span>
-            </Button>
-            <React.Suspense fallback={null}>
-              <ImportHistory />
-              {isManagerOrSama && (
-                <>
-                  <ResyncAssignments clients={clients} users={users} currentUser={currentUser} />
-                  <ResyncPayments clients={clients} users={users} />
-                </>
+          {isInzanTenant ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setShowMemberTools((v) => !v)}
+                className="h-12 px-4 rounded-2xl text-sm font-bold gap-2"
+                aria-expanded={showMemberTools}
+              >
+                <Filter className="h-4 w-4" />
+                <span>{showMemberTools ? 'Hide Tools' : 'More Tools'}</span>
+              </Button>
+              {showMemberTools && (
+                <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto bg-muted/40 p-1.5 rounded-2xl border border-border/60">
+                  <Button variant="outline" size="sm" className="h-10 rounded-xl font-bold" onClick={exportToCSV}>
+                    <Download className="mr-1.5 h-4 w-4" />
+                    {t('leads.export_csv')}
+                  </Button>
+                  <React.Suspense fallback={null}>
+                    <ImportData type="Active" />
+                  </React.Suspense>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-10 rounded-xl text-xs font-bold text-muted-foreground hover:text-foreground"
+                    onClick={() => setIsRecalculateConfirmOpen(true)}
+                    disabled={isRecalculating}
+                    title={t('members.recalculate_expiry')}
+                  >
+                    <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${isRecalculating ? 'animate-spin' : ''}`} />
+                    <span className="hidden sm:inline">{t('members.recalculate_expiry')}</span>
+                    <span className="sm:hidden">Recalc</span>
+                  </Button>
+                  <React.Suspense fallback={null}>
+                    <ImportHistory />
+                    {isManagerOrSama && (
+                      <>
+                        <ResyncAssignments clients={clients} users={users} currentUser={currentUser} />
+                        <ResyncPayments clients={clients} users={users} />
+                      </>
+                    )}
+                  </React.Suspense>
+                </div>
               )}
-            </React.Suspense>
-          </div>
+            </>
+          ) : (
+            <>
+              {/* Export & Import Tools */}
+              <div className="flex items-center gap-1.5">
+                <Button variant="outline" size="sm" onClick={exportToCSV}>
+                  <Download className="mr-1.5 h-4 w-4" />
+                  {t('leads.export_csv')}
+                </Button>
+                <React.Suspense fallback={null}>
+                  <ImportData type="Active" />
+                </React.Suspense>
+              </div>
+
+              {/* Data Maintenance & Sync Toolbar */}
+              <div className="flex flex-wrap items-center gap-1 w-full sm:w-auto bg-muted/40 p-1 rounded-xl border border-border/50">
+                <Button 
+                  variant="ghost" 
+                  size="sm" 
+                  className="h-8 text-xs font-medium text-muted-foreground hover:text-foreground"
+                  onClick={() => setIsRecalculateConfirmOpen(true)}
+                  disabled={isRecalculating}
+                  title={t('members.recalculate_expiry')}
+                >
+                  <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${isRecalculating ? 'animate-spin' : ''}`} />
+                  <span className="hidden sm:inline">{t('members.recalculate_expiry')}</span>
+                  <span className="sm:hidden">Recalc</span>
+                </Button>
+                <React.Suspense fallback={null}>
+                  <ImportHistory />
+                  {isManagerOrSama && (
+                    <>
+                      <ResyncAssignments clients={clients} users={users} currentUser={currentUser} />
+                      <ResyncPayments clients={clients} users={users} />
+                    </>
+                  )}
+                </React.Suspense>
+              </div>
+            </>
+          )}
           <DialogContent className="!w-full !max-w-[1200px] max-h-[90vh] overflow-hidden flex flex-col p-0 border-none shadow-2xl rounded-3xl bg-background/95 backdrop-blur-xl">
             <DialogHeader className="p-10 pb-6 bg-muted/30 border-b">
               <DialogTitle className="text-3xl font-extrabold tracking-tight flex items-center gap-3">

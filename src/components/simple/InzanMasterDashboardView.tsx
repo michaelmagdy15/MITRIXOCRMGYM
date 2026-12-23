@@ -58,6 +58,7 @@ import { InzanDailyRevenueSummary } from '../dashboard/InzanDailyRevenueSummary'
 import InzanMultiStageApprovals from '../InzanMultiStageApprovals';
 import { Switch } from '@/components/ui/switch';
 import SimpleSaleWizardModal from './SimpleSaleWizardModal';
+import { buildTabHref, handleSpaAnchorClick } from '../../utils/memberLink';
 import type { Payment } from '../../types';
 
 interface InzanMasterDashboardViewProps {
@@ -910,21 +911,26 @@ function InzanMasterDashboardView({
 
           <Button
             type="button"
-            className="h-10 rounded-xl gap-1.5 font-bold shadow-xs"
+            className="h-12 px-5 rounded-2xl text-sm font-extrabold gap-2 shadow-sm"
             onClick={() => setSaleWizardOpen(true)}
           >
             <Plus className="h-4 w-4" /> Quick Sale / Renewal
           </Button>
           <Button
-            type="button"
+            asChild
             variant="outline"
-            className="h-10 rounded-xl gap-1.5 font-bold border-foreground/30 hover:bg-foreground hover:text-background"
-            onClick={() => onNavigateTab('guests-hub')}
+            className="h-12 px-5 rounded-2xl text-sm font-bold gap-2 border-foreground/30 hover:bg-foreground hover:text-background no-underline"
+            title="Ctrl+Click to open in new tab"
           >
-            <UserPlus className="h-4 w-4" /> Guests, Referrals &amp; Invites
+            <a
+              href={buildTabHref('guests-hub')}
+              onClick={(e) => handleSpaAnchorClick(e, () => onNavigateTab('guests-hub'))}
+            >
+              <UserPlus className="h-4 w-4" /> Guests, Referrals &amp; Invites
+            </a>
           </Button>
           {isExec && (
-            <Button variant="outline" className="h-10 rounded-xl gap-1.5" onClick={() => setTargetsModalOpen(true)}>
+            <Button variant="outline" className="h-12 px-4 rounded-2xl text-sm font-bold gap-2" onClick={() => setTargetsModalOpen(true)}>
               <TrendingUp className="h-4 w-4" /> Set Targets
             </Button>
           )}
@@ -943,14 +949,15 @@ function InzanMasterDashboardView({
         />
       )}
 
-      {/* 0. CALCULATOR-SIMPLE QUICK ACTION PAD */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-3">
+      {/* 0. CALCULATOR-SIMPLE BIG-BUTTON QUICK ACTION PAD */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
         {quickActionTiles.map((tile, idx) => {
           const Icon = tile.icon;
           return (
-            <motion.button
+            <motion.a
               key={tile.id}
-              type="button"
+              href={buildTabHref(tile.id)}
+              title={`${tile.title} (Ctrl+Click to open in new tab)`}
               initial={{ opacity: 0, transform: 'translate3d(0, 8px, 0) scale(0.975)' }}
               animate={{ opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' }}
               transition={{
@@ -959,17 +966,17 @@ function InzanMasterDashboardView({
                 ease: [0.23, 1, 0.32, 1],
               }}
               whileTap={{ scale: 0.97 }}
-              onClick={() => (tile.id === 'loyalty' && onOpenLoyaltyForMember ? onOpenLoyaltyForMember() : onNavigateTab(tile.id))}
-              className="p-4 rounded-2xl border bg-card hover:bg-muted/60 hover:border-primary/50 transition-[background-color,border-color,box-shadow] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] text-left flex flex-col justify-between gap-3 min-h-[108px] cursor-pointer shadow-xs"
+              onClick={(e) => handleSpaAnchorClick(e, () => (tile.id === 'loyalty' && onOpenLoyaltyForMember ? onOpenLoyaltyForMember() : onNavigateTab(tile.id)))}
+              className="inzan-action-tile p-5 rounded-2xl border-2 border-border/80 bg-card hover:bg-muted/60 hover:border-foreground/50 transition-[background-color,border-color,box-shadow] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] text-left flex flex-col justify-between gap-3.5 min-h-[124px] cursor-pointer shadow-xs no-underline"
             >
-              <div className={`h-10 w-10 rounded-xl flex items-center justify-center ${tile.color}`}>
-                <Icon className="h-5 w-5" />
+              <div className={`h-12 w-12 rounded-2xl flex items-center justify-center ${tile.color}`}>
+                <Icon className="h-6 w-6" />
               </div>
               <div>
-                <p className="font-bold text-sm text-foreground leading-tight">{tile.title}</p>
-                <p className="text-[11px] text-muted-foreground mt-0.5 leading-tight">{tile.sub}</p>
+                <p className="font-extrabold text-base text-foreground leading-tight">{tile.title}</p>
+                <p className="text-xs text-muted-foreground mt-1 leading-tight">{tile.sub}</p>
               </div>
-            </motion.button>
+            </motion.a>
           );
         })}
       </div>

@@ -12,6 +12,7 @@ import { scoreNameMatch } from '../../utils/fuzzyNameSearch';
 import { convertArabicNumerals, matchesPhoneSearch } from '../../utils/phoneUtils';
 import { isLegacyAliasOfDifferentMemberId, resolveExactSearchClient } from '../../utils/memberLookup';
 import { formatLeadRegisteredCairo, getClientSearchBadge } from '../../utils/memberSearch';
+import { buildMemberProfileHref, handleSpaAnchorClick } from '../../utils/memberLink';
 
 interface InzanUnifiedOmniboxProps {
   clients: Client[];
@@ -496,13 +497,14 @@ export default function InzanUnifiedOmnibox({
                       isHighlighted ? 'bg-primary/10' : 'hover:bg-muted/50'
                     }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => {
+                    <a
+                      href={buildMemberProfileHref(m.id)}
+                      onClick={(e) => handleSpaAnchorClick(e, () => {
                         clearLocalAndClose();
                         onSelectClient(m.id);
-                      }}
-                      className="flex items-center gap-2.5 text-left min-w-0 flex-1 cursor-pointer"
+                      })}
+                      title="Ctrl+Click to open in new tab"
+                      className="flex items-center gap-2.5 text-left min-w-0 flex-1 cursor-pointer no-underline"
                     >
                       <div className="h-9 w-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
                         <UserIcon className="h-4 w-4" />
@@ -522,19 +524,20 @@ export default function InzanUnifiedOmnibox({
                           {recentMode ? ` · ${formatLeadRegisteredCairo(m)}` : ''}
                         </p>
                       </div>
-                    </button>
+                    </a>
 
                     <div className="flex items-center flex-wrap gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
+                      <a
+                        href={buildMemberProfileHref(m.id)}
+                        onClick={(e) => handleSpaAnchorClick(e, () => {
                           clearLocalAndClose();
                           onSelectClient(m.id);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold cursor-pointer"
+                        })}
+                        title="Ctrl+Click to open in new tab"
+                        className="px-2.5 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold cursor-pointer no-underline inline-flex items-center"
                       >
                         Profile
-                      </button>
+                      </a>
                       {m.phone && (
                         <button
                           type="button"

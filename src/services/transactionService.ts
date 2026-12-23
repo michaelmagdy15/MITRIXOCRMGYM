@@ -1,5 +1,6 @@
 import { runTransaction, doc, collection, query, where, getDoc, getDocs, setDoc, addDoc } from 'firebase/firestore';
 import { pickNextAvailableNumericId } from '../utils/memberIdAllocator';
+import { extractLegacyNumericMemberId } from '../utils/memberIdProtection';
 import { db, getTenantId, auth } from '../firebase';
 import { cleanData } from '../utils';
 import { Payment, Package, PaymentTenderLeg } from '../types';
@@ -795,10 +796,12 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
           preData.secondaryBarcodes,
         ]);
         const preLeadId = sanitizeMemberCodeValue(preData.leadId || preData.redgitsId);
+        const preLegacyNumericId = extractLegacyNumericMemberId({ id: params.clientId, ...preData });
         const preUpgradablePrefix = isPrimaryGymMembershipBuy ? getUpgradableAccountPrefix(preData) : null;
         const preNeedsNewId =
           Boolean(preUpgradablePrefix) ||
           (!preLetterCode &&
+            !preLegacyNumericId &&
             (preData.status === 'Lead' ||
               !preExistingMemberId ||
               (preLeadId !== '' && preExistingMemberId === preLeadId)));
@@ -917,11 +920,13 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
       clientData.secondaryBarcodes,
     ]);
     const existingLeadId = sanitizeMemberCodeValue(clientData.leadId || clientData.redgitsId);
+    const existingLegacyNumericId = extractLegacyNumericMemberId({ id: params.clientId, ...clientData });
     const upgradablePrefix = isPrimaryGymMembershipBuy ? getUpgradableAccountPrefix(clientData) : null;
     const isUpgradingPrefixedToGymMember = Boolean(upgradablePrefix);
     const needsNewMemberId =
       isUpgradingPrefixedToGymMember ||
       (!existingLetterCode &&
+        !existingLegacyNumericId &&
         (clientData.status === 'Lead' ||
           !existingMemberId ||
           (existingLeadId !== '' && existingMemberId === existingLeadId)));
@@ -1374,6 +1379,12 @@ export const processPaymentTransaction = async (params: PaymentTransactionParams
           clientUpdate.barcode = existingLetterCode;
         }
         resolvedClientMemberId = existingLetterCode;
+      } else if (!isUpgradingPrefixedToGymMember && existingLegacyNumericId && (!existingMemberId || existingMemberId === existingLeadId)) {
+        clientUpdate.memberId = existingLegacyNumericId;
+        resolvedClientMemberId = existingLegacyNumericId;
+        if (existingLeadId && !clientData.leadId) {
+          clientUpdate.leadId = existingLeadId;
+        }
       } else if (needsNewMemberId) {
         const lastId = memberCounterSnap?.exists?.() ? Number(memberCounterSnap.data()?.lastId || 111) : 111;
         const nextMemberId = Math.max(

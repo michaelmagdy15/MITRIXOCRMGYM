@@ -35,6 +35,7 @@ import { isRawDatabaseDocId } from '../constants';
 import { addAuditLog } from '../services/auditService';
 import { computeMemberGlobalStatus } from '../utils/memberLifecycle';
 import { pickNextAvailableNumericId } from '../utils/memberIdAllocator';
+import { resolveUpdateClientMemberIdDecision } from '../utils/memberIdProtection';
 import { useAuth } from '../contexts/AuthContext';
 import { fetchClientBundleD1, isD1AdapterActive, searchClientsFastD1 } from '../lib/d1FirestoreAdapter';
 import { isFirestoreQuotaOrUnavailableError } from '../utils/firestoreQuota';
@@ -974,21 +975,29 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
   const createPortalAccount = useCallback(async (
     memberId: string,
     name: string,
-    phone?: string
+    phone?: string,
+    clientDocId?: string
   ): Promise<string | undefined> => {
+    const cleanMemberId = String(memberId || '').trim();
+    const cleanName = String(name || '').trim();
+    if (!cleanMemberId || !cleanName) {
+      console.warn('[useClients] Refusing to create portal account without memberId and name:', { cleanMemberId, cleanName, clientDocId });
+      return undefined;
+    }
     try {
-      const email = getMemberEmail(memberId);
+      const email = getMemberEmail(cleanMemberId);
       const uid = await createFirebaseUser(email, '12345678');
       const newUser: User = {
         id: uid,
-        name,
+        name: cleanName,
         email,
         role: 'client',
-        clientRecordId: memberId,
+        clientRecordId: cleanMemberId,
+        ...(clientDocId ? { clientDocId } : {}),
         phone: phone || '',
         mustChangePassword: true,
       };
-      await setDoc(doc(db, 'users', uid), newUser);
+      await setDoc(doc(db, 'users', uid), newUser, { merge: true });
       return uid;
     } catch (authErr) {
       console.error('Auto portal account creation failed:', authErr);
@@ -1227,8 +1236,8 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
           .catch(() => {});
 
         // Auto-create portal account in background so member creation returns immediately
-        if (finalData.memberId) {
-          void createPortalAccount(finalData.memberId, finalData.name, finalData.phone)
+        if (finalData.memberId && finalData.name?.trim()) {
+          void createPortalAccount(finalData.memberId, finalData.name, finalData.phone, docRef.id)
             .then((uid) => {
               if (uid) {
                 return updateDoc(docRef, { portalUserId: uid });
@@ -1389,8 +1398,8 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
           successCount++;
 
           // Auto-create portal account after Firestore write
-          if (finalClient.memberId) {
-            const uid = await createPortalAccount(finalClient.memberId, finalClient.name, finalClient.phone);
+          if (finalClient.memberId && finalClient.name?.trim()) {
+            const uid = await createPortalAccount(finalClient.memberId, finalClient.name, finalClient.phone, docRef.id);
             if (uid) {
               await updateDoc(docRef, { portalUserId: uid });
             }
@@ -1412,7 +1421,17 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
   const updateClient = useCallback(async (id: string, updates: Partial<Client>) => {
     try {
       const updateData: any = { ...updates };
-      const existing = baseClientsRef.current.find(c => c.id === id);
+      let existing = baseClientsRef.current.find(c => c.id === id);
+      if (!existing) {
+        try {
+          const liveSnap = await getDoc(doc(db, 'clients', id));
+          if (liveSnap.exists()) {
+            existing = { id: liveSnap.id, ...(liveSnap.data() as any) } as Omit<Client, 'comments' | 'interactions'>;
+          }
+        } catch (fetchErr) {
+          console.warn('[updateClient] Could not fetch live client doc before update; skipping ID/portal mutations:', fetchErr);
+        }
+      }
 
       if ('nationalId' in updateData || 'passportNumber' in updateData) {
         const nextGovId = String(
@@ -1583,39 +1602,44 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
         }
       }
 
-      const nextEffectiveStatus = updateData.status || existing?.status || 'Active';
+      const memberIdDecision = resolveUpdateClientMemberIdDecision({
+        existing,
+        updateData,
+        existingLetterCode,
+      });
+
+      const nextEffectiveStatus = updateData.status || existing?.status;
       const nextTypeOfClient = String(updateData.typeOfClient ?? existing?.typeOfClient ?? '').toLowerCase();
       const hasAnyPackages = Array.isArray(updateData.packages)
         ? updateData.packages.length > 0
         : Array.isArray(existing?.packages) && existing.packages.length > 0;
       const isGuestWithoutPackages = nextTypeOfClient === 'guest' && !hasAnyPackages;
-      if (nextEffectiveStatus === 'Lead' || isGuestWithoutPackages) {
+      if (existing && (nextEffectiveStatus === 'Lead' || isGuestWithoutPackages)) {
         // Still a Lead or Guest without membership — never assign a memberId; ensure leadId is present
         if (!existing?.leadId && !updateData.leadId) {
           updateData.leadId = existing?.redgitsId || (await generateLeadId());
         }
-      } else if (!sanitizeMemberCodeValue(updateData.memberId)) {
-        const existingMemberId = sanitizeMemberCodeValue(existing?.memberId);
+      } else if (memberIdDecision.action === 'set_letter' && memberIdDecision.value) {
+        updateData.memberId = memberIdDecision.value;
+        if (memberIdDecision.prefix) {
+          updateData.memberCodePrefix = memberIdDecision.prefix;
+        }
+        if (!sanitizeMemberCodeValue(existing?.barcode) && !updateData.barcode) {
+          updateData.barcode = memberIdDecision.value;
+        }
+      } else if (memberIdDecision.action === 'restore_legacy' && memberIdDecision.value) {
+        updateData.memberId = memberIdDecision.value;
+      } else if (memberIdDecision.action === 'allocate_new') {
         const existingLeadId = String(existing?.leadId || existing?.redgitsId || '').trim();
-        const isConvertingFromLead = existing?.status === 'Lead';
-        const hasDistinctMemberId = Boolean(existingMemberId) && (!existingLeadId || existingMemberId !== existingLeadId);
-        if (existingLetterCode && (!existingMemberId || existingMemberId === existingLeadId || isConvertingFromLead)) {
-          updateData.memberId = existingLetterCode;
-          updateData.memberCodePrefix = existingLetterCode[0]!;
-          if (!sanitizeMemberCodeValue(existing?.barcode) && !updateData.barcode) {
-            updateData.barcode = existingLetterCode;
-          }
-        } else if (isConvertingFromLead || !hasDistinctMemberId) {
-          updateData.memberId = await generateMemberId();
-          if (existingLeadId && !existing?.leadId && !updateData.leadId) {
-            updateData.leadId = existingLeadId;
-          }
+        updateData.memberId = await generateMemberId();
+        if (existingLeadId && !existing?.leadId && !updateData.leadId) {
+          updateData.leadId = existingLeadId;
         }
       }
 
-      // Check if we need to auto-create portal account later
-      const hasNoPortal = !existing?.portalUserId && !updateData.portalUserId;
-      const memberId = updateData.memberId || existing?.memberId;
+      // Check if we need to auto-create portal account later (strictly guarded by memberIdDecision)
+      const shouldCreatePortal = memberIdDecision.shouldCreatePortal;
+      const memberId = updateData.memberId || memberIdDecision.value || existing?.memberId;
 
       if (existing) {
         if (updateData.sessionsRemaining !== undefined && updateData.packages === undefined) {
@@ -1717,11 +1741,13 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
         await batch.commit();
 
       // Auto-create portal account in background so profile updates return immediately
-      if (hasNoPortal && memberId) {
+      const resolvedPortalName = String(updateData.name || existing?.name || '').trim();
+      if (shouldCreatePortal && memberId && resolvedPortalName) {
         void createPortalAccount(
           memberId,
-          updateData.name || existing?.name || '',
-          updateData.phone || existing?.phone || ''
+          resolvedPortalName,
+          updateData.phone || existing?.phone || '',
+          id
         )
           .then((uid) => {
             if (uid) {
@@ -1732,7 +1758,7 @@ export const useClients = (currentUser: User | null, searchTerm: string = '') =>
           .catch((err) => console.warn('[useClients] Background portal provisioning failed:', err));
       }
 
-      const clientName = baseClientsRef.current.find(c => c.id === id)?.name || id;
+      const clientName = updateData.name || existing?.name || baseClientsRef.current.find(c => c.id === id)?.name || id;
       addAuditLog('UPDATE', 'CLIENT', id, `Updated client/lead: ${clientName}`, currentUserRef.current?.name);
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `clients/${id}`, true);

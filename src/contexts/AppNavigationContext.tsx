@@ -25,6 +25,29 @@ export type SalesHubSection =
   | 'cockpit'
   | 'blacklist';
 
+export const VALID_SALES_HUB_SECTIONS: ReadonlySet<SalesHubSection> = new Set<SalesHubSection>([
+  'queue',
+  'kanban',
+  'members',
+  'tasks',
+  'agenda',
+  'calls',
+  'rates',
+  'quotes',
+  'corporate',
+  'scripts',
+  'arena',
+  'analytics',
+  'templates',
+  'cockpit',
+  'blacklist',
+]);
+
+export function parseSalesHubSection(raw: string | null | undefined): SalesHubSection {
+  const clean = String(raw || '').trim() as SalesHubSection;
+  return VALID_SALES_HUB_SECTIONS.has(clean) ? clean : 'queue';
+}
+
 export interface AppNavigationContextValue {
   activeTab: string;
   setActiveTab: (tab: string) => void;
@@ -82,7 +105,11 @@ export const AppNavigationProvider: React.FC<{ children: React.ReactNode }> = ({
   });
 
   const [prefilledLeadData, setPrefilledLeadData] = useState<{ name?: string; phone?: string } | null>(null);
-  const [salesHubSection, setSalesHubSection] = useState<SalesHubSection>('queue');
+  const [salesHubSection, setSalesHubSection] = useState<SalesHubSection>(() => {
+    if (typeof window === 'undefined') return 'queue';
+    const params = new URLSearchParams(window.location.search);
+    return parseSalesHubSection(params.get('salesSection'));
+  });
   const [navHistory, setNavHistory] = useState<NavHistoryState>(() =>
     createInitialNavHistory(activeTab, activeClientId)
   );
@@ -179,12 +206,17 @@ export const AppNavigationProvider: React.FC<{ children: React.ReactNode }> = ({
         params.delete('member');
         params.delete('section');
       }
+      if (activeTab === 'leads') {
+        params.set('salesSection', salesHubSection);
+      } else {
+        params.delete('salesSection');
+      }
       if (activeTab !== 'dashboard') {
         params.delete('kpi');
       }
       const nextSearch = `?${params.toString()}`;
       window.history.replaceState(
-        { activeTab, activeClientId, kpi: params.get('kpi'), section: params.get('section') },
+        { activeTab, activeClientId, salesHubSection: activeTab === 'leads' ? salesHubSection : null, kpi: params.get('kpi'), section: params.get('section') },
         '',
         `${window.location.pathname}${nextSearch}`
       );
@@ -205,7 +237,9 @@ export const AppNavigationProvider: React.FC<{ children: React.ReactNode }> = ({
     const params = new URLSearchParams(window.location.search);
     const curTab = params.get('tab') || 'dashboard';
     const curMember = params.get('member') || null;
-    if (curTab === activeTab && curMember === activeClientId) return;
+    const curSalesSection = params.get('salesSection') || null;
+    const desiredSalesSection = activeTab === 'leads' ? salesHubSection : null;
+    if (curTab === activeTab && curMember === activeClientId && curSalesSection === desiredSalesSection) return;
 
     params.set('tab', activeTab);
     if (activeClientId) {
@@ -214,16 +248,21 @@ export const AppNavigationProvider: React.FC<{ children: React.ReactNode }> = ({
       params.delete('member');
       params.delete('section');
     }
+    if (desiredSalesSection) {
+      params.set('salesSection', desiredSalesSection);
+    } else {
+      params.delete('salesSection');
+    }
     if (activeTab !== 'dashboard') {
       params.delete('kpi');
     }
     const nextSearch = `?${params.toString()}`;
     window.history.pushState(
-      { activeTab, activeClientId, kpi: params.get('kpi'), section: params.get('section') },
+      { activeTab, activeClientId, salesHubSection: desiredSalesSection, kpi: params.get('kpi'), section: params.get('section') },
       '',
       `${window.location.pathname}${nextSearch}`
     );
-  }, [activeTab, activeClientId]);
+  }, [activeTab, activeClientId, salesHubSection]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -234,6 +273,7 @@ export const AppNavigationProvider: React.FC<{ children: React.ReactNode }> = ({
       const nextTab = nextTabRaw === 'advanced-reports' ? 'reports' : nextTabRaw;
       const nextMember =
         e.state?.activeClientId !== undefined ? e.state.activeClientId : params.get('member') || null;
+      const nextSalesSection = parseSalesHubSection(e.state?.salesHubSection ?? params.get('salesSection'));
 
       const cur = navHistoryRef.current;
       const prevEntry = cur.index > 0 ? cur.entries[cur.index - 1] : null;
@@ -254,6 +294,9 @@ export const AppNavigationProvider: React.FC<{ children: React.ReactNode }> = ({
 
       setActiveTabState(nextTab);
       setActiveClientIdState(nextMember);
+      if (nextTab === 'leads') {
+        setSalesHubSection(nextSalesSection);
+      }
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);

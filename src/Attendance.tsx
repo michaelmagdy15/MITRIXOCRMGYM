@@ -2308,7 +2308,9 @@ function Attendance({
     <div className={`${isInzan ? 'space-y-5 sm:space-y-6' : 'space-y-4'} w-full max-w-[1600px] mx-auto px-2 sm:px-4`}>
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 no-print">
         <div>
-          <h2 className="text-2xl sm:text-3xl font-bold tracking-tight">{isInzan ? 'Check-in Desk' : t('attendance.title')}</h2>
+          <h2 className={isInzan ? 'inzan-display text-xl sm:text-2xl tracking-tight' : 'text-2xl sm:text-3xl font-bold tracking-tight'}>
+            {isInzan ? 'Check-in Desk' : t('attendance.title')}
+          </h2>
           {!isInzan && <p className="text-muted-foreground">{t('attendance.subtitle')}</p>}
         </div>
         
@@ -2318,9 +2320,13 @@ function Attendance({
               {features?.turnstileGateControl === true && (
                 <Button
                   variant="outline"
-                  size="sm"
+                  size={isInzan ? 'default' : 'sm'}
                   onClick={() => setIsTurnstileConfigOpen(true)}
-                  className="gap-1.5 font-medium border-emerald-500/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
+                  className={
+                    isInzan
+                      ? 'h-12 px-5 rounded-2xl text-sm font-extrabold gap-2'
+                      : 'gap-1.5 font-medium border-emerald-500/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10'
+                  }
                 >
                   <Unlock className="w-4 h-4" />
                   {turnstileConfig.enabled ? 'Turnstile: Online' : 'Turnstile Gate'}
@@ -2328,17 +2334,21 @@ function Attendance({
               )}
               <Button
                 variant="outline"
-                size="sm"
+                size={isInzan ? 'default' : 'sm'}
                 onClick={() => setIsShiftHandoverOpen(true)}
-                className="gap-1.5 font-medium border-primary/30 hover:bg-primary/5"
+                className={
+                  isInzan
+                    ? 'h-12 px-5 rounded-2xl text-sm font-bold gap-2'
+                    : 'gap-1.5 font-medium border-primary/30 hover:bg-primary/5'
+                }
               >
-                <Clock className="w-4 h-4 text-primary" />
+                <Clock className={isInzan ? 'w-4 h-4' : 'w-4 h-4 text-primary'} />
                 Shift Handover
               </Button>
             </>
           )}
 
-          <div className="flex items-center gap-2 bg-muted/50 p-1.5 rounded-lg border">
+          <div className={isInzan ? 'flex items-center gap-2 bg-muted/50 h-12 px-3 rounded-2xl border' : 'flex items-center gap-2 bg-muted/50 p-1.5 rounded-lg border'}>
             <MapPin className="h-4 w-4 text-muted-foreground mx-2" />
             <select 
               className="bg-transparent border-none text-sm font-medium focus:ring-0 cursor-pointer pe-8"

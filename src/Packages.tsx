@@ -617,7 +617,9 @@ export default function Packages() {
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold tracking-tight">Package Management</h2>
+          <h2 className={isInzan ? 'inzan-display text-xl sm:text-2xl tracking-tight' : 'text-2xl font-bold tracking-tight'}>
+            Package Management
+          </h2>
           <p className="text-sm text-muted-foreground">
             Configure memberships, PT tiers, day passes, and service entitlements
           </p>
@@ -626,11 +628,11 @@ export default function Packages() {
           {isInzan && canEditPackage && <RedgitsLiveSyncDialog variant="button" />}
           <Button
             variant="outline"
-            size="sm"
+            size={isInzan ? 'default' : 'sm'}
             onClick={() => setShowGuide(!showGuide)}
-            className="gap-1.5"
+            className={isInzan ? 'h-11 px-4 rounded-xl text-sm font-bold gap-2' : 'gap-1.5'}
           >
-            <HelpCircle className="h-4 w-4 text-primary" />
+            <HelpCircle className={isInzan ? 'h-4 w-4' : 'h-4 w-4 text-primary'} />
             <span>Guide</span>
             {showGuide ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
           </Button>
@@ -638,18 +640,18 @@ export default function Packages() {
           {isInzan && canEditPackage && (
             <Button
               variant="outline"
-              size="sm"
+              size="default"
               onClick={() => setIsCatManagerOpen(true)}
-              className="gap-1.5"
+              className="h-11 px-4 rounded-xl text-sm font-bold gap-2"
             >
-              <FolderCog className="h-4 w-4 text-primary" />
+              <FolderCog className="h-4 w-4" />
               <span>Manage Categories</span>
             </Button>
           )}
 
           {canCreatePackage && (
           <Dialog open={isAddOpen} onOpenChange={(open) => { setIsAddOpen(open); if (!open) resetForm(); }}>
-            <DialogTrigger render={<Button className="gap-1.5" />}>
+            <DialogTrigger render={<Button className={isInzan ? 'h-12 px-6 rounded-2xl text-sm font-extrabold gap-2 shadow-sm' : 'gap-1.5'} />}>
               <Plus className="h-4 w-4" /> Add Package
             </DialogTrigger>
             <DialogContent className="w-[95vw] sm:max-w-xl md:max-w-3xl max-h-[90vh] overflow-y-auto rounded-3xl p-6 md:p-8">

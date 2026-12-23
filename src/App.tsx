@@ -39,7 +39,7 @@ import { Activity, Users, UserPlus, CreditCard, LogOut, Calendar as CalendarIcon
 import { InzanLogo } from './components/InzanLogo';
 import { isPlatformDeveloper, getScopedManagementHubCapabilities } from './utils/inzanOrg';
 import { formatNavEntryLabel } from './utils/navHistoryStack';
-import { buildDashboardHref, handleSpaAnchorClick } from './utils/memberLink';
+import { buildDashboardHref, buildMemberProfileHref, buildTabHref, handleSpaAnchorClick } from './utils/memberLink';
 import {
   detectHardwareProfile,
   emitLitePerfChanged,
@@ -907,15 +907,15 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
                   const badge = getClientSearchBadge(lead);
                   const isActiveRow = userMovedHighlight && idx === highlightedIdx;
                   return (
-                    <button
+                    <a
                       key={lead.id}
-                      type="button"
+                      href={buildMemberProfileHref(targetId)}
                       data-compact="true"
-                      onClick={() => {
+                      onClick={(e) => handleSpaAnchorClick(e, () => {
                         setOpenDropdown(null);
                         onSelectClient(targetId);
-                      }}
-                      className={`w-full px-3 py-2 text-left transition-colors flex items-center justify-between gap-2 ${
+                      })}
+                      className={`w-full px-3 py-2 text-left transition-colors flex items-center justify-between gap-2 no-underline cursor-pointer ${
                         isActiveRow ? 'bg-primary/10' : 'hover:bg-muted/60'
                       }`}
                     >
@@ -947,7 +947,7 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
                       <span className="text-[10px] font-mono text-muted-foreground shrink-0">
                         {formatLeadRegisteredCairo(lead)}
                       </span>
-                    </button>
+                    </a>
                   );
                 })}
               </div>
@@ -966,19 +966,19 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
                 const badge = getClientSearchBadge(client);
                 const isActiveRow = userMovedHighlight && idx === highlightedIdx;
                 return (
-                  <button
+                  <a
                     key={client.id}
-                    type="button"
+                    href={buildMemberProfileHref(targetId)}
                     data-compact="true"
-                    onClick={() => {
+                    onClick={(e) => handleSpaAnchorClick(e, () => {
                       idDirtyRef.current = false;
                       accountDirtyRef.current = false;
                       setIdInput('');
                       setAccountInput('');
                       setOpenDropdown(null);
                       onSelectClient(targetId);
-                    }}
-                    className={`w-full px-3 py-2 text-left transition-colors flex items-center justify-between gap-2 ${
+                    })}
+                    className={`w-full px-3 py-2 text-left transition-colors flex items-center justify-between gap-2 no-underline cursor-pointer ${
                       isActiveRow ? 'bg-primary/10' : 'hover:bg-muted/60'
                     }`}
                   >
@@ -1017,7 +1017,7 @@ const InzanDualHeaderSearch: React.FC<InzanDualHeaderSearchProps> = React.memo((
                     >
                       {match.matchReason}: {match.matchedValue}
                     </Badge>
-                  </button>
+                  </a>
                 );
               })}
             </div>
@@ -3262,11 +3262,11 @@ function AppContent() {
                     SGF Academy
                   </div>
                 )}
-                <button
-                  type="button"
-                  onClick={() => navigateToTab('sgf-academy')}
-                  title={isSidebarCollapsed ? 'SGF Academy' : undefined}
-                  className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-11 px-3 border active:scale-[0.98] ${
+                <a
+                  href={buildTabHref('sgf-academy')}
+                  onClick={(e) => handleSpaAnchorClick(e, () => navigateToTab('sgf-academy'))}
+                  title={isSidebarCollapsed ? 'SGF Academy (Ctrl+Click for new tab)' : 'Ctrl+Click to open in new tab'}
+                  className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-11 px-3 border active:scale-[0.98] no-underline ${
                     activeTab === 'sgf-academy'
                       ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent'
                       : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground'
@@ -3280,7 +3280,7 @@ function AppContent() {
                   >
                     SGF Academy
                   </span>
-                </button>
+                </a>
               </div>
             ) : isDedicatedSalesMode ? (
               <div className="space-y-4">
@@ -3301,21 +3301,25 @@ function AppContent() {
                             (item.matchSections ? item.matchSections.includes(salesHubSection) : salesHubSection === item.section)
                           : activeTab === item.tab;
                       const badgeCount = item.kind === 'tab' && item.tab ? notificationTabCounts[item.tab] || 0 : 0;
+                      const itemHref =
+                        item.kind === 'sales' && item.section
+                          ? buildTabHref('leads', { salesSection: item.section })
+                          : buildTabHref(item.tab || 'dashboard');
                       return (
-                        <button
+                        <a
                           key={item.id}
-                          type="button"
+                          href={itemHref}
                           data-tour={item.kind === 'sales' && item.section ? `sales-${item.section}` : undefined}
-                          onClick={() => {
+                          onClick={(e) => handleSpaAnchorClick(e, () => {
                             if (item.kind === 'sales' && item.section) {
                               preloadTab('leads');
                               openSalesHubSection(item.section);
                             } else if (item.tab) {
                               navigateToTab(item.tab);
                             }
-                          }}
-                          title={isSidebarCollapsed ? item.label : undefined}
-                          className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-9 px-3 relative overflow-hidden border active:scale-[0.98] ${
+                          })}
+                          title={isSidebarCollapsed ? `${item.label} (Ctrl+Click for new tab)` : 'Ctrl+Click to open in new tab'}
+                          className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-9 px-3 relative overflow-hidden border active:scale-[0.98] no-underline ${
                             isActive
                               ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent'
                               : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-300 dark:hover:bg-zinc-800/70'
@@ -3334,7 +3338,7 @@ function AppContent() {
                           >
                             {item.label}
                           </span>
-                        </button>
+                        </a>
                       );
                     })}
                   </div>
@@ -3369,18 +3373,19 @@ function AppContent() {
                       : [];
                     return (
                       <div key={hub.id} className="space-y-1">
-                        <button
+                        <a
+                          href={buildTabHref(targetTab || 'dashboard')}
                           data-tour={`simple-hub-${hub.id}`}
-                          onClick={() => targetTab && navigateToTab(targetTab)}
+                          onClick={(e) => handleSpaAnchorClick(e, () => targetTab && navigateToTab(targetTab))}
                           onMouseEnter={() => preloadTabList([targetTab, ...hub.allowedTabs.slice(0, 2)])}
                           onFocus={() => preloadTabList([targetTab, ...hub.allowedTabs.slice(0, 2)])}
                           onPointerDown={() => preloadTab(targetTab)}
-                          className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-11 px-3 relative overflow-hidden border active:scale-[0.98] ${
+                          className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-11 px-3 relative overflow-hidden border active:scale-[0.98] no-underline ${
                             isActive
                               ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent'
                               : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-300 dark:hover:bg-zinc-800/70'
                           } ${isSidebarCollapsed ? 'justify-center' : ''}`}
-                          title={isSidebarCollapsed ? hub.label : undefined}
+                          title={isSidebarCollapsed ? `${hub.label} (Ctrl+Click for new tab)` : 'Ctrl+Click to open in new tab'}
                         >
                           <Icon className="relative z-10 h-5 w-5 flex-shrink-0" />
                           {badgeCount > 0 && (
@@ -3393,7 +3398,7 @@ function AppContent() {
                           }`}>
                             {hub.label}
                           </span>
-                        </button>
+                        </a>
                         {childItems.length > 0 && (
                           <div className="ps-4 ms-4 border-s border-border/60 space-y-0.5 py-0.5">
                             {childItems.map((sub) => {
@@ -3401,14 +3406,15 @@ function AppContent() {
                               const subActive = activeTab === sub.id;
                               const subCount = notificationTabCounts[sub.id] || 0;
                               return (
-                                <button
+                                <a
                                   key={sub.id}
-                                  type="button"
-                                  onClick={() => navigateToTab(sub.id)}
+                                  href={buildTabHref(sub.id)}
+                                  onClick={(e) => handleSpaAnchorClick(e, () => navigateToTab(sub.id))}
                                   onMouseEnter={() => preloadTab(sub.id)}
                                   onFocus={() => preloadTab(sub.id)}
                                   onPointerDown={() => preloadTab(sub.id)}
-                                  className={`flex items-center gap-2 rounded-lg text-left w-full h-8 px-2.5 text-xs transition-colors ${
+                                  title="Ctrl+Click to open in new tab"
+                                  className={`flex items-center gap-2 rounded-lg text-left w-full h-8 px-2.5 text-xs transition-colors no-underline ${
                                     subActive
                                       ? 'bg-muted font-bold text-foreground'
                                       : 'text-muted-foreground hover:text-foreground hover:bg-muted/40'
@@ -3421,7 +3427,7 @@ function AppContent() {
                                       {subCount > 9 ? '9+' : subCount}
                                     </span>
                                   )}
-                                </button>
+                                </a>
                               );
                             })}
                           </div>
@@ -3456,14 +3462,15 @@ function AppContent() {
                                 const Icon = item.icon;
                                 const isActive = activeTab === item.id;
                                 return (
-                                  <button
+                                  <a
                                     key={item.id}
-                                    onClick={() => navigateToTab(item.id)}
+                                    href={buildTabHref(item.id)}
+                                    onClick={(e) => handleSpaAnchorClick(e, () => navigateToTab(item.id))}
                                     onMouseEnter={() => preloadTab(item.id)}
                                     onFocus={() => preloadTab(item.id)}
                                     onPointerDown={() => preloadTab(item.id)}
-                                    title={isSidebarCollapsed ? item.label : undefined}
-                                    className={`relative overflow-hidden flex items-center rounded-xl text-left w-full h-10 px-3 text-xs font-semibold transition-colors duration-100 active:scale-[0.98] ${
+                                    title={isSidebarCollapsed ? `${item.label} (Ctrl+Click for new tab)` : 'Ctrl+Click to open in new tab'}
+                                    className={`relative overflow-hidden flex items-center rounded-xl text-left w-full h-10 px-3 text-xs font-semibold transition-colors duration-100 active:scale-[0.98] no-underline ${
                                       isActive
                                         ? 'bg-primary text-primary-foreground shadow-sm'
                                         : 'text-muted-foreground hover:bg-muted/65 hover:text-foreground'
@@ -3471,7 +3478,7 @@ function AppContent() {
                                   >
                                     <Icon className={`relative z-10 h-4 w-4 shrink-0 ${isSidebarCollapsed ? '' : 'mr-2.5'}`} />
                                     {!isSidebarCollapsed && <span className="relative z-10 truncate">{item.label}</span>}
-                                  </button>
+                                  </a>
                                 );
                               })}
                             </div>
@@ -3486,14 +3493,15 @@ function AppContent() {
                             const Icon = item.icon;
                             const isActive = activeTab === item.id;
                             return (
-                              <button
+                              <a
                                 key={item.id}
-                                onClick={() => navigateToTab(item.id)}
+                                href={buildTabHref(item.id)}
+                                onClick={(e) => handleSpaAnchorClick(e, () => navigateToTab(item.id))}
                                 onMouseEnter={() => preloadTab(item.id)}
                                 onFocus={() => preloadTab(item.id)}
                                 onPointerDown={() => preloadTab(item.id)}
-                                title={isSidebarCollapsed ? item.label : undefined}
-                                className={`relative overflow-hidden flex items-center rounded-xl text-left w-full h-10 px-3 text-xs font-semibold transition-colors duration-100 active:scale-[0.98] ${
+                                title={isSidebarCollapsed ? `${item.label} (Ctrl+Click for new tab)` : 'Ctrl+Click to open in new tab'}
+                                className={`relative overflow-hidden flex items-center rounded-xl text-left w-full h-10 px-3 text-xs font-semibold transition-colors duration-100 active:scale-[0.98] no-underline ${
                                   isActive
                                     ? 'bg-primary text-primary-foreground shadow-sm'
                                     : 'text-muted-foreground hover:bg-muted/65 hover:text-foreground'
@@ -3501,7 +3509,7 @@ function AppContent() {
                               >
                                 <Icon className={`relative z-10 h-4 w-4 shrink-0 ${isSidebarCollapsed ? '' : 'mr-2.5'}`} />
                                 {!isSidebarCollapsed && <span className="relative z-10 truncate">{item.label}</span>}
-                              </button>
+                              </a>
                             );
                           })}
                         </>
@@ -3528,18 +3536,19 @@ function AppContent() {
                     const isActive = activeTab === item.id;
                     const notificationCount = notificationTabCounts[item.id] || 0;
                     return (
-                      <button
+                      <a
                         key={item.id}
-                        onClick={() => navigateToTab(item.id)}
+                        href={buildTabHref(item.id)}
+                        onClick={(e) => handleSpaAnchorClick(e, () => navigateToTab(item.id))}
                         onMouseEnter={() => preloadTab(item.id)}
                         onFocus={() => preloadTab(item.id)}
                         onPointerDown={() => preloadTab(item.id)}
-                        className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-10 px-3 relative overflow-hidden border active:scale-[0.98] ${
+                        className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-10 px-3 relative overflow-hidden border active:scale-[0.98] no-underline ${
                           isActive 
                             ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent' 
                             : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-white'
                         } ${isSidebarCollapsed ? 'justify-center' : ''}`}
-                        title={isSidebarCollapsed ? item.label : undefined}
+                        title={isSidebarCollapsed ? `${item.label} (Ctrl+Click for new tab)` : 'Ctrl+Click to open in new tab'}
                       >
                         <Icon className="relative z-10 h-5 w-5 flex-shrink-0" />
                         {notificationCount > 0 && (
@@ -3558,7 +3567,7 @@ function AppContent() {
                         }`}>
                           {item.label}
                         </span>
-                      </button>
+                      </a>
                     );
                   })}
                 </div>
@@ -3724,13 +3733,13 @@ function AppContent() {
                 <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70 px-3 pt-1 pb-0.5">
                   SGF Academy
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
+                <a
+                  href={buildTabHref('sgf-academy')}
+                  onClick={(e) => handleSpaAnchorClick(e, () => {
                     navigateToTab('sgf-academy');
                     setIsMobileSidebarOpen(false);
-                  }}
-                  className={`flex items-center gap-3 rounded-xl text-left w-full h-11 px-3 border ${
+                  })}
+                  className={`flex items-center gap-3 rounded-xl text-left w-full h-11 px-3 border no-underline ${
                     activeTab === 'sgf-academy'
                       ? 'bg-primary text-primary-foreground font-semibold border-transparent'
                       : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground'
@@ -3738,7 +3747,7 @@ function AppContent() {
                 >
                   <Award className="h-5 w-5 shrink-0" />
                   <span className="text-sm font-semibold">SGF Academy</span>
-                </button>
+                </a>
               </div>
             ) : isDedicatedSalesMode ? (
               <div className="space-y-4">
@@ -3755,12 +3764,16 @@ function AppContent() {
                             (item.matchSections ? item.matchSections.includes(salesHubSection) : salesHubSection === item.section)
                           : activeTab === item.tab;
                       const badgeCount = item.kind === 'tab' && item.tab ? notificationTabCounts[item.tab] || 0 : 0;
+                      const mobileItemHref =
+                        item.kind === 'sales' && item.section
+                          ? buildTabHref('leads', { salesSection: item.section })
+                          : buildTabHref(item.tab || 'dashboard');
                       return (
-                        <button
+                        <a
                           key={item.id}
-                          type="button"
+                          href={mobileItemHref}
                           data-tour={item.kind === 'sales' && item.section ? `sales-${item.section}` : undefined}
-                          onClick={() => {
+                          onClick={(e) => handleSpaAnchorClick(e, () => {
                             if (item.kind === 'sales' && item.section) {
                               preloadTab('leads');
                               openSalesHubSection(item.section);
@@ -3768,8 +3781,8 @@ function AppContent() {
                               navigateToTab(item.tab);
                             }
                             setIsMobileSidebarOpen(false);
-                          }}
-                          className={`flex items-center gap-3 rounded-xl text-left w-full h-9 px-3 border ${
+                          })}
+                          className={`flex items-center gap-3 rounded-xl text-left w-full h-9 px-3 border no-underline ${
                             isActive
                               ? 'bg-primary text-primary-foreground font-semibold border-transparent'
                               : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground'
@@ -3782,7 +3795,7 @@ function AppContent() {
                               {badgeCount > 9 ? '9+' : badgeCount}
                             </span>
                           )}
-                        </button>
+                        </a>
                       );
                     })}
                   </div>
@@ -3800,17 +3813,17 @@ function AppContent() {
                     const isActive = hub.allowedTabs.includes(activeTab);
                     const badgeCount = hub.allowedTabs.reduce((s, tid) => s + (notificationTabCounts[tid] || 0), 0);
                     return (
-                      <button
+                      <a
                         key={hub.id}
-                        type="button"
+                        href={buildTabHref(targetTab || 'dashboard')}
                         onMouseEnter={() => preloadTab(targetTab)}
                         onFocus={() => preloadTab(targetTab)}
                         onPointerDown={() => preloadTab(targetTab)}
-                        onClick={() => {
+                        onClick={(e) => handleSpaAnchorClick(e, () => {
                           if (targetTab) navigateToTab(targetTab);
                           setIsMobileSidebarOpen(false);
-                        }}
-                        className={`relative rounded-2xl p-3 min-h-[68px] border flex flex-col justify-between text-left transition-colors active:scale-[0.98] ${
+                        })}
+                        className={`relative rounded-2xl p-3 min-h-[68px] border flex flex-col justify-between text-left transition-colors active:scale-[0.98] no-underline ${
                           isActive
                             ? 'bg-primary text-primary-foreground border-transparent shadow-sm'
                             : 'bg-muted/35 border-border/70 text-foreground hover:bg-muted/70'
@@ -3825,7 +3838,7 @@ function AppContent() {
                           )}
                         </div>
                         <span className="text-xs font-bold leading-tight mt-2">{hub.label}</span>
-                      </button>
+                      </a>
                     );
                   })}
                 </div>
@@ -3840,17 +3853,17 @@ function AppContent() {
                         const Icon = item.icon;
                         const isActive = activeTab === item.id;
                         return (
-                          <button
+                          <a
                             key={item.id}
-                            type="button"
+                            href={buildTabHref(item.id)}
                             onMouseEnter={() => preloadTab(item.id)}
                             onFocus={() => preloadTab(item.id)}
                             onPointerDown={() => preloadTab(item.id)}
-                            onClick={() => {
+                            onClick={(e) => handleSpaAnchorClick(e, () => {
                               navigateToTab(item.id);
                               setIsMobileSidebarOpen(false);
-                            }}
-                            className={`flex items-center gap-3 rounded-xl text-left w-full h-11 px-3 border ${
+                            })}
+                            className={`flex items-center gap-3 rounded-xl text-left w-full h-11 px-3 border no-underline ${
                               isActive
                                 ? 'bg-primary text-primary-foreground font-semibold border-transparent'
                                 : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground'
@@ -3858,7 +3871,7 @@ function AppContent() {
                           >
                             <Icon className="h-4 w-4 shrink-0" />
                             <span className="text-xs font-semibold truncate">{item.label}</span>
-                          </button>
+                          </a>
                         );
                       })}
                     </div>
@@ -3900,16 +3913,17 @@ function AppContent() {
                       const isActive = activeTab === item.id;
                       const notificationCount = notificationTabCounts[item.id] || 0;
                       return (
-                        <button
+                        <a
                           key={item.id}
+                          href={buildTabHref(item.id)}
                           onMouseEnter={() => preloadTab(item.id)}
                           onFocus={() => preloadTab(item.id)}
                           onPointerDown={() => preloadTab(item.id)}
-                          onClick={() => {
+                          onClick={(e) => handleSpaAnchorClick(e, () => {
                             navigateToTab(item.id);
                             setIsMobileSidebarOpen(false);
-                          }}
-                          className={`flex items-center gap-3 rounded-xl transition-all duration-200 text-left w-full h-10 px-3 border active:scale-[0.98] ${
+                          })}
+                          className={`flex items-center gap-3 rounded-xl transition-all duration-200 text-left w-full h-10 px-3 border active:scale-[0.98] no-underline ${
                             isActive 
                               ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent' 
                               : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-white'
@@ -3922,7 +3936,7 @@ function AppContent() {
                               {notificationCount > 9 ? '9+' : notificationCount}
                             </span>
                           )}
-                        </button>
+                        </a>
                       );
                     })}
                   </div>
@@ -4128,31 +4142,39 @@ function AppContent() {
               {/* 1-Click Smart Lockers Header Shortcut */}
               {canAccessLockers && (
                 <Button
-                  type="button"
+                  asChild
                   size="sm"
                   data-tour="header-lockers"
                   variant={activeTab === 'lockers' ? 'default' : 'outline'}
-                  onClick={() => openLockersForMember()}
-                  className="hidden 2xl:inline-flex h-9 rounded-xl font-bold text-xs gap-1.5 shrink-0"
-                  title="Open Smart Lockers Console"
+                  className="hidden 2xl:inline-flex h-9 rounded-xl font-bold text-xs gap-1.5 shrink-0 no-underline"
+                  title="Open Smart Lockers Console (Ctrl+Click for new tab)"
                 >
-                  <Lock className="h-3.5 w-3.5" />
-                  <span>Lockers</span>
+                  <a
+                    href={buildTabHref('lockers')}
+                    onClick={(e) => handleSpaAnchorClick(e, () => openLockersForMember())}
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    <span>Lockers</span>
+                  </a>
                 </Button>
               )}
 
               {/* 1-Click Guests, Referrals & Invites Header Shortcut */}
               {canAccessGuestsHub && !isDedicatedSalesMode && (
                 <Button
-                  type="button"
+                  asChild
                   size="sm"
                   variant={activeTab === 'guests-hub' ? 'default' : 'outline'}
-                  onClick={() => navigateToTab('guests-hub')}
-                  className="hidden 2xl:inline-flex h-9 rounded-xl font-bold text-xs gap-1.5 shrink-0"
-                  title="Open Guests, Referrals & Invites Hub"
+                  className="hidden 2xl:inline-flex h-9 rounded-xl font-bold text-xs gap-1.5 shrink-0 no-underline"
+                  title="Open Guests, Referrals & Invites Hub (Ctrl+Click for new tab)"
                 >
-                  <UserPlus className="h-3.5 w-3.5" />
-                  <span>Guests &amp; Invites</span>
+                  <a
+                    href={buildTabHref('guests-hub')}
+                    onClick={(e) => handleSpaAnchorClick(e, () => navigateToTab('guests-hub'))}
+                  >
+                    <UserPlus className="h-3.5 w-3.5" />
+                    <span>Guests &amp; Invites</span>
+                  </a>
                 </Button>
               )}
 
@@ -4480,14 +4502,15 @@ function AppContent() {
                   const Icon = navDef.icon;
                   const active = activeTab === tid;
                   return (
-                    <button
+                    <a
                       key={tid}
-                      type="button"
-                      onClick={() => navigateToTab(tid)}
+                      href={buildTabHref(tid)}
+                      onClick={(e) => handleSpaAnchorClick(e, () => navigateToTab(tid))}
                       onMouseEnter={() => preloadTab(tid)}
                       onFocus={() => preloadTab(tid)}
                       onPointerDown={() => preloadTab(tid)}
-                      className={`relative overflow-hidden h-10 px-3.5 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-2 transition-colors duration-100 cursor-pointer active:scale-[0.98] ${
+                      title="Ctrl+Click to open in new tab"
+                      className={`relative overflow-hidden h-11 px-4 rounded-xl text-sm font-bold flex items-center gap-2 transition-colors duration-100 cursor-pointer active:scale-[0.98] no-underline ${
                         active
                           ? 'bg-primary text-primary-foreground shadow-xs'
                           : 'text-muted-foreground hover:text-foreground hover:bg-muted/70'
@@ -4495,7 +4518,7 @@ function AppContent() {
                     >
                       <Icon className="relative z-10 h-4 w-4 shrink-0" />
                       <span className="relative z-10">{navDef.label}</span>
-                    </button>
+                    </a>
                   );
                 })}
               </div>

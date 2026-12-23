@@ -58,6 +58,32 @@ html[data-tenant-theme="inzanathletics"],
   overflow-wrap: anywhere;
 }
 
+/* ── Official INZAN Big-Button & Dumb-Proof Touch Ergonomics ── */
+[data-tenant-theme="inzanathletics"] .inzan-big-btn {
+  min-height: 3rem;
+  border-radius: 0.9rem;
+  font-weight: 800;
+  padding-inline: 1.25rem;
+}
+
+[data-tenant-theme="inzanathletics"] .inzan-action-tile {
+  min-height: 7.75rem;
+  border-radius: 1rem;
+  border-width: 2px;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+[data-tenant-theme="inzanathletics"] .inzan-action-tile:active {
+  transform: scale(0.975);
+}
+
+[data-tenant-theme="inzanathletics"] [data-slot="tabs-trigger"] {
+  min-height: 2.5rem;
+  font-weight: 700;
+}
+
 /* Narrow phones, Samsung Flip/Fold cover screens & iPhone SE/Mini responsiveness */
 @media (max-width: 480px) {
   [data-tenant-theme="inzanathletics"] .inzan-display {
