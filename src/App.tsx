@@ -2050,9 +2050,17 @@ function AppContent() {
   const [mountedHotTabs, setMountedHotTabs] = React.useState<Set<string>>(() => new Set([activeTab]));
   const [readyTabs, setReadyTabs] = React.useState<Set<string>>(() => new Set([activeTab]));
   React.useEffect(() => {
+    const isNarrow = typeof window !== 'undefined' && window.innerWidth < 1024;
+    const capHotTabs = (prev: Set<string>, nextId: string) => {
+      if (isNarrow) {
+        const recent = Array.from(prev).filter((t) => t !== nextId).slice(-1);
+        return new Set([...recent, nextId]);
+      }
+      return prev.has(nextId) ? prev : new Set([...prev, nextId]);
+    };
     if (readyTabs.has(activeTab)) {
       if (HOT_KEEP_ALIVE_TABS.has(activeTab) && !mountedHotTabs.has(activeTab)) {
-        setMountedHotTabs((prev) => (prev.has(activeTab) ? prev : new Set([...prev, activeTab])));
+        setMountedHotTabs((prev) => capHotTabs(prev, activeTab));
       }
       return;
     }
@@ -2060,7 +2068,7 @@ function AppContent() {
     const raf = window.requestAnimationFrame(() => {
       setReadyTabs((prev) => (prev.has(activeTab) ? prev : new Set([...prev, activeTab])));
       if (HOT_KEEP_ALIVE_TABS.has(activeTab)) {
-        setMountedHotTabs((prev) => (prev.has(activeTab) ? prev : new Set([...prev, activeTab])));
+        setMountedHotTabs((prev) => capHotTabs(prev, activeTab));
       }
     });
     return () => window.cancelAnimationFrame(raf);
@@ -2250,7 +2258,7 @@ function AppContent() {
     };
   }, [isAuthReady, currentUser]);
 
-  // Quietly pre-mount core keep-alive tabs one-by-one during browser idle gaps (non-lite desktop) so first click is <3ms
+  // Quietly prefetch core JS chunks only (zero background mounting, zero extra DB queries, zero hidden DOM bloat)
   React.useEffect(() => {
     if (!isInzan || liteModeActive || !isAuthReady || !currentUser || currentUser.role === 'client' || currentUser.role === 'coach' || currentUser.role === 'instructor') {
       return;
@@ -2263,18 +2271,8 @@ function AppContent() {
       const t = window.setTimeout(() => {
         if (cancelled) return;
         const loaders = TAB_PRELOADERS[tid] || [];
-        Promise.all(loaders.map((m) => m.preload())).then(() => {
-          if (cancelled) return;
-          const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
-          const mountNow = () => {
-            if (cancelled) return;
-            setReadyTabs((prev) => (prev.has(tid) ? prev : new Set([...prev, tid])));
-            setMountedHotTabs((prev) => (prev.has(tid) ? prev : new Set([...prev, tid])));
-          };
-          if (typeof ric === 'function') ric(mountNow, { timeout: 1200 });
-          else mountNow();
-        }).catch(() => {});
-      }, 1900 + idx * 1100);
+        Promise.all(loaders.map((m) => m.preload())).catch(() => {});
+      }, 2500 + idx * 1200);
       timers.push(t);
     });
     return () => {

@@ -242,8 +242,8 @@ html:not(.dark)[data-tenant-theme="inzanathletics"] body {
   color: #121212;
 }
 
-/* Brandbook Monochrome Normalization — neutralize non-semantic rainbow chips/cards in Light Mode (keep emerald/amber/rose for status only) */
-html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :is(
+/* Brandbook Monochrome Normalization — direct single-level selectors (no ancestor :not() walk) */
+html:not(.dark)[data-tenant-theme="inzanathletics"] :is(
   .bg-indigo-50, .bg-indigo-100, .bg-indigo-500\/5, .bg-indigo-500\/10, .bg-indigo-500\/15, .bg-indigo-500\/20,
   .bg-violet-50, .bg-violet-100, .bg-violet-500\/5, .bg-violet-500\/10, .bg-violet-500\/15, .bg-violet-500\/20,
   .bg-purple-50, .bg-purple-100, .bg-purple-500\/5, .bg-purple-500\/10, .bg-purple-500\/15, .bg-purple-500\/20,
@@ -255,7 +255,7 @@ html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :i
 ) {
   background-color: #F2F2F4;
 }
-html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :is(
+html:not(.dark)[data-tenant-theme="inzanathletics"] :is(
   .text-indigo-400, .text-indigo-500, .text-indigo-600, .text-indigo-700,
   .text-violet-400, .text-violet-500, .text-violet-600, .text-violet-700,
   .text-purple-400, .text-purple-500, .text-purple-600, .text-purple-700,
@@ -267,7 +267,7 @@ html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :i
 ) {
   color: #2B2B2B;
 }
-html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :is(
+html:not(.dark)[data-tenant-theme="inzanathletics"] :is(
   .border-indigo-200, .border-indigo-300, .border-indigo-500\/20, .border-indigo-500\/30, .border-indigo-500\/40,
   .border-violet-200, .border-violet-300, .border-violet-500\/20, .border-violet-500\/30, .border-violet-500\/40,
   .border-purple-200, .border-purple-300, .border-purple-500\/20, .border-purple-500\/30, .border-purple-500\/40,
@@ -280,22 +280,22 @@ html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :i
 }
 
 /* Light Mode Contrast Guardrails: darken pale dark-only text classes when rendered on light surfaces */
-html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :is(.text-zinc-300, .text-slate-300, .text-gray-300):not([class*="bg-"]):not(button *) {
+html:not(.dark)[data-tenant-theme="inzanathletics"] :is(.text-zinc-300, .text-slate-300, .text-gray-300) {
   color: #3F3F46;
 }
-html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :is(.text-zinc-400, .text-slate-400, .text-gray-400) {
+html:not(.dark)[data-tenant-theme="inzanathletics"] :is(.text-zinc-400, .text-slate-400, .text-gray-400) {
   color: #52525B;
 }
-html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :is(.text-amber-300, .text-amber-400, .text-yellow-300, .text-yellow-400) {
+html:not(.dark)[data-tenant-theme="inzanathletics"] :is(.text-amber-300, .text-amber-400, .text-yellow-300, .text-yellow-400) {
   color: #92400E;
 }
-html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :is(.text-emerald-300, .text-emerald-400, .text-green-400) {
+html:not(.dark)[data-tenant-theme="inzanathletics"] :is(.text-emerald-300, .text-emerald-400, .text-green-400) {
   color: #047857;
 }
-html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :is(.text-rose-300, .text-rose-400, .text-red-400) {
+html:not(.dark)[data-tenant-theme="inzanathletics"] :is(.text-rose-300, .text-rose-400, .text-red-400) {
   color: #BE123C;
 }
-html:not(.dark)[data-tenant-theme="inzanathletics"] :not(.inzan-dark-surface) :is(.text-sky-300, .text-sky-400, .text-blue-300, .text-blue-400) {
+html:not(.dark)[data-tenant-theme="inzanathletics"] :is(.text-sky-300, .text-sky-400, .text-blue-300, .text-blue-400) {
   color: #0369A1;
 }
 /* Fix outline buttons accidentally styled with text-white inside Light Mode */
@@ -352,8 +352,8 @@ html.dark[data-tenant-theme="inzanathletics"] :is(.text-zinc-400, .text-gray-400
   color: var(--inzan-text-faint);
 }
 
-/* Light gradients → dark surface */
-html.dark[data-tenant-theme="inzanathletics"] :is([class*="from-white"], [class*="from-gray-50"], [class*="from-slate-50"], [class*="from-zinc-50"], [class*="from-gray-100"], [class*="from-slate-100"]):is([class*="bg-gradient-"], [class*="bg-linear-"]) {
+/* Light gradients → dark surface (simple class selectors, no O(N) substring matching) */
+html.dark[data-tenant-theme="inzanathletics"] :is(.bg-gradient-to-br.from-white, .bg-gradient-to-r.from-white, .bg-gradient-to-br.from-gray-50, .bg-gradient-to-r.from-gray-50, .bg-gradient-to-br.from-zinc-50, .bg-gradient-to-r.from-zinc-50, .bg-gradient-to-br.from-slate-50, .bg-gradient-to-r.from-slate-50) {
   background-image: none;
   background-color: var(--inzan-surface);
 }
@@ -507,6 +507,12 @@ html.dark[data-tenant-theme="inzanathletics"] ::selection { background: rgb(255 
 [data-tenant-theme="inzanathletics"] :is(button, a[href], input, select, textarea):focus-visible {
   outline: 2px solid var(--foreground);
   outline-offset: 2px;
+}
+
+/* Zero layout/paint/style-recalc cost on hidden keep-alive tab panels */
+[data-tenant-theme="inzanathletics"] [role="tabpanel"].hidden {
+  content-visibility: hidden;
+  contain: strict;
 }
 
 @media (prefers-reduced-motion: reduce) {

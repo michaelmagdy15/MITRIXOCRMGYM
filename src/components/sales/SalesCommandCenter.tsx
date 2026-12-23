@@ -2236,7 +2236,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
             );
           })()
         ) : (
-        <div className="relative flex flex-nowrap sm:flex-wrap items-center rounded-2xl border border-border/80 bg-muted/40 p-1.5 gap-1 max-w-full overflow-x-auto [&>button]:shrink-0 [&>button]:whitespace-nowrap">
+        <div className="relative flex flex-wrap items-center rounded-2xl border border-border/80 bg-muted/40 p-1.5 gap-1 max-w-full [&>button]:shrink-0 [&>button]:whitespace-nowrap">
           <button
             type="button"
             onClick={() => { selectWorkspaceTab('queue'); setMoreToolsOpen(false); }}
@@ -2297,22 +2297,26 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
             <Tag className="h-4 w-4" />
             Prices &amp; Quotes
           </button>
-          <button
-            type="button"
-            onClick={() => setMoreToolsOpen((v) => !v)}
-            className={`h-11 px-4 rounded-xl text-sm font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
-              !['queue', 'calls', 'kanban', 'tasks', 'rates'].includes(workspaceTab) || moreToolsOpen
-                ? 'bg-foreground text-background shadow-xs'
-                : 'text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            <MoreHorizontal className="h-4 w-4" />
-            <span>More</span>
-            <ChevronDown className={`h-3.5 w-3.5 transition-transform ${moreToolsOpen ? 'rotate-180' : ''}`} />
-          </button>
-
-          {moreToolsOpen && (
-            <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 w-64 z-50 rounded-xl border border-border bg-card shadow-2xl p-1.5 grid grid-cols-1 gap-0.5">
+          <DropdownMenu open={moreToolsOpen} onOpenChange={setMoreToolsOpen}>
+            <DropdownMenuTrigger
+              render={
+                <button
+                  type="button"
+                  className={`h-11 px-4 rounded-xl text-sm font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    !['queue', 'calls', 'kanban', 'tasks', 'rates'].includes(workspaceTab)
+                      ? 'bg-foreground text-background shadow-xs'
+                      : moreToolsOpen
+                      ? 'bg-muted text-foreground'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                />
+              }
+            >
+              <MoreHorizontal className="h-4 w-4" />
+              <span>More</span>
+              <ChevronDown className={`h-3.5 w-3.5 transition-transform ${moreToolsOpen ? 'rotate-180' : ''}`} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-64 p-1.5 rounded-2xl z-50">
               {(
                 [
                   { id: 'agenda', label: `Follow-Up Agenda${agendaSummary.overdue.length + agendaSummary.today.length > 0 ? ` (${agendaSummary.overdue.length + agendaSummary.today.length})` : ''}`, icon: CalendarClock },
@@ -2328,27 +2332,25 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
                 ] as const
               ).map((opt) => {
                 const Icon = opt.icon;
+                const isSelected = workspaceTab === opt.id;
                 return (
-                  <button
+                  <DropdownMenuItem
                     key={opt.id}
-                    type="button"
                     onClick={() => {
                       selectWorkspaceTab(opt.id as WorkspaceTab);
                       setMoreToolsOpen(false);
                     }}
-                    className={`flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold text-left transition-colors cursor-pointer ${
-                      workspaceTab === opt.id
-                        ? 'bg-primary text-primary-foreground'
-                        : 'text-foreground hover:bg-muted'
+                    className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold cursor-pointer ${
+                      isSelected ? 'bg-foreground text-background focus:bg-foreground focus:text-background' : ''
                     }`}
                   >
-                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <Icon className="h-4 w-4 shrink-0" />
                     <span className="truncate">{opt.label}</span>
-                  </button>
+                  </DropdownMenuItem>
                 );
               })}
-            </div>
-          )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
         )}
 

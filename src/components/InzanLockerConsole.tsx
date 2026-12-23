@@ -459,8 +459,9 @@ function InzanLockerConsole({
   const [expandedStoryId, setExpandedStoryId] = useState<string | null>(null);
   const [roomQrImgFailed, setRoomQrImgFailed] = useState(false);
 
-  // 1. Real-time Firestore listener on `lockers` collection so UI renders immediately
+  // 1. Real-time Firestore listener on `lockers` collection (active only when tab is visible)
   useEffect(() => {
+    if (!isActiveTab) return;
     const unsub = onSnapshot(
       collection(db, 'lockers'),
       (snap) => {
@@ -537,7 +538,7 @@ function InzanLockerConsole({
       }
     );
     return () => unsub();
-  }, []);
+  }, [isActiveTab]);
 
   useEffect(() => {
     setShowHardwareAdminTabs(!isSimpleMode);
@@ -624,15 +625,16 @@ function InzanLockerConsole({
     }
   }, [showRoomQrModal]);
 
-  // Map CRM clients by id, memberId, and normalized name for instant lookup
+  // Map CRM clients by id, memberId, and normalized name for instant lookup (skip while tab hidden)
   const clientByIdMap = useMemo(() => {
     const map = new Map<string, Client>();
+    if (!isActiveTab) return map;
     clients.forEach((c) => {
       map.set(c.id, c);
       if (c.memberId) map.set(String(c.memberId), c);
     });
     return map;
-  }, [clients]);
+  }, [clients, isActiveTab]);
 
   const preselectedClient = useMemo(() => {
     if (!initialClientId) return null;
