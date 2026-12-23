@@ -3014,7 +3014,7 @@ function AppContent() {
       id: 'corporate-accounts',
       label: 'Corporate Deals',
       icon: Building2,
-      show: corporateDealsEnabled && (isManagerOrSama || canAny(['packages.view', 'packages.create', 'packages.edit']))
+      show: corporateDealsEnabled && (isManagerOrSama || isSalesManagerUser(currentUser) || canAny(['packages.edit', 'packages.delete']))
     },
     {
       id: 'lockers',
@@ -4916,7 +4916,7 @@ function AppContent() {
               </TabsContent>
             )}
 
-            {corporateDealsEnabled && (isManagerOrSama || canAny(['packages.view', 'packages.manage', 'payments.create'])) && (
+            {corporateDealsEnabled && (isManagerOrSama || isSalesManagerUser(currentUser) || canAny(['packages.edit', 'packages.delete'])) && (
               <TabsContent value="corporate-accounts" className="m-0 animate-in fade-in-50 duration-300 focus-visible:outline-none">
                 <CorporateAccountManager />
               </TabsContent>

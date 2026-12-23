@@ -18,6 +18,7 @@ import { toast } from 'sonner';
 import { cleanData } from './utils';
 import { addAuditLog } from './services/auditService';
 import { isTenantInzan } from './utils/inzanOrg';
+import { hasPermission } from './utils/permissions';
 import { getEffectivePackageHierarchy, getEffectivePackageCategory } from './utils/membershipRules';
 import { rankPackagesForSearch } from './utils/packageSearch';
 import { uploadTenantAsset } from './services/storageService';
@@ -71,7 +72,7 @@ export const STANDARD_PACKAGE_CATEGORIES = [
 export const PACKAGE_CATEGORIES = INZAN_PACKAGE_CATEGORIES;
 
 export default function Packages() {
-  const { currentUser, branches, features, packages, addPackage, updatePackage, togglePackageHold, deletePackage, restorePackage, clearHeaderSearch } = useAppContext();
+  const { currentUser, branches, features, packages, permissionTemplates, addPackage, updatePackage, togglePackageHold, deletePackage, restorePackage, clearHeaderSearch } = useAppContext();
   const { categoryNames } = usePackageCategories();
   const isInzanTenant = isTenantInzan() || getTenantId().toLowerCase().includes('inzan');
   const isInzan =
@@ -117,7 +118,15 @@ export default function Packages() {
   const addFileInputRef = useRef<HTMLInputElement>(null);
   const editFileInputRef = useRef<HTMLInputElement>(null);
 
-  if (currentUser?.role !== 'manager' && currentUser?.role !== 'admin' && currentUser?.role !== 'super_admin' && currentUser?.role !== 'crm_admin') {
+  const canCreatePackage = hasPermission(currentUser, 'packages.create', permissionTemplates);
+  const canEditPackage = hasPermission(currentUser, 'packages.edit', permissionTemplates);
+  const canDeletePackage = hasPermission(currentUser, 'packages.delete', permissionTemplates);
+  const canViewPackages =
+    hasPermission(currentUser, 'packages.view', permissionTemplates) ||
+    canCreatePackage ||
+    canEditPackage;
+
+  if (!canViewPackages) {
     return (
       <div className="flex items-center justify-center h-full">
         <p className="text-muted-foreground">You do not have permission to view this page.</p>
@@ -193,6 +202,7 @@ export default function Packages() {
   };
 
   const handleAdd = async () => {
+    if (!canCreatePackage) return;
     if (name && (unlimitedSessions || sessions !== '') && price !== '' && expiryDays !== '') {
       setIsSubmitting(true);
       try {
@@ -239,6 +249,7 @@ export default function Packages() {
   };
 
   const handleEdit = async () => {
+    if (!canEditPackage) return;
     if (editingPackage && name && (unlimitedSessions || sessions !== '') && price !== '' && expiryDays !== '') {
       setIsSubmitting(true);
       try {
@@ -296,6 +307,7 @@ export default function Packages() {
   };
 
   const handleBulkSetHold = async (hold: boolean) => {
+    if (!canEditPackage) return;
     const ids = Array.from(selectedPackageIds).filter((id) => {
       const p = packages.find((item) => item.id === id);
       return p && !isArchived(p);
@@ -339,6 +351,7 @@ export default function Packages() {
   };
 
   const handleToggleHold = async (pkg: Package) => {
+    if (!canEditPackage) return;
     const currentlyHold = isOnHold(pkg);
     setIsSubmitting(true);
     try {
@@ -357,12 +370,14 @@ export default function Packages() {
   };
 
   const handleDelete = async (id: string) => {
+    if (!canDeletePackage) return;
     setPackageToDelete(id);
     setArchiveReason('');
     setIsConfirmDeleteOpen(true);
   };
 
   const confirmDelete = async () => {
+    if (!canDeletePackage) return;
     if (packageToDelete) {
       setIsSubmitting(true);
       try {
@@ -379,6 +394,7 @@ export default function Packages() {
   };
 
   const handleRestore = async (id: string) => {
+    if (!canDeletePackage) return;
     setIsSubmitting(true);
     try {
       await restorePackage(id);
@@ -388,6 +404,7 @@ export default function Packages() {
   };
 
   const openEdit = (pkg: Package) => {
+    if (!canEditPackage) return;
     setEditingPackage(pkg);
     setName(pkg.name);
     setBenefitSubtitle(pkg.benefitSubtitle || '');
@@ -606,7 +623,7 @@ export default function Packages() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {isInzan && <RedgitsLiveSyncDialog variant="button" />}
+          {isInzan && canEditPackage && <RedgitsLiveSyncDialog variant="button" />}
           <Button
             variant="outline"
             size="sm"
@@ -618,7 +635,7 @@ export default function Packages() {
             {showGuide ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
           </Button>
 
-          {isInzan && (
+          {isInzan && canEditPackage && (
             <Button
               variant="outline"
               size="sm"
@@ -630,6 +647,7 @@ export default function Packages() {
             </Button>
           )}
 
+          {canCreatePackage && (
           <Dialog open={isAddOpen} onOpenChange={(open) => { setIsAddOpen(open); if (!open) resetForm(); }}>
             <DialogTrigger render={<Button className="gap-1.5" />}>
               <Plus className="h-4 w-4" /> Add Package
@@ -785,6 +803,7 @@ export default function Packages() {
               </DialogFooter>
             </DialogContent>
           </Dialog>
+          )}
         </div>
       </div>
 
@@ -916,7 +935,7 @@ export default function Packages() {
       </div>
 
       {/* Bulk Hold / Activate Bar */}
-      {(() => {
+      {canEditPackage && (() => {
         const selectableVisible = filteredPackages.filter((p) => !isArchived(p));
         const selectedVisibleCount = selectableVisible.filter((p) => selectedPackageIds.has(p.id)).length;
         const allVisibleSelected = selectableVisible.length > 0 && selectedVisibleCount === selectableVisible.length;
@@ -1003,7 +1022,7 @@ export default function Packages() {
               <CardContent className="p-3.5 space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2.5 min-w-0">
-                    {!archived && (
+                    {canEditPackage && !archived && (
                       <input
                         type="checkbox"
                         checked={selectedPackageIds.has(pkg.id)}
@@ -1070,7 +1089,7 @@ export default function Packages() {
                     {isInzan && renderBenefitsBadges(pkg)}
                   </div>
                   <div className="flex items-center gap-1 ml-auto">
-                    {!archived && (
+                    {!archived && canEditPackage && (
                       <>
                         {isInzan && (
                           <Button
@@ -1089,7 +1108,7 @@ export default function Packages() {
                         </Button>
                       </>
                     )}
-                    {archived ? (
+                    {canDeletePackage && (archived ? (
                       <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => handleRestore(pkg.id)} title="Restore package" disabled={isSubmitting}>
                         <RotateCcw className="h-4 w-4" />
                       </Button>
@@ -1097,7 +1116,7 @@ export default function Packages() {
                       <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => handleDelete(pkg.id)} title="Archive package" disabled={isSubmitting}>
                         <Archive className="h-4 w-4" />
                       </Button>
-                    )}
+                    ))}
                   </div>
                 </div>
               </CardContent>
@@ -1120,6 +1139,7 @@ export default function Packages() {
             <TableHeader>
               <TableRow>
                 <TableHead className="w-10 pl-4">
+                  {canEditPackage && (
                   <input
                     type="checkbox"
                     aria-label="Select all visible packages"
@@ -1141,6 +1161,7 @@ export default function Packages() {
                     }}
                     className="h-4 w-4 accent-primary rounded border-border cursor-pointer"
                   />
+                  )}
                 </TableHead>
                 <TableHead>Package & Details</TableHead>
                 <TableHead>Price & Validity</TableHead>
@@ -1162,12 +1183,12 @@ export default function Packages() {
                     onClick={(e) => {
                       const target = e.target as HTMLElement;
                       if (target.closest('button, a, input, select, [role="button"]')) return;
-                      if (!archived) openEdit(pkg);
+                      if (canEditPackage && !archived) openEdit(pkg);
                     }}
-                    className={`${archived ? 'opacity-60 bg-muted/30' : onHold ? 'bg-amber-500/5' : 'cursor-pointer'} group hover:bg-muted/40 transition-colors`}
+                    className={`${archived ? 'opacity-60 bg-muted/30' : onHold ? 'bg-amber-500/5' : canEditPackage ? 'cursor-pointer' : ''} group hover:bg-muted/40 transition-colors`}
                   >
                     <TableCell className="pl-4 py-3 w-10">
-                      {!archived && (
+                      {canEditPackage && !archived && (
                         <input
                           type="checkbox"
                           checked={selectedPackageIds.has(pkg.id)}
@@ -1279,7 +1300,7 @@ export default function Packages() {
                     )}
                     <TableCell className="text-right pr-4 py-3 whitespace-nowrap">
                       <div className="flex items-center justify-end gap-0.5">
-                        {!archived && (
+                        {!archived && canEditPackage && (
                           <>
                             {isInzan && (
                               <Button
@@ -1298,7 +1319,7 @@ export default function Packages() {
                             </Button>
                           </>
                         )}
-                        {archived ? (
+                        {canDeletePackage && (archived ? (
                           <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => handleRestore(pkg.id)} title="Restore package" disabled={isSubmitting}>
                             <RotateCcw className="h-4 w-4" />
                           </Button>
@@ -1306,7 +1327,7 @@ export default function Packages() {
                           <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => handleDelete(pkg.id)} title="Archive package" disabled={isSubmitting}>
                             <Archive className="h-4 w-4" />
                           </Button>
-                        )}
+                        ))}
                       </div>
                     </TableCell>
                   </TableRow>

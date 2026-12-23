@@ -89,7 +89,7 @@ describe('Sales Rep / Front Desk Permission Template', () => {
     assert.equal(hasPermission(untemplatedSalesRep, 'attendance.checkin', templatesMap), false);
   });
 
-  it('exposes ONLY the exact 11 allowed sidebar tabs and blocks all other 16 tabs', () => {
+  it('exposes ONLY the exact 12 allowed sidebar tabs (including Packages, excluding Corporate Deals & Audit) and blocks all other 15 tabs', () => {
     const can = (key: string) => hasPermission(frontDeskSalesUser, key, templatesMap);
     const canAny = (keys: string[]) => keys.some(can);
     const effectiveRole = frontDeskSalesUser.role;
@@ -172,7 +172,7 @@ describe('Sales Rep / Front Desk Permission Template', () => {
       settings: can('settings.access'),
       qrcode: features.appQrGenerator !== false && can('settings.access'),
       quotes: features.quotes !== false && canUseQuoteGenerator,
-      'corporate-accounts': isManagerOrSama || canAny(['packages.view', 'packages.create', 'packages.edit']),
+      'corporate-accounts': isManagerOrSama || isSalesManagerUser(frontDeskSalesUser) || canAny(['packages.edit', 'packages.delete']),
       operations:
         features.operations !== false &&
         (isManagerOrSama ||
@@ -200,7 +200,6 @@ describe('Sales Rep / Front Desk Permission Template', () => {
     const allowedTabs = Object.keys(visibility).filter((k) => visibility[k]).sort();
     const expectedAllowed = [
       'attendance',
-      'audit',
       'calendar',
       'clients',
       'complaints',
@@ -208,15 +207,24 @@ describe('Sales Rep / Front Desk Permission Template', () => {
       'lost-and-found',
       'notifications',
       'operations',
+      'packages',
       'payments',
+      'reports',
       'tasks',
     ].sort();
 
     assert.deepEqual(allowedTabs, expectedAllowed);
-    assert.equal(allowedTabs.length, 11);
+    assert.equal(allowedTabs.length, 12);
+
+    assert.equal(can('packages.view'), true);
+    assert.equal(can('packages.create'), true);
+    assert.equal(can('members.manage_packages'), true);
+    assert.equal(can('packages.edit'), false);
+    assert.equal(can('packages.delete'), false);
 
     const expectedBlocked = [
       'admin-hub',
+      'audit',
       'bookings',
       'call-center',
       'class-manager',
@@ -224,11 +232,9 @@ describe('Sales Rep / Front Desk Permission Template', () => {
       'inzan-ops',
       'leads',
       'nutrition',
-      'packages',
       'pending-approvals',
       'qrcode',
       'quotes',
-      'reports',
       'requests',
       'settings',
       'workout-library',

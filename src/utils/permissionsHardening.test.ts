@@ -186,4 +186,37 @@ test('Fitness Manager (both templated and untemplated isFitnessManager coach) ca
   }
 });
 
+test('Front Desk users (Receptionist, Sales Rep / Front Desk, and untemplated) can view/create packages and manage member packages without deleting', () => {
+  const fdReceptionist: User = {
+    id: 'u-fd-rec',
+    name: 'Front Desk Rec',
+    email: 'rec@inzan.com',
+    role: 'rep',
+    jobTitle: 'Front Desk',
+    permissionTemplateId: getSystemTemplateId('Front Desk / Receptionist'),
+  };
+  const fdSalesRep: User = {
+    id: 'u-fd-sr',
+    name: 'Front Desk SR',
+    email: 'srfd@inzan.com',
+    role: 'rep',
+    jobTitle: 'Front Desk',
+    permissionTemplateId: getSystemTemplateId('Sales Rep / Front Desk'),
+  };
+  const fdUntemplated: User = {
+    id: 'u-fd-raw',
+    name: 'Front Desk Raw',
+    email: 'rawfd@inzan.com',
+    role: 'rep',
+    jobTitle: 'Front Desk',
+  };
+
+  for (const fd of [fdReceptionist, fdSalesRep, fdUntemplated]) {
+    assert.equal(hasPermission(fd, 'packages.view'), true);
+    assert.equal(hasPermission(fd, 'packages.create'), true);
+    assert.equal(hasPermission(fd, 'members.manage_packages'), true);
+    assert.equal(hasPermission(fd, 'packages.delete'), false);
+  }
+});
+
 console.log(`ALL ${passed} PERMISSION HARDENING TESTS PASSED`);

@@ -1029,6 +1029,7 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
       'members.create': true,
       'members.edit_profile': true,
       'members.view_contact_info': true,
+      'members.manage_packages': true,
       'members.log_interactions': true,
       'members.assign_rfid': true,
       'members.create_portal_account': true,
@@ -1043,6 +1044,7 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
       'classes.view_roster': true,
       'classes.mark_attendance': true,
       'packages.view': true,
+      'packages.create': true,
       'operations.pos_juice_bar': true,
       'operations.lockers': true,
       'operations.lost_found': true,
@@ -1055,7 +1057,7 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
   },
   {
     name: 'Sales Rep / Front Desk',
-    description: 'Focused Front Desk & Sales Rep access: Dashboard, Notifications, Calendar, Check-in, Operations (Smart Lockers only), Lost & Found, Complaints, Members, Tasks, Payments, and History.',
+    description: 'Focused Front Desk & Sales Rep access: Dashboard, Notifications, Calendar, Check-in, Packages (view & add), Operations (Smart Lockers only), Lost & Found, Complaints, Members, Tasks, Payments, and Basic Reports.',
     isSystem: true,
     baseRole: 'rep',
     permissions: {
@@ -1070,6 +1072,7 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
       'members.create': true,
       'members.edit_profile': true,
       'members.view_contact_info': true,
+      'members.manage_packages': true,
       'members.log_interactions': true,
       'members.assign_rfid': true,
       'members.create_portal_account': true,
@@ -1081,6 +1084,9 @@ export const DEFAULT_SYSTEM_TEMPLATES: Omit<PermissionTemplate, 'id' | 'createdA
       'attendance.view_live_count': true,
       // Calendar (read-only schedule; NOT Bookings, NOT Class Manager)
       'classes.view': true,
+      // Packages (view & add new packages; cannot edit/delete existing catalog items)
+      'packages.view': true,
+      'packages.create': true,
       // Payments
       'payments.view': true,
       'payments.view_all_branches': true,
@@ -1712,6 +1718,7 @@ export function hasPermission(
       'members.create',
       'members.edit_profile',
       'members.view_contact_info',
+      'members.manage_packages',
       'members.log_interactions',
       'members.assign_rfid',
       'members.create_portal_account',
@@ -1726,6 +1733,7 @@ export function hasPermission(
       'classes.view_roster',
       'classes.mark_attendance',
       'packages.view',
+      'packages.create',
       'operations.pos_juice_bar',
       'operations.lockers',
       'operations.lost_found',
