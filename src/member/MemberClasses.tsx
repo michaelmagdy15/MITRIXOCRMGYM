@@ -17,6 +17,7 @@ import { SessionRatingDialog, ClassRatingTarget } from './components/SessionRati
 import { isSessionTierAllowed, isSessionBranchAllowed, getMemberCategory, normalizeBranchName } from '../utils/memberCategories';
 import { getTenantId } from '../firebase';
 import { useSettings } from '../contexts/SettingsContext';
+import { useLanguage } from '../contexts/LanguageContext';
 import StrikeWeeklyScheduleView from '../components/StrikeWeeklyScheduleView';
 import { isBookingCutoffExceeded, getBookingCutoffMinutes, formatCutoffBadgeText } from '../utils/bookingCutoff';
 import CalendarSyncButton from '../components/CalendarSyncButton';
@@ -26,6 +27,8 @@ import { safeFormatDate } from '../utils/dateUtils';
 
 export default function MemberClasses({ client, onSwitchToStore }: { client: Client | null; onSwitchToStore?: (packageId?: string) => void }) {
   const { branding, bookingWindow, branches } = useSettings();
+  const { language } = useLanguage();
+  const isAr = language === 'ar';
   const [classes, setClasses] = useState<ClassSchedule[]>([]);
   const [loading, setLoading] = useState(true);
   const [actionClassId, setActionClassId] = useState<string | null>(null);
@@ -49,9 +52,10 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
   }, [isStrike, branding?.companyName]);
 
   const availableBranches = useMemo(() => {
+    const allLabel = isAr ? 'كل الفروع' : 'All Branches';
     if (branches && branches.length > 0) {
       return [
-        { id: 'all', label: 'All Branches' },
+        { id: 'all', label: allLabel },
         ...branches.map((b: any) => {
           const name = typeof b === 'string' ? b : String(b?.name || b?.id || '');
           return {
@@ -63,14 +67,14 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
     }
     if (isStrike) {
       return [
-        { id: 'all', label: 'All Branches' },
-        { id: 'maxim', label: 'Maxim' },
-        { id: 'mivida', label: 'Mivida' },
-        { id: 'impact', label: 'Impact' },
+        { id: 'all', label: allLabel },
+        { id: 'maxim', label: isAr ? 'ماكسيم' : 'Maxim' },
+        { id: 'mivida', label: isAr ? 'ميفيدا' : 'Mivida' },
+        { id: 'impact', label: isAr ? 'إمباكت' : 'Impact' },
       ];
     }
-    return [{ id: 'all', label: 'All Branches' }];
-  }, [branches, isStrike]);
+    return [{ id: 'all', label: allLabel }];
+  }, [branches, isStrike, isAr]);
 
   // Generate date range: 7 days before and 14 days after today
   const dateRange = Array.from({ length: 21 }, (_, i) => addDays(new Date(), i - 7));
@@ -420,9 +424,9 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
       <div className="flex items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold tracking-tight text-foreground flex items-center gap-2">
-            <Calendar className="h-4 w-4 text-primary" /> Class Schedule
+            <Calendar className="h-4 w-4 text-primary" /> {isAr ? 'جدول الحصص' : 'Class Schedule'}
           </h2>
-          <p className="text-xs text-muted-foreground mt-0.5">Select a date to view and reserve sessions</p>
+          <p className="text-xs text-muted-foreground mt-0.5">{isAr ? 'اختر يوماً لعرض وحجز الحصص' : 'Select a date to view and reserve sessions'}</p>
         </div>
         {onSwitchToStore && (
           <Button 
@@ -431,7 +435,7 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
             size="sm" 
             className="h-8 text-xs font-semibold border-border rounded-xl flex items-center gap-1.5 shrink-0 bg-card shadow-xs"
           >
-            <ShoppingBag className="h-3.5 w-3.5 text-muted-foreground" /> Packages
+            <ShoppingBag className="h-3.5 w-3.5 text-muted-foreground" /> {isAr ? 'الباقات' : 'Packages'}
           </Button>
         )}
       </div>
@@ -449,7 +453,7 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
             }`}
           >
             <Calendar className="h-3.5 w-3.5" />
-            Day-by-Day
+            {isAr ? 'يوم بيوم' : 'Day-by-Day'}
           </button>
           <button
             type="button"
@@ -461,7 +465,7 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
             }`}
           >
             <Sparkles className="h-3.5 w-3.5" />
-            Weekly Timetable (Maxim, Mivida, Impact)
+            {isAr ? 'الجدول الأسبوعي (ماكسيم، ميفيدا، إمباكت)' : 'Weekly Timetable (Maxim, Mivida, Impact)'}
           </button>
         </div>
       )}
@@ -484,7 +488,7 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
           <div className="space-y-2 pt-1">
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
               <span className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider mr-1 shrink-0">
-                Location:
+                {isAr ? 'الفرع:' : 'Location:'}
               </span>
               {availableBranches.map(b => (
                 <button
@@ -504,15 +508,15 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
 
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
               <span className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider mr-1 shrink-0">
-                Programs:
+                {isAr ? 'البرامج:' : 'Programs:'}
               </span>
               {[
-                { id: 'mine', label: `My Plan (${memberCategory})` },
-                { id: 'booked', label: `My Bookings${bookedClassesCount > 0 ? ` (${bookedClassesCount})` : ''}` },
-                { id: 'all', label: 'All Classes' },
-                { id: 'Juniors', label: 'Juniors' },
-                { id: 'Kids', label: 'Kids' },
-                { id: 'Adults', label: 'Adults' },
+                { id: 'mine', label: isAr ? `باقتي (${memberCategory})` : `My Plan (${memberCategory})` },
+                { id: 'booked', label: isAr ? `حجوزاتي${bookedClassesCount > 0 ? ` (${bookedClassesCount})` : ''}` : `My Bookings${bookedClassesCount > 0 ? ` (${bookedClassesCount})` : ''}` },
+                { id: 'all', label: isAr ? 'كل الحصص' : 'All Classes' },
+                { id: 'Juniors', label: isAr ? 'ناشئين' : 'Juniors' },
+                { id: 'Kids', label: isAr ? 'أطفال' : 'Kids' },
+                { id: 'Adults', label: isAr ? 'كبار' : 'Adults' },
               ].map(cat => (
                 <button
                   key={cat.id}
@@ -592,13 +596,15 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
           <div className="flex items-center justify-between pt-1">
             <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               {categoryFilter === 'booked'
-                ? 'My Bookings'
+                ? (isAr ? 'حجوزاتي' : 'My Bookings')
                 : isToday(selectedDate)
-                ? 'Today'
+                ? (isAr ? 'اليوم' : 'Today')
                 : format(selectedDate, 'EEEE, dd MMM')}
             </p>
             <span className="text-xs text-muted-foreground font-medium">
-              {filteredClasses.length} {filteredClasses.length === 1 ? 'class' : 'classes'}
+              {isAr
+                ? `${filteredClasses.length} ${filteredClasses.length === 1 ? 'حصة' : 'حصص'}`
+                : `${filteredClasses.length} ${filteredClasses.length === 1 ? 'class' : 'classes'}`}
             </span>
           </div>
 
@@ -644,8 +650,10 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
                   <Calendar className="h-6 w-6 mx-auto opacity-30" />
                   <p className="font-semibold text-foreground">
                     {categoryFilter === 'booked'
-                      ? "You haven't booked any classes yet."
-                      : `No classes scheduled for ${isToday(selectedDate) ? 'today' : format(selectedDate, 'dd MMM')}.`}
+                      ? (isAr ? 'لم تقم بحجز أي حصص بعد.' : "You haven't booked any classes yet.")
+                      : (isAr
+                          ? `لا توجد حصص مجدولة ليوم ${isToday(selectedDate) ? 'اليوم' : format(selectedDate, 'dd MMM')}.`
+                          : `No classes scheduled for ${isToday(selectedDate) ? 'today' : format(selectedDate, 'dd MMM')}.`)}
                   </p>
                   {categoryFilter === 'booked' ? (
                     <div className="pt-2">
@@ -656,7 +664,7 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
                         onClick={() => setCategoryFilter('mine')}
                       >
                         <Sparkles className="h-3.5 w-3.5" />
-                        Browse Available Classes
+                        {isAr ? 'تصفح الحصص المتاحة' : 'Browse Available Classes'}
                       </Button>
                     </div>
                   ) : nextDateWithClasses ? (
@@ -668,7 +676,7 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
                         onClick={() => setSelectedDate(nextDateWithClasses)}
                       >
                         <Sparkles className="h-3.5 w-3.5" />
-                        Jump to next class on {format(nextDateWithClasses, 'EEEE, dd MMM')}
+                        {isAr ? `الانتقال للحصة القادمة (${format(nextDateWithClasses, 'EEEE, dd MMM')})` : `Jump to next class on ${format(nextDateWithClasses, 'EEEE, dd MMM')}`}
                       </Button>
                     </div>
                   ) : null}
@@ -728,19 +736,19 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
                             </span>
                             {isCancelled && (
                               <Badge variant="destructive" className="text-[9px] font-bold bg-rose-500/10 text-rose-500 border border-rose-500/30">
-                                Class Cancelled
+                                {isAr ? 'تم إلغاء الحصة' : 'Class Cancelled'}
                               </Badge>
                             )}
                             {!isCancelled && isCutoff && !isBooked && !isWaitlisted && (
                               <Badge variant="outline" className="text-[9px] font-bold text-destructive bg-destructive/10 border-destructive/30">
-                                Registration Closed
+                                {isAr ? 'انتهى وقت الحجز' : 'Registration Closed'}
                               </Badge>
                             )}
                           </div>
                           <h4 className="text-sm font-bold text-foreground leading-snug tracking-tight">{gymClass.name}</h4>
                           {((gymClass as any).coachName || gymClass.instructorName) && (
                             <p className="text-xs text-muted-foreground font-medium">
-                              Coach {(gymClass as any).coachName || gymClass.instructorName}
+                              {isAr ? 'كابتن' : 'Coach'} {(gymClass as any).coachName || gymClass.instructorName}
                             </p>
                           )}
                         </div>
@@ -780,15 +788,21 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
                       <div className="flex items-center justify-between border-t border-border/60 pt-2.5 mt-1">
                         <div className="flex items-center gap-1.5 text-xs text-muted-foreground font-medium">
                           <UsersIcon className="h-3.5 w-3.5" />
-                          <span>{(gymClass.attendees || []).length} / {gymClass.capacity} Joined</span>
+                          <span>
+                            {isAr
+                              ? `${(gymClass.attendees || []).length} / ${gymClass.capacity} مشترك`
+                              : `${(gymClass.attendees || []).length} / ${gymClass.capacity} Joined`}
+                          </span>
                           {isWaitlisted && (
                             <Badge variant="outline" className="text-[9px] font-bold text-amber-500 border-amber-500/30 bg-amber-500/10 ml-1.5">
-                              Waitlisted (#{(gymClass.waitlist || []).indexOf(client?.id || '') + 1})
+                              {isAr
+                                ? `قائمة الانتظار (#${(gymClass.waitlist || []).indexOf(client?.id || '') + 1})`
+                                : `Waitlisted (#${(gymClass.waitlist || []).indexOf(client?.id || '') + 1})`}
                             </Badge>
                           )}
                           {spotsLeft <= 3 && spotsLeft > 0 && !isBooked && !isWaitlisted && !isCutoff && (
                             <Badge className="bg-emerald-500/10 text-emerald-500 border-emerald-500/20 text-[9px] font-bold ml-1.5">
-                              {spotsLeft} spots left
+                              {isAr ? `متبقي ${spotsLeft} أماكن` : `${spotsLeft} spots left`}
                             </Badge>
                           )}
                         </div>
@@ -800,7 +814,7 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
                             className="h-8 text-xs font-semibold rounded-xl px-3.5 opacity-60 cursor-not-allowed text-muted-foreground bg-muted/60"
                             disabled={true}
                           >
-                            Class Cancelled
+                            {isAr ? 'ملغاة' : 'Class Cancelled'}
                           </Button>
                         ) : isBooked || isWaitlisted ? (
                           <div className="flex items-center gap-2">
@@ -817,12 +831,12 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
                                   date: gymClass.date || String(gymClass.startTime || '').slice(0, 10),
                                 })}
                               >
-                                <Star className="h-3.5 w-3.5" /> Rate Class
+                                <Star className="h-3.5 w-3.5" /> {isAr ? 'تقييم' : 'Rate Class'}
                               </Button>
                             )}
                             {isBooked && ratedClassIds[gymClass.id] && (
                               <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-500 gap-1 px-2 py-1">
-                                <Star className="h-3 w-3 fill-amber-500" /> {ratedClassIds[gymClass.id]}/5 Rated
+                                <Star className="h-3 w-3 fill-amber-500" /> {ratedClassIds[gymClass.id]}/5 {isAr ? 'تم التقييم' : 'Rated'}
                               </Badge>
                             )}
                             {isBooked && (
@@ -846,7 +860,7 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
                               onClick={() => handleLeaveBooking(gymClass)}
                               disabled={actionClassId === gymClass.id}
                             >
-                              {isWaitlisted ? 'Leave Waitlist' : 'Leave'}
+                              {isWaitlisted ? (isAr ? 'إلغاء الانتظار' : 'Leave Waitlist') : (isAr ? 'إلغاء الحجز' : 'Leave')}
                             </Button>
                           </div>
                         ) : isCutoff ? (
@@ -856,7 +870,7 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
                             className="h-8 text-xs font-semibold rounded-xl px-3.5 opacity-60 cursor-not-allowed text-muted-foreground"
                             disabled={true}
                           >
-                            Booking Closed
+                            {isAr ? 'الحجز مغلق' : 'Booking Closed'}
                           </Button>
                         ) : !sgfAccess.allowed ? (
                           <Button
@@ -875,7 +889,7 @@ export default function MemberClasses({ client, onSwitchToStore }: { client: Cli
                             onClick={() => handleOpenBookingDialog(gymClass)}
                             disabled={actionClassId === gymClass.id}
                           >
-                            {isFull ? 'Join Waitlist' : 'Book Class'}
+                            {isFull ? (isAr ? 'انضمام للانتظار' : 'Join Waitlist') : (isAr ? 'احجز الحصة' : 'Book Class')}
                           </Button>
                         )}
                       </div>

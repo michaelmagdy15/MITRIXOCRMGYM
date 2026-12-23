@@ -286,7 +286,7 @@ export default function AdminStorefrontManager() {
           branchName: 'Maxim Compound',
           displayName: 'Maxim Compound Branch',
           address: 'Maxim Country Club',
-          mapUrl: 'https://maps.app.goo.gl/8BPj5eG8EtsZD66c8'
+          mapUrl: 'https://maps.app.goo.gl/2GL1a9skjnMza8VM8?g_st=ic'
         },
         {
           branchName: 'Mivida Compound',

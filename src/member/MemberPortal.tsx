@@ -13,6 +13,7 @@ import { InzanLogo } from '../components/InzanLogo';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { auth, db, getTenantId } from '../firebase';
 import { isSgfOnlyClient } from '../utils/sgfScope';
+import { resolveStrikeEffectiveClient } from '../utils/strikeActivePackage';
 import { MemberLiveWorkout } from './MemberLiveWorkout';
 import { getLiveWorkoutDocId, type LiveWorkoutSessionDoc } from '../utils/liveWorkoutSync';
 import { collection, query, where, doc, documentId, getDoc, getDocs, limit, onSnapshot, setDoc } from 'firebase/firestore';
@@ -106,6 +107,9 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
     return tenantId.toLowerCase().includes('inzan') || (branding?.companyName || '').toLowerCase().includes('inzan');
   }, [branding?.companyName]);
 
+  // Strike-only temporary feature hide (until team meeting decides on rollout)
+  const strikeHidePointsAndWorkouts = isStrike;
+
   const isMobile = useMemo(() => {
     return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|mitrixogymcrmCRM-Mobile|Strike.*Mobile|Inzan.*Mobile/i.test(navigator.userAgent) || window.innerWidth < 768;
   }, []);
@@ -126,7 +130,7 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
     return NAV_ITEMS.filter((item) => {
       if (item.tab === 'home' && features.qrCheckin === false) return false;
       if (item.tab === 'loyalty' && !isInzan) return false;
-      if (item.tab === 'workouts' && features.workoutLibrary === false) return false;
+      if (item.tab === 'workouts' && (features.workoutLibrary === false || strikeHidePointsAndWorkouts)) return false;
       if (item.tab === 'juicebar') {
         if (isStrike && isMobile && features.juiceBar !== true) return false;
         if (features.juiceBar === false) return false;
@@ -154,7 +158,7 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
       }
       return item;
     });
-  }, [features, isStrike, isInzan, isMobile, language]);
+  }, [features, isStrike, isInzan, isMobile, language, strikeHidePointsAndWorkouts]);
 
   const [activeTab, setActiveTabState] = useState<MemberTab>((initialTab as MemberTab) || 'home');
   const [navDirection, setNavDirection] = useState<1 | -1>(1);
@@ -253,8 +257,8 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
       { id: 'badges', label: language === 'ar' ? 'الأوسمة' : 'Badges', pointSystemRequired: true },
       { id: 'rewards', label: language === 'ar' ? 'المكافآت' : 'Rewards', pointSystemRequired: true },
     ];
-    return list.filter(tab => !tab.pointSystemRequired || features.pointsSystem !== false);
-  }, [features.pointsSystem, language]);
+    return list.filter(tab => !tab.pointSystemRequired || (!strikeHidePointsAndWorkouts && features.pointsSystem !== false));
+  }, [features.pointsSystem, language, strikeHidePointsAndWorkouts]);
 
   const [profileSubTab, setProfileSubTab] = useState<'settings' | 'progress' | 'membership' | 'attendance' | 'badges' | 'rewards'>('settings');
 
@@ -263,7 +267,10 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
     if (features.qrCheckin === false && activeTab === 'home') {
       setActiveTab('booking');
     }
-  }, [features.qrCheckin, activeTab]);
+    if (strikeHidePointsAndWorkouts && activeTab === 'workouts') {
+      setActiveTab('home');
+    }
+  }, [features.qrCheckin, activeTab, strikeHidePointsAndWorkouts]);
 
   // Ensure profile sub-tab resets if current subtab gets disabled
   useEffect(() => {
@@ -301,7 +308,7 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
       setBookingSubTab('inbody');
     } else if (target === 'profile') setActiveTab('profile');
     else if (target === 'profile-progress') {
-      if (features.pointsSystem !== false) {
+      if (!strikeHidePointsAndWorkouts && features.pointsSystem !== false) {
         setActiveTab('profile');
         setProfileSubTab('progress');
       }
@@ -332,6 +339,7 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
     } else if (target === 'nutrition') {
       if (features.nutrition !== false || isInzan) setActiveTab('nutrition');
     } else if (target === 'loyalty' || target === 'rewards') {
+      if (strikeHidePointsAndWorkouts) return;
       if (isInzan) {
         setActiveTab('loyalty');
       } else {
@@ -339,7 +347,7 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
         setProfileSubTab('rewards');
       }
     } else if (target === 'workouts') {
-      setActiveTab('workouts');
+      if (!strikeHidePointsAndWorkouts) setActiveTab('workouts');
     }
   };
 
@@ -729,12 +737,16 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
     };
   }, [activeClient?.id, activeClient?.name, activeClient?.memberId, activeClient?.phone, activeClient?.status, currentUser?.id]);
 
-  const isPendingOnboarding = Boolean(activeClient?.onboardingPending || primaryClient?.onboardingPending) || String(activeClient?.status || primaryClient?.status || '').toUpperCase() === 'PENDING_ONBOARDING';
-  const isSgfOnly = useMemo(() => (isInzan ? isSgfOnlyClient(activeClient) : false), [isInzan, activeClient]);
+  const effectiveActiveClient = useMemo(
+    () => (isStrike ? resolveStrikeEffectiveClient(activeClient) : activeClient),
+    [isStrike, activeClient]
+  );
+  const isPendingOnboarding = Boolean(effectiveActiveClient?.onboardingPending || primaryClient?.onboardingPending) || String(effectiveActiveClient?.status || primaryClient?.status || '').toUpperCase() === 'PENDING_ONBOARDING';
+  const isSgfOnly = useMemo(() => (isInzan ? isSgfOnlyClient(effectiveActiveClient) : false), [isInzan, effectiveActiveClient]);
   const isActiveMember =
-    !activeClient ||
-    activeClient.status === 'Active' ||
-    activeClient.status === 'Nearly Expired';
+    !effectiveActiveClient ||
+    effectiveActiveClient.status === 'Active' ||
+    effectiveActiveClient.status === 'Nearly Expired';
   const visibleNavItems = useMemo(() => {
     let base = isPendingOnboarding
       ? filteredNavItems.filter(item => item.tab !== 'booking')
@@ -977,7 +989,7 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
       </header>
 
       <main className={`flex-1 overflow-y-auto overflow-x-hidden apple-overscroll-contain px-3 sm:px-4 py-4 sm:py-5 ${isInzan ? 'pb-[max(2rem,var(--safe-bottom))]' : 'pb-[calc(6.5rem+var(--safe-bottom))]'} mx-auto w-full ${activeTab === 'workouts' || activeTab === 'nutrition' ? 'max-w-5xl' : 'max-w-md'}`}>
-        {liveWorkoutDoc && !liveWorkoutOpen && (
+        {!strikeHidePointsAndWorkouts && liveWorkoutDoc && !liveWorkoutOpen && (
           <button
             type="button"
             onClick={() => setLiveWorkoutOpen(true)}
@@ -999,12 +1011,12 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
             </span>
           </button>
         )}
-                {activeClient?.status === 'Expired' && (
+                {effectiveActiveClient?.status === 'Expired' && (
           <div className="mb-4 p-3 bg-rose-500/10 border border-rose-500/20 text-rose-500 dark:text-rose-400 rounded-xl text-xs font-semibold space-y-2.5 shadow-sm">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />
-                <span>{isInzan ? 'Gym Membership Inactive — Free Club Tools Unlocked' : 'Membership Expired'}</span>
+                <span>{isInzan ? 'Gym Membership Inactive — Free Club Tools Unlocked' : (language === 'ar' ? 'انتهت العضوية' : 'Membership Expired')}</span>
               </div>
               {!isInzan && (
                 <Button
@@ -1019,7 +1031,7 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
                     }
                   }}
                 >
-                  Renew Plan
+                  {language === 'ar' ? 'تجديد الباقة' : 'Renew Plan'}
                 </Button>
               )}
               {isInzan && (
@@ -1070,15 +1082,19 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
           </div>
         )}
 
-        {activeClient?.status !== 'Expired' && activeClient?.membershipExpiry && (() => {
+        {effectiveActiveClient?.status !== 'Expired' && effectiveActiveClient?.membershipExpiry && (() => {
           try {
-            const diff = differenceInCalendarDays(parseISO(activeClient.membershipExpiry), new Date());
+            const diff = differenceInCalendarDays(parseISO(effectiveActiveClient.membershipExpiry), new Date());
             if (diff >= 0 && diff <= 7) {
               return (
                 <div className="mb-4 p-3 bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 rounded-xl text-xs font-semibold flex items-center justify-between shadow-sm">
                   <div className="flex items-center gap-2">
                     <AlertCircle className="h-4 w-4 shrink-0 text-amber-500" />
-                    <span>Membership expires {diff === 0 ? 'today' : diff === 1 ? 'tomorrow' : `in ${diff} days`}</span>
+                    <span>
+                      {language === 'ar'
+                        ? (diff === 0 ? 'تنتهي العضوية اليوم' : diff === 1 ? 'تنتهي العضوية غداً' : `تنتهي العضوية خلال ${diff} أيام`)
+                        : `Membership expires ${diff === 0 ? 'today' : diff === 1 ? 'tomorrow' : `in ${diff} days`}`}
+                    </span>
                   </div>
                   <Button
                     size="sm"
@@ -1092,7 +1108,7 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
                       }
                     }}
                   >
-                    Renew Plan
+                    {language === 'ar' ? 'تجديد الباقة' : 'Renew Plan'}
                   </Button>
                 </div>
               );
@@ -1113,7 +1129,7 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
           >
             {activeTab === 'home' ? (
               <MemberHome 
-                client={activeClient} 
+                client={effectiveActiveClient} 
                 linkedClients={linkedClients}
                 onSelectClient={(c) => {
                   setActiveClient(c);
@@ -1205,50 +1221,50 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
                       </button>
                     </div>
                     {bookingSubTab === 'inbody' ? (
-                      <MemberInBodyBooking client={activeClient} />
+                      <MemberInBodyBooking client={effectiveActiveClient} />
                     ) : bookingSubTab === 'pt' && features.ptPackages !== false ? (
-                      <MemberSessions client={activeClient} onSwitchToStore={onSwitchToStore} />
+                      <MemberSessions client={effectiveActiveClient} onSwitchToStore={onSwitchToStore} />
                     ) : (
-                      <MemberClasses client={activeClient} onSwitchToStore={onSwitchToStore} />
+                      <MemberClasses client={effectiveActiveClient} onSwitchToStore={onSwitchToStore} />
                     )}
                   </div>
                 )}
 
-                {activeTab === 'workouts' && (
+                {activeTab === 'workouts' && !strikeHidePointsAndWorkouts && (
                   isInzan && !isActiveMember ? (
                     <InzanGuestPortal
                       embeddedForClient={{
-                        name: activeClient?.name || currentUser?.name || 'Client',
-                        phone: activeClient?.phone,
-                        email: activeClient?.email,
+                        name: effectiveActiveClient?.name || currentUser?.name || 'Client',
+                        phone: effectiveActiveClient?.phone,
+                        email: effectiveActiveClient?.email,
                         initialSection: 'workouts',
                       }}
                     />
                   ) : (
                     <ExerciseLibraryHub
                       mode="member"
-                      memberClient={activeClient}
+                      memberClient={effectiveActiveClient}
                       initialSubView={workoutsInitialSubView}
                     />
                   )
                 )}
-                {activeTab === 'juicebar' && <MemberJuiceBar client={activeClient} />}
-                {activeTab === 'wallet' && <MemberWallet client={activeClient} />}
-                {activeTab === 'locker' && <MemberLocker client={activeClient} />}
-                {activeTab === 'loyalty' && <MemberRewards client={activeClient} />}
-                {activeTab === 'invites' && <MemberInvites client={activeClient} />}
+                {activeTab === 'juicebar' && <MemberJuiceBar client={effectiveActiveClient} />}
+                {activeTab === 'wallet' && <MemberWallet client={effectiveActiveClient} />}
+                {activeTab === 'locker' && <MemberLocker client={effectiveActiveClient} />}
+                {activeTab === 'loyalty' && !strikeHidePointsAndWorkouts && <MemberRewards client={effectiveActiveClient} />}
+                {activeTab === 'invites' && <MemberInvites client={effectiveActiveClient} />}
                 {activeTab === 'nutrition' && (
                   isInzan && !isActiveMember ? (
                     <InzanGuestPortal
                       embeddedForClient={{
-                        name: activeClient?.name || currentUser?.name || 'Client',
-                        phone: activeClient?.phone,
-                        email: activeClient?.email,
+                        name: effectiveActiveClient?.name || currentUser?.name || 'Client',
+                        phone: effectiveActiveClient?.phone,
+                        email: effectiveActiveClient?.email,
                         initialSection: 'nutrition',
                       }}
                     />
                   ) : (
-                    <MemberNutrition client={activeClient} />
+                    <MemberNutrition client={effectiveActiveClient} />
                   )
                 )}
                 
@@ -1278,12 +1294,12 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
                       ))}
                     </div>
 
-                    {profileSubTab === 'settings' && <MemberProfile client={activeClient} onNavigate={handleNavigate} />}
-                    {profileSubTab === 'progress' && (
+                    {profileSubTab === 'settings' && <MemberProfile client={effectiveActiveClient} onNavigate={handleNavigate} />}
+                    {profileSubTab === 'progress' && !strikeHidePointsAndWorkouts && (
                       <div className="space-y-6">
-                        <MemberProgress client={activeClient} />
+                        <MemberProgress client={effectiveActiveClient} />
                         <MemberBodyTracker
-                          client={activeClient}
+                          client={effectiveActiveClient}
                           onBookInBody={() => handleNavigate('booking-inbody')}
                         />
                       </div>
@@ -1291,7 +1307,7 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
                     {profileSubTab === 'membership' && (
                       <div className="space-y-6">
                         <MemberPackages 
-                          client={activeClient} 
+                          client={effectiveActiveClient} 
                           onSwitchToStore={onSwitchToStore} 
                           onBookSession={(pkg) => {
                             const isPt = pkg?.type === 'pt' || 
@@ -1303,12 +1319,12 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
                             navigateMemberTab('booking');
                           }}
                         />
-                        <MemberSubscription client={activeClient} />
+                        <MemberSubscription client={effectiveActiveClient} />
                       </div>
                     )}
-                    {profileSubTab === 'attendance' && <MemberAttendance client={activeClient} />}
-                    {profileSubTab === 'badges' && <MemberBadges client={activeClient} />}
-                    {profileSubTab === 'rewards' && <MemberRewards client={activeClient} />}
+                    {profileSubTab === 'attendance' && <MemberAttendance client={effectiveActiveClient} />}
+                    {profileSubTab === 'badges' && !strikeHidePointsAndWorkouts && <MemberBadges client={effectiveActiveClient} />}
+                    {profileSubTab === 'rewards' && !strikeHidePointsAndWorkouts && <MemberRewards client={effectiveActiveClient} />}
 
                   </div>
                 )}
@@ -1567,10 +1583,10 @@ export default function MemberPortal({ isGuest = false, onSwitchToCRM, onSwitchT
           </div>
         </AppleBottomSheet>
       )}
-      {liveWorkoutDoc && liveWorkoutOpen && activeClient && (
+      {!strikeHidePointsAndWorkouts && liveWorkoutDoc && liveWorkoutOpen && effectiveActiveClient && (
         <MemberLiveWorkout
           liveDoc={liveWorkoutDoc}
-          client={activeClient}
+          client={effectiveActiveClient}
           onMinimize={() => setLiveWorkoutOpen(false)}
         />
       )}

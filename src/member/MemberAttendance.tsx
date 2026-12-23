@@ -5,8 +5,11 @@ import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { format, parseISO } from 'date-fns';
 import { Card, CardContent } from '@/components/ui/card';
 import { MapPin, Calendar, Clock, Dumbbell, History } from 'lucide-react';
+import { useLanguage } from '../contexts/LanguageContext';
 
 export default function MemberAttendance({ client }: { client: Client | null }) {
+  const { language } = useLanguage();
+  const isAr = language === 'ar';
   const [attendances, setAttendances] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -51,9 +54,9 @@ export default function MemberAttendance({ client }: { client: Client | null }) 
       <div>
         <h2 className="text-xl font-bold tracking-tight flex items-center gap-2">
           <History className="h-5 w-5 text-primary animate-pulse" />
-          Attendance History
+          {isAr ? 'سجل الحضور' : 'Attendance History'}
         </h2>
-        <p className="text-xs text-muted-foreground mt-0.5">Your complete workout and class attendance timeline.</p>
+        <p className="text-xs text-muted-foreground mt-0.5">{isAr ? 'سجل كامل لجميع زياراتك وحضور الحصص.' : 'Your complete workout and class attendance timeline.'}</p>
       </div>
 
       {attendances.length === 0 ? (
@@ -62,9 +65,9 @@ export default function MemberAttendance({ client }: { client: Client | null }) 
             <div className="bg-primary/5 p-4 rounded-full mb-3 border border-primary/10">
               <Dumbbell className="h-8 w-8 text-muted-foreground/60" />
             </div>
-            <p className="font-semibold text-sm">No workouts recorded yet</p>
+            <p className="font-semibold text-sm">{isAr ? 'لا توجد زيارات مسجلة بعد' : 'No workouts recorded yet'}</p>
             <p className="text-xs max-w-[240px] mt-1">
-              Your check-in history will show up here automatically when you scan your card at the front desk.
+              {isAr ? 'سيظهر سجل حضورك هنا تلقائياً عند مسح بطاقتك في الاستقبال.' : 'Your check-in history will show up here automatically when you scan your card at the front desk.'}
             </p>
           </CardContent>
         </Card>

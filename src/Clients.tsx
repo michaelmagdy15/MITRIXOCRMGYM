@@ -50,6 +50,11 @@ import {
 } from './utils/coachDirectory';
 import { isUnifiedSinglePosMode, resolveEffectiveUiMode } from './utils/uiMode';
 import {
+  normalizeStrikeClientPackages,
+  pickBestStrikeActivePackage,
+  deriveStrikeClientStatus,
+} from './utils/strikeActivePackage';
+import {
   PosOptionalExtrasDrawer,
   DadProofStepCard,
   DadProofPaymentSummaryAndMethods,
@@ -501,15 +506,23 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
 
   const updateClientPackages = (newPkgs: ClientPackage[]) => {
     if (!activeClient) return;
-    
-    const activePkg =
-      newPkgs.find(p => p.status === 'Active') ||
-      newPkgs.find(p => p.status === 'Hold') ||
-      newPkgs[0];
+    const isInzanNow = isTenantInzan() || getTenantId().toLowerCase().includes('inzan');
+
+    const effectivePkgs = isInzanNow ? newPkgs : normalizeStrikeClientPackages(newPkgs);
+    const activePkg = isInzanNow
+      ? (effectivePkgs.find(p => p.status === 'Active') ||
+          effectivePkgs.find(p => p.status === 'Hold') ||
+          effectivePkgs[0])
+      : pickBestStrikeActivePackage(effectivePkgs);
+
     const updates: any = {
-      packages: newPkgs,
+      packages: effectivePkgs,
       sessionsRemaining: activePkg ? (activePkg.sessionsRemaining !== undefined ? activePkg.sessionsRemaining : 'unlimited') : 0,
     };
+
+    if (!isInzanNow) {
+      updates.status = deriveStrikeClientStatus(activePkg);
+    }
 
     if (activePkg) {
       updates.packageType = activePkg.packageName || '';

@@ -30,6 +30,7 @@ import {
   isIosUserAgent,
   openBranchDirections,
   resolveBranchCoordinates,
+  resolveBranchDirectionsUrl,
 } from '../utils/branchDirections';
 import { isRunningInNativeApp } from '../utils/nativeBridge';
 import {
@@ -171,9 +172,7 @@ export function getBranchDetails(branchName: string, storefrontConfig?: Storefro
 
   const displayName = customLoc?.displayName || coords?.displayName || branchName;
   const address = customLoc?.address || coords?.address || `${branchName}, Egypt`;
-  const directionsUrl = coords
-    ? buildBranchDirectionsUrl(coords, isIosUserAgent())
-    : customLoc?.mapUrl || null;
+  const directionsUrl = resolveBranchDirectionsUrl(branchName, customLoc?.mapUrl);
 
   return {
     displayName,
@@ -194,7 +193,7 @@ interface GuestPortalProps {
 }
 
 export default function GuestPortal({ onSwitchToCRM, onLogoClick, isLeadPending = false, client = null, initialPackageId = null }: GuestPortalProps) {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const { packages, branding, branches, coaches } = useAppContext();
   const { currentUser, logout } = useAuth();
   const { storefrontConfig } = useSettings();
@@ -222,14 +221,15 @@ export default function GuestPortal({ onSwitchToCRM, onLogoClick, isLeadPending 
   }, [initialPackageId, packages, addToCart, setIsCartOpen]);
   
   const enabledTabs = React.useMemo(() => {
+    const isAr = language === 'ar';
     const list = [
-      { id: 'book', label: 'Book', icon: <Calendar className="h-4 w-4" /> },
-      { id: 'locations', label: 'Locations', icon: <MapPin className="h-4 w-4" /> },
-      { id: 'schedule', label: 'Schedule', icon: <Clock className="h-4 w-4" /> },
-      { id: 'announcements', label: 'Announcements', icon: <Bell className="h-4 w-4" /> }
+      { id: 'book', label: isAr ? 'حجز' : 'Book', icon: <Calendar className="h-4 w-4" /> },
+      { id: 'locations', label: isAr ? 'الفروع' : 'Locations', icon: <MapPin className="h-4 w-4" /> },
+      { id: 'schedule', label: isAr ? 'الجدول' : 'Schedule', icon: <Clock className="h-4 w-4" /> },
+      { id: 'announcements', label: isAr ? 'الإعلانات' : 'Announcements', icon: <Bell className="h-4 w-4" /> }
     ];
     return list.filter(tab => storefrontConfig?.tabs?.[tab.id as keyof typeof storefrontConfig.tabs] !== false);
-  }, [storefrontConfig?.tabs]);
+  }, [storefrontConfig?.tabs, language]);
 
   const [activeTab, setActiveTab] = useState<'book' | 'locations' | 'schedule' | 'announcements'>('book');
 
@@ -2085,10 +2085,8 @@ export default function GuestPortal({ onSwitchToCRM, onLogoClick, isLeadPending 
                           target="_blank"
                           rel="noopener noreferrer"
                           onClick={(e) => {
-                            if (isRunningInNativeApp()) {
-                              e.preventDefault();
-                              openBranchDirections(details.directionsUrl!, true);
-                            }
+                            e.preventDefault();
+                            openBranchDirections(details.directionsUrl!, isRunningInNativeApp());
                           }}
                           className="text-primary hover:underline inline-flex items-center gap-0.5"
                         >
@@ -2098,8 +2096,8 @@ export default function GuestPortal({ onSwitchToCRM, onLogoClick, isLeadPending 
                         details.address
                       )}
                     </p>
-                    <p>⏰ Timings: 6:00 AM - 11:00 PM</p>
-                    <p>📞 Contact: {branding.companyName} Reception</p>
+                    <p>⏰ {language === 'ar' ? 'المواعيد: 6:00 صباحاً - 11:00 مساءً' : 'Timings: 6:00 AM - 11:00 PM'}</p>
+                    <p>📞 {language === 'ar' ? `التواصل: استقبال ${branding.companyName}` : `Contact: ${branding.companyName} Reception`}</p>
                   </div>
 
                   {details.directionsUrl && (
@@ -2108,14 +2106,12 @@ export default function GuestPortal({ onSwitchToCRM, onLogoClick, isLeadPending 
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={(e) => {
-                        if (isRunningInNativeApp()) {
-                          e.preventDefault();
-                          openBranchDirections(details.directionsUrl!, true);
-                        }
+                        e.preventDefault();
+                        openBranchDirections(details.directionsUrl!, isRunningInNativeApp());
                       }}
                       className="w-full mt-2 h-9 rounded-xl text-xs font-bold bg-primary/5 text-primary border border-primary/20 hover:bg-primary/10 inline-flex items-center justify-center gap-1.5 transition-colors"
                     >
-                      <Map className="h-3.5 w-3.5" /> Get Directions
+                      <Map className="h-3.5 w-3.5" /> {language === 'ar' ? 'الاتجاهات' : 'Get Directions'}
                     </a>
                   )}
                 </div>

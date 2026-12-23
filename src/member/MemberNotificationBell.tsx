@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { db } from '../firebase';
+import { db, getTenantId } from '../firebase';
+import { resolveStrikeEffectiveClient } from '../utils/strikeActivePackage';
 import { collection, doc, getDocs, limit, onSnapshot, orderBy, query, setDoc, updateDoc, where } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { Button } from '@/components/ui/button';
@@ -377,11 +378,15 @@ export default function MemberNotificationBell({ clientId, onNavigate }: MemberN
         const todayStr = new Date().toISOString().slice(0, 10);
 
         // 1. Check membership expiry (Expired or Expiring within 7 days)
-        const pkgs = Array.isArray(clientData.packages) ? clientData.packages : [];
+        const isInzanTenant = getTenantId().toLowerCase().includes('inzan');
+        const effectiveClientData = isInzanTenant
+          ? clientData
+          : (resolveStrikeEffectiveClient(clientData as any) || clientData);
+        const pkgs = Array.isArray(effectiveClientData.packages) ? effectiveClientData.packages : [];
         const primaryPkg = pkgs.find((p: any) => p.status === 'Active' || p.status === 'Nearly Expired') || pkgs[0];
-        const rawExpiry = clientData.membershipExpiry || primaryPkg?.endDate;
+        const rawExpiry = effectiveClientData.membershipExpiry || primaryPkg?.endDate;
         const expiryDate = rawExpiry ? toValidDate(rawExpiry) : null;
-        const statusStr = String(clientData.status || '').toLowerCase();
+        const statusStr = String(effectiveClientData.status || '').toLowerCase();
 
         if (statusStr === 'expired' || (expiryDate && differenceInCalendarDays(expiryDate, new Date()) < 0)) {
           const expFormatted = expiryDate ? format(expiryDate, 'dd MMM yyyy') : 'recently';
@@ -403,7 +408,7 @@ export default function MemberNotificationBell({ clientId, onNavigate }: MemberN
               id: `auto_expiring_${clientId}_${rawExpiry}_${daysLeft <= 3 ? '3d' : '7d'}`,
               type: 'expiry_warning',
               title: daysLeft === 0 ? 'Membership Expires Today!' : `Membership Expiring in ${daysLeft} Day${daysLeft === 1 ? '' : 's'}`,
-              body: `Your package (${clientData.packageType || primaryPkg?.packageName || 'Membership'}) expires on ${expFormatted}. Renew early to keep your streak and benefits active!`,
+              body: `Your package (${effectiveClientData.packageType || primaryPkg?.packageName || 'Membership'}) expires on ${expFormatted}. Renew early to keep your streak and benefits active!`,
               read: false,
               createdAt: new Date().toISOString(),
               data: { target: 'profile-membership' },

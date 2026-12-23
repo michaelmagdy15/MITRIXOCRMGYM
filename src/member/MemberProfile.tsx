@@ -4,6 +4,7 @@ import { normalizeEgyptPhone } from '../utils/phoneUtils';
 import { validateEgyptPhone, validateMemberName } from '../utils/validationRules';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
+import { useLanguage } from '../contexts/LanguageContext';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -73,6 +74,8 @@ async function compressImage(file: File): Promise<Blob> {
 export default function MemberProfile({ client, onNavigate }: { client: Client | null; onNavigate?: (tab: string) => void }) {
   const { currentUser, changeMyPassword, logout } = useAuth();
   const { theme, toggleTheme, themeLocked } = useTheme();
+  const { language, toggleLanguage } = useLanguage();
+  const isAr = language === 'ar';
   const isInzan = getTenantId().toLowerCase().includes('inzan');
 
   // Basic Info Form State
@@ -498,7 +501,9 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
             <div className="flex items-center gap-2 mt-1 flex-wrap">
               <Badge variant="outline" className="text-[9px] font-mono bg-card/50">{getPreferredMemberCode(client) || 'N/A'}</Badge>
               <Badge className={`text-[9px] ${client?.status === 'Active' ? 'bg-emerald-500/10 text-emerald-600 border-emerald-200/50' : 'bg-zinc-500/10 text-zinc-500 border-zinc-200/50'}`}>
-                {client?.status || 'Unknown'}
+                {isAr
+                  ? (client?.status === 'Active' ? 'نشط' : client?.status === 'Nearly Expired' ? 'ينتهي قريباً' : client?.status === 'Expired' ? 'منتهي' : client?.status === 'Hold' ? 'موقوف' : (client?.status || 'غير معروف'))
+                  : (client?.status || 'Unknown')}
               </Badge>
               {client?.photoModerationStatus === 'pending' && client?.pendingPhotoURL && (
                 <Badge className="text-[9px] bg-amber-500/15 text-amber-400 border-amber-500/30">
@@ -567,17 +572,17 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
         <div className="grid grid-cols-3 gap-2 mt-4">
           <div className="text-center p-2.5 bg-background/40 backdrop-blur-sm rounded-xl border border-border/20 shadow-sm">
             <p className="text-lg font-extrabold font-mono text-primary">{totalCheckins}</p>
-            <p className="text-[9px] text-muted-foreground font-bold">Check-ins</p>
+            <p className="text-[9px] text-muted-foreground font-bold">{isAr ? 'الزيارات' : 'Check-ins'}</p>
           </div>
           <div className="text-center p-2.5 bg-background/40 backdrop-blur-sm rounded-xl border border-border/20 shadow-sm">
             <p className="text-lg font-extrabold font-mono text-strike-green flex items-center justify-center gap-0.5">
               <Flame className="h-4 w-4" />{currentStreak}
             </p>
-            <p className="text-[9px] text-muted-foreground font-bold">Streak</p>
+            <p className="text-[9px] text-muted-foreground font-bold">{isAr ? 'السلسلة' : 'Streak'}</p>
           </div>
           <div className="text-center p-2.5 bg-background/40 backdrop-blur-sm rounded-xl border border-border/20 shadow-sm">
             <p className="text-lg font-extrabold font-mono text-primary uppercase">{client?.branch || '—'}</p>
-            <p className="text-[9px] text-muted-foreground font-bold">Branch</p>
+            <p className="text-[9px] text-muted-foreground font-bold">{isAr ? 'الفرع' : 'Branch'}</p>
           </div>
         </div>
 
@@ -585,14 +590,14 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
         {client?.status === 'Active' && (client?.packageType || (client?.packages && client.packages.length > 0)) && (
           <div className="mt-4 pt-3.5 border-t border-border/30 flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Active Package</p>
-              <p className="text-sm font-bold text-foreground truncate">{client.packageType || client.packages?.[0]?.packageName || 'Active Plan'}</p>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">{isAr ? 'الباقة النشطة' : 'Active Package'}</p>
+              <p className="text-sm font-bold text-foreground truncate">{client.packageType || client.packages?.[0]?.packageName || (isAr ? 'خطة نشطة' : 'Active Plan')}</p>
               <p className="text-[11px] text-primary font-semibold">
                 {typeof client.sessionsRemaining === 'number' && client.sessionsRemaining > 0 
-                  ? `${client.sessionsRemaining} session${client.sessionsRemaining === 1 ? '' : 's'} remaining` 
+                  ? (isAr ? `متبقي ${client.sessionsRemaining} حصة` : `${client.sessionsRemaining} session${client.sessionsRemaining === 1 ? '' : 's'} remaining`)
                   : client.sessionsRemaining === 'unlimited' 
-                  ? 'Unlimited access' 
-                  : 'Active membership'}
+                  ? (isAr ? 'دخول غير محدود' : 'Unlimited access')
+                  : (isAr ? 'عضوية نشطة' : 'Active membership')}
               </p>
             </div>
             {onNavigate && (
@@ -601,7 +606,7 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
                 className="h-8 text-xs font-bold gap-1.5 shadow-sm shrink-0"
                 onClick={() => onNavigate('booking-pt')}
               >
-                <Calendar className="h-3.5 w-3.5" /> Book Session
+                <Calendar className="h-3.5 w-3.5" /> {isAr ? 'احجز حصة' : 'Book Session'}
               </Button>
             )}
           </div>
@@ -609,25 +614,38 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
       </div>
 
       <div>
-        <h2 className="text-xl font-bold tracking-tight">Account Settings</h2>
-        <p className="text-xs text-muted-foreground mt-0.5">Manage your password, theme preferences, and contact information.</p>
+        <h2 className="text-xl font-bold tracking-tight">{isAr ? 'إعدادات الحساب' : 'Account Settings'}</h2>
+        <p className="text-xs text-muted-foreground mt-0.5">{isAr ? 'إدارة كلمة المرور واللغة والمظهر ومعلومات التواصل.' : 'Manage your password, theme preferences, and contact information.'}</p>
       </div>
+
+      {/* Language Toggle Card */}
+      <Card className="border bg-card/40 shadow-sm">
+        <CardContent className="p-4 flex items-center justify-between">
+          <div>
+            <p className="text-sm font-bold">{isAr ? 'اللغة' : 'Language'}</p>
+            <p className="text-[11px] text-muted-foreground">{isAr ? 'العربية' : 'English'}</p>
+          </div>
+          <Button variant="outline" size="sm" onClick={toggleLanguage} className="h-9 px-4 font-bold border-primary/20 hover:border-primary/40">
+            {isAr ? 'Switch to English' : 'التبديل للعربية'}
+          </Button>
+        </CardContent>
+      </Card>
 
       {/* Preferences Section (Theme toggling) */}
       <Card className="border bg-card/40 shadow-sm">
         <CardHeader className="pb-3">
           <CardTitle className="text-sm font-bold flex items-center gap-2">
             {theme === 'dark' ? <Moon className="h-4 w-4 text-primary" /> : <Sun className="h-4 w-4 text-primary" />}
-            Theme Preference
+            {isAr ? 'المظهر' : 'Theme Preference'}
           </CardTitle>
-          <CardDescription className="text-[11px]">Toggle application visual appearance mode.</CardDescription>
+          <CardDescription className="text-[11px]">{isAr ? 'تبديل الوضع الليلي / النهاري.' : 'Toggle application visual appearance mode.'}</CardDescription>
         </CardHeader>
         <CardContent className="pt-0 flex items-center justify-between">
           <span className="text-xs font-semibold">
-            Currently using <span className="text-primary font-bold capitalize">{theme}</span> mode
+            {isAr ? (theme === 'dark' ? 'الوضع الحالي: داكن' : 'الوضع الحالي: فاتح') : (<>Currently using <span className="text-primary font-bold capitalize">{theme}</span> mode</>)}
           </span>
           <Button variant="outline" size="sm" onClick={toggleTheme} disabled={themeLocked} className="h-9 px-4 font-bold border-primary/20 hover:border-primary/40">
-            Switch Theme
+            {isAr ? 'تبديل المظهر' : 'Switch Theme'}
           </Button>
         </CardContent>
       </Card>
@@ -637,10 +655,10 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
         <CardHeader className="pb-3">
           <CardTitle className="text-sm font-bold flex items-center gap-2">
             <Bell className="h-4 w-4 text-primary" />
-            Notification Preferences
+            {isAr ? 'إعدادات الإشعارات' : 'Notification Preferences'}
           </CardTitle>
           <CardDescription className="text-[11px]">
-            Manage how you receive alerts for classes, personal training, and club announcements.
+            {isAr ? 'تحكم في تنبيهات الحصص والتدريب الشخصي وإعلانات النادي.' : 'Manage how you receive alerts for classes, personal training, and club announcements.'}
           </CardDescription>
         </CardHeader>
         <CardContent className="pt-0 space-y-3">
@@ -648,10 +666,10 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
           <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-background/50 border border-border/40">
             <div className="space-y-0.5 min-w-0 pr-2">
               <Label htmlFor="push-notifs" className="text-xs font-bold text-foreground flex items-center gap-1.5 cursor-pointer">
-                <Bell className="h-3.5 w-3.5 text-primary" /> Push Notifications
+                <Bell className="h-3.5 w-3.5 text-primary" /> {isAr ? 'الإشعارات الفورية' : 'Push Notifications'}
               </Label>
               <p className="text-[11px] text-muted-foreground leading-snug">
-                Receive instant alerts on your mobile & desktop devices.
+                {isAr ? 'استقبال تنبيهات فورية على هاتفك وجهازك.' : 'Receive instant alerts on your mobile & desktop devices.'}
               </p>
             </div>
             <Switch
@@ -666,10 +684,10 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
           <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-background/50 border border-border/40">
             <div className="space-y-0.5 min-w-0 pr-2">
               <Label htmlFor="class-reminders" className="text-xs font-bold text-foreground flex items-center gap-1.5 cursor-pointer">
-                <Calendar className="h-3.5 w-3.5 text-primary" /> Class Reminders
+                <Calendar className="h-3.5 w-3.5 text-primary" /> {isAr ? 'تذكير بالحصة' : 'Class Reminders'}
               </Label>
               <p className="text-[11px] text-muted-foreground leading-snug">
-                Reminders 24 hours and 1 hour before booked group classes.
+                {isAr ? 'تنبيه قبل 24 ساعة وساعة واحدة من موعد الحصة المحجوزة.' : 'Reminders 24 hours and 1 hour before booked group classes.'}
               </p>
             </div>
             <Switch
@@ -684,10 +702,10 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
           <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-background/50 border border-border/40">
             <div className="space-y-0.5 min-w-0 pr-2">
               <Label htmlFor="session-updates" className="text-xs font-bold text-foreground flex items-center gap-1.5 cursor-pointer">
-                <Dumbbell className="h-3.5 w-3.5 text-primary" /> Session Updates
+                <Dumbbell className="h-3.5 w-3.5 text-primary" /> {isAr ? 'تحديثات الجلسات' : 'Session Updates'}
               </Label>
               <p className="text-[11px] text-muted-foreground leading-snug">
-                Alerts when your coach books, reschedules, or confirms PT workouts.
+                {isAr ? 'تنبيهات عند حجز أو تعديل أو تأكيد جلسات التدريب الشخصي.' : 'Alerts when your coach books, reschedules, or confirms PT workouts.'}
               </p>
             </div>
             <Switch
@@ -705,14 +723,14 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
         <CardHeader className="pb-3">
           <CardTitle className="text-sm font-bold flex items-center gap-2">
             <UserCheck className="h-4 w-4 text-primary" />
-            Profile Information
+            {isAr ? 'بيانات الحساب' : 'Profile Information'}
           </CardTitle>
-          <CardDescription className="text-[11px]">Update your personal contact details.</CardDescription>
+          <CardDescription className="text-[11px]">{isAr ? 'تحديث الاسم ورقم الهاتف.' : 'Update your personal contact details.'}</CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleUpdateProfile} className="space-y-4">
             <div className="space-y-1.5">
-              <Label htmlFor="memberName" className="text-xs font-bold text-muted-foreground">Full Name</Label>
+              <Label htmlFor="memberName" className="text-xs font-bold text-muted-foreground">{isAr ? 'الاسم الكامل' : 'Full Name'}</Label>
               <Input
                 id="memberName"
                 type="text"
@@ -724,7 +742,7 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
             </div>
             
             <div className="space-y-1.5">
-              <Label htmlFor="memberPhone" className="text-xs font-bold text-muted-foreground">Phone Number</Label>
+              <Label htmlFor="memberPhone" className="text-xs font-bold text-muted-foreground">{isAr ? 'رقم الهاتف' : 'Phone Number'}</Label>
               <Input
                 id="memberPhone"
                 type="tel"
@@ -750,7 +768,7 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
             )}
 
             <Button type="submit" disabled={isUpdatingProfile} className="w-full font-bold">
-              {isUpdatingProfile ? 'Saving...' : 'Update Details'}
+              {isUpdatingProfile ? (isAr ? 'جاري الحفظ...' : 'Saving...') : (isAr ? 'حفظ التغييرات' : 'Update Details')}
             </Button>
           </form>
         </CardContent>
@@ -761,16 +779,16 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
         <CardHeader className="pb-3">
           <CardTitle className="text-sm font-bold flex items-center gap-2">
             <Users className="h-4 w-4 text-primary" />
-            Link Family Profile
+            {isAr ? 'ربط حساب عائلي' : 'Link Family Profile'}
           </CardTitle>
           <CardDescription className="text-[11px]">
-            Link a family member's account to easily toggle between profiles.
+            {isAr ? 'اربط حساب أحد أفراد عائلتك للتبديل السريع بين الحسابات.' : "Link a family member's account to easily toggle between profiles."}
           </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleLinkFamilyMember} className="space-y-4">
             <div className="space-y-1.5">
-              <Label htmlFor="linkMemberId" className="text-xs font-bold text-muted-foreground">Family Member ID</Label>
+              <Label htmlFor="linkMemberId" className="text-xs font-bold text-muted-foreground">{isAr ? 'رقم العضوية' : 'Family Member ID'}</Label>
               <Input
                 id="linkMemberId"
                 type="text"
@@ -783,7 +801,7 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
             </div>
             
             <div className="space-y-1.5">
-              <Label htmlFor="linkPhone" className="text-xs font-bold text-muted-foreground">Family Member Phone</Label>
+              <Label htmlFor="linkPhone" className="text-xs font-bold text-muted-foreground">{isAr ? 'رقم هاتف العضو' : 'Family Member Phone'}</Label>
               <Input
                 id="linkPhone"
                 type="tel"
@@ -810,7 +828,7 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
             )}
 
             <Button type="submit" disabled={isLinking} className="w-full font-bold">
-              {isLinking ? 'Linking...' : 'Link Account'}
+              {isLinking ? (isAr ? 'جاري الربط...' : 'Linking...') : (isAr ? 'ربط الحساب' : 'Link Account')}
             </Button>
           </form>
         </CardContent>
@@ -821,15 +839,15 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
         <CardHeader className="pb-3">
           <CardTitle className="text-sm font-bold flex items-center gap-2">
             <KeyRound className="h-4 w-4 text-primary" />
-            Security & Password
+            {isAr ? 'الأمان وكلمة المرور' : 'Security & Password'}
           </CardTitle>
-          <CardDescription className="text-[11px]">Reset your account authentication credentials.</CardDescription>
+          <CardDescription className="text-[11px]">{isAr ? 'تحديث كلمة مرور حسابك.' : 'Reset your account authentication credentials.'}</CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleChangePasswordSubmit} className="space-y-4">
             <input type="text" name="username" value={client?.email || ''} autoComplete="username" className="hidden" readOnly tabIndex={-1} aria-hidden="true" />
             <div className="space-y-1.5">
-              <Label htmlFor="currPass" className="text-xs font-bold text-muted-foreground">Current Password</Label>
+              <Label htmlFor="currPass" className="text-xs font-bold text-muted-foreground">{isAr ? 'كلمة المرور الحالية' : 'Current Password'}</Label>
               <Input
                 id="currPass"
                 type="password"
@@ -843,7 +861,7 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="newPass" className="text-xs font-bold text-muted-foreground">New Password</Label>
+              <Label htmlFor="newPass" className="text-xs font-bold text-muted-foreground">{isAr ? 'كلمة المرور الجديدة' : 'New Password'}</Label>
               <Input
                 id="newPass"
                 type="password"
@@ -857,7 +875,7 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="confirmPass" className="text-xs font-bold text-muted-foreground">Confirm New Password</Label>
+              <Label htmlFor="confirmPass" className="text-xs font-bold text-muted-foreground">{isAr ? 'تأكيد كلمة المرور الجديدة' : 'Confirm New Password'}</Label>
               <Input
                 id="confirmPass"
                 type="password"
@@ -885,7 +903,7 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
             )}
 
             <Button type="submit" disabled={isUpdatingPassword} className="w-full font-bold">
-              {isUpdatingPassword ? 'Updating...' : 'Change Password'}
+              {isUpdatingPassword ? (isAr ? 'جاري التحديث...' : 'Updating...') : (isAr ? 'تغيير كلمة المرور' : 'Change Password')}
             </Button>
           </form>
         </CardContent>
@@ -896,10 +914,10 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
         <CardHeader className="pb-3">
           <CardTitle className="text-sm font-bold flex items-center gap-2 text-foreground">
             <LogOut className="h-4 w-4 text-destructive shrink-0" />
-            Sign Out
+            {isAr ? 'تسجيل الخروج' : 'Sign Out'}
           </CardTitle>
           <CardDescription className="text-[11px] text-muted-foreground">
-            Log out of your member portal session on this device.
+            {isAr ? 'تسجيل الخروج من حساب العضو على هذا الجهاز.' : 'Log out of your member portal session on this device.'}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -910,7 +928,7 @@ export default function MemberProfile({ client, onNavigate }: { client: Client |
             className="w-full h-11 font-bold gap-2 rounded-xl"
           >
             <LogOut className="h-4 w-4" />
-            <span>Log Out</span>
+            <span>{isAr ? 'تسجيل الخروج' : 'Log Out'}</span>
           </Button>
         </CardContent>
       </Card>

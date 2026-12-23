@@ -18,6 +18,7 @@ import { SessionRatingDialog } from './components/SessionRatingDialog';
 import { createApprovalRequest } from '../services/approvalService';
 import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
+import { useLanguage } from '../contexts/LanguageContext';
 import CalendarSyncButton from '../components/CalendarSyncButton';
 
 const STATUS_STYLES: Record<string, { badge: string; text: string }> = {
@@ -80,6 +81,8 @@ export default function MemberSessions({ client, onSwitchToStore }: { client: Cl
 
   const { currentUser } = useAuth();
   const { branding } = useSettings();
+  const { language } = useLanguage();
+  const isAr = language === 'ar';
   const isInzan = useMemo(() => {
     const t = getTenantId().toLowerCase();
     return t.includes('inzan') || t === 'db-inzanathletics' || t === 'default';
@@ -539,7 +542,7 @@ export default function MemberSessions({ client, onSwitchToStore }: { client: Cl
       <div>
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-xl font-bold tracking-tight flex items-center gap-2">
-            <Dumbbell className="h-5 w-5 text-primary" /> My Sessions
+            <Dumbbell className="h-5 w-5 text-primary" /> {isAr ? 'جلساتي' : 'My Sessions'}
           </h2>
           <div className="flex items-center gap-2">
             <Button 
@@ -548,7 +551,7 @@ export default function MemberSessions({ client, onSwitchToStore }: { client: Cl
               size="sm" 
               className="h-8 text-[11px] font-bold flex items-center gap-1.5 shrink-0"
             >
-              <ClipboardList className="h-3 w-3" /> Request Assessment
+              <ClipboardList className="h-3 w-3" /> {isAr ? 'طلب تقييم' : 'Request Assessment'}
             </Button>
             {onSwitchToStore && (!isInzan || hasCompletedOrAssignedAssessment) && (
               <Button 
@@ -557,12 +560,12 @@ export default function MemberSessions({ client, onSwitchToStore }: { client: Cl
                 size="sm" 
                 className="h-8 text-[11px] font-bold border-primary/20 hover:border-primary/45 rounded-xl flex items-center gap-1.5 shrink-0 bg-background/50 shadow-sm"
               >
-                <ShoppingBag className="h-3 w-3" /> Buy Packages
+                <ShoppingBag className="h-3 w-3" /> {isAr ? 'شراء باقات' : 'Buy Packages'}
               </Button>
             )}
           </div>
         </div>
-        <p className="text-xs text-muted-foreground mt-0.5">View scheduled personal training sessions and manage your workouts.</p>
+        <p className="text-xs text-muted-foreground mt-0.5">{isAr ? 'عرض جلسات التدريب الشخصي المجدولة وإدارة مواعيدك.' : 'View scheduled personal training sessions and manage your workouts.'}</p>
       </div>
 
       {rescheduleSuccessMsg && (
@@ -874,7 +877,7 @@ export default function MemberSessions({ client, onSwitchToStore }: { client: Cl
       {/* Upcoming Sessions */}
       <div className="space-y-3">
         <h3 className="text-xs font-extrabold uppercase tracking-widest text-primary flex items-center gap-1.5">
-          <Calendar className="h-4 w-4 text-primary animate-pulse" /> Upcoming Sessions
+          <Calendar className="h-4 w-4 text-primary animate-pulse" /> {isAr ? 'الجلسات القادمة' : 'Upcoming Sessions'}
         </h3>
         {upcomingSessions.length > 0 ? (
           upcomingSessions.map(session => {

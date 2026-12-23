@@ -15,6 +15,7 @@ import { Label } from '@/components/ui/label';
 import { validateFutureFreezeStartDate } from '../utils/inzanCoachRules';
 import { getTenantId } from '../firebase';
 import { useAppContext } from '../context';
+import { useLanguage } from '../contexts/LanguageContext';
 
 export default function MemberPackages({ client, onSwitchToStore, onBookSession }: { 
   client: Client | null; 
@@ -22,6 +23,8 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
   onBookSession?: (pkg?: any) => void;
 }) {
   const { branding } = useAppContext();
+  const { language } = useLanguage();
+  const isAr = language === 'ar';
   const isInzan = React.useMemo(() => {
     const tid = getTenantId().toLowerCase();
     return tid.includes('inzan') || (branding?.companyName || '').toLowerCase().includes('inzan');
@@ -150,16 +153,16 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
               {pkg.status === 'Active' ? (
                 pkg.isOnHold ? (
                   <Badge className="bg-strike-green/10 text-strike-green hover:bg-strike-green/20 border-strike-green/20 text-[10px] flex items-center gap-1">
-                    <PauseCircle className="h-3 w-3" /> Hold
+                    <PauseCircle className="h-3 w-3" /> {isAr ? 'موقوفة' : 'Hold'}
                   </Badge>
                 ) : (
                   <Badge className="bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20 border-emerald-500/20 text-[10px] flex items-center gap-1">
-                    <PlayCircle className="h-3 w-3" /> Active
+                    <PlayCircle className="h-3 w-3" /> {isAr ? 'نشطة' : 'Active'}
                   </Badge>
                 )
               ) : (
                 <Badge variant="secondary" className="text-[10px] opacity-70">
-                  {pkg.status}
+                  {isAr ? (pkg.status === 'Expired' ? 'منتهية' : pkg.status === 'Hold' ? 'موقوفة' : pkg.status) : pkg.status}
                 </Badge>
               )}
             </div>
@@ -173,12 +176,12 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
                   className="h-7 text-[10px] bg-primary text-primary-foreground hover:bg-primary/90 gap-1 font-bold shadow-xs cursor-pointer"
                   onClick={() => onBookSession(pkg)}
                 >
-                  <Calendar className="h-3 w-3" /> Book Session
+                  <Calendar className="h-3 w-3" /> {isAr ? 'احجز حصة' : 'Book Session'}
                 </Button>
               )}
               {!(pendingRequests.some(r => r.packageId === pkg.id && r.type === 'freeze')) && (pkg.freezeCount || 0) === 0 && (
                 <div className="flex items-center gap-1.5">
-                  <Label className="text-[10px] text-muted-foreground whitespace-nowrap">Start:</Label>
+                  <Label className="text-[10px] text-muted-foreground whitespace-nowrap">{isAr ? 'البدء:' : 'Start:'}</Label>
                   <Input
                     type="date"
                     min={todayYmd}
@@ -198,10 +201,10 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
               >
                 <PauseCircle className="h-3 w-3" /> 
                 {pendingRequests.some(r => r.packageId === pkg.id && r.type === 'freeze') 
-                  ? 'Freeze Requested' 
+                  ? (isAr ? 'تم طلب التجميد' : 'Freeze Requested')
                   : (pkg.freezeCount || 0) > 0 
-                    ? 'Already Frozen' 
-                    : 'Request Freeze (7 Days)'}
+                    ? (isAr ? 'مجمدة مسبقاً' : 'Already Frozen')
+                    : (isAr ? 'طلب تجميد (7 أيام)' : 'Request Freeze (7 Days)')}
               </Button>
             </div>
           )}
@@ -210,19 +213,19 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
           {!isUnlimited && pkg.status === 'Active' && (
             <div className="space-y-2">
               <div className="flex justify-between text-xs font-semibold">
-                <span className="text-muted-foreground">Sessions Used</span>
+                <span className="text-muted-foreground">{isAr ? 'الحصص المستخدمة' : 'Sessions Used'}</span>
                 <span>{attended} / {total}</span>
               </div>
               <Progress value={progressPercent} className="h-2 bg-muted [&>div]:bg-primary" />
               <div className="flex justify-between text-[10px] text-muted-foreground font-mono">
-                <span>{remaining} sessions remaining</span>
+                <span>{isAr ? `متبقي ${remaining} حصة` : `${remaining} sessions remaining`}</span>
                 {daysRemaining !== null && (
                   <span className={daysRemaining <= 5 ? 'text-strike-green font-semibold' : ''}>
                     {isExpiredByDate 
-                      ? 'Expired' 
+                      ? (isAr ? 'منتهية' : 'Expired')
                       : daysRemaining === 0 
-                        ? 'Expires today' 
-                        : `${daysRemaining} days left`
+                        ? (isAr ? 'تنتهي اليوم' : 'Expires today')
+                        : (isAr ? `متبقي ${daysRemaining} يوم` : `${daysRemaining} days left`)
                     }
                   </span>
                 )}
@@ -239,15 +242,15 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
           {isUnlimited && pkg.status === 'Active' && (
             <div className="space-y-1 bg-emerald-500/5 border border-emerald-500/10 rounded-xl p-3 flex items-center justify-between">
               <div>
-                <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400">GT Membership Package</p>
-                <p className="text-[10px] text-muted-foreground mt-0.5">Access to unlimited group classes</p>
+                <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400">{isAr ? 'باقة تدريب جماعي (GT)' : 'GT Membership Package'}</p>
+                <p className="text-[10px] text-muted-foreground mt-0.5">{isAr ? 'دخول غير محدود للحصص الجماعية' : 'Access to unlimited group classes'}</p>
               </div>
               {daysRemaining !== null && (
                 <div className="text-right">
                   <p className="text-xs font-bold text-foreground">
-                    {isExpiredByDate ? 'Expired' : daysRemaining === 0 ? 'Today' : `${daysRemaining} days`}
+                    {isExpiredByDate ? (isAr ? 'منتهية' : 'Expired') : daysRemaining === 0 ? (isAr ? 'اليوم' : 'Today') : (isAr ? `${daysRemaining} يوم` : `${daysRemaining} days`)}
                   </p>
-                  <p className="text-[9px] text-muted-foreground">Remaining</p>
+                  <p className="text-[9px] text-muted-foreground">{isAr ? 'متبقي' : 'Remaining'}</p>
                 </div>
               )}
             </div>
@@ -267,9 +270,9 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
           {/* Past package details (Simplified) */}
           {pkg.status !== 'Active' && (
             <div className="flex justify-between text-xs text-muted-foreground border-t pt-2.5 font-medium">
-              <span>{isUnlimited ? 'Unlimited Membership' : `${total} Sessions Package`}</span>
+              <span>{isUnlimited ? (isAr ? 'عضوية غير محدودة' : 'Unlimited Membership') : (isAr ? `باقة ${total} حصة` : `${total} Sessions Package`)}</span>
               <span className="flex items-center gap-1">
-                <CheckCircle2 className="h-3.5 w-3.5 text-muted-foreground/60" /> Complete
+                <CheckCircle2 className="h-3.5 w-3.5 text-muted-foreground/60" /> {isAr ? 'مكتملة' : 'Complete'}
               </span>
             </div>
           )}
@@ -281,15 +284,15 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-300">
       <div>
-        <h2 className="text-xl font-bold tracking-tight">My Packages</h2>
-        <p className="text-xs text-muted-foreground mt-0.5">Track your memberships, training credits, and expiration dates.</p>
+        <h2 className="text-xl font-bold tracking-tight">{isAr ? 'باقاتي' : 'My Packages'}</h2>
+        <p className="text-xs text-muted-foreground mt-0.5">{isAr ? 'تابع عضوياتك ورصيد حصصك وتواريخ الانتهاء.' : 'Track your memberships, training credits, and expiration dates.'}</p>
       </div>
 
       {/* Pending Requests */}
       {!loadingPending && pendingRequests.length > 0 && (
         <div className="space-y-3 animate-in fade-in duration-300">
           <h3 className="text-xs font-extrabold uppercase tracking-widest text-muted-foreground flex items-center gap-1.5">
-            <Clock className="h-4 w-4 text-muted-foreground" /> Pending Package Requests
+            <Clock className="h-4 w-4 text-muted-foreground" /> {isAr ? 'طلبات الباقات المعلقة' : 'Pending Package Requests'}
           </h3>
           <div className="space-y-3">
             {pendingRequests.map((req) => (
@@ -327,7 +330,7 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
       {/* Active Packages */}
       <div className="space-y-3">
         <h3 className="text-xs font-extrabold uppercase tracking-widest text-primary flex items-center gap-1.5">
-          <Package className="h-4 w-4 text-primary" /> Active Subscriptions
+          <Package className="h-4 w-4 text-primary" /> {isAr ? 'الاشتراكات النشطة' : 'Active Subscriptions'}
         </h3>
         {activePkgs.length > 0 ? (
           <div className="space-y-3">
@@ -338,7 +341,7 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
                 variant="outline" 
                 className="w-full border-dashed border-primary/30 text-primary hover:bg-primary/5 flex items-center justify-center gap-2 h-11 rounded-xl text-xs font-bold uppercase tracking-wider"
               >
-                <ShoppingBag className="h-4 w-4" /> Buy Another Session Package
+                <ShoppingBag className="h-4 w-4" /> {isAr ? 'شراء باقة حصص جديدة' : 'Buy Another Session Package'}
               </Button>
             )}
           </div>
@@ -346,14 +349,14 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
           <Card className="border-dashed bg-muted/20">
             <CardContent className="py-8 flex flex-col items-center gap-4 text-center">
               <p className="text-muted-foreground text-xs italic">
-                No active packages found. Purchase or renew a package online or at the branch.
+                {isAr ? 'لا توجد باقات نشطة حالياً. قم بشراء أو تجديد باقة أونلاين أو في الفرع.' : 'No active packages found. Purchase or renew a package online or at the branch.'}
               </p>
               {onSwitchToStore && (
                 <Button 
                   onClick={onSwitchToStore}
                   className="bg-primary text-primary-foreground font-extrabold uppercase tracking-wider rounded-xl h-10 px-6 text-xs flex items-center gap-2 shadow-md shadow-primary/10"
                 >
-                  <ShoppingBag className="h-4 w-4" /> Shop Session Packages
+                  <ShoppingBag className="h-4 w-4" /> {isAr ? 'تصفح باقات الحصص' : 'Shop Session Packages'}
                 </Button>
               )}
             </CardContent>
@@ -364,7 +367,7 @@ export default function MemberPackages({ client, onSwitchToStore, onBookSession 
       {/* Package History */}
       {pastPkgs.length > 0 && (
         <div className="space-y-3">
-          <h3 className="text-xs font-extrabold uppercase tracking-widest text-muted-foreground">History</h3>
+          <h3 className="text-xs font-extrabold uppercase tracking-widest text-muted-foreground">{isAr ? 'السجل' : 'History'}</h3>
           <div className="space-y-3">
             {pastPkgs.map(renderPackageCard)}
           </div>

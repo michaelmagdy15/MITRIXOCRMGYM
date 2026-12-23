@@ -29,6 +29,7 @@ import { MemberAccountLinkCard } from './components/MemberAccountLinkCard';
 import { MemberBenefitsWallet } from '../components/member/MemberBenefitsWallet';
 import { SessionRatingDialog } from './components/SessionRatingDialog';
 import { getPreferredMemberCode } from '../constants';
+import { pickBestStrikeActivePackage } from '../utils/strikeActivePackage';
 import { resolveMemberPhotoUrl, getMemberPhotoFallbackUrl } from '../services/storageService';
 import { triggerHaptic } from '../utils/haptics';
 import { AppleBottomSheet } from './components/AppleBottomSheet';
@@ -106,10 +107,7 @@ function calculateStreak(records: { date: string }[]): { current: number; best: 
 const getClientTierBadge = (client?: Client | null): string => {
   if (!client) return 'Adult';
   const packages: any[] = Array.isArray(client.packages) ? client.packages : [];
-  const activePackage = packages.find((pkg) => {
-    const status = String(pkg?.status || '').toLowerCase();
-    return status !== 'expired' && status !== 'inactive' && status !== 'cancelled';
-  }) || packages[0];
+  const activePackage = pickBestStrikeActivePackage(packages) || packages[0];
   const raw = [
     activePackage?.tier,
     activePackage?.category,
@@ -606,40 +604,40 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
         ) : (
           <Calendar className="h-5 w-5 text-foreground" />
         ), 
-        label: 'Bookings', 
+        label: isAr ? 'الحجوزات' : 'Bookings', 
         action: () => onNavigate?.('booking'),
       },
       { 
         icon: <Lock className="h-5 w-5 text-foreground" />, 
-        label: 'Locker', 
+        label: isAr ? 'الخزنة' : 'Locker', 
         action: () => onNavigate?.('locker'),
         lockerRequired: true
       },
       { 
         icon: <Coins className="h-5 w-5 text-foreground" />, 
-        label: 'Wallet', 
+        label: isAr ? 'المحفظة' : 'Wallet', 
         action: () => onNavigate?.('wallet'),
         walletRequired: true
       },
       { 
         icon: <Trophy className="h-5 w-5 text-foreground" />, 
-        label: 'Progress', 
+        label: isAr ? 'التقدم' : 'Progress', 
         action: () => onNavigate?.('profile-progress'),
         pointsRequired: true
       },
       { 
         icon: <User className="h-5 w-5 text-foreground" />, 
-        label: 'Profile', 
+        label: isAr ? 'حسابي' : 'Profile', 
         action: () => onNavigate?.('profile'),
       },
     ];
     return list.filter(item => {
       if ((item as any).lockerRequired && features.locker === false && !isInzan) return false;
       if (item.walletRequired && features.wallet === false) return false;
-      if (item.pointsRequired && features.pointsSystem === false) return false;
+      if (item.pointsRequired && (features.pointsSystem === false || isStrike)) return false;
       return true;
     });
-  }, [features, onNavigate, onSwitchToStore, isStrike, isInzan]);
+  }, [features, onNavigate, onSwitchToStore, isStrike, isInzan, isAr]);
 
   if (!client) {
     return (
@@ -704,10 +702,12 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
           <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1.5 font-medium">
             <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" />
             {client.sessionsRemaining === 'unlimited'
-              ? 'Unlimited sessions active'
+              ? (isAr ? 'حصص غير محدودة فعّالة' : 'Unlimited sessions active')
               : Number(client.sessionsRemaining || 0) > 0
-              ? `${client.sessionsRemaining} session${Number(client.sessionsRemaining) === 1 ? '' : 's'} available`
-              : 'No active sessions'}
+              ? (isAr
+                  ? `${client.sessionsRemaining} حصة متاحة`
+                  : `${client.sessionsRemaining} session${Number(client.sessionsRemaining) === 1 ? '' : 's'} available`)
+              : (isAr ? 'لا توجد حصص فعّالة' : 'No active sessions')}
           </p>
         </div>
 
@@ -720,7 +720,9 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
               : 'bg-muted text-muted-foreground border-border'
           }`}
         >
-          {client.status || 'Active'}
+          {isAr
+            ? (client.status === 'Active' ? 'نشط' : client.status === 'Nearly Expired' ? 'ينتهي قريباً' : client.status === 'Expired' ? 'منتهي' : client.status === 'Hold' ? 'موقوف مؤقتاً' : (client.status || 'نشط'))
+            : (client.status || 'Active')}
         </Badge>
       </div>
 
@@ -1075,7 +1077,7 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
                 className="w-full h-9 rounded-xl text-xs font-bold bg-primary text-primary-foreground hover:bg-primary/90"
                 onClick={() => onNavigate?.('booking')}
               >
-                <Calendar className="h-3.5 w-3.5 mr-1.5" /> View Class Schedule & Book
+                <Calendar className="h-3.5 w-3.5 mr-1.5" /> {isAr ? 'عرض جدول الحصص والحجز' : 'View Class Schedule & Book'}
               </Button>
             </div>
           </CardContent>
@@ -1086,16 +1088,16 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
       <div className="flex items-center gap-2 flex-wrap">
         <div className="flex items-center gap-1.5 bg-card border border-border/60 text-foreground px-3 py-1 rounded-full text-xs font-semibold shadow-xs">
           <Flame className="h-3.5 w-3.5 text-amber-500" />
-          <span>{streak.current} Day Streak</span>
+          <span>{isAr ? `سلسلة ${streak.current} يوم` : `${streak.current} Day Streak`}</span>
         </div>
         <div className="flex items-center gap-1.5 bg-card border border-border/60 text-foreground px-3 py-1 rounded-full text-xs font-semibold shadow-xs">
           <Activity className="h-3.5 w-3.5 text-emerald-500" />
-          <span>{totalCheckIns} Total Visits</span>
+          <span>{isAr ? `${totalCheckIns} زيارة إجمالية` : `${totalCheckIns} Total Visits`}</span>
         </div>
         {streak.best > 0 && (
           <div className="flex items-center gap-1.5 bg-card border border-border/60 text-muted-foreground px-3 py-1 rounded-full text-xs font-medium shadow-xs">
             <Star className="h-3.5 w-3.5 text-amber-400" />
-            <span>Best: {streak.best}d</span>
+            <span>{isAr ? `الأفضل: ${streak.best}ي` : `Best: ${streak.best}d`}</span>
           </div>
         )}
       </div>
@@ -1158,16 +1160,18 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
                 className="flex-1 h-9 rounded-xl text-xs font-bold"
                 onClick={() => onNavigate?.('booking-pt')}
               >
-                <Calendar className="h-3.5 w-3.5 mr-1.5" /> Book PT Session
+                <Calendar className="h-3.5 w-3.5 mr-1.5" /> {isAr ? 'احجز حصة خاصة' : 'Book PT Session'}
               </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-9 rounded-xl text-xs font-bold"
-                onClick={() => onNavigate?.('workouts')}
-              >
-                <Dumbbell className="h-3.5 w-3.5 mr-1.5" /> Workouts
-              </Button>
+              {!isStrike && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-9 rounded-xl text-xs font-bold"
+                  onClick={() => onNavigate?.('workouts')}
+                >
+                  <Dumbbell className="h-3.5 w-3.5 mr-1.5" /> {isAr ? 'التمارين' : 'Workouts'}
+                </Button>
+              )}
               {assignedCoachProfile.phone && (
                 <Button
                   size="sm"
@@ -1184,8 +1188,8 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
         </Card>
       )}
 
-      {/* ─── Coach Assigned Workout Quick Card ─── */}
-      {assignedWorkouts.length > 0 && (
+      {/* ─── Coach Assigned Workout Quick Card (Hidden on Strike until rollout) ─── */}
+      {!isStrike && assignedWorkouts.length > 0 && (
         <Card className="border border-primary/40 bg-gradient-to-br from-primary/10 via-card to-background rounded-2xl shadow-xs overflow-hidden">
           <CardHeader className="pb-2">
             <SectionHeader
@@ -1712,20 +1716,22 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
         {/* Sessions Card */}
         <div className="p-3.5 bg-card border border-border/60 rounded-2xl flex flex-col justify-between h-[96px] shadow-xs">
           <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-[10px] font-semibold uppercase tracking-wider">Sessions</span>
+            <span className="text-[10px] font-semibold uppercase tracking-wider">{isAr ? 'الحصص' : 'Sessions'}</span>
             <Sparkles className="h-3.5 w-3.5 text-muted-foreground" />
           </div>
           <div>
             {client.sessionsRemaining === 'unlimited' ? (
-              <p className="text-xl font-bold font-mono text-emerald-500">Unlimited</p>
+              <p className="text-xl font-bold font-mono text-emerald-500">{isAr ? 'غير محدود' : 'Unlimited'}</p>
             ) : (
               <p className="text-2xl font-bold font-mono text-foreground tracking-tight">
                 {client.sessionsRemaining ?? 0}
-                <span className="text-xs font-normal text-muted-foreground font-sans ml-1">left</span>
+                <span className="text-xs font-normal text-muted-foreground font-sans ml-1">{isAr ? 'متبقي' : 'left'}</span>
               </p>
             )}
             <p className="text-[10px] text-muted-foreground font-medium mt-0.5">
-              {Number(client.sessionsRemaining || 0) > 0 ? 'Ready to book' : 'Needs renewal'}
+              {client.sessionsRemaining === 'unlimited' || Number(client.sessionsRemaining || 0) > 0
+                ? (isAr ? 'جاهز للحجز' : 'Ready to book')
+                : (isAr ? 'يحتاج تجديد' : 'Needs renewal')}
             </p>
           </div>
         </div>
@@ -1733,16 +1739,16 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
         {/* Streak Card */}
         <div className="p-3.5 bg-card border border-border/60 rounded-2xl flex flex-col justify-between h-[96px] shadow-xs">
           <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-[10px] font-semibold uppercase tracking-wider">Streak</span>
+            <span className="text-[10px] font-semibold uppercase tracking-wider">{isAr ? 'السلسلة' : 'Streak'}</span>
             <Flame className="h-3.5 w-3.5 text-amber-500" />
           </div>
           <div>
             <p className="text-2xl font-bold font-mono text-foreground tracking-tight">
               {streak.current}
-              <span className="text-xs font-normal text-muted-foreground font-sans ml-1">days</span>
+              <span className="text-xs font-normal text-muted-foreground font-sans ml-1">{isAr ? 'يوم' : 'days'}</span>
             </p>
             <p className="text-[10px] text-muted-foreground font-medium mt-0.5">
-              Best record: {streak.best} days
+              {isAr ? `الأفضل: ${streak.best} يوم` : `Best record: ${streak.best} days`}
             </p>
           </div>
         </div>
@@ -1750,7 +1756,7 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
         {/* Last Check-in Card */}
         <div className="p-3.5 bg-card border border-border/60 rounded-2xl flex flex-col justify-between h-[96px] shadow-xs">
           <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-[10px] font-semibold uppercase tracking-wider">Last Visit</span>
+            <span className="text-[10px] font-semibold uppercase tracking-wider">{isAr ? 'آخر زيارة' : 'Last Visit'}</span>
             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
           </div>
           <div>
@@ -1848,6 +1854,9 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
 
 
 
+      {/* ─── Personal Records & Recent Fitness Logs (Hidden on Strike until rollout) ─── */}
+      {!isStrike && (
+        <>
       {/* ─── Personal Records (PRs) ─── */}
       {prsList.length > 0 && (
         <div className="space-y-3">
@@ -1934,6 +1943,8 @@ export default function MemberHome({ client, linkedClients, onSelectClient, onSw
           </Card>
         )}
       </div>
+        </>
+      )}
 
       {/* ─── Club Announcement Pop-Up Modal ─── */}
       <Dialog 
