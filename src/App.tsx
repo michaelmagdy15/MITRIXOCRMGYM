@@ -1233,22 +1233,9 @@ function AppContent() {
     memberPortalInitialTab,
   ]);
 
-  // Merge Call Center into Sales on INZAN: redirect any old ?tab=call-center links cleanly
-  React.useEffect(() => {
-    if (isInzan && activeTab === 'call-center') {
-      openSalesHubSection('calls');
-      setIsSalesSidebarExpanded(true);
-    }
-  }, [isInzan, activeTab, openSalesHubSection]);
-
-  React.useEffect(() => {
-    if (isInzan && activeTab === 'leads') {
-      setIsSalesSidebarExpanded(true);
-    }
-  }, [isInzan, activeTab]);
-
   const navigateToTab = React.useCallback((tabId: string) => {
-    if (isInzan && tabId === 'call-center') {
+    const inzanTenant = getTenantId().toLowerCase().includes('inzan');
+    if (inzanTenant && tabId === 'call-center') {
       preloadTab('leads');
       clearHeaderSearch();
       openSalesHubSection('calls');
@@ -1261,10 +1248,10 @@ function AppContent() {
     if (tabId === 'dashboard') {
       setDashboardResetNonce((n) => n + 1);
     }
-    if (isInzan && tabId === 'leads') {
+    if (inzanTenant && tabId === 'leads') {
       setIsSalesSidebarExpanded(true);
     }
-  }, [isInzan, setActiveTab, clearHeaderSearch, openSalesHubSection]);
+  }, [setActiveTab, clearHeaderSearch, openSalesHubSection]);
 
   const openLockersForMember = React.useCallback((cid?: string) => {
     if (cid) setLockerPreselectClientId(cid);
@@ -1427,6 +1414,20 @@ function AppContent() {
     const tenantId = getTenantId();
     return tenantId.toLowerCase().includes('inzan') || (branding?.companyName || '').toLowerCase().includes('inzan');
   }, [branding?.companyName]);
+
+  // Merge Call Center into Sales on INZAN: redirect any old ?tab=call-center links cleanly
+  React.useEffect(() => {
+    if (isInzan && activeTab === 'call-center') {
+      openSalesHubSection('calls');
+      setIsSalesSidebarExpanded(true);
+    }
+  }, [isInzan, activeTab, openSalesHubSection]);
+
+  React.useEffect(() => {
+    if (isInzan && activeTab === 'leads') {
+      setIsSalesSidebarExpanded(true);
+    }
+  }, [isInzan, activeTab]);
 
   const toggleSidebar = () => {
     setIsSidebarCollapsed(prev => {
