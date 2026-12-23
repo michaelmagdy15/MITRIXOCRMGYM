@@ -1,16 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
   approver,
+  autoMapCrmStaffToSeats,
   buildPlanFromDraft,
   canDelegate,
   createInitialOpsState,
   createPlanDraft,
+  createProductionOpsState,
   escLevel,
   fromTask,
   layoutPlan,
   mapStaffMemberToOpsRole,
   mergeLiveD1Docs,
+  mergeLiveDriveDocs,
   onDuty,
+  resolveRoleForSignedInUser,
 } from '../../src/ops/opsPrototypeEngine';
 import type { StaffMember } from '../../shared/types';
 
@@ -113,5 +117,65 @@ describe('opsPrototypeEngine', () => {
     ]);
     expect(merged.length).toBe(initialCount + 1);
     expect(merged.find((d) => d.t === 'New SOP 2027')?.c).toBe('SOPs');
+  });
+
+  it('builds a zero-mock production state with live CRM staff seat mapping and Drive Vault docs', () => {
+    const crmStaff = [
+      { uid: 'u-fady', name: 'Fady', email: 'fady@inzanathletics.com', role: 'crm_admin', jobTitle: 'CEO', department: 'Executive', staffId: 'STAFF-005', coachId: null, phone: null },
+      { uid: 'u-khaled', name: 'Khaled Afiifi', email: 'khaled@inzan.com', role: 'super_admin', jobTitle: 'General Manager', department: 'Executive', staffId: 'STAFF-009', coachId: null, phone: null },
+      { uid: 'redgits-rep-khaled-afifi', name: 'Khaled Afifi', email: 'khaled-afifi@inzanathletics.com', role: 'crm_admin', jobTitle: 'General Manager', department: 'Executive', staffId: 'STAFF-008', coachId: null, phone: null },
+      { uid: 'u-amr', name: 'Amr Hamdy', email: 'amr-hamdy@inzanathletics.com', role: 'admin', jobTitle: 'Financial Manager', department: 'Finance', staffId: 'STAFF-002', coachId: null, phone: null },
+      { uid: 'u-ahmed', name: 'Ahmed Tarek', email: 'ahmedtarek@inzan.com', role: 'fitness_manager', jobTitle: 'Fitness Manager', department: 'Fitness', staffId: null, coachId: 'COACH-009', phone: null },
+      { uid: 'u-adel', name: 'Abdelrhman Adel', email: 'a.adel@inzan.com', role: 'rep', jobTitle: 'Assistant Sales Manager', department: 'Sales', staffId: 'STAFF-001', coachId: null, phone: null },
+    ];
+    const driveDocs = [
+      { id: 'd1', title: 'Emailing Experience Department Manual.pdf', category: 'Documentation Manuals', department: 'Experience', externalUrl: 'https://drive.google.com/file/d/123/view', sensitivity: 'public_staff' },
+      { id: 'd2', title: 'Confidential Exec Plan', category: 'Plans', department: 'Executive', externalUrl: 'https://drive.google.com/file/d/456/view', sensitivity: 'executive' },
+    ];
+    const state = createProductionOpsState(NOW, driveDocs, crmStaff);
+
+    // Zero mock sample records
+    expect(state.tasks.length).toBe(0);
+    expect(state.meets.length).toBe(0);
+    expect(state.calls.length).toBe(0);
+    expect(state.plans.length).toBe(0);
+    expect(state.threads.length).toBe(0);
+    expect(state.docs.some((d) => d.u.includes('claude.ai'))).toBe(false);
+
+    // Real Handbook schedules + today's live runs
+    expect(state.auto.length).toBe(24);
+    expect(state.runs.length).toBeGreaterThan(0);
+
+    // Real Drive docs mapped with proper categories and visibility
+    expect(state.docs.length).toBe(2);
+    expect(state.docs[0].t).toBe('Emailing Experience Department Manual');
+    expect(state.docs[0].c).toBe('Manuals');
+    expect(state.docs[1].only).toBe('upper');
+
+    // Real CRM staff mapped cleanly (preferring non-legacy khaled@inzan.com UID)
+    expect(state.seatAssignments?.CEO?.email).toBe('fady@inzanathletics.com');
+    expect(state.seatAssignments?.['General Manager']?.email).toBe('khaled@inzan.com');
+    expect(state.seatAssignments?.['Financial Manager']?.email).toBe('amr-hamdy@inzanathletics.com');
+    expect(state.seatAssignments?.['Fitness Manager']?.coachId).toBe('COACH-009');
+    expect(state.seatAssignments?.['Assistant Sales Manager']?.staffId).toBe('STAFF-001');
+
+    // resolveRoleForSignedInUser respects custom seat assignments
+    const customSeats = autoMapCrmStaffToSeats(crmStaff);
+    customSeats['Operations Manager'] = { uid: 'u-simary', name: 'Abdelrahman Simary', email: 'simary@inzan.com' };
+    const simaryStaff: StaffMember = {
+      id: 's-sim',
+      firebaseUid: 'u-simary',
+      email: 'simary@inzan.com',
+      fullName: 'Abdelrahman Simary',
+      department: 'Experience',
+      jobTitle: 'Front Desk',
+      supervisorTitle: 'Experience Manager',
+      roleLevel: 'staff',
+      active: true,
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    expect(resolveRoleForSignedInUser(simaryStaff, customSeats)).toBe('Operations Manager');
+    expect(mergeLiveDriveDocs([], driveDocs).length).toBe(2);
   });
 });

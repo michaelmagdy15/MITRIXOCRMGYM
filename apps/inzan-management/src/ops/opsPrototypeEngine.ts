@@ -6,6 +6,28 @@ export interface LiveD1DocSummary {
   category: string;
   department: string;
   externalUrl: string;
+  sensitivity?: string;
+  source?: 'drive' | 'd1';
+}
+
+export interface CrmStaffEntry {
+  uid: string;
+  name: string;
+  email: string;
+  role: string;
+  jobTitle: string | null;
+  department: string | null;
+  staffId: string | null;
+  coachId: string | null;
+  phone: string | null;
+}
+
+export interface SeatAssignment {
+  uid: string;
+  name: string;
+  email: string;
+  staffId?: string | null;
+  coachId?: string | null;
 }
 
 export const WHO = [
@@ -324,6 +346,7 @@ export interface OpsState {
   esc: Record<OpsEscLane, Array<number | null>>;
   threads: OpsThread[];
   calls: OpsCall[];
+  seatAssignments?: Partial<Record<OpsRoleName, SeatAssignment>>;
 }
 
 export interface OpsWatchItem {
@@ -1002,6 +1025,248 @@ export function mergeLiveD1Docs(docs: OpsDoc[], liveDocs: LiveD1DocSummary[] = [
     });
   }
   return extras.length ? [...docs, ...extras] : docs;
+}
+
+function mapDriveCategory(rawCategory: string): OpsDocCat {
+  const lower = (rawCategory || '').toLowerCase();
+  if (lower.includes('manual') || lower.includes('handbook') || lower.includes('brand')) return 'Manuals';
+  if (lower.includes('sop') || lower.includes('system') || lower.includes('process') || lower.includes('checklist')) return 'SOPs';
+  if (lower.includes('plan') || lower.includes('strategy') || lower.includes('roadmap') || lower.includes('target')) return 'Plans';
+  if (lower.includes('report') || lower.includes('review') || lower.includes('audit') || lower.includes('kpi') || lower.includes('finance')) return 'Reports';
+  return 'Commons';
+}
+
+function mapDriveAccess(rawSensitivity?: string): OpsDoc['only'] {
+  const lower = (rawSensitivity || '').toLowerCase();
+  if (lower === 'executive' || lower === 'restricted' || lower === 'confidential') return 'upper';
+  if (lower === 'manager') return 'manager';
+  if (lower === 'department') return 'dept';
+  return 'all';
+}
+
+function mapDriveDept(rawDept: string): string {
+  const lower = (rawDept || '').toLowerCase();
+  if (lower.includes('financ')) return 'Finance';
+  if (lower.includes('market')) return 'Marketing';
+  if (lower.includes('sales')) return 'Sales';
+  if (lower.includes('experien') || lower.includes('reception')) return 'Experience';
+  if (lower.includes('operat') || lower.includes('facilit') || lower.includes('maint')) return 'Operations';
+  if (lower.includes('fitness') || lower.includes('coach') || lower.includes('sgf')) return 'Fitness';
+  if (lower.includes('exec') || lower.includes('manag') || lower.includes('admin') || lower.includes('legal')) return 'Management';
+  return 'All';
+}
+
+export function mergeLiveDriveDocs(existingDocs: OpsDoc[], liveDocs: LiveD1DocSummary[] = []): OpsDoc[] {
+  if (!liveDocs.length) return existingDocs;
+  const seenUrls = new Set(existingDocs.map((d) => d.u));
+  const extras: OpsDoc[] = [];
+  for (const ld of liveDocs) {
+    if (!ld.externalUrl || !/^https:\/\//.test(ld.externalUrl)) continue;
+    if (seenUrls.has(ld.externalUrl)) continue;
+    seenUrls.add(ld.externalUrl);
+    extras.push({
+      t: ld.title.replace(/\.pdf$/i, '').replace(/\.docx?$/i, '').trim() || ld.title,
+      c: mapDriveCategory(`${ld.category} ${ld.title}`),
+      d: mapDriveDept(ld.department),
+      u: ld.externalUrl,
+      only: mapDriveAccess(ld.sensitivity),
+      source: 'd1',
+    });
+  }
+  return extras.length ? [...existingDocs, ...extras] : existingDocs;
+}
+
+export function autoMapCrmStaffToSeats(crmStaff: CrmStaffEntry[]): Partial<Record<OpsRoleName, SeatAssignment>> {
+  const seats: Partial<Record<OpsRoleName, SeatAssignment>> = {};
+  const toSeat = (s: CrmStaffEntry): SeatAssignment => ({
+    uid: s.uid,
+    name: s.name.replace(/\bMicheal Magdy\b/gi, 'Michael Magdy'),
+    email: s.email.toLowerCase(),
+    staffId: s.staffId,
+    coachId: s.coachId,
+  });
+
+  // Prefer non-legacy Firebase UID accounts over redgits-rep-* placeholders when titles collide
+  const sorted = [...crmStaff].sort((a, b) => {
+    const aLegacy = a.uid.startsWith('redgits-') ? 1 : 0;
+    const bLegacy = b.uid.startsWith('redgits-') ? 1 : 0;
+    return aLegacy - bLegacy;
+  });
+
+  const used = new Set<string>();
+  const assign = (role: OpsRoleName, pred: (s: CrmStaffEntry) => boolean) => {
+    if (seats[role]) return;
+    const match = sorted.find((s) => !used.has(s.uid) && pred(s));
+    if (match) {
+      seats[role] = toSeat(match);
+      used.add(match.uid);
+    }
+  };
+
+  assign('CEO', (s) => (s.jobTitle || '').toLowerCase() === 'ceo' || s.email.toLowerCase() === 'fady@inzanathletics.com');
+  assign('General Manager', (s) => s.email.toLowerCase() === 'khaled@inzan.com' || (s.jobTitle || '').toLowerCase() === 'general manager');
+  assign('Financial Manager', (s) => (s.jobTitle || '').toLowerCase().includes('financial manager'));
+  assign('Fitness Manager', (s) => (s.jobTitle || '').toLowerCase().includes('fitness manager') || s.role === 'fitness_manager');
+  assign('Marketing Manager', (s) => (s.jobTitle || '').toLowerCase().includes('marketing manager'));
+  assign('Operations Manager', (s) => (s.jobTitle || '').toLowerCase().includes('operations manager'));
+  assign('Experience Manager', (s) => (s.jobTitle || '').toLowerCase().includes('experience manager'));
+  assign('Assistant Sales Manager', (s) => (s.jobTitle || '').toLowerCase().includes('assistant sales manager'));
+  assign('Sales Manager', (s) => (s.jobTitle || '').toLowerCase() === 'sales manager' && s.email.toLowerCase() !== 'transfer@inzan.com');
+  assign('Assistant Fitness Manager', (s) => (s.jobTitle || '').toLowerCase().includes('assistant fitness manager'));
+  assign('Head Coach', (s) => (s.jobTitle || '').toLowerCase().includes('head coach'));
+  assign('Assistant Operations Manager', (s) => (s.jobTitle || '').toLowerCase().includes('assistant operations manager'));
+  assign('Floor Manager 1', (s) => (s.jobTitle || '').toLowerCase().includes('floor manager i') || (s.jobTitle || '').toLowerCase().includes('floor manager 1'));
+  assign('Floor Manager 2', (s) => (s.jobTitle || '').toLowerCase().includes('floor manager ii') || (s.jobTitle || '').toLowerCase().includes('floor manager 2'));
+
+  return seats;
+}
+
+export function resolveRoleForSignedInUser(
+  user: StaffMember | null,
+  seatAssignments?: Partial<Record<OpsRoleName, SeatAssignment>>
+): OpsRoleName {
+  if (user && seatAssignments) {
+    const uEmail = (user.email || '').trim().toLowerCase();
+    for (const role of WHO) {
+      const seat = seatAssignments[role];
+      if (!seat) continue;
+      if (seat.email.toLowerCase() === uEmail || (user.firebaseUid && seat.uid === user.firebaseUid)) {
+        return role;
+      }
+    }
+  }
+  return mapStaffMemberToOpsRole(user);
+}
+
+export function formatSeatPerson(
+  role: OpsRoleName,
+  seatAssignments?: Partial<Record<OpsRoleName, SeatAssignment>>
+): { display: string; personName: string | null; email: string | null } {
+  const seat = seatAssignments?.[role];
+  if (!seat) {
+    return { display: role, personName: null, email: null };
+  }
+  return {
+    display: `${seat.name} (${role})`,
+    personName: seat.name,
+    email: seat.email,
+  };
+}
+
+/**
+ * Builds a clean, zero-mock production state backed by real Google Drive documents,
+ * real active INZAN CRM staff seat assignments, the 24 real INZAN Handbook schedules,
+ * and today's live automated runs.
+ */
+export function createProductionOpsState(
+  now: string = getTodayIsoLocal(),
+  driveDocs: LiveD1DocSummary[] = [],
+  crmStaff: CrmStaffEntry[] = []
+): OpsState {
+  const currentMonthLabel = dt(now).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+  const del: Record<string, Record<string, boolean>> = Object.fromEntries(
+    WHO.map((a) => [
+      a,
+      Object.fromEntries(
+        WHO.map((b) => [
+          b,
+          a !== b &&
+            b !== 'CEO' &&
+            (b !== 'General Manager' || a === 'CEO') &&
+            lev(a) < 2 &&
+            (lev(b) < 2 || lev(a) === 0 || TEAM[b][1] === a),
+        ])
+      ),
+    ])
+  );
+  const app = Object.fromEntries(APP_RULES.map((r) => [r[0], r[3]])) as Record<string, OpsRoleName>;
+  const auto: OpsAutoRule[] = [
+    makeAuto('Opening checklist', 'Checklist', 'Operations Manager', 'Every day', 0, '06:55', 0, ['Panels and AC on', 'IT and sound working', 'Club clean', 'Team in uniform', 'Stock in place', 'Music on, doors open'], 'Handbook'),
+    makeAuto('Manager on duty checklist', 'Checklist', 'Whoever is on duty', 'Every day', 0, 'end of shift', 0, ['Review previous handover', 'Check staff attendance', "Review the day's schedule", 'Review VIP visits, tours and events', 'Inspect reception', 'Inspect gym floor', 'Inspect locker rooms', 'Inspect premium facilities', 'Check equipment and cleanliness', 'Check temperature, air and music', 'Check safety and emergency readiness', 'Review maintenance issues', 'Regular floor walks', 'Check reception and locker rooms', 'Check housekeeping', 'Check staff standards', 'Interact with members', 'Identify unhappy clients', 'Monitor equipment and safety', 'Support sales and tours', 'Follow up on maintenance', 'Address staff issues', 'Document incidents', 'Monitor peak periods', 'Final facility inspection', 'Confirm open maintenance issues', 'Review incidents and complaints', 'Review staff issues', 'Review VIP follow-ups', 'Review commercial opportunities', 'Complete MOD report', 'Conduct formal handover', 'Confirm urgent issues have owners', 'Confirm facility meets closing standard'], 'Handbook'),
+    makeAuto('Closing checklist', 'Checklist', 'Operations Manager', 'Every day', 0, 'midnight', 0, ['Music and AC off', 'Club locked, night shift let in'], 'Handbook'),
+    makeAuto('Night deep cleaning', 'Checklist', 'Whoever leads the night shift', 'Every day', 0, 'opening', 0, ['Floors and equipment cleaned', 'Locker rooms and wet areas cleaned', 'Damage and faults written down', 'Club ready to open'], 'Proposed', 'Operations Manager'),
+    makeAuto('Daily numbers on the master dashboard', 'Update', 'Financial Manager', 'Every day', 0, '', 0, ['Revenue entered', 'Costs entered'], 'Handbook', 'CEO'),
+    makeAuto('Cardio inspection and deep clean', 'Audit', 'Operations Manager', 'Every week', 1, '', 1, ['Every cardio machine inspected', 'Faulty machines marked out of use', 'Deep clean finished'], 'Handbook'),
+    makeAuto('Equipment, HVAC and supplies audit', 'Audit', 'Operations Manager', 'Every month', 20, '', 3, ['Strength equipment checked', 'HVAC serviced', 'Supplies restocked'], 'Handbook'),
+    makeAuto('Session and class attendance review', 'Review', 'Fitness Manager', 'Every week', 1, '', 1, ['Session completion against 97%', 'Class attendance against 75%', 'Actions noted'], 'Proposed'),
+    makeAuto('Complaints review', 'Review', 'Experience Manager', 'Every week', 0, '', 1, ['Every complaint has an owner', 'Resolved within 24 hours, or explained', 'Members followed up'], 'Proposed'),
+    makeAuto('Content schedule update', 'Update', 'Marketing Manager', 'Every week', 1, '', 1, ['Last week checked', 'This week confirmed'], 'Proposed'),
+    makeAuto('Weekly lead report', 'Report', 'Sales Manager', 'Every week', 0, '', 0, ['Leads by source', 'Tours and show rate', 'New memberships'], 'Proposed'),
+    makeAuto('Performance reviews', 'Review', 'General Manager', 'Every month', 12, '', 5, ['Reviews written', 'Reviews shared'], 'Proposed', 'CEO'),
+    makeAuto('Mid-month check of department plans', 'Review', 'General Manager', 'Every month', 15, '', 2, ['KPI results entered', 'Departments behind target have an action'], 'Handbook', 'CEO'),
+    makeAuto('Monthly report', 'Report', 'Financial Manager', 'Every month', 5, '', 0, ['Month closed', 'Result against budget', 'Corrective actions'], 'Handbook', 'CEO'),
+    makeAuto('Walk the club and speak with members', 'Daily task', 'General Manager', 'Every day', 0, '', 0, ['Visible on the floor today'], 'Handbook', 'CEO'),
+    makeAuto('Follow up failed payments', 'Daily task', 'Financial Manager', 'Every day', 0, '', 0, ['Every failed payment contacted, 10 or fewer open each month'], 'Handbook', 'CEO'),
+    makeAuto('Reply to comments and messages', 'Daily task', 'Marketing Manager', 'Every day', 0, '', 0, ['Nothing left open overnight'], 'Proposed'),
+    makeAuto('Watch sessions and correct coaching', 'Daily task', 'Fitness Manager', 'Every day', 0, '', 0, ['Sessions watched, coaches corrected'], 'Proposed'),
+    makeAuto('Check locker rooms and floors', 'Daily task', 'Operations Manager', 'Every day', 0, '', 0, ['Clean at every check'], 'Handbook'),
+    makeAuto('Follow up every open lead', 'Daily task', 'Sales Manager', 'Every day', 0, '', 0, ['Every follow-up due today is done'], 'Handbook'),
+    makeAuto('Answer member questions', 'Daily task', 'Experience Manager', 'Every day', 0, '', 0, ['Answered within 15 minutes'], 'Handbook'),
+    makeAuto('Schedule change requests', 'Review', 'General Manager', 'Every week', 4, '', 1, ['Every request answered', 'Asked for one week ahead'], 'Proposed', 'CEO'),
+    makeAuto('Payments due', 'Update', 'Financial Manager', 'Every week', 4, '', 1, ['Collection against 98%', 'Unpaid members contacted'], 'Proposed', 'CEO'),
+    makeAuto('Coach certifications', 'Audit', 'Fitness Manager', 'Every month', 1, '', 5, ['Every coach certified', 'Renewals due next month booked'], 'Proposed'),
+  ];
+  auto[1].duty = [0, 1];
+  auto[1].heads = { '0': 'Start of shift', '12': 'During shift', '24': 'End of shift' };
+  const nightClean = auto.find((r) => r.t === 'Night deep cleaning');
+  if (nightClean) nightClean.duty = [2];
+
+  const state: OpsState = {
+    tasks: [],
+    meets: [],
+    notes: [],
+    plans: [],
+    reviews: WHO.filter((p) => TEAM[p][1]).map((p) => ({
+      p,
+      m: currentMonthLabel,
+      st: 'Not started',
+      score: '',
+      good: '',
+      next: '',
+    })),
+    docs: mergeLiveDriveDocs([], driveDocs),
+    del,
+    app,
+    auto,
+    duty: {},
+    runs: [],
+    esc: {
+      High: [-3, 0, 1, 2, 3],
+      Normal: [-2, 0, 1, 3, 7],
+      Low: [-1, 0, 2, 5, 10],
+      Automated: [null, 0, 1, 2, 7],
+    },
+    threads: [],
+    calls: [],
+    seatAssignments: autoMapCrmStaffToSeats(crmStaff),
+  };
+
+  spawnRuns(state, now);
+
+  const byOwner: Record<string, OpsAutoRun[]> = {};
+  state.runs
+    .filter((x) => x.d === now)
+    .forEach((x) => {
+      const o = getRule(state, x).owner;
+      (byOwner[o] ??= []).push(x);
+    });
+  for (const [p, arr] of Object.entries(byOwner)) {
+    if (!WHO.includes(p as OpsRoleName)) continue;
+    state.notes.unshift({
+      to: p as OpsRoleName,
+      s: `Today: ${arr.length} automated task${arr.length > 1 ? 's' : ''}`,
+      b: arr
+        .map((x) => {
+          const r = getRule(state, x);
+          return r.t + (r.at ? ', by ' + r.at : x.due > now ? ', due ' + dayLabel(x.due) : '');
+        })
+        .join('\n'),
+      d: now,
+      fresh: true,
+    });
+  }
+
+  return state;
 }
 
 export function createInitialOpsState(now: string = getTodayIsoLocal(), liveDocs: LiveD1DocSummary[] = []): OpsState {

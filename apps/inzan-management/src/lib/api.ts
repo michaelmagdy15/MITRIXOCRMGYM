@@ -654,6 +654,26 @@ export const api = {
       version: number;
       updatedAt: string | null;
       updatedBy: string | null;
+      crmStaff: Array<{
+        uid: string;
+        name: string;
+        email: string;
+        role: string;
+        jobTitle: string | null;
+        department: string | null;
+        staffId: string | null;
+        coachId: string | null;
+        phone: string | null;
+      }>;
+      driveDocs: Array<{
+        id: string;
+        title: string;
+        category: string;
+        department: string;
+        externalUrl: string;
+        sensitivity?: string;
+        source?: 'drive' | 'd1';
+      }>;
       liveDocs: Array<{
         id: string;
         title: string;
@@ -663,12 +683,41 @@ export const api = {
       }>;
     }>('/api/ops-os/state'),
 
-  saveOpsWorkspaceState: (state: unknown, expectedVersion?: number) =>
-    apiFetch<{ ok: boolean; version: number; updatedAt: string; updatedBy: string }>(
-      '/api/ops-os/state',
-      {
-        method: 'PUT',
-        body: JSON.stringify({ state, expectedVersion }),
-      }
-    ),
+  saveOpsWorkspaceState: async (state: unknown, expectedVersion?: number): Promise<{
+    ok: boolean;
+    conflict?: boolean;
+    version: number;
+    updatedAt?: string;
+    updatedBy?: string;
+    state?: Record<string, unknown> | null;
+  }> => {
+    const authHeaders = await getAuthHeaders();
+    const res = await fetch('/api/ops-os/state', {
+      method: 'PUT',
+      headers: {
+        ...authHeaders,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ state, expectedVersion }),
+    });
+    const payload = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (res.status === 409 && payload) {
+      return {
+        ok: false,
+        conflict: true,
+        version: Number(payload.version) || 0,
+        state: (payload.state as Record<string, unknown> | null) ?? null,
+      };
+    }
+    if (!res.ok) {
+      const msg = (payload && typeof payload.error === 'string' && payload.error) || `Save failed (${res.status})`;
+      throw new ApiRequestError(res.status, msg);
+    }
+    return {
+      ok: true,
+      version: Number(payload?.version) || 1,
+      updatedAt: typeof payload?.updatedAt === 'string' ? payload.updatedAt : undefined,
+      updatedBy: typeof payload?.updatedBy === 'string' ? payload.updatedBy : undefined,
+    };
+  },
 };

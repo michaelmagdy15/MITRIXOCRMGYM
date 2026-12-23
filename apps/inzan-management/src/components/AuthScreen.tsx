@@ -1,24 +1,62 @@
 import React, { useState } from 'react';
 import { toast } from 'sonner';
 import { useAuth } from '../context/AuthContext';
+import { resolveInzanStaffIdentifier, sendInzanPasswordReset } from '../lib/firebase';
 import { InzanLogoSvg } from '../ops/InzanLogoSvg';
 
 export function AuthScreen() {
   const { authMode, signInEmail, signInDevPersona } = useAuth();
-  const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [resetMessage, setResetMessage] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email.trim() || !password) return;
+    if (!identifier.trim() || !password) return;
+    setResetMessage(null);
     setSubmitting(true);
     try {
-      await signInEmail(email, password);
+      await signInEmail(identifier, password);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Sign-in failed');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    const raw = identifier.trim();
+    if (!raw) {
+      toast.error('Enter your email, phone number, Staff ID, or Coach ID first.');
+      return;
+    }
+    setResetting(true);
+    setResetMessage(null);
+    try {
+      const resolved = await resolveInzanStaffIdentifier(raw);
+      const targetEmail = resolved?.email || (raw.includes('@') ? raw.toLowerCase() : '');
+      if (!targetEmail) {
+        toast.error('No active INZAN staff account found for that identifier.');
+        return;
+      }
+      if (resolved?.isInternalEmail && !resolved?.hasRealEmail) {
+        const msg =
+          'This account uses an internal placeholder email (@inzan.com). Please attach your real email on admin.inzanathletics.com (Settings → My Profile) or contact the GM.';
+        setResetMessage(msg);
+        toast.error('No personal recovery email linked yet.');
+        return;
+      }
+      await sendInzanPasswordReset(targetEmail);
+      const masked = resolved?.maskedEmail || targetEmail;
+      const msg = `Password reset link sent to ${masked}. Check your inbox and spam folder.`;
+      setResetMessage(msg);
+      toast.success(msg);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not send reset email.');
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -32,22 +70,21 @@ export function AuthScreen() {
           </p>
           <h1 style={{ fontSize: 'clamp(22px, 4vw, 28px)', marginBottom: 8 }}>Sign in</h1>
           <p className="fine" style={{ margin: '0 auto' }}>
-            Tasks · Time · Team · Shared Plans · Database · Inbox
+            Same account as admin.inzanathletics.com · Email, Phone, Staff ID, or Coach ID
           </p>
         </div>
 
         <div className="ops-auth-card">
           <form onSubmit={handleSubmit}>
-            <label htmlFor="auth-email">
-              Staff email
+            <label htmlFor="auth-identifier">
+              Email, phone number, Staff ID, or Coach ID
               <input
-                id="auth-email"
-                type="email"
-                autoComplete="email"
-                inputMode="email"
-                placeholder="name@inzanathletics.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                id="auth-identifier"
+                type="text"
+                autoComplete="username"
+                placeholder="e.g. fady@inzanathletics.com, 01..., STAFF-005, COACH-009"
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
                 required
               />
             </label>
@@ -57,7 +94,7 @@ export function AuthScreen() {
                 id="auth-password"
                 type="password"
                 autoComplete="current-password"
-                placeholder="Your INZAN password"
+                placeholder="Your INZAN CRM password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
@@ -68,9 +105,30 @@ export function AuthScreen() {
                 {submitting ? 'Signing in…' : 'Sign in'}
               </button>
             </div>
+            <div style={{ marginTop: 12, textAlign: 'center' }}>
+              <button
+                type="button"
+                className="linkbtn"
+                style={{ marginLeft: 0, fontSize: 13 }}
+                disabled={resetting}
+                onClick={() => void handleForgotPassword()}
+              >
+                {resetting ? 'Sending reset link…' : 'Forgot password?'}
+              </button>
+            </div>
           </form>
-          <p className="fine" style={{ marginTop: 16, marginBottom: 0, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
-            Secured by INZAN Firebase Auth and Cloudflare D1.
+
+          {resetMessage && (
+            <p className="open" style={{ marginTop: 14, marginBottom: 0 }}>
+              {resetMessage}
+            </p>
+          )}
+
+          <p
+            className="fine"
+            style={{ marginTop: 16, marginBottom: 0, borderTop: '1px solid var(--line)', paddingTop: 12 }}
+          >
+            Gated by INZAN Firebase Auth and live CRM staff verification. Member accounts cannot sign in here.
           </p>
         </div>
 

@@ -3,6 +3,7 @@ import { ApiError, jsonError, jsonOk, type Env, type RequestContext } from './en
 import { syncDriveWorkspace } from './driveSync';
 import { generateAndStoreExecutiveBrief } from './executiveBrief';
 import { runDailyDigestSweep, runEscalationSweep, runMonthlyBullySweep } from './notifications';
+import { runOpsWorkspaceDailySweep } from './opsCron';
 import { runRenewalFollowupSweep } from './renewalEngine';
 import { handleApprovalRoutes } from './routes/approvals';
 import { handleAuthMode, handleBootstrapRoutes } from './routes/bootstrap';
@@ -133,12 +134,13 @@ export default {
           runDailyDigestSweep(env),
           runMonthlyBullySweep(env),
           runRenewalFollowupSweep(env),
+          runOpsWorkspaceDailySweep(env),
           generateAndStoreExecutiveBrief(env, true),
         ]).then(
-          ([esc, digest, bully, renewals, brief]) => {
+          ([esc, digest, bully, renewals, opsDaily, brief]) => {
             console.log(
               '[Cron][Daily]',
-              JSON.stringify({ esc, digest, bully, renewalsCreated: renewals.tasksCreated, briefId: brief.id })
+              JSON.stringify({ esc, digest, bully, renewalsCreated: renewals.tasksCreated, opsDaily, briefId: brief.id })
             );
           },
           (err) => {

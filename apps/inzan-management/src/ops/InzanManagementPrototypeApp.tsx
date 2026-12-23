@@ -7,15 +7,17 @@ import {
   addDays,
   aheadRules,
   APP_RULES,
+  autoMapCrmStaffToSeats,
   canDelegate,
   CATS,
   cloneState,
-  createInitialOpsState,
+  createProductionOpsState,
   dayLabel,
   dt,
   dutyOf,
   escLevel,
   everyLabel,
+  formatSeatPerson,
   fromTask,
   gap,
   getPeriod,
@@ -32,8 +34,7 @@ import {
   lateByText,
   LEV,
   lev,
-  mapStaffMemberToOpsRole,
-  mergeLiveD1Docs,
+  mergeLiveDriveDocs,
   nextOn,
   onDuty,
   openRun,
@@ -41,10 +42,10 @@ import {
   PERM_ROWS,
   PRI,
   rateScore,
+  resolveRoleForSignedInUser,
   seesDoc,
   seesTask,
   SH,
-  START,
   STEP_LABELS,
   stuckText,
   TEAM,
@@ -55,6 +56,7 @@ import {
   VIEWS,
   watchAll,
   WHO,
+  type CrmStaffEntry,
   type OpsAutoRun,
   type OpsDoc,
   type OpsEscLane,
@@ -88,13 +90,18 @@ function parseHashView(): OpsView {
 export function InzanManagementPrototypeApp() {
   const { user, authMode, logout } = useAuth();
   const NOW = useMemo(() => getTodayIsoLocal(), []);
-  const defaultRole = useMemo(() => mapStaffMemberToOpsRole(user), [user]);
-  const canSwitchRole = useMemo(
-    () => Boolean(authMode?.devMode || user?.roleLevel === 'executive' || defaultRole === 'CEO' || defaultRole === 'General Manager'),
-    [authMode?.devMode, user?.roleLevel, defaultRole]
-  );
-
   const [state, setState] = useState<OpsState | null>(null);
+  const [crmStaff, setCrmStaff] = useState<CrmStaffEntry[]>([]);
+  const defaultRole = useMemo(
+    () => resolveRoleForSignedInUser(user, state?.seatAssignments),
+    [user, state?.seatAssignments]
+  );
+  const isRealExecutive = useMemo(
+    () => Boolean(authMode?.devMode || user?.roleLevel === 'executive'),
+    [authMode?.devMode, user?.roleLevel]
+  );
+  const canSwitchRole = isRealExecutive;
+
   const [saveStatus, setSaveStatus] = useState<'idle' | 'loading' | 'saving' | 'saved' | 'error'>('loading');
   const [who, setWho] = useState<OpsRoleName>(defaultRole);
   const [view, setView] = useState<OpsView>(parseHashView);
@@ -116,6 +123,9 @@ export function InzanManagementPrototypeApp() {
   const toastTimerRef = useRef<number | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const versionRef = useRef<number>(0);
+  const savingInFlightRef = useRef<boolean>(false);
+  const openDlgRef = useRef<OpenDialog>(null);
+  openDlgRef.current = openDlg;
 
   const showToast = useCallback((msg: string) => {
     setToastText(msg);
@@ -144,22 +154,31 @@ export function InzanManagementPrototypeApp() {
     window.scrollTo(0, 0);
   }, []);
 
-  // Load persistent workspace state from Cloudflare D1 (seeding once on first boot)
+  // Load persistent production workspace state from Cloudflare D1 (zero mocks!)
   useEffect(() => {
     let active = true;
-    async function load() {
-      setSaveStatus('loading');
+    async function load(silent = false) {
+      if (!silent) setSaveStatus('loading');
       try {
         const res = await api.getOpsWorkspaceState();
         if (!active) return;
+        setCrmStaff(res.crmStaff || []);
+        if (silent && (savingInFlightRef.current || openDlgRef.current !== null)) return;
+        if (silent && res.version <= versionRef.current) return;
+
         versionRef.current = res.version || 0;
+        const incomingDocs = res.driveDocs || res.liveDocs || [];
         if (res.seeded && res.state) {
           const loaded = res.state as unknown as OpsState;
-          const mergedDocs = mergeLiveD1Docs(loaded.docs || [], res.liveDocs || []);
-          setState({ ...loaded, docs: mergedDocs });
+          const mergedDocs = mergeLiveDriveDocs(loaded.docs || [], incomingDocs);
+          const nextSeats =
+            loaded.seatAssignments && Object.keys(loaded.seatAssignments).length > 0
+              ? loaded.seatAssignments
+              : autoMapCrmStaffToSeats(res.crmStaff || []);
+          setState({ ...loaded, docs: mergedDocs, seatAssignments: nextSeats });
           setSaveStatus('saved');
-        } else {
-          const initial = createInitialOpsState(NOW, res.liveDocs || []);
+        } else if (!silent) {
+          const initial = createProductionOpsState(NOW, incomingDocs, res.crmStaff || []);
           setState(initial);
           setSaveStatus('saving');
           try {
@@ -171,35 +190,58 @@ export function InzanManagementPrototypeApp() {
           }
         }
       } catch (err) {
-        console.error('[OpsOS] Failed loading D1 state, falling back to local seed:', err);
-        if (!active) return;
-        setState(createInitialOpsState(NOW));
+        console.error('[OpsOS] Failed loading D1 state:', err);
+        if (!active || silent) return;
+        setState(createProductionOpsState(NOW, [], []));
         setSaveStatus('error');
       }
     }
-    void load();
+    void load(false);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load(true);
+    }, 45_000);
+    const onFocus = () => void load(true);
+    window.addEventListener('focus', onFocus);
+
     return () => {
       active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocus);
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, [NOW]);
 
-  const queuePersist = useCallback((nextState: OpsState) => {
-    setSaveStatus('saving');
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(() => {
-      api
-        .saveOpsWorkspaceState(nextState, versionRef.current)
-        .then((res) => {
-          versionRef.current = res.version;
-          setSaveStatus('saved');
-        })
-        .catch(() => {
-          setSaveStatus('error');
-        });
-    }, 350);
-  }, []);
+  const queuePersist = useCallback(
+    (nextState: OpsState) => {
+      setSaveStatus('saving');
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => {
+        savingInFlightRef.current = true;
+        api
+          .saveOpsWorkspaceState(nextState, versionRef.current)
+          .then((res) => {
+            if (res.conflict && res.state) {
+              versionRef.current = res.version;
+              setState(res.state as unknown as OpsState);
+              setSaveStatus('saved');
+              showToast('Updated with latest changes from another manager.');
+            } else {
+              versionRef.current = res.version;
+              setSaveStatus('saved');
+            }
+          })
+          .catch(() => {
+            setSaveStatus('error');
+          })
+          .finally(() => {
+            savingInFlightRef.current = false;
+          });
+      }, 350);
+    },
+    [showToast]
+  );
 
   const tell = useCallback(
     (draft: OpsState, to: OpsRoleName, s: string, b: string) => {
@@ -1684,9 +1726,9 @@ export function InzanManagementPrototypeApp() {
                   <table className="stack">
                     <thead>
                       <tr>
-                        <th>Person</th>
+                        <th>Role</th>
+                        <th>Assigned staff member</th>
                         <th>Level</th>
-                        <th>Starts</th>
                         <th>Department</th>
                         <th>Reports to</th>
                         <th>Open now</th>
@@ -1694,31 +1736,77 @@ export function InzanManagementPrototypeApp() {
                       </tr>
                     </thead>
                     <tbody>
-                      {WHO.map((p, i) => (
-                        <tr key={p}>
-                          <td>
-                            <button className="row" type="button" onClick={() => setOpenDlg({ kind: 'pe', i })}>
-                              {p}
-                              {p === who ? ' [you]' : ''}
-                            </button>
-                            {dutyOf(D, p, NOW).map((txt) => (
-                              <small className="blk hi" key={txt}>
-                                {txt[0].toUpperCase() + txt.slice(1)}
-                              </small>
-                            ))}
-                          </td>
-                          <td data-l="Level">{LEV[lev(p)]}</td>
-                          <td data-l="Starts">{START[lev(p)]}</td>
-                          <td data-l="Department">{TEAM[p][0]}</td>
-                          <td data-l="Reports to">{TEAM[p][1] || '—'}</td>
-                          <td data-l="Open now">{personLoad(p)}</td>
-                          <td data-l="Overdue">{personOverdue(p) || '—'}</td>
-                        </tr>
-                      ))}
+                      {WHO.map((p, i) => {
+                        const seatInfo = formatSeatPerson(p, D.seatAssignments);
+                        const currentUid = D.seatAssignments?.[p]?.uid || '';
+                        return (
+                          <tr key={p}>
+                            <td>
+                              <button className="row" type="button" onClick={() => setOpenDlg({ kind: 'pe', i })}>
+                                {p}
+                                {p === who ? ' [you]' : ''}
+                              </button>
+                              {dutyOf(D, p, NOW).map((txt) => (
+                                <small className="blk hi" key={txt}>
+                                  {txt[0].toUpperCase() + txt.slice(1)}
+                                </small>
+                              ))}
+                            </td>
+                            <td data-l="Staff">
+                              {isRealExecutive && crmStaff.length > 0 ? (
+                                <select
+                                  aria-label={`Assign staff member to ${p}`}
+                                  style={{ margin: 0, minWidth: 190, fontSize: 13 }}
+                                  value={currentUid}
+                                  onChange={(e) => {
+                                    const pickedUid = e.target.value;
+                                    const found = crmStaff.find((s) => s.uid === pickedUid) || null;
+                                    mutate((draft) => {
+                                      const nextSeats = { ...(draft.seatAssignments || {}) };
+                                      if (!found) {
+                                        delete nextSeats[p];
+                                      } else {
+                                        nextSeats[p] = {
+                                          uid: found.uid,
+                                          name: found.name,
+                                          email: found.email,
+                                          staffId: found.staffId,
+                                          coachId: found.coachId,
+                                        };
+                                      }
+                                      draft.seatAssignments = nextSeats;
+                                    }, found ? `Assigned ${found.name} to ${p}` : `Cleared ${p} seat`);
+                                  }}
+                                >
+                                  <option value="">— Unassigned —</option>
+                                  {crmStaff.map((s) => (
+                                    <option key={s.uid} value={s.uid}>
+                                      {s.name}
+                                      {s.coachId ? ` (${s.coachId})` : s.staffId ? ` (${s.staffId})` : ''}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : seatInfo.personName ? (
+                                <>
+                                  <span className="hi">{seatInfo.personName}</span>
+                                  {seatInfo.email && <small className="blk dim">{seatInfo.email}</small>}
+                                </>
+                              ) : (
+                                <span className="dim">Unassigned</span>
+                              )}
+                            </td>
+                            <td data-l="Level">{LEV[lev(p)]}</td>
+                            <td data-l="Department">{TEAM[p][0]}</td>
+                            <td data-l="Reports to">{TEAM[p][1] || '—'}</td>
+                            <td data-l="Open now">{personLoad(p)}</td>
+                            <td data-l="Overdue">{personOverdue(p) || '—'}</td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                   <p className="fine" style={{ marginTop: 14 }}>
-                    {boss ? '' : 'Counts include only the work you can see. '}Upper management is the CEO and the General Manager, middle management the department managers, lower management the assistants, Head Coach and floor managers. Manager on Duty switches on for whoever is on shift: the person on duty can give tasks to every department for that shift.
+                    {boss ? '' : 'Counts include only the work you can see. '}Live staff synced from inzan-crm-db ({crmStaff.length} active staff/coaches). Executives can assign any active staff member to a seat directly above. Manager on Duty switches on for whoever is on shift: the person on duty can give tasks to every department for that shift.
                   </p>
                 </div>
               )}
