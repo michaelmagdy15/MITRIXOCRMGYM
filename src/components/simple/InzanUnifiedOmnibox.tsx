@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Award, Clock, Lock, Scan, Search, User as UserIcon, X } from 'lucide-react';
+import { Award, Clock, Lock, MessageCircle, Scan, Search, User as UserIcon, X } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import type { Client } from '../../types';
+import { openWhatsAppChat } from '../../utils/whatsappTemplates';
 import { getPreferredMemberCode } from '../../constants';
 import { getTenantId } from '../../firebase';
 import { fetchRecentLeadsFastD1, isD1AdapterActive, searchClientsFastD1 } from '../../lib/d1FirestoreAdapter';
@@ -416,7 +417,7 @@ export default function InzanUnifiedOmnibox({
               onSubmitSearch(q);
             }
           }}
-          placeholder="Search members & leads (Enter = latest 10 leads)"
+          placeholder="Search Member ID, Phone, or Name (Enter = Latest Leads)"
           className={`w-full ps-10 pe-9 bg-muted/55 border-border/80 rounded-xl font-medium [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden [&::-ms-clear]:hidden ${
             compact ? 'h-10 text-sm' : 'h-11 text-sm'
           }`}
@@ -534,6 +535,18 @@ export default function InzanUnifiedOmnibox({
                       >
                         Profile
                       </button>
+                      {m.phone && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearLocalAndClose();
+                            openWhatsAppChat({ phone: m.phone });
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          <MessageCircle className="h-3 w-3" /> WhatsApp
+                        </button>
+                      )}
                       {canCheckIn && onQuickCheckIn && badge.kind !== 'fresh_lead' && badge.kind !== 'lead' && (
                         <button
                           type="button"

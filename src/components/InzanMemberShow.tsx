@@ -111,7 +111,8 @@ import { createMemberReferralWithProfile } from '../services/guestReferralServic
 import { resolveReferralTargetClient, resolveReferrerClient, getReferralsByReferrerId } from '../utils/referralLinkHelpers';
 import { MemberDocumentUploader } from './member/MemberDocumentUploader';
 import MemberInBodyPanel from './MemberInBodyPanel';
-import { Scale } from 'lucide-react';
+import { Scale, Copy } from 'lucide-react';
+import { InzanMemberDashboardTab, computeMemberDashboardMetrics } from './member/InzanMemberDashboardTab';
 import { isFieldLockedForUser, sanitizeMemberProfileUpdates } from '../utils/memberProfileLocking';
 import { useAppContext } from '../context';
 import {
@@ -156,6 +157,7 @@ interface InzanMemberShowProps {
 }
 
 type TabType = 
+  | 'dashboard'
   | 'member_data'
   | 'package_data'
   | 'financials'
@@ -186,11 +188,12 @@ export function InzanMemberShow({
   setRenewPkgName,
   setRenewStartDate
 }: InzanMemberShowProps) {
-  const { createClientAccount, resetClientPortalPassword, allClients: ctxAllClients, coaches, setActiveClientId, setActiveTab: setAppActiveTab } = useAppContext();
+  const { createClientAccount, resetClientPortalPassword, recordAttendance, allClients: ctxAllClients, coaches, setActiveClientId, setActiveTab: setAppActiveTab } = useAppContext();
+  const [isCheckingIn, setIsCheckingIn] = useState(false);
   const [activeTab, setActiveTabState] = useState<TabType>(() => {
-    if (typeof window === 'undefined') return 'member_data';
+    if (typeof window === 'undefined') return 'dashboard';
     const sec = new URLSearchParams(window.location.search).get('section') as TabType | null;
-    return sec || 'member_data';
+    return sec || 'dashboard';
   });
   const setActiveTab = React.useCallback((nextTab: TabType) => {
     setActiveTabState(nextTab);
@@ -209,7 +212,7 @@ export function InzanMemberShow({
     const handlePop = () => {
       const sec = new URLSearchParams(window.location.search).get('section') as TabType | null;
       if (sec) setActiveTabState(sec);
-      else setActiveTabState('member_data');
+      else setActiveTabState('dashboard');
     };
     window.addEventListener('popstate', handlePop);
     return () => window.removeEventListener('popstate', handlePop);
@@ -1814,6 +1817,77 @@ export function InzanMemberShow({
     }
   };
 
+  const handleRenewClick = () => {
+    if (setRenewDialogClientId) {
+      setRenewDialogClientId(client.id);
+      setRenewPkgName?.('');
+      setRenewStartDate?.(format(new Date(), 'yyyy-MM-dd'));
+    } else {
+      handleAddPackageClick();
+    }
+  };
+
+  const handleQuickCheckInFromProfile = async () => {
+    if (isCheckingIn) return;
+    setIsCheckingIn(true);
+    try {
+      await recordAttendance(client.id, (client.branch || 'Garden 8') as any);
+      toast.success(`Checked in ${client.name || 'Member'}`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to check in member');
+    } finally {
+      setIsCheckingIn(false);
+    }
+  };
+
+  const handleQuickSaveNoteFromDashboard = async (noteText: string) => {
+    const nowIso = new Date().toISOString();
+    const authorName = currentUser?.name || currentUser?.email || 'Staff';
+    await onUpdateClient(client.id, {
+      frontDeskNote: noteText,
+      lastFeedbackBy: authorName,
+      lastFeedbackAt: nowIso,
+      comments: [
+        ...(client.comments || []),
+        {
+          id: `note_${Date.now()}`,
+          text: noteText,
+          date: nowIso,
+          author: authorName,
+        },
+      ],
+    } as Partial<Client>);
+    toast.success('Note saved to Call Center log');
+  };
+
+  const handlePortalPasswordAction = async () => {
+    const effMemberId = preferredMemberCode || client.id;
+    setIsResettingPortalPassword(true);
+    try {
+      const { uid } = await resetClientPortalPassword(
+        client.id,
+        effMemberId,
+        client.name,
+        client.portalUserId,
+        client.phone
+      );
+      if (!client.portalUserId && uid) {
+        await onUpdateClient(client.id, { portalUserId: uid });
+      }
+      toast.success(`App Login password set to 12345678 for ${client.name} (Login ID: #${effMemberId})`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to reset member password');
+    } finally {
+      setIsResettingPortalPassword(false);
+    }
+  };
+
+  const copyInlineValue = (label: string, val?: string | null) => {
+    if (!val) return;
+    void navigator.clipboard.writeText(val);
+    toast.success(`${label} copied: ${val}`);
+  };
+
   return (
     <div className="flex flex-col w-full h-full min-h-0 overflow-hidden bg-background text-foreground">
       {/* Top Navigation Bar with Back Button */}
@@ -1832,16 +1906,17 @@ export function InzanMemberShow({
           <div className="h-4 w-px bg-border hidden sm:block shrink-0" />
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar scroll-smooth flex-1 min-w-0 py-0.5">
             {[
-              { id: 'member_data', label: 'Overview', fullLabel: 'Overview (Details & Actions)' },
-              { id: 'package_data', label: 'Packages', fullLabel: 'Packages & Benefits' },
-              { id: 'inbody', label: 'InBody', fullLabel: 'InBody / Visbody' },
-              { id: 'invitations', label: 'Guests & Referrals', fullLabel: 'Guests, Referrals & Invites' },
+              { id: 'dashboard', label: 'Dashboard', fullLabel: 'Dashboard' },
+              { id: 'member_data', label: 'Member Data', fullLabel: 'Member Data' },
+              { id: 'package_data', label: 'Packages', fullLabel: 'Package Data' },
               { id: 'financials', label: 'Financials', fullLabel: 'Financials' },
+              { id: 'invitations', label: 'Invites', fullLabel: 'Invitations' },
               { id: 'freezing', label: 'Freezing', fullLabel: 'Freezing' },
               { id: 'activities', label: 'Activities', fullLabel: 'Activities' },
+              { id: 'comments', label: 'Call Center', fullLabel: 'Call Center & Notes' },
               { id: 'files', label: 'Files', fullLabel: 'Files' },
-              { id: 'comments', label: 'Comments', fullLabel: 'Comments Log' },
-              { id: 'transfers', label: 'Transfers', fullLabel: 'Transfer History' },
+              { id: 'inbody', label: 'InBody', fullLabel: 'InBody' },
+              { id: 'transfers', label: 'Transfers', fullLabel: 'Transfers' },
               { id: 'entitlements', label: 'Entitlements', fullLabel: 'Entitlements' }
             ].map(tab => (
               <button
@@ -1870,346 +1945,256 @@ export function InzanMemberShow({
 
       {/* Main Container */}
       <div className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
-        {/* View Header with Action Buttons */}
-        <div className="flex flex-col gap-4 mb-8 border-b border-border pb-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-left">
-            <div className="flex items-center gap-3.5 min-w-0 flex-1">
-              {(() => {
-                const headerPhotoUrl = resolveMemberPhotoUrl(client.photoURL, (client as any).photoLocal);
-                return headerPhotoUrl ? (
-                  <div className="relative h-12 w-12 sm:h-14 sm:w-14 rounded-full bg-muted border-2 border-primary flex items-center justify-center text-muted-foreground shrink-0 overflow-hidden">
-                    <UserIcon className="h-6 w-6 sm:h-7 sm:w-7" />
-                    <img
-                      src={headerPhotoUrl}
-                      alt={client.name}
-                      className="absolute inset-0 h-full w-full rounded-full object-cover"
-                      onError={(e) => {
-                        const el = e.currentTarget as HTMLImageElement;
-                        const fallback = getMemberPhotoFallbackUrl(headerPhotoUrl, (client as any).photoLocal);
-                        if (fallback && !el.dataset.triedFallback) {
-                          el.dataset.triedFallback = '1';
-                          el.src = fallback;
-                          return;
-                        }
-                        el.style.display = 'none';
-                      }}
-                    />
-                  </div>
-                ) : (
-                  <div className="h-12 w-12 sm:h-14 sm:w-14 rounded-full bg-muted border border-border flex items-center justify-center text-muted-foreground shrink-0">
-                    <UserIcon className="h-6 w-6 sm:h-7 sm:w-7" />
-                  </div>
-                );
-              })()}
-              <div className="min-w-0 flex-1">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block">
-                  {isLeadAccount ? 'Lead Profile' : 'Member Profile'}
-                </span>
-                <h2 className="text-xl sm:text-2xl font-extrabold text-foreground flex items-center gap-2 flex-wrap leading-tight break-words">
-                  <span>{client.name || 'Unnamed Member'}</span>
-                  {client.colorLabel && (
-                    <span className="inline-block h-3 w-3 rounded-full shrink-0" style={{ backgroundColor: client.colorLabel }} />
-                  )}
-                </h2>
-                <div className="flex items-center gap-1.5 flex-wrap text-xs text-muted-foreground mt-1">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      openClickToCallModal({
-                        clientId: client.id,
-                        memberId: client.memberId,
-                        name: client.name,
-                        phone: client.phone,
-                        backupPhone: client.backupPhone,
-                        status: client.status,
-                        branch: client.branch,
-                        packageType: client.packageType,
-                        source: client.source,
-                      })
-                    }
-                    className="inline-flex items-center gap-1 font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                    title="Click to Call"
+        {/* RedGITS-Inspired Clean Brandbook Profile Header (2 Clear Primary Actions) */}
+        <div className="mb-6 border-b border-border pb-5">
+          {(() => {
+            const topLocker = lockerStatus?.assignedLocker || null;
+            const topPin = issuedPinOverride || lockerStatus?.pin || topLocker?.crmPin || null;
+            const headerPhotoUrl = resolveMemberPhotoUrl(client.photoURL, (client as any).photoLocal);
+            const rawCode = String((client as any).redgitsId || (client as any).cardId || '').trim();
+            const memberAge = getAge(client.dateOfBirth || (client as any).birthday);
+            const totalVisitsHeader = Math.max(Number((client as any).totalVisitsCount || 0), attendances.filter((a: any) => String(a?.clientId || a?.memberId || '') === String(client.id)).length);
+            const salesDisplay = (client as any).salesName || users.find((u) => u.id === client.salesRep || u.id === client.assignedTo)?.name || '';
+            const lastCheckInHeader = (client as any).lastCheckInAt || (client as any).lastCheckIn || null;
+            return (
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-left">
+                <div className="flex items-start sm:items-center gap-4 min-w-0 flex-1">
+                  <div
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Click to upload member photo"
+                    className={`relative h-16 w-16 rounded-full bg-muted flex items-center justify-center text-muted-foreground shrink-0 overflow-hidden cursor-pointer border-2 ${
+                      client.status === 'Active'
+                        ? 'border-emerald-500'
+                        : isLeadAccount
+                        ? 'border-amber-500'
+                        : 'border-rose-500'
+                    }`}
                   >
-                    <Phone className="h-3 w-3" />
-                    {client.phone}
-                  </button>
-                  <span>·</span>
-                  <span>{client.branch || 'Main Branch'}</span>
-                  <span>·</span>
-                  {isLeadAccount ? (
-                    <Badge className="bg-amber-500/10 text-amber-600 hover:bg-amber-500/10 border border-amber-500/30 uppercase text-[10px]">
-                      Lead / Prospect
-                    </Badge>
-                  ) : (
-                    <Badge className={client.status === 'Active' ? 'bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/10 border border-emerald-500/20 text-[10px]' : 'bg-rose-500/10 text-rose-500 hover:bg-rose-500/10 border border-rose-500/20 text-[10px]'}>
-                      {client.status}
-                    </Badge>
-                  )}
-                  {unpaidAmount > 0 && (
-                    <Badge className="bg-red-500/10 text-red-500 hover:bg-red-500/10 border border-red-500/20 text-[10px]">
-                      Unpaid: {unpaidAmount.toLocaleString()} LE
-                    </Badge>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('inbody')}
-                    className="inline-flex items-center gap-1 rounded-full bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 px-2 py-0.5 text-[10px] font-bold transition-colors cursor-pointer"
-                    title="Open InBody / Visbody-M60 Body Composition & 3D Reports"
-                  >
-                    <Scale className="h-2.5 w-2.5 shrink-0" />
-                    {client.latestInBody ? (
-                      <span>
-                        InBody: {client.latestInBody.weight}kg
-                        {client.latestInBody.bodyFat !== undefined ? ` · ${client.latestInBody.bodyFat}% BF` : ''}
-                        {client.latestInBody.inbodyScore !== undefined ? ` · Score ${client.latestInBody.inbodyScore}` : ''}
-                      </span>
-                    ) : (
-                      <span>InBody / Visbody</span>
+                    <UserIcon className="h-7 w-7" />
+                    {headerPhotoUrl && (
+                      <img
+                        src={headerPhotoUrl}
+                        alt={client.name}
+                        className="absolute inset-0 h-full w-full rounded-full object-cover"
+                        onError={(e) => {
+                          const el = e.currentTarget as HTMLImageElement;
+                          const fallback = getMemberPhotoFallbackUrl(headerPhotoUrl, (client as any).photoLocal);
+                          if (fallback && !el.dataset.triedFallback) {
+                            el.dataset.triedFallback = '1';
+                            el.src = fallback;
+                            return;
+                          }
+                          el.style.display = 'none';
+                        }}
+                      />
                     )}
-                  </button>
-                  {referrerInfo.referrerLabel && (
-                    referrerInfo.referrerClientId ? (
+                  </div>
+
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h2 className="inzan-display text-lg sm:text-xl text-foreground leading-tight break-words">
+                        {client.name || 'Unnamed Member'}
+                      </h2>
+                      {client.colorLabel && (
+                        <span className="inline-block h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: client.colorLabel }} />
+                      )}
+                      {isLeadAccount ? (
+                        <Badge className="bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30 uppercase text-[10px] font-bold">
+                          Lead
+                        </Badge>
+                      ) : (
+                        <Badge
+                          className={`text-[10px] font-bold ${
+                            client.status === 'Active'
+                              ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                              : client.status === 'Hold' || (client as any).isFrozen
+                              ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30'
+                              : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/30'
+                          }`}
+                        >
+                          {client.status}
+                        </Badge>
+                      )}
+                      {unpaidAmount > 0 && (
+                        <Badge className="bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/30 text-[10px] font-bold">
+                          Unpaid: {unpaidAmount.toLocaleString()} LE
+                        </Badge>
+                      )}
+                      {topLocker && (
+                        <button
+                          type="button"
+                          onClick={handleFrontDeskOpenLocker}
+                          className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 px-2.5 py-0.5 text-[10px] font-bold cursor-pointer"
+                        >
+                          <Unlock className="h-3 w-3" />
+                          Locker {topLocker.name}{topPin ? ` · PIN ${topPin}` : ''} · Open
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Inline Copyable Metadata Strip (RedGITS-style) */}
+                    <div className="flex items-center gap-x-3 gap-y-1 flex-wrap text-xs text-muted-foreground">
                       <button
                         type="button"
-                        onClick={() => {
-                          setAppActiveTab('clients');
-                          setActiveClientId(referrerInfo.referrerClientId!);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold transition-colors cursor-pointer"
-                        title={`Open referrer profile: ${referrerInfo.referrerLabel}`}
+                        onClick={() => copyInlineValue('Member ID', preferredMemberCode || client.id)}
+                        className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer font-mono"
+                        title="Copy Member ID"
                       >
-                        <span>
-                          Referred by: {referrerInfo.referrerLabel}
-                          {referrerInfo.referrerMemberId ? ` (#${referrerInfo.referrerMemberId})` : ''}
-                        </span>
-                        <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                        <strong className="text-foreground font-semibold">ID: #{preferredMemberCode || client.leadId || client.id}</strong>
+                        <Copy className="h-3 w-3 opacity-60" />
                       </button>
-                    ) : (
-                      <Badge className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">
-                        Referred by: {referrerInfo.referrerLabel}
-                        {referrerInfo.referrerMemberId ? ` (#${referrerInfo.referrerMemberId})` : ''}
-                      </Badge>
-                    )
+
+                      {rawCode && rawCode !== preferredMemberCode && (
+                        <button
+                          type="button"
+                          onClick={() => copyInlineValue('Member Code', rawCode)}
+                          className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer font-mono"
+                          title="Copy Member Code"
+                        >
+                          <span>Code: {rawCode}</span>
+                          <Copy className="h-3 w-3 opacity-60" />
+                        </button>
+                      )}
+
+                      {client.phone && (
+                        <button
+                          type="button"
+                          onClick={() => copyInlineValue('Phone', client.phone)}
+                          className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer font-mono"
+                          title="Copy Phone Number"
+                        >
+                          <Phone className="h-3 w-3 opacity-70" />
+                          <span className="text-foreground font-semibold">{client.phone}</span>
+                          <Copy className="h-3 w-3 opacity-60" />
+                        </button>
+                      )}
+
+                      {client.gender && <span>· {client.gender}</span>}
+                      {memberAge !== null && memberAge > 0 && <span>· {memberAge} yrs</span>}
+                      <span>· {client.branch || 'Garden 8'}</span>
+                    </div>
+
+                    <div className="flex items-center gap-x-3 gap-y-1 flex-wrap text-[11px] text-muted-foreground">
+                      {salesDisplay && (
+                        <span>
+                          Sales: <strong className="text-foreground font-semibold">{salesDisplay}</strong>
+                        </span>
+                      )}
+                      <span>· {totalVisitsHeader} Total Visits</span>
+                      {lastCheckInHeader && (
+                        <span>
+                          · Last Check-in: <strong className="text-foreground font-medium">{safeFormatDate(lastCheckInHeader, 'dd MMM yyyy hh:mm a', String(lastCheckInHeader))}</strong>
+                        </span>
+                      )}
+                      {referrerInfo.referrerLabel && referrerInfo.referrerClientId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAppActiveTab('clients');
+                            setActiveClientId(referrerInfo.referrerClientId!);
+                          }}
+                          className="inline-flex items-center gap-1 text-foreground hover:underline cursor-pointer"
+                        >
+                          · Referred by {referrerInfo.referrerLabel}
+                          <ExternalLink className="h-2.5 w-2.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right Side: ONLY 2 Clear Primary Buttons */}
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={handleAddPackageClick}
+                    className="h-10 px-4 rounded-xl font-bold text-xs gap-1.5"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Add Package
+                  </Button>
+                  {activeTab === 'member_data' ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={isEditing ? () => setIsEditing(false) : startEditing}
+                      className={`h-10 px-4 rounded-xl font-bold text-xs gap-1.5 ${
+                        isEditing ? 'bg-rose-600 hover:bg-rose-700 border-rose-500 text-white' : ''
+                      }`}
+                    >
+                      {isEditing ? <X className="h-3.5 w-3.5" /> : <Edit3 className="h-3.5 w-3.5" />}
+                      {isEditing ? 'Cancel Edit' : 'Edit Details'}
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setActiveTab('member_data')}
+                      className="h-10 px-4 rounded-xl font-bold text-xs gap-1.5"
+                    >
+                      <UserIcon className="h-3.5 w-3.5" />
+                      Member Data
+                    </Button>
                   )}
                 </div>
               </div>
-            </div>
-
-            {/* Member ID Display Card */}
-            <div 
-              onClick={() => {
-                const idToCopy = preferredMemberCode || client.id;
-                if (idToCopy) {
-                  navigator.clipboard.writeText(idToCopy);
-                  toast.success(`Member ID copied: ${idToCopy}`);
-                }
-              }}
-              title="Click to copy Member ID"
-              className="px-4 py-2 bg-muted/50 hover:bg-muted/80 transition-colors cursor-pointer border border-border rounded-xl flex sm:flex-col items-center sm:items-start justify-between sm:justify-center shrink-0 shadow-xs gap-1.5 w-full sm:w-auto"
-            >
-              <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest block">Member ID</span>
-              <span className="text-base sm:text-xl font-black font-mono tracking-wider text-foreground">
-                {preferredMemberCode ? `#${preferredMemberCode}` : `Lead #${client.leadId || client.redgitsId || client.id || '—'}`}
-              </span>
-            </div>
-          </div>
-
-          {/* Above-the-Fold 1-Tap Smart Locker Bar + Core Member Actions */}
-          <div className="flex flex-wrap gap-2 items-center">
-            {(() => {
-              const topLocker = lockerStatus?.assignedLocker || null;
-              const topPin = issuedPinOverride || lockerStatus?.pin || topLocker?.crmPin || null;
-              const gNorm = String(client.gender || '').toLowerCase();
-              const isFem = gNorm.startsWith('f') || gNorm === 'women';
-              const lGroups = lockerStatus?.groups || [];
-              const targetGrp = isFem
-                ? lGroups.find((g) => /women|female|lad/i.test(`${g.name} ${g.slug || ''}`))
-                : lGroups.find((g) => /men|male|gent/i.test(`${g.name} ${g.slug || ''}`) && !/women|female|lad/i.test(`${g.name} ${g.slug || ''}`));
-
-              if (topLocker) {
-                return (
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={isOperatingLocker}
-                    onClick={handleFrontDeskOpenLocker}
-                    className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs gap-1.5 shadow-sm"
-                  >
-                    <Unlock className="h-3.5 w-3.5" />
-                    Locker {topLocker.name}{topPin ? ` · PIN ${topPin}` : ''} (Tap to Open)
-                  </Button>
-                );
-              }
-              if (!isLeadAccount) {
-                return (
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={isOperatingLocker}
-                    onClick={() => handleFrontDeskClaimLocker(targetGrp?.id, isFem ? 'Female' : 'Male')}
-                    className="h-9 px-3.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs gap-1.5 shadow-sm"
-                  >
-                    <Lock className="h-3.5 w-3.5" />
-                    {isOperatingLocker ? 'Assigning...' : `Assign ${isFem ? "Women's" : "Men's"} Locker`}
-                  </Button>
-                );
-              }
-              return null;
-            })()}
-
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setAppActiveTab('lockers')}
-              className="h-9 px-3 rounded-xl font-bold text-xs gap-1.5 border-teal-500/40 text-teal-600 dark:text-teal-300 hover:bg-teal-500/10"
-            >
-              <Lock className="h-3.5 w-3.5" />
-              Locker Map
-            </Button>
-
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-9 px-3.5 rounded-xl font-bold text-xs"
-              onClick={() => {
-                setActiveTab('package_data');
-              }}
-            >
-              Packages
-            </Button>
-
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => {
-                setActiveTab('invitations');
-              }}
-              className="h-10 px-4 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 font-bold text-xs sm:text-sm gap-2 shadow-sm"
-            >
-              <UserPlus className="h-4 w-4 shrink-0" />
-              <span>Guests, Referrals &amp; Invites</span>
-              <span className="hidden sm:inline font-mono text-[11px] opacity-85">
-                [ {Number(client.guestInvitesRemaining ?? (client as any).invitationsRemaining ?? 0)} Passes · {allReferredByThisMember.length} Referrals ]
-              </span>
-            </Button>
-
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-9 px-3.5 rounded-xl font-bold text-xs gap-1.5 border-emerald-500/40 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/10"
-              onClick={() => openWhatsAppChat({ phone: client.phone })}
-            >
-              WhatsApp
-            </Button>
-
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-9 px-3.5 rounded-xl font-bold text-xs gap-1.5"
-              onClick={() =>
-                openClickToCallModal({
-                  clientId: client.id,
-                  memberId: client.memberId,
-                  name: client.name,
-                  phone: client.phone,
-                  backupPhone: client.backupPhone,
-                  status: client.status,
-                  branch: client.branch,
-                  packageType: client.packageType,
-                  source: client.source,
-                })
-              }
-            >
-              <Phone className="h-3.5 w-3.5" />
-              Call
-            </Button>
-
-            {/* 1-Click Quick Assign Coach Selector */}
-            <div className="flex items-center gap-1.5 bg-muted/50 border border-border rounded-xl px-3 h-9">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground shrink-0">
-                {isClientSgfScoped ? 'SGF Coach:' : 'Coach:'}
-              </span>
-              <select
-                className="bg-transparent text-xs font-bold text-foreground focus:outline-none cursor-pointer disabled:opacity-50 max-w-[155px]"
-                value={
-                  client.assignedCoachId && assignableCoaches.some(u => u.id === client.assignedCoachId)
-                    ? client.assignedCoachId
-                    : assignableCoaches.find(u => u.name?.toLowerCase() === (client.assignedCoachName || (client as any).trainerName || '').toLowerCase())?.id || 'unassigned'
-                }
-                disabled={isQuickAssigningCoach}
-                onChange={(e) => handleQuickAssignCoach(e.target.value)}
-                title="1-Click Assign Member to Coach"
-              >
-                <option value="unassigned" className="bg-background text-foreground">Unassigned</option>
-                {assignableCoaches.map(coach => (
-                  <option key={coach.id} value={coach.id} className="bg-background text-foreground">
-                    {coach.name} ({coach.email || coach.role})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <BlacklistQuickButton client={client} size="sm" className="h-9 px-3 rounded-xl" />
-
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={isEditing ? () => setIsEditing(false) : startEditing}
-              className={`h-9 px-3.5 rounded-xl font-bold text-xs ${
-                isEditing
-                  ? 'bg-rose-600 hover:bg-rose-700 border-rose-500 text-white'
-                  : 'bg-background hover:bg-muted text-foreground'
-              }`}
-            >
-              {isEditing ? (
-                <>
-                  <Lock className="h-3.5 w-3.5 mr-1" />
-                  Cancel Edit
-                </>
-              ) : (
-                <>
-                  <Edit3 className="h-3.5 w-3.5 mr-1" />
-                  Edit Details
-                </>
-              )}
-            </Button>
-
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={isResettingPortalPassword || isActivatingPortal}
-              onClick={async () => {
-                const effMemberId = preferredMemberCode || client.id;
-                setIsResettingPortalPassword(true);
-                try {
-                  const { uid } = await resetClientPortalPassword(
-                    client.id,
-                    effMemberId,
-                    client.name,
-                    client.portalUserId,
-                    client.phone
-                  );
-                  if (!client.portalUserId && uid) {
-                    await onUpdateClient(client.id, { portalUserId: uid });
-                  }
-                  toast.success(`App Login password set to 12345678 for ${client.name} (Login ID: #${effMemberId})`);
-                } catch (err: any) {
-                  toast.error(err?.message || 'Failed to reset member password');
-                } finally {
-                  setIsResettingPortalPassword(false);
-                }
-              }}
-              className="h-9 px-3 rounded-xl border-amber-500/40 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 font-bold text-xs gap-1.5"
-              title="Enable / Reset member mobile app password to 12345678"
-            >
-              <Key className="h-3.5 w-3.5" />
-              {isResettingPortalPassword ? 'Resetting...' : client.portalUserId ? 'Reset App Pass' : 'Activate App Login'}
-            </Button>
-          </div>
+            );
+          })()}
         </div>
 
         {/* Tab Contents */}
+        {activeTab === 'dashboard' && (() => {
+          const gNorm = String(client.gender || '').toLowerCase();
+          const isFem = gNorm.startsWith('f') || gNorm === 'women';
+          const lGroups = lockerStatus?.groups || [];
+          const targetGrp = isFem
+            ? lGroups.find((g) => /women|female|lad/i.test(`${g.name} ${g.slug || ''}`))
+            : lGroups.find((g) => /men|male|gent/i.test(`${g.name} ${g.slug || ''}`) && !/women|female|lad/i.test(`${g.name} ${g.slug || ''}`));
+          const topLocker = lockerStatus?.assignedLocker || null;
+          const topPin = issuedPinOverride || lockerStatus?.pin || topLocker?.crmPin || null;
+          const dashboardMetrics = computeMemberDashboardMetrics({
+            client,
+            attendances,
+            isSecondaryPackageItem,
+            getDaysRemainingToRenew,
+            resolvePackageBenefits,
+            mergedTimeline: mergedTimeline as any[],
+          });
+          return (
+            <InzanMemberDashboardTab
+              client={client}
+              metrics={dashboardMetrics}
+              assignableCoaches={assignableCoaches}
+              isClientSgfScoped={isClientSgfScoped}
+              isQuickAssigningCoach={isQuickAssigningCoach}
+              onQuickAssignCoach={handleQuickAssignCoach}
+              lockerName={topLocker?.name || null}
+              lockerPin={topPin}
+              isOperatingLocker={isOperatingLocker}
+              isFemaleClient={isFem}
+              onLockerAction={() => {
+                if (topLocker) {
+                  void handleFrontDeskOpenLocker();
+                } else {
+                  void handleFrontDeskClaimLocker(targetGrp?.id, isFem ? 'Female' : 'Male');
+                }
+              }}
+              isCheckingIn={isCheckingIn}
+              onQuickCheckIn={() => void handleQuickCheckInFromProfile()}
+              isResettingPortalPassword={isResettingPortalPassword || isActivatingPortal}
+              onPortalPasswordAction={() => void handlePortalPasswordAction()}
+              onAddPackageClick={handleAddPackageClick}
+              onRenewClick={handleRenewClick}
+              onNavigateTab={(tab) => setActiveTab(tab as TabType)}
+              onQuickSaveNote={handleQuickSaveNoteFromDashboard}
+              users={users}
+            />
+          );
+        })()}
+
         {activeTab === 'member_data' && (
           <div className="space-y-8">
             <ClientTrainingContextPanel clientId={client.id} compact />
@@ -3318,8 +3303,8 @@ export function InzanMemberShow({
         )}
 
         {activeTab === 'package_data' && (
-          <div className="space-y-8 text-left">
-        {/* Always-Visible Read-Only Primary & Secondary Package + Reconciled Quotas Banner */}
+          <div className="space-y-6 text-left">
+        {/* Single Crisp 5-Metric Reconciled Quotas Strip (no duplicate package card above the hub) */}
         {(() => {
           const rawC = client as any;
           const allPkgs = Array.isArray(client.packages) ? client.packages : [];
@@ -3330,36 +3315,14 @@ export function InzanMemberShow({
             dedupedPkgs.find(p => !isSecondaryPackageItem(p) && p.status === 'Active' && !(p as any).isQueuedRenewal && (!p.startDate || String(p.startDate).slice(0, 10) <= todayIso)) ||
             dedupedPkgs.find(p => !isSecondaryPackageItem(p) && (p.status === 'Active' || (p.status as any) === 'Frozen' || p.status === 'Hold')) ||
             dedupedPkgs.find(p => !isSecondaryPackageItem(p)) ||
-            (client.packageType && !isSecondaryPackageItem({ packageName: client.packageType })
-              ? {
-                  packageName: rawC.primaryPackageName || client.packageType,
-                  status: client.status,
-                  startDate: client.startDate || (client as any).joinDate,
-                  endDate: client.membershipExpiry || (client as any).expiryDate,
-                  createdAt: client.createdAt,
-                  createdBy: rawC.salesName || 'System',
-                }
-              : null);
-
-          const secondaryPkgs = dedupedPkgs.filter(p => isSecondaryPackageItem(p));
+            null;
           const activeSecondaryPkgs = sessionSummary.activeSecondaryPaidPkgs;
           const activeSecondaryPkg =
             activeSecondaryPkgs[0] ||
-            secondaryPkgs.find(p => p.status === 'Active') ||
-            secondaryPkgs[0] ||
-            (rawC.secondaryPackageName
-              ? {
-                  packageName: rawC.secondaryPackageName,
-                  status: 'Active',
-                  sessionsRemaining: rawC.paidPtSessionsRemaining ?? 0,
-                  totalSessions: rawC.paidPtSessionsTotal ?? 0,
-                  createdAt: client.createdAt,
-                  createdBy: rawC.salesName || 'System',
-                }
-              : null);
-
-          const primaryExpiry = primaryPkg?.endDate || client.membershipExpiry || (client as any).expiryDate;
-          const primaryStart = primaryPkg?.startDate || client.startDate || (client as any).joinDate;
+            dedupedPkgs.find(p => isSecondaryPackageItem(p) && p.status === 'Active') ||
+            null;
+          const primaryExpiry = primaryPkg?.endDate || client.membershipExpiry || rawC.expiryDate;
+          const primaryStart = primaryPkg?.startDate || client.startDate || rawC.joinDate;
           const daysToRenew = getDaysRemainingToRenew(primaryExpiry, primaryStart, primaryPkg?.packageName);
           const b = resolvePackageBenefits(primaryPkg || dedupedPkgs[0] || {});
 
@@ -3387,189 +3350,40 @@ export function InzanMemberShow({
           const freezeRem = Number(rawC.freezeDaysRemaining ?? Math.max(0, freezeTotal - freezeUsed));
 
           return (
-            <div className="mb-6 rounded-xl border border-border bg-muted/15 p-4 space-y-3 text-left shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2.5">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-extrabold uppercase tracking-wider text-primary">
-                    Active Membership &amp; Secondary Package Summary
-                  </span>
-                  <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-600 bg-amber-500/10 font-bold">
-                    <Lock className="h-3 w-3 mr-1" /> Read-Only on Profile • Manage in Packages Tab
-                  </Badge>
-                </div>
-                {activeTab !== 'package_data' && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setActiveTab('package_data')}
-                    className="h-7 text-xs font-bold border-primary/40 text-primary hover:bg-primary/10"
-                  >
-                    Open Packages &amp; Invites Tab →
-                  </Button>
-                )}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+              <div className="p-3 rounded-xl border border-border bg-card">
+                <span className="inzan-eyebrow text-[9px] text-muted-foreground block">Days to Renew</span>
+                <span className={`inzan-kpi-value text-sm sm:text-base mt-1 block ${daysToRenew <= 7 && client.status === 'Active' ? 'text-amber-600 dark:text-amber-400' : client.status === 'Expired' ? 'text-rose-600 dark:text-rose-400' : 'text-foreground'}`}>
+                  {client.status === 'Active' || client.status === 'Hold' ? `${daysToRenew}d` : '0d'}
+                </span>
               </div>
-
-              {/* Primary + Secondary Package Cards */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {/* Primary Package */}
-                <div className="p-3.5 rounded-xl border border-emerald-500/30 bg-emerald-500/5 flex flex-col justify-between gap-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <Badge className="bg-emerald-600 text-white text-[10px] font-bold uppercase mb-1">
-                        Primary Package (Membership)
-                      </Badge>
-                      <h4 className="text-sm font-black text-foreground">
-                        {primaryPkg?.packageName || rawC.primaryPackageName || client.packageType || 'No Primary Membership'}
-                      </h4>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <span
-                        className={`text-sm font-black px-2.5 py-1 rounded-lg border inline-block ${
-                          daysToRenew <= 7 && client.status === 'Active'
-                            ? 'bg-amber-500/15 text-amber-600 border-amber-500/40'
-                            : client.status === 'Active'
-                            ? 'bg-emerald-500/15 text-emerald-600 border-emerald-500/30'
-                            : 'bg-rose-500/15 text-rose-600 border-rose-500/30'
-                        }`}
-                      >
-                        {client.status === 'Active' || client.status === 'Hold'
-                          ? `${daysToRenew} Days to Renew`
-                          : '0 Days (Expired)'}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] pt-2 border-t border-emerald-500/20">
-                    <div>
-                      <span className="text-muted-foreground block text-[10px]">Start Date</span>
-                      <span className="font-bold text-foreground">{safeFormatDate(primaryPkg?.startDate || client.startDate, 'dd MMM yyyy')}</span>
-                    </div>
-                    <div>
-                      <span className="text-muted-foreground block text-[10px]">Renewal / Expiry</span>
-                      <span className="font-bold text-foreground">{safeFormatDate(primaryExpiry, 'dd MMM yyyy')}</span>
-                    </div>
-                    <div>
-                      <span className="text-muted-foreground block text-[10px]">Created By</span>
-                      <span className="font-bold text-foreground">
-                        {(primaryPkg as any)?.createdByName || (primaryPkg as any)?.createdBy || rawC.salesName || 'System'}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-muted-foreground block text-[10px]">Created On</span>
-                      <span className="font-bold text-foreground">
-                        {safeFormatDate(primaryPkg?.createdAt || client.createdAt, 'dd MMM yyyy')}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Secondary Package (if any) */}
-                <div className="p-3.5 rounded-xl border border-indigo-500/30 bg-indigo-500/5 flex flex-col justify-between gap-2">
-                  {activeSecondaryPkg ? (
-                    <>
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                            <Badge className="bg-indigo-600 text-white text-[10px] font-bold uppercase">
-                              Secondary Package (PT / Add-On)
-                            </Badge>
-                            {activeSecondaryPkgs.length > 1 && (
-                              <Badge variant="outline" className="text-[10px] font-bold border-indigo-500/40 text-indigo-500 bg-indigo-500/10">
-                                {activeSecondaryPkgs.length} Active Packs
-                              </Badge>
-                            )}
-                          </div>
-                          <h4 className="text-sm font-black text-foreground">
-                            {activeSecondaryPkg.packageName}
-                          </h4>
-                        </div>
-                        <div className="text-right shrink-0">
-                          <span className="text-sm font-black px-2.5 py-1 rounded-lg border bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border-indigo-500/30 inline-block">
-                            {paidPtRem} / {paidPtTotal || activeSecondaryPkg.sessionsRemaining || 0} Sessions Left
-                          </span>
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] pt-2 border-t border-indigo-500/20">
-                        <div>
-                          <span className="text-muted-foreground block text-[10px]">Coach / Trainer</span>
-                          <span className="font-bold text-foreground">
-                            {(activeSecondaryPkg as any)?.coachName || rawC.trainerName || users.find(u => u.id === client.assignedTo)?.name || 'Assigned Coach'}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-muted-foreground block text-[10px]">Expiry Date</span>
-                          <span className="font-bold text-foreground">
-                            {safeFormatDate((activeSecondaryPkg as any)?.endDate, 'dd MMM yyyy')}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-muted-foreground block text-[10px]">Created By</span>
-                          <span className="font-bold text-foreground">
-                            {(activeSecondaryPkg as any)?.createdByName || (activeSecondaryPkg as any)?.createdBy || rawC.salesName || 'System'}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-muted-foreground block text-[10px]">Created On</span>
-                          <span className="font-bold text-foreground">
-                            {safeFormatDate((activeSecondaryPkg as any)?.createdAt || client.createdAt, 'dd MMM yyyy')}
-                          </span>
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <div className="flex flex-col items-start justify-between h-full gap-2">
-                      <div>
-                        <Badge variant="outline" className="text-[10px] font-bold uppercase border-indigo-500/30 text-indigo-500 mb-1">
-                          Secondary Package (PT / Add-On)
-                        </Badge>
-                        <p className="text-xs font-semibold text-muted-foreground mt-1">
-                          No active secondary package (Private Training / Group PT / Nutrition) on this profile.
-                        </p>
-                      </div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={handleAddPackageClick}
-                        className="h-7 text-xs font-bold border-indigo-500/40 text-indigo-600 hover:bg-indigo-500/10"
-                      >
-                        <Plus className="h-3 w-3 mr-1" /> Add Secondary Package
-                      </Button>
-                    </div>
-                  )}
-                </div>
+              <div className="p-3 rounded-xl border border-border bg-card">
+                <span className="inzan-eyebrow text-[9px] text-muted-foreground block">Paid PT</span>
+                <span className="inzan-kpi-value text-sm sm:text-base mt-1 block text-foreground">
+                  {paidPtRem}/{paidPtTotal}
+                </span>
+                <span className="text-[10px] text-muted-foreground">{paidPtUsed} used</span>
               </div>
-
-              {/* 5-Pill Reconciled Quotas Strip */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
-                <div className="p-2 rounded-lg border border-border bg-background/80">
-                  <span className="text-[10px] font-bold uppercase text-muted-foreground block">Days to Renew</span>
-                  <span className={`text-xs font-black ${daysToRenew <= 7 && client.status === 'Active' ? 'text-amber-500' : 'text-foreground'}`}>
-                    {client.status === 'Active' || client.status === 'Hold' ? `${daysToRenew} Days Left` : '0 Days (Expired)'}
-                  </span>
-                </div>
-                <div className="p-2 rounded-lg border border-border bg-background/80">
-                  <span className="text-[10px] font-bold uppercase text-muted-foreground block">Paid PT Sessions</span>
-                  <span className="text-xs font-black text-indigo-600 dark:text-indigo-400">
-                    {paidPtRem} Left ({paidPtUsed}/{paidPtTotal} Used)
-                  </span>
-                </div>
-                <div className="p-2 rounded-lg border border-border bg-background/80">
-                  <span className="text-[10px] font-bold uppercase text-muted-foreground block">Free PT Quota</span>
-                  <span className="text-xs font-black text-emerald-600 dark:text-emerald-400">
-                    {freePtRem} Left ({freePtUsed}/{freePtTotal} Used)
-                  </span>
-                </div>
-                <div className="p-2 rounded-lg border border-border bg-background/80">
-                  <span className="text-[10px] font-bold uppercase text-muted-foreground block">Guest Invitations</span>
-                  <span className="text-xs font-black text-sky-600 dark:text-sky-400">
-                    {invRem} Left ({invUsed}/{invTotal} Used)
-                  </span>
-                </div>
-                <div className="p-2 rounded-lg border border-border bg-background/80">
-                  <span className="text-[10px] font-bold uppercase text-muted-foreground block">Freeze Balance</span>
-                  <span className="text-xs font-black text-cyan-600 dark:text-cyan-400">
-                    {freezeRem}d Left ({freezeUsed}/{freezeTotal}d Used)
-                  </span>
-                </div>
+              <div className="p-3 rounded-xl border border-border bg-card">
+                <span className="inzan-eyebrow text-[9px] text-muted-foreground block">Free PT</span>
+                <span className="inzan-kpi-value text-sm sm:text-base mt-1 block text-foreground">
+                  {freePtRem}/{freePtTotal}
+                </span>
+                <span className="text-[10px] text-muted-foreground">{freePtUsed} used</span>
+              </div>
+              <div className="p-3 rounded-xl border border-border bg-card">
+                <span className="inzan-eyebrow text-[9px] text-muted-foreground block">Guest Invites</span>
+                <span className="inzan-kpi-value text-sm sm:text-base mt-1 block text-foreground">
+                  {invRem}/{invTotal}
+                </span>
+                <span className="text-[10px] text-muted-foreground">{invUsed} used</span>
+              </div>
+              <div className="p-3 rounded-xl border border-border bg-card col-span-2 sm:col-span-1">
+                <span className="inzan-eyebrow text-[9px] text-muted-foreground block">Freeze Balance</span>
+                <span className="inzan-kpi-value text-sm sm:text-base mt-1 block text-foreground">
+                  {freezeRem}d
+                </span>
+                <span className="text-[10px] text-muted-foreground">{freezeUsed}/{freezeTotal}d used</span>
               </div>
             </div>
           );

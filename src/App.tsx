@@ -28,6 +28,8 @@ import {
   getClientSearchBadge,
 } from './utils/memberSearch';
 import { resolveExactSearchClient } from './utils/memberLookup';
+import { buildSalesSidebarGroups, type SalesSidebarNavItem } from './utils/salesSidebarConfig';
+import { SalesQuickToolkitDrawer } from './components/sales/SalesQuickToolkitDrawer';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { BrowserRouter } from 'react-router-dom';
@@ -1041,7 +1043,7 @@ InzanDualHeaderSearch.displayName = 'InzanDualHeaderSearch';
 
 function AppContent() {
   const { currentUser: authUser } = useAuth();
-  const { currentUser, logout, isAuthReady, previewRole, setPreviewRole, effectiveRole, searchQuery, setSearchQuery, searchScope, setSearchScope, headerSearchResetNonce, clearHeaderSearch, branding, canAccessSettings, canViewGlobalDashboard, canDeletePayments, isManagerOrSama, features, clients, activeTab, setActiveTab, activeClientId, setActiveClientId, setPrefilledLeadData, canGoBack, canGoForward, previousNavEntry, nextNavEntry, goBack, goForward, registerScrollContainer, loadingClients, loadingPayments, loadingPackages, can, canAny } = useAppContext();
+  const { currentUser, logout, isAuthReady, previewRole, setPreviewRole, effectiveRole, searchQuery, setSearchQuery, searchScope, setSearchScope, headerSearchResetNonce, clearHeaderSearch, branding, canAccessSettings, canViewGlobalDashboard, canDeletePayments, isManagerOrSama, features, clients, packages, activeTab, setActiveTab, activeClientId, setActiveClientId, setPrefilledLeadData, canGoBack, canGoForward, previousNavEntry, nextNavEntry, goBack, goForward, registerScrollContainer, loadingClients, loadingPayments, loadingPackages, can, canAny } = useAppContext();
   const { salesHubSection } = useAppNavigation();
   const { openSalesHubSection } = useAppNavigationActions();
   const [isTabPending, startTabTransition] = React.useTransition();
@@ -1164,6 +1166,7 @@ function AppContent() {
   const [dashboardResetNonce, setDashboardResetNonce] = React.useState(0);
   const [localUiMode, setLocalUiMode] = React.useState<string | null>(null);
   const [isHeaderFastSaleOpen, setIsHeaderFastSaleOpen] = React.useState(false);
+  const [isQuickToolkitOpen, setIsQuickToolkitOpen] = React.useState(false);
   const [advancedDashSubMode, setAdvancedDashSubMode] = React.useState<'master' | 'classic'>('master');
   const [loyaltyMemberPreselectId, setLoyaltyMemberPreselectId] = React.useState<string | null>(null);
   const [lockerPreselectClientId, setLockerPreselectClientId] = React.useState<string | null>(null);
@@ -3087,78 +3090,25 @@ function AppContent() {
     : isInzan
     ? canUserAccessAdvancedMode(currentUser)
     : (['super_admin', 'crm_admin', 'admin', 'manager'].includes(currentUser.role) || canUserAccessAdvancedMode(currentUser));
-  type SalesSidebarItem = {
-    id: string;
-    label: string;
-    icon: React.ComponentType<{ className?: string }>;
-    kind: 'sales' | 'tab';
-    section?: SalesHubSection;
-    tab?: string;
+  const SALES_SIDEBAR_ICON_MAP: Record<SalesSidebarNavItem['iconKey'], React.ComponentType<{ className?: string }>> = {
+    sun: Sun,
+    kanban: Columns3,
+    members: Users,
+    toolkit: Tag,
+    target: Trophy,
+    guests: UserPlus,
+    bell: Bell,
+    corporate: Building2,
+    templates: ClipboardList,
+    blacklist: Ban,
   };
-  const SALES_SIDEBAR_GROUPS: Array<{
-    id: string;
-    label: string;
-    items: SalesSidebarItem[];
-  }> = [
-    {
-      id: 'daily',
-      label: 'Daily Work',
-      items: [
-        { id: 'sales-queue', label: "Today's Calls", icon: Phone, kind: 'sales', section: 'queue' },
-        { id: 'sales-kanban', label: 'Leads Board', icon: Columns3, kind: 'sales', section: 'kanban' },
-        { id: 'sales-agenda', label: 'Follow-Ups', icon: CalendarClock, kind: 'sales', section: 'agenda' },
-        { id: 'sales-tasks', label: 'Action Tasks', icon: CalendarCheck2, kind: 'sales', section: 'tasks' },
-        { id: 'sales-calls', label: 'Call Logs', icon: History, kind: 'sales', section: 'calls' },
-        { id: 'sales-members', label: 'Members & Renewals', icon: Users, kind: 'sales', section: 'members' },
-      ],
-    },
-    {
-      id: 'closing',
-      label: 'Closing & Quotes',
-      items: [
-        { id: 'sales-quotes', label: 'Quotes', icon: FileText, kind: 'sales', section: 'quotes' },
-        { id: 'sales-rates', label: 'Packages & Rates', icon: Tag, kind: 'sales', section: 'rates' },
-        { id: 'sales-corporate', label: 'Corporate B2B', icon: Building2, kind: 'sales', section: 'corporate' },
-        { id: 'sales-scripts', label: 'Scripts & Playbook', icon: ShieldQuestion, kind: 'sales', section: 'scripts' },
-      ],
-    },
-    {
-      id: 'numbers',
-      label: isSalesManagerScope ? 'Team & Settings' : 'My Numbers',
-      items: [
-        {
-          id: 'sales-arena',
-          label: isSalesManagerScope ? 'Team Performance' : 'My Commission & Rank',
-          icon: Trophy,
-          kind: 'sales',
-          section: 'arena',
-        },
-        {
-          id: 'sales-analytics',
-          label: isSalesManagerScope ? 'Team Analytics' : 'My Analytics',
-          icon: BarChart3,
-          kind: 'sales',
-          section: 'analytics',
-        },
-        { id: 'sales-cockpit', label: 'Daily Summary', icon: Activity, kind: 'sales', section: 'cockpit' },
-        ...(isSalesManagerScope
-          ? ([
-              { id: 'sales-templates', label: 'Templates & Rules', icon: ClipboardList, kind: 'sales', section: 'templates' },
-              { id: 'sales-blacklist', label: 'Blacklist', icon: Ban, kind: 'sales', section: 'blacklist' },
-            ] satisfies SalesSidebarItem[])
-          : []),
-      ],
-    },
-    {
-      id: 'directory',
-      label: 'Directory',
-      items: [
-        { id: 'tab-guests', label: 'Guests & Referrals', icon: UserPlus, kind: 'tab', tab: 'guests-hub' },
-        { id: 'tab-clients', label: 'Member Profiles', icon: Users, kind: 'tab', tab: 'clients' },
-        { id: 'tab-notifications', label: 'Notifications', icon: Bell, kind: 'tab', tab: 'notifications' },
-      ],
-    },
-  ];
+  const SALES_SIDEBAR_GROUPS = buildSalesSidebarGroups(isSalesManagerScope).map((group) => ({
+    ...group,
+    items: group.items.map((item) => ({
+      ...item,
+      icon: SALES_SIDEBAR_ICON_MAP[item.iconKey],
+    })),
+  }));
   const uiMode: UiDisplayMode = !simpleModeSwitcherEnabled
     ? 'advanced'
     : isInzan
@@ -3347,7 +3297,8 @@ function AppContent() {
                       const Icon = item.icon;
                       const isActive =
                         item.kind === 'sales'
-                          ? activeTab === 'leads' && salesHubSection === item.section
+                          ? activeTab === 'leads' &&
+                            (item.matchSections ? item.matchSections.includes(salesHubSection) : salesHubSection === item.section)
                           : activeTab === item.tab;
                       const badgeCount = item.kind === 'tab' && item.tab ? notificationTabCounts[item.tab] || 0 : 0;
                       return (
@@ -3800,7 +3751,8 @@ function AppContent() {
                       const Icon = item.icon;
                       const isActive =
                         item.kind === 'sales'
-                          ? activeTab === 'leads' && salesHubSection === item.section
+                          ? activeTab === 'leads' &&
+                            (item.matchSections ? item.matchSections.includes(salesHubSection) : salesHubSection === item.section)
                           : activeTab === item.tab;
                       const badgeCount = item.kind === 'tab' && item.tab ? notificationTabCounts[item.tab] || 0 : 0;
                       return (
@@ -4201,6 +4153,21 @@ function AppContent() {
                 >
                   <UserPlus className="h-3.5 w-3.5" />
                   <span>Guests &amp; Invites</span>
+                </Button>
+              )}
+
+              {/* 1-Click Prices & Scripts Toolkit Drawer (INZAN Sales, Reception & Managers) */}
+              {isInzan && !isSgfOwnerScoped && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setIsQuickToolkitOpen(true)}
+                  className="hidden sm:inline-flex h-9 rounded-xl font-bold text-xs gap-1.5 shrink-0"
+                  title="Open Live Prices & Sales Scripts over any screen"
+                >
+                  <Tag className="h-3.5 w-3.5" />
+                  <span className="hidden lg:inline">Prices &amp; Scripts</span>
                 </Button>
               )}
 
@@ -5178,6 +5145,13 @@ function AppContent() {
               navigateToTab(step.tab);
             }
           }}
+        />
+      )}
+      {isInzan && (
+        <SalesQuickToolkitDrawer
+          open={isQuickToolkitOpen}
+          onClose={() => setIsQuickToolkitOpen(false)}
+          packages={packages}
         />
       )}
       {isInzan && (

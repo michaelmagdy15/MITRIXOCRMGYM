@@ -181,6 +181,7 @@ import {
   filterPaymentsToUser,
 } from '../../utils/permissions';
 import { useAppNavigation, type SalesHubSection } from '../../contexts/AppNavigationContext';
+import { getSalesSubViewGroupForSection } from '../../utils/salesSidebarConfig';
 
 const QuoteGenerator = React.lazy(() => import('../../QuoteGenerator'));
 const CorporateAccountManager = React.lazy(() => import('../CorporateAccountManager'));
@@ -2213,25 +2214,52 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
       {/* Workspace Mode Switcher (Hidden when controlled by left sidebar; Frappe-clean 5 tabs + More for Owners/GMs) */}
       <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
         {sidebarControlled ? (
-          <div className="flex items-center gap-2 text-xs font-bold text-foreground">
-            <span className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2.5 py-1.5">
-              {workspaceTab === 'queue' && <><Phone className="h-3.5 w-3.5 text-emerald-500" /> Call Queue ({bucketedLeads.length})</>}
-              {workspaceTab === 'kanban' && <><Columns3 className="h-3.5 w-3.5 text-purple-400" /> Pipeline Kanban</>}
-              {workspaceTab === 'tasks' && <><CalendarCheck2 className="h-3.5 w-3.5 text-sky-400" /> Action Tasks</>}
-              {workspaceTab === 'calls' && <><Phone className="h-3.5 w-3.5 text-emerald-400" /> Call Logs</>}
-              {workspaceTab === 'agenda' && <><CalendarClock className="h-3.5 w-3.5 text-amber-400" /> Follow-Up Agenda</>}
-              {workspaceTab === 'members' && <><Users className="h-3.5 w-3.5 text-sky-400" /> Members &amp; Renewals</>}
-              {workspaceTab === 'quotes' && <><FileText className="h-3.5 w-3.5 text-sky-400" /> Quotes</>}
-              {workspaceTab === 'rates' && <><Tag className="h-3.5 w-3.5 text-amber-400" /> Packages &amp; Rates</>}
-              {workspaceTab === 'corporate' && <><Building2 className="h-3.5 w-3.5 text-purple-400" /> Corporate B2B</>}
-              {workspaceTab === 'arena' && <><Trophy className="h-3.5 w-3.5 text-amber-400" /> {canSeeAllSalesNumbers ? 'Team Performance & Commission' : 'My Performance & Commission'}</>}
-              {workspaceTab === 'analytics' && <><BarChart3 className="h-3.5 w-3.5 text-emerald-400" /> Performance Analytics</>}
-              {workspaceTab === 'cockpit' && <><Activity className="h-3.5 w-3.5 text-amber-400" /> Daily Summary &amp; Policy</>}
-              {workspaceTab === 'scripts' && <><ShieldQuestion className="h-3.5 w-3.5 text-sky-400" /> Objection Playbook</>}
-              {workspaceTab === 'templates' && <><MessageSquarePlus className="h-3.5 w-3.5 text-emerald-400" /> Templates &amp; Auto-Assign</>}
-              {workspaceTab === 'blacklist' && <><Ban className="h-3.5 w-3.5 text-rose-500" /> Blacklist</>}
-            </span>
-          </div>
+          (() => {
+            const subGroup = getSalesSubViewGroupForSection(workspaceTab as SalesHubSection);
+            if (subGroup) {
+              return (
+                <div className="flex items-center gap-1 rounded-xl border border-border bg-muted/50 p-1 overflow-x-auto max-w-full">
+                  {subGroup.tabs.map((tab) => {
+                    const active = workspaceTab === tab.section;
+                    const taskCount =
+                      tab.section === 'tasks'
+                        ? salesTasks.filter((t) => t.status !== 'done' && (canSeeAllSalesNumbers || t.assigneeId === effectiveRepId)).length
+                        : null;
+                    return (
+                      <button
+                        key={tab.section}
+                        type="button"
+                        onClick={() => {
+                          selectWorkspaceTab(tab.section as WorkspaceTab);
+                          setMoreToolsOpen(false);
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-primary text-primary-foreground shadow-xs'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        {tab.label}
+                        {tab.section === 'queue' ? ` (${bucketedLeads.length})` : ''}
+                        {taskCount !== null ? ` (${taskCount})` : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            }
+            return (
+              <div className="flex items-center gap-2 text-xs font-bold text-foreground">
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2.5 py-1.5">
+                  {workspaceTab === 'kanban' && <><Columns3 className="h-3.5 w-3.5" /> Leads Board</>}
+                  {workspaceTab === 'members' && <><Users className="h-3.5 w-3.5" /> Members &amp; Renewals</>}
+                  {workspaceTab === 'corporate' && <><Building2 className="h-3.5 w-3.5" /> Corporate B2B</>}
+                  {workspaceTab === 'templates' && <><MessageSquarePlus className="h-3.5 w-3.5" /> Templates &amp; Rules</>}
+                  {workspaceTab === 'blacklist' && <><Ban className="h-3.5 w-3.5 text-rose-500" /> Blacklist</>}
+                </span>
+              </div>
+            );
+          })()
         ) : (
         <div className="relative flex flex-nowrap sm:flex-wrap items-center rounded-xl border bg-muted/60 p-1 gap-0.5 max-w-full [&>button]:shrink-0 [&>button]:whitespace-nowrap">
           <button
