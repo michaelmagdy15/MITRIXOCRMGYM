@@ -1174,6 +1174,7 @@ function AppContent() {
   const consumeQuickCheckIn = React.useCallback(() => setPendingCheckInClientId(null), []);
   const [showAllSimpleTools, setShowAllSimpleTools] = React.useState(false);
   const [showOtherGymTools, setShowOtherGymTools] = React.useState(false);
+  const [isSalesSidebarExpanded, setIsSalesSidebarExpanded] = React.useState<boolean>(() => activeTab === 'leads');
   const [roleTourOpen, setRoleTourOpen] = React.useState(false);
   const [lockerWatchdog, setLockerWatchdog] = React.useState<{
     state: 'idle' | 'bridge' | 'rescue' | 'offline';
@@ -1232,14 +1233,38 @@ function AppContent() {
     memberPortalInitialTab,
   ]);
 
+  // Merge Call Center into Sales on INZAN: redirect any old ?tab=call-center links cleanly
+  React.useEffect(() => {
+    if (isInzan && activeTab === 'call-center') {
+      openSalesHubSection('calls');
+      setIsSalesSidebarExpanded(true);
+    }
+  }, [isInzan, activeTab, openSalesHubSection]);
+
+  React.useEffect(() => {
+    if (isInzan && activeTab === 'leads') {
+      setIsSalesSidebarExpanded(true);
+    }
+  }, [isInzan, activeTab]);
+
   const navigateToTab = React.useCallback((tabId: string) => {
+    if (isInzan && tabId === 'call-center') {
+      preloadTab('leads');
+      clearHeaderSearch();
+      openSalesHubSection('calls');
+      setIsSalesSidebarExpanded(true);
+      return;
+    }
     preloadTab(tabId);
     clearHeaderSearch();
     setActiveTab(tabId);
     if (tabId === 'dashboard') {
       setDashboardResetNonce((n) => n + 1);
     }
-  }, [setActiveTab, clearHeaderSearch]);
+    if (isInzan && tabId === 'leads') {
+      setIsSalesSidebarExpanded(true);
+    }
+  }, [isInzan, setActiveTab, clearHeaderSearch, openSalesHubSection]);
 
   const openLockersForMember = React.useCallback((cid?: string) => {
     if (cid) setLockerPreselectClientId(cid);
@@ -2895,7 +2920,7 @@ function AppContent() {
     { id: 'notifications', label: t('nav.notifications') === 'nav.notifications' ? 'Notifications' : t('nav.notifications'), icon: Bell, show: !isSgfOwnerScoped },
     {
       id: 'leads',
-      label: isInzan ? 'Sales Hub' : t('nav.leads'),
+      label: isInzan ? 'Sales' : t('nav.leads'),
       icon: UserPlus,
       show: (features.leads !== false) && canAny(['leads.view_all', 'leads.view_assigned_only', 'leads.create'])
     },
@@ -3068,7 +3093,7 @@ function AppContent() {
       id: 'call-center',
       label: 'Call Center',
       icon: Phone,
-      show: features.callCenter === true && can('operations.call_center')
+      show: !isInzan && features.callCenter === true && can('operations.call_center')
     },
     {
       id: 'lost-and-found',
@@ -3140,7 +3165,7 @@ function AppContent() {
     { id: 'guests-hub', label: 'Guests & Referrals', icon: UserPlus, tabs: ['guests-hub'] },
     { id: 'calendar', label: isInzan ? 'Schedules' : 'Classes & PT', icon: CalendarIcon, tabs: ['calendar', 'bookings', 'class-manager', 'nutrition', 'workout-library'] },
     { id: 'loyalty', label: 'INZAN Loyalty', icon: Award, tabs: ['loyalty'] },
-    { id: 'tasks', label: 'Ops & Approvals', icon: ClipboardList, tabs: ['tasks', 'operations', 'requests', 'pending-approvals', 'complaints', 'lost-and-found', 'call-center', 'inzan-ops', 'management-hub', 'subdomains'] },
+    { id: 'tasks', label: 'Ops & Approvals', icon: ClipboardList, tabs: isInzan ? ['tasks', 'operations', 'requests', 'pending-approvals', 'complaints', 'lost-and-found', 'inzan-ops', 'management-hub', 'subdomains'] : ['tasks', 'operations', 'requests', 'pending-approvals', 'complaints', 'lost-and-found', 'call-center', 'inzan-ops', 'management-hub', 'subdomains'] },
   ];
   const visibleTabSet = new Set(visibleNavItems.map((i) => i.id));
   const simplePrimaryHubs = SIMPLE_HUB_GROUPS.map((g) => {
@@ -3406,8 +3431,8 @@ function AppContent() {
                               const subActive = activeTab === sub.id;
                               const subCount = notificationTabCounts[sub.id] || 0;
                               return (
+                                <React.Fragment key={sub.id}>
                                 <a
-                                  key={sub.id}
                                   href={buildTabHref(sub.id)}
                                   onClick={(e) => handleSpaAnchorClick(e, () => navigateToTab(sub.id))}
                                   onMouseEnter={() => preloadTab(sub.id)}
@@ -3428,6 +3453,32 @@ function AppContent() {
                                     </span>
                                   )}
                                 </a>
+                                {isInzan && sub.id === 'leads' && isSalesSidebarExpanded && !isSidebarCollapsed && (
+                                  <div className="ps-4 ms-2.5 border-s border-border/50 space-y-0.5 py-0.5">
+                                    {([
+                                      { section: 'queue', label: 'Call Queue' },
+                                      { section: 'calls', label: 'Call Center' },
+                                      { section: 'kanban', label: 'Leads Board' },
+                                      { section: 'tasks', label: 'Follow-Up Tasks' },
+                                      { section: 'rates', label: 'Prices & Quotes' },
+                                      { section: 'analytics', label: 'Sales Analytics' },
+                                    ] as const).map((sItem) => (
+                                      <a
+                                        key={sItem.section}
+                                        href={buildTabHref('leads', { salesSection: sItem.section })}
+                                        onClick={(e) => handleSpaAnchorClick(e, () => openSalesHubSection(sItem.section))}
+                                        className={`flex items-center rounded-md h-7 px-2 text-[11px] font-semibold transition-colors no-underline ${
+                                          activeTab === 'leads' && salesHubSection === sItem.section
+                                            ? 'bg-foreground text-background'
+                                            : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
+                                        }`}
+                                      >
+                                        {sItem.label}
+                                      </a>
+                                    ))}
+                                  </div>
+                                )}
+                                </React.Fragment>
                               );
                             })}
                           </div>
@@ -3535,39 +3586,78 @@ function AppContent() {
                     const Icon = item.icon;
                     const isActive = activeTab === item.id;
                     const notificationCount = notificationTabCounts[item.id] || 0;
+                    const isExpandableSales = isInzan && item.id === 'leads' && !isSidebarCollapsed;
                     return (
-                      <a
-                        key={item.id}
-                        href={buildTabHref(item.id)}
-                        onClick={(e) => handleSpaAnchorClick(e, () => navigateToTab(item.id))}
-                        onMouseEnter={() => preloadTab(item.id)}
-                        onFocus={() => preloadTab(item.id)}
-                        onPointerDown={() => preloadTab(item.id)}
-                        className={`flex items-center rounded-xl transition-colors duration-100 text-left w-full h-10 px-3 relative overflow-hidden border active:scale-[0.98] no-underline ${
-                          isActive 
-                            ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent' 
-                            : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-white'
-                        } ${isSidebarCollapsed ? 'justify-center' : ''}`}
-                        title={isSidebarCollapsed ? `${item.label} (Ctrl+Click for new tab)` : 'Ctrl+Click to open in new tab'}
-                      >
-                        <Icon className="relative z-10 h-5 w-5 flex-shrink-0" />
-                        {notificationCount > 0 && (
-                          <span className={`absolute z-10 flex items-center justify-center rounded-full bg-destructive text-[9px] font-bold text-destructive-foreground ring-2 ring-card ${
-                            isSidebarCollapsed
-                              ? 'right-2 top-1.5 h-3.5 min-w-3.5 px-0.5'
-                              : 'right-2 top-2 h-4 min-w-4 px-1'
-                          }`}>
-                            {notificationCount > 9 ? '9+' : notificationCount}
-                          </span>
+                      <div key={item.id} className="space-y-0.5">
+                        <div className="flex items-center gap-1">
+                          <a
+                            href={buildTabHref(item.id)}
+                            onClick={(e) => handleSpaAnchorClick(e, () => navigateToTab(item.id))}
+                            onMouseEnter={() => preloadTab(item.id)}
+                            onFocus={() => preloadTab(item.id)}
+                            onPointerDown={() => preloadTab(item.id)}
+                            className={`flex items-center rounded-xl transition-colors duration-100 text-left flex-1 min-w-0 h-10 px-3 relative overflow-hidden border active:scale-[0.98] no-underline ${
+                              isActive 
+                                ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent' 
+                                : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-white'
+                            } ${isSidebarCollapsed ? 'justify-center' : ''}`}
+                            title={isSidebarCollapsed ? `${item.label} (Ctrl+Click for new tab)` : 'Ctrl+Click to open in new tab'}
+                          >
+                            <Icon className="relative z-10 h-5 w-5 flex-shrink-0" />
+                            {notificationCount > 0 && (
+                              <span className={`absolute z-10 flex items-center justify-center rounded-full bg-destructive text-[9px] font-bold text-destructive-foreground ring-2 ring-card ${
+                                isSidebarCollapsed
+                                  ? 'right-2 top-1.5 h-3.5 min-w-3.5 px-0.5'
+                                  : 'right-2 top-2 h-4 min-w-4 px-1'
+                              }`}>
+                                {notificationCount > 9 ? '9+' : notificationCount}
+                              </span>
+                            )}
+                            <span className={`relative z-10 text-sm font-medium transition-all duration-300 overflow-hidden whitespace-nowrap ${
+                              isSidebarCollapsed 
+                                ? 'opacity-0 max-w-0 ms-0 pointer-events-none' 
+                                : 'opacity-100 max-w-[150px] ms-3'
+                            }`}>
+                              {item.label}
+                            </span>
+                          </a>
+                          {isExpandableSales && (
+                            <button
+                              type="button"
+                              aria-label={isSalesSidebarExpanded ? 'Collapse Sales menu' : 'Expand Sales menu'}
+                              onClick={() => setIsSalesSidebarExpanded((v) => !v)}
+                              className="h-10 w-8 shrink-0 rounded-xl flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/65 transition-colors cursor-pointer"
+                            >
+                              <ChevronDown className={`h-4 w-4 transition-transform ${isSalesSidebarExpanded ? 'rotate-180' : ''}`} />
+                            </button>
+                          )}
+                        </div>
+                        {isExpandableSales && isSalesSidebarExpanded && (
+                          <div className="ps-4 ms-4 border-s border-border/60 space-y-0.5 py-1">
+                            {([
+                              { section: 'queue', label: 'Call Queue' },
+                              { section: 'calls', label: 'Call Center' },
+                              { section: 'kanban', label: 'Leads Board' },
+                              { section: 'tasks', label: 'Follow-Up Tasks' },
+                              { section: 'rates', label: 'Prices & Quotes' },
+                              { section: 'analytics', label: 'Sales Analytics' },
+                            ] as const).map((sItem) => (
+                              <a
+                                key={sItem.section}
+                                href={buildTabHref('leads', { salesSection: sItem.section })}
+                                onClick={(e) => handleSpaAnchorClick(e, () => openSalesHubSection(sItem.section))}
+                                className={`flex items-center rounded-lg h-8 px-2.5 text-xs font-semibold transition-colors no-underline ${
+                                  activeTab === 'leads' && salesHubSection === sItem.section
+                                    ? 'bg-foreground text-background font-bold'
+                                    : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
+                                }`}
+                              >
+                                {sItem.label}
+                              </a>
+                            ))}
+                          </div>
                         )}
-                        <span className={`relative z-10 text-sm font-medium transition-all duration-300 overflow-hidden whitespace-nowrap ${
-                          isSidebarCollapsed 
-                            ? 'opacity-0 max-w-0 ms-0 pointer-events-none' 
-                            : 'opacity-100 max-w-[150px] ms-3'
-                        }`}>
-                          {item.label}
-                        </span>
-                      </a>
+                      </div>
                     );
                   })}
                 </div>
@@ -3912,31 +4002,73 @@ function AppContent() {
                       const Icon = item.icon;
                       const isActive = activeTab === item.id;
                       const notificationCount = notificationTabCounts[item.id] || 0;
+                      const isExpandableSales = isInzan && item.id === 'leads';
                       return (
-                        <a
-                          key={item.id}
-                          href={buildTabHref(item.id)}
-                          onMouseEnter={() => preloadTab(item.id)}
-                          onFocus={() => preloadTab(item.id)}
-                          onPointerDown={() => preloadTab(item.id)}
-                          onClick={(e) => handleSpaAnchorClick(e, () => {
-                            navigateToTab(item.id);
-                            setIsMobileSidebarOpen(false);
-                          })}
-                          className={`flex items-center gap-3 rounded-xl transition-all duration-200 text-left w-full h-10 px-3 border active:scale-[0.98] no-underline ${
-                            isActive 
-                              ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent' 
-                              : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-white'
-                          }`}
-                        >
-                          <Icon className="h-5 w-5 flex-shrink-0" />
-                          <span className="text-sm truncate flex-1">{item.label}</span>
-                          {notificationCount > 0 && (
-                            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-destructive px-1.5 text-[10px] font-bold text-destructive-foreground">
-                              {notificationCount > 9 ? '9+' : notificationCount}
-                            </span>
+                        <div key={item.id} className="space-y-0.5">
+                          <div className="flex items-center gap-1">
+                            <a
+                              href={buildTabHref(item.id)}
+                              onMouseEnter={() => preloadTab(item.id)}
+                              onFocus={() => preloadTab(item.id)}
+                              onPointerDown={() => preloadTab(item.id)}
+                              onClick={(e) => handleSpaAnchorClick(e, () => {
+                                navigateToTab(item.id);
+                                if (!isExpandableSales) setIsMobileSidebarOpen(false);
+                              })}
+                              className={`flex items-center gap-3 rounded-xl transition-all duration-200 text-left flex-1 min-w-0 h-11 px-3 border active:scale-[0.98] no-underline ${
+                                isActive 
+                                  ? 'bg-primary text-primary-foreground font-semibold shadow-sm border-transparent' 
+                                  : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/65 hover:text-foreground dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-white'
+                              }`}
+                            >
+                              <Icon className="h-5 w-5 flex-shrink-0" />
+                              <span className="text-sm truncate flex-1">{item.label}</span>
+                              {notificationCount > 0 && (
+                                <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-destructive px-1.5 text-[10px] font-bold text-destructive-foreground">
+                                  {notificationCount > 9 ? '9+' : notificationCount}
+                                </span>
+                              )}
+                            </a>
+                            {isExpandableSales && (
+                              <button
+                                type="button"
+                                aria-label="Toggle Sales sub-menu"
+                                onClick={() => setIsSalesSidebarExpanded((v) => !v)}
+                                className="h-11 w-10 shrink-0 rounded-xl flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/65"
+                              >
+                                <ChevronDown className={`h-4 w-4 transition-transform ${isSalesSidebarExpanded ? 'rotate-180' : ''}`} />
+                              </button>
+                            )}
+                          </div>
+                          {isExpandableSales && isSalesSidebarExpanded && (
+                            <div className="ps-4 ms-4 border-s border-border/60 space-y-0.5 py-1">
+                              {([
+                                { section: 'queue', label: 'Call Queue' },
+                                { section: 'calls', label: 'Call Center' },
+                                { section: 'kanban', label: 'Leads Board' },
+                                { section: 'tasks', label: 'Follow-Up Tasks' },
+                                { section: 'rates', label: 'Prices & Quotes' },
+                                { section: 'analytics', label: 'Sales Analytics' },
+                              ] as const).map((sItem) => (
+                                <a
+                                  key={sItem.section}
+                                  href={buildTabHref('leads', { salesSection: sItem.section })}
+                                  onClick={(e) => handleSpaAnchorClick(e, () => {
+                                    openSalesHubSection(sItem.section);
+                                    setIsMobileSidebarOpen(false);
+                                  })}
+                                  className={`flex items-center rounded-lg h-10 px-3 text-xs font-semibold transition-colors no-underline ${
+                                    activeTab === 'leads' && salesHubSection === sItem.section
+                                      ? 'bg-foreground text-background font-bold'
+                                      : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
+                                  }`}
+                                >
+                                  {sItem.label}
+                                </a>
+                              ))}
+                            </div>
                           )}
-                        </a>
+                        </div>
                       );
                     })}
                   </div>
@@ -4237,7 +4369,7 @@ function AppContent() {
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
-                    {uiMode === 'advanced' && (
+                    {!isInzan && uiMode === 'advanced' && (
                       <motion.span
                         layoutId="crm-topbar-uimode-pill"
                         transition={{ type: 'spring', bounce: 0, duration: 0.28 }}
@@ -4551,7 +4683,7 @@ function AppContent() {
                   className={activeTab === 'dashboard' ? 'm-0 focus-visible:outline-none apple-panel-enter' : 'hidden'}
                 >
                   <div className="space-y-4">
-                    {uiMode === 'advanced' && (
+                    {!isInzan && uiMode === 'advanced' && (
                       <div className="flex items-center justify-end">
                         <div className="inline-flex rounded-xl border bg-muted/60 p-1">
                           <button

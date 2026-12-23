@@ -342,27 +342,40 @@ export default function CorporateAccountManager() {
   return (
     <div className="space-y-6 max-w-7xl mx-auto p-4 sm:p-6">
       {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-border pb-5">
+      <div className={getTenantId().toLowerCase().includes('inzan') ? 'rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4' : 'flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-border pb-5'}>
         <div>
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 bg-primary/10 rounded-lg text-primary">
-              <Building2 className="w-6 h-6" />
-            </div>
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
-                Corporate Accounts & Company Deals
-                <Badge variant="secondary" className="font-mono text-xs">
-                  {accounts.length} Partners
-                </Badge>
-              </h1>
+          {getTenantId().toLowerCase().includes('inzan') ? (
+            <div className="space-y-1">
+              <p className="inzan-eyebrow text-muted-foreground">[ INZAN ATHLETICS · CORPORATE DEALS ]</p>
+              <div className="flex flex-wrap items-center gap-3">
+                <h1 className="inzan-display text-xl sm:text-2xl text-foreground">Corporate Accounts</h1>
+                <Badge variant="outline" className="font-mono text-xs">{accounts.length} Partners</Badge>
+              </div>
               <p className="text-sm text-muted-foreground">
                 Configure corporate agreements, partner discount rates, bonus months, freeze days, and perks.
               </p>
             </div>
-          </div>
+          ) : (
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 bg-primary/10 rounded-lg text-primary">
+                <Building2 className="w-6 h-6" />
+              </div>
+              <div>
+                <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
+                  Corporate Accounts & Company Deals
+                  <Badge variant="secondary" className="font-mono text-xs">
+                    {accounts.length} Partners
+                  </Badge>
+                </h1>
+                <p className="text-sm text-muted-foreground">
+                  Configure corporate agreements, partner discount rates, bonus months, freeze days, and perks.
+                </p>
+              </div>
+            </div>
+          )}
         </div>
 
-        <Button onClick={handleOpenCreate} className="gap-2 shadow-sm">
+        <Button onClick={handleOpenCreate} className={getTenantId().toLowerCase().includes('inzan') ? 'h-12 px-6 rounded-2xl text-sm font-extrabold gap-2' : 'gap-2 shadow-sm'}>
           <Plus className="w-4 h-4" />
           Add Corporate Partner
         </Button>

@@ -21,7 +21,7 @@ import {
   Users,
 } from 'lucide-react';
 import { collection, getDocs } from 'firebase/firestore';
-import { db } from '../../firebase';
+import { db, getTenantId } from '../../firebase';
 import { useAppContext } from '../../context';
 import { getPaymentIssueYmd, hasPaymentDiscount } from '../../utils/accountingWorkflow';
 import { fetchExpenses } from '../../services/expenseService';
@@ -255,11 +255,14 @@ export default function AccountingHub() {
   return (
     <div className="space-y-4">
       {/* Header & Controls */}
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-black tracking-tight flex items-center gap-2">
-            <Calculator className="h-6 w-6 text-primary" />
-            Accounting &amp; Finance Hub
+      <div className={getTenantId().toLowerCase().includes('inzan') ? 'rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4' : 'flex flex-col md:flex-row md:items-center md:justify-between gap-3'}>
+        <div className="space-y-1">
+          {getTenantId().toLowerCase().includes('inzan') && (
+            <p className="inzan-eyebrow text-muted-foreground">[ INZAN ATHLETICS · ACCOUNTING ]</p>
+          )}
+          <h1 className={getTenantId().toLowerCase().includes('inzan') ? 'inzan-display text-xl sm:text-2xl flex flex-wrap items-center gap-2.5' : 'text-2xl font-black tracking-tight flex items-center gap-2'}>
+            {!getTenantId().toLowerCase().includes('inzan') && <Calculator className="h-6 w-6 text-primary" />}
+            Accounting &amp; Finance
             {config.lockedThroughDate && (
               <Badge variant="destructive" className="text-[10px] font-mono">
                 <Lock className="h-3 w-3 mr-1" /> Locked &le; {config.lockedThroughDate}

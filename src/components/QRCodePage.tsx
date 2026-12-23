@@ -79,13 +79,16 @@ export function QRCodePage() {
   return (
     <div className="max-w-3xl mx-auto space-y-6 p-4">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight flex items-center gap-2">
-            <Smartphone className="h-6 w-6 text-primary" />
+      <div className={isInzan ? 'rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4' : 'flex flex-col sm:flex-row sm:items-center justify-between gap-3'}>
+        <div className="space-y-1">
+          {isInzan && (
+            <p className="inzan-eyebrow text-muted-foreground">[ INZAN ATHLETICS · APP INSTALL QR ]</p>
+          )}
+          <h2 className={isInzan ? 'inzan-display text-xl sm:text-2xl text-foreground' : 'text-2xl font-bold tracking-tight flex items-center gap-2'}>
+            {!isInzan && <Smartphone className="h-6 w-6 text-primary" />}
             {appDisplayName} — Smart App Install QR
           </h2>
-          <p className="text-muted-foreground text-sm mt-1">
+          <p className="text-muted-foreground text-sm">
             Share this QR code with members and staff. Scanning it on their phone automatically launches the forced <strong>{appDisplayName}</strong> Home Screen installer for iPhone &amp; Android.
           </p>
         </div>

@@ -764,26 +764,40 @@ export default function Settings() {
         </div>
 
         {/* Tablet & Desktop Categorized Top Navigation Bar (md+) — gives 100% full width to content below */}
-        <div className="hidden md:block bg-card border rounded-2xl p-3.5 shadow-sm space-y-2.5">
+        {getTenantId().toLowerCase().includes('inzan') && (
+          <div className="rounded-2xl border border-border/80 bg-card p-5 sm:p-6 space-y-1">
+            <p className="inzan-eyebrow text-muted-foreground">[ INZAN ATHLETICS · SETTINGS ]</p>
+            <h1 className="inzan-display text-xl sm:text-2xl text-foreground">System Settings</h1>
+            <p className="text-sm text-muted-foreground">
+              Manage account, branding, staff, coaches, packages, notifications, and backups.
+            </p>
+          </div>
+        )}
+        <div className={getTenantId().toLowerCase().includes('inzan') ? 'hidden md:block bg-card border border-border/80 rounded-2xl p-4 space-y-3' : 'hidden md:block bg-card border rounded-2xl p-3.5 shadow-sm space-y-2.5'}>
           {/* Row 1: Category Selector Pills */}
-          <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-border/60">
-            <span className="text-[10px] font-extrabold uppercase tracking-widest text-muted-foreground mr-1.5">
-              Category:
+          <div className="flex flex-wrap items-center gap-1.5 pb-2.5 border-b border-border/60">
+            <span className={getTenantId().toLowerCase().includes('inzan') ? 'inzan-eyebrow text-muted-foreground mr-2' : 'text-[10px] font-extrabold uppercase tracking-widest text-muted-foreground mr-1.5'}>
+              {getTenantId().toLowerCase().includes('inzan') ? '[ CATEGORY ]' : 'Category:'}
             </span>
             {SETTINGS_NAV_GROUPS.map((group) => {
               const visibleItems = group.items.filter(item => !item.hidden);
               if (visibleItems.length === 0) return null;
               const isGroupActive = currentNavGroup?.title === group.title;
+              const isInzanSettings = getTenantId().toLowerCase().includes('inzan');
               return (
                 <button
                   key={group.title}
                   type="button"
                   onClick={() => { if (visibleItems[0]) setActiveTab(visibleItems[0].id); }}
                   className={cn(
-                    "px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer",
+                    isInzanSettings
+                      ? 'h-10 px-4 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer'
+                      : 'px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer',
                     isGroupActive
-                      ? "bg-primary/15 text-primary border border-primary/30 shadow-2xs"
-                      : "text-muted-foreground hover:text-foreground hover:bg-muted/60 border border-transparent"
+                      ? (isInzanSettings
+                          ? 'bg-foreground text-background shadow-xs'
+                          : 'bg-primary/15 text-primary border border-primary/30 shadow-2xs')
+                      : 'text-muted-foreground hover:text-foreground hover:bg-muted/60 border border-transparent'
                   )}
                 >
                   {group.title}
@@ -797,23 +811,28 @@ export default function Settings() {
             {SETTINGS_NAV_GROUPS.flatMap(g => g.items.filter(i => !i.hidden)).map(item => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
+              const isInzanSettings = getTenantId().toLowerCase().includes('inzan');
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
                   className={cn(
-                    "flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer",
+                    isInzanSettings
+                      ? 'flex items-center gap-2 h-11 px-4 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer'
+                      : 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer',
                     isActive
                       ? (item.danger
-                          ? "bg-destructive text-destructive-foreground shadow-xs"
-                          : "bg-primary text-primary-foreground shadow-xs")
+                          ? 'bg-destructive text-destructive-foreground shadow-xs'
+                          : (isInzanSettings
+                              ? 'bg-foreground text-background shadow-xs'
+                              : 'bg-primary text-primary-foreground shadow-xs'))
                       : (item.danger
-                          ? "text-destructive hover:bg-destructive/10"
-                          : "text-muted-foreground hover:text-foreground bg-muted/30 hover:bg-muted/70")
+                          ? 'text-destructive hover:bg-destructive/10'
+                          : 'text-muted-foreground hover:text-foreground bg-muted/30 hover:bg-muted/70')
                   )}
                 >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <Icon className="h-4 w-4 shrink-0" />
                   <span>{item.label}</span>
                 </button>
               );

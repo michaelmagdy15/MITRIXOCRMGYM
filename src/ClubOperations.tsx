@@ -19,6 +19,7 @@ import { useSettings } from './contexts/SettingsContext';
 import { useAppContext } from './context';
 import { getAllowedClubOperationsTabs } from './utils/permissions';
 import { PettyCashRegister } from './components/PettyCashRegister';
+import { InzanPageHeader, InzanSegmentedTabs } from './components/inzan/InzanPageShell';
 
 const DEFAULT_BRANCHES = ['Maxim Compound', 'Mivida Compound', 'Impact by Strike', 'Playa North Cost'];
 
@@ -330,24 +331,45 @@ export default function ClubOperations() {
   );
 
   return (
-    <div className="container mx-auto px-4 py-6 space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Club Operations</h1>
-        <p className="text-xs text-muted-foreground mt-0.5">Manage locker rooms, Earth's Kitchen orders, and check-in referrals.</p>
-      </div>
+    <div className="container mx-auto px-4 py-6 space-y-5">
+      {isInzan ? (
+        <InzanPageHeader
+          eyebrow="CLUB OPERATIONS"
+          title="Club Operations"
+          subtitle="Manage lockers, Earth's Kitchen orders, inventory, petty cash, and referrals."
+        />
+      ) : (
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Club Operations</h1>
+          <p className="text-xs text-muted-foreground mt-0.5">Manage locker rooms, Earth's Kitchen orders, and check-in referrals.</p>
+        </div>
+      )}
 
       {/* Main Tab bar */}
-      <div className="flex gap-2 border-b border-zinc-800 pb-px">
-        {operationsTabs.map(tab => (
-          <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id as any)}
-            className={`flex items-center gap-2 px-4 py-2 text-xs font-bold border-b-2 transition-colors ${activeTab === tab.id ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
-          >
-            {tab.icon} {tab.label} {'count' in tab ? `(${tab.count})` : ''}
-          </button>
-        ))}
-      </div>
+      {isInzan ? (
+        <InzanSegmentedTabs
+          items={operationsTabs.map((tab) => ({
+            id: tab.id,
+            label: tab.label,
+            count: 'count' in tab ? (tab as any).count : undefined,
+            icon: tab.icon,
+          }))}
+          activeId={activeTab}
+          onChange={(id) => setActiveTab(id as any)}
+        />
+      ) : (
+        <div className="flex gap-2 border-b border-zinc-800 pb-px">
+          {operationsTabs.map(tab => (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id as any)}
+              className={`flex items-center gap-2 px-4 py-2 text-xs font-bold border-b-2 transition-colors ${activeTab === tab.id ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
+            >
+              {tab.icon} {tab.label} {'count' in tab ? `(${tab.count})` : ''}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Earth's Kitchen orders tab */}
       {activeTab === 'juicebar' && (

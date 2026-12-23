@@ -367,12 +367,15 @@ export default function Debtors() {
   return (
     <div className="space-y-6" dir={isRtl ? 'rtl' : 'ltr'}>
       {/* Upper Title Section */}
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight bg-gradient-to-r from-primary to-primary/70 bg-clip-text text-transparent">
+      <div className={getTenantId().toLowerCase().includes('inzan') ? 'rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4' : 'flex flex-col md:flex-row md:items-center md:justify-between gap-4'}>
+        <div className="space-y-1">
+          {getTenantId().toLowerCase().includes('inzan') && (
+            <p className="inzan-eyebrow text-muted-foreground">[ INZAN ATHLETICS · DEBTORS &amp; AR ]</p>
+          )}
+          <h1 className={getTenantId().toLowerCase().includes('inzan') ? 'inzan-display text-xl sm:text-2xl text-foreground' : 'text-3xl font-bold tracking-tight bg-gradient-to-r from-primary to-primary/70 bg-clip-text text-transparent'}>
             {currentLoc.title}
           </h1>
-          <p className="text-muted-foreground mt-1">
+          <p className="text-muted-foreground text-sm">
             {language === 'ar' ? 'إدارة وتحصيل المبالغ المستحقة من الأعضاء المشتركين.' : 'Manage and collect outstanding payments from gym members.'}
           </p>
         </div>

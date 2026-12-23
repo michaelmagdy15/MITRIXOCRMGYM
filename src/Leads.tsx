@@ -2367,19 +2367,24 @@ function Leads() {
 
   return (
     <div className="space-y-4 relative">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="text-2xl font-bold tracking-tight">
-            {isInzan ? 'Sales Hub' : t('leads.title')}
-          </h2>
-          {d1ActiveLeads && d1LeadReport?.dbTotals && (
-            <Badge variant="outline" className="text-xs font-bold px-2.5 py-1 border-primary/35 bg-primary/5">
-              {d1LeadReport.dbTotals.leadCount.toLocaleString()} Leads ·{' '}
-              {d1LeadReport.dbTotals.totalAccounts.toLocaleString()} Accounts
-            </Badge>
+      <div className={isInzan ? 'rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4' : 'flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3'}>
+        <div className="space-y-1">
+          {isInzan && (
+            <p className="inzan-eyebrow text-muted-foreground">[ INZAN ATHLETICS · SALES ]</p>
           )}
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className={isInzan ? 'inzan-display text-xl sm:text-2xl text-foreground' : 'text-2xl font-bold tracking-tight'}>
+              {isInzan ? 'Sales' : t('leads.title')}
+            </h2>
+            {d1ActiveLeads && d1LeadReport?.dbTotals && (
+              <Badge variant="outline" className="text-xs font-mono font-bold px-2.5 py-1 border-border bg-muted/40">
+                {d1LeadReport.dbTotals.leadCount.toLocaleString()} Leads ·{' '}
+                {d1LeadReport.dbTotals.totalAccounts.toLocaleString()} Accounts
+              </Badge>
+            )}
+          </div>
         </div>
-        <div className="relative flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+        <div className="relative flex flex-wrap items-center gap-2.5 w-full sm:w-auto justify-end">
           {can('leads.transfer') && (
             <TransferPortfolioDialog
               open={isTransferRepOpen}
@@ -2405,9 +2410,9 @@ function Leads() {
             <Button
               type="button"
               variant="outline"
-              size="sm"
+              size={isInzan ? 'default' : 'sm'}
               onClick={() => setShowHeaderTools((v) => !v)}
-              className="gap-1.5 font-semibold"
+              className={isInzan ? 'h-12 px-5 rounded-2xl gap-2 text-sm font-bold' : 'gap-1.5 font-semibold'}
             >
               <MoreHorizontal className="h-4 w-4" />
               <span>Tools</span>
@@ -2497,7 +2502,7 @@ function Leads() {
           </div>
           )}
           <Dialog open={isNewLeadOpen} onOpenChange={setIsNewLeadOpen}>
-            <DialogTrigger render={<Button size="sm" />}>
+            <DialogTrigger render={<Button size={isInzan ? 'default' : 'sm'} className={isInzan ? 'h-12 px-6 rounded-2xl text-sm font-extrabold' : undefined} />}>
               <Plus className="mr-2 h-4 w-4" /> {t('leads.add_lead')}
             </DialogTrigger>
             <DialogContent className="w-[95vw] sm:max-w-xl md:max-w-2xl max-h-[90vh] overflow-y-auto rounded-3xl p-6 md:p-8">

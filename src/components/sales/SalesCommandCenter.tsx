@@ -158,6 +158,7 @@ import { SalesTemplatesAndRulesPanel } from './SalesTemplatesAndRulesPanel';
 import { SalesCommandPalette } from './SalesCommandPalette';
 import { SalesCallLogsPanel } from './SalesCallLogsPanel';
 import { SalesNotificationsPopover } from './SalesNotificationsPopover';
+const EmbeddedCallCenter = React.lazy(() => import('../../CallCenter'));
 import {
   DEFAULT_INZAN_ASSIGNMENT_RULES,
   DEFAULT_INZAN_MESSAGE_TEMPLATES,
@@ -308,6 +309,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(
     () => (salesHubSection as WorkspaceTab) || 'queue'
   );
+  const [callsSubView, setCallsSubView] = useState<'center' | 'logs'>('center');
   useEffect(() => {
     if (salesHubSection && salesHubSection !== workspaceTab) {
       setWorkspaceTab(salesHubSection as WorkspaceTab);
@@ -2105,110 +2107,83 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
         </div>
       )}
 
-      {/* Top Executive Sales Strip (Plain-English KPIs) */}
-      <div data-tour="sales-kpis" className="grid grid-cols-2 md:grid-cols-5 gap-2.5 sm:gap-3">
-        <Card className="border-emerald-500/30 bg-emerald-500/5">
-          <CardContent className="p-3 sm:p-3.5 space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-              <span>Calls Today</span>
-              <Phone className="h-3.5 w-3.5 text-emerald-500" />
-            </div>
-            <div className="text-2xl font-black tabular-nums">
-              {loadingD1SalesFeed ? (
-                <span className="inline-block h-7 w-16 rounded bg-muted animate-pulse align-middle" />
-              ) : (
-                <>
-                  {effectiveCallsToday}{' '}
-                  <span className="text-xs font-semibold text-muted-foreground">
-                    / {stats.dailyCallTarget}
-                  </span>
-                </>
-              )}
-            </div>
-            <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
-              <div
-                className="h-full bg-emerald-500 transition-all"
-                style={{ width: `${callsPct}%` }}
-              />
-            </div>
-          </CardContent>
-        </Card>
+      {/* Top 4 Blocky Brandbook KPI Cards (Member Profile Gold Standard) */}
+      <div data-tour="sales-kpis" className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="rounded-2xl border border-border/80 bg-card p-4 sm:p-5 flex flex-col justify-between gap-2 min-h-[112px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inzan-eyebrow text-muted-foreground">[ CALLS TODAY ]</span>
+            <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shrink-0" />
+          </div>
+          <div className="inzan-kpi-value text-foreground tabular-nums">
+            {loadingD1SalesFeed ? (
+              <span className="inline-block h-7 w-16 rounded bg-muted animate-pulse align-middle" />
+            ) : (
+              <>
+                {effectiveCallsToday}{' '}
+                <span className="text-sm font-sans font-bold text-muted-foreground">
+                  / {stats.dailyCallTarget}
+                </span>
+              </>
+            )}
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+            <div className="h-full bg-foreground transition-all" style={{ width: `${callsPct}%` }} />
+          </div>
+        </div>
 
-        <Card>
-          <CardContent className="p-3 sm:p-3.5 space-y-1">
-            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-              <span>Follow-Ups Due</span>
-              <Clock className="h-3.5 w-3.5 text-amber-500" />
-            </div>
-            <div className="text-2xl font-black tabular-nums text-amber-500">
-              {loadingD1SalesFeed ? (
-                <span className="inline-block h-7 w-12 rounded bg-muted animate-pulse align-middle" />
-              ) : (
-                effectiveFollowUpsDue
-              )}
-            </div>
-            <div className="text-[11px] text-muted-foreground">Due today or overdue</div>
-          </CardContent>
-        </Card>
+        <div className="rounded-2xl border border-border/80 bg-card p-4 sm:p-5 flex flex-col justify-between gap-2 min-h-[112px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inzan-eyebrow text-muted-foreground">[ FOLLOW-UPS DUE ]</span>
+            <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${effectiveFollowUpsDue > 0 ? 'bg-amber-500' : 'bg-muted-foreground/40'}`} />
+          </div>
+          <div className="inzan-kpi-value text-foreground tabular-nums">
+            {loadingD1SalesFeed ? (
+              <span className="inline-block h-7 w-12 rounded bg-muted animate-pulse align-middle" />
+            ) : (
+              effectiveFollowUpsDue
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground">Due today or overdue</p>
+        </div>
 
-        <Card>
-          <CardContent className="p-3 sm:p-3.5 space-y-1">
-            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-              <span>New Leads</span>
-              <Sparkles className="h-3.5 w-3.5 text-sky-400" />
-            </div>
-            <div className="text-2xl font-black tabular-nums text-sky-400">
-              {loadingD1SalesFeed ? (
-                <span className="inline-block h-7 w-14 rounded bg-muted animate-pulse align-middle" />
-              ) : (
-                effectiveBucketCounts.fresh.toLocaleString()
-              )}
-            </div>
-            <div className="text-[11px] text-muted-foreground">
-              {effectiveBucketCounts.out_of_selection.toLocaleString()} archived
-            </div>
-          </CardContent>
-        </Card>
+        <div className="rounded-2xl border border-border/80 bg-card p-4 sm:p-5 flex flex-col justify-between gap-2 min-h-[112px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inzan-eyebrow text-muted-foreground">[ NEW LEADS ]</span>
+            <Users className="h-4 w-4 text-muted-foreground shrink-0" />
+          </div>
+          <div className="inzan-kpi-value text-foreground tabular-nums">
+            {loadingD1SalesFeed ? (
+              <span className="inline-block h-7 w-14 rounded bg-muted animate-pulse align-middle" />
+            ) : (
+              effectiveBucketCounts.fresh.toLocaleString()
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {effectiveBucketCounts.out_of_selection.toLocaleString()} archived
+          </p>
+        </div>
 
-        <Card>
-          <CardContent className="p-3 sm:p-3.5 space-y-1">
-            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-              <span>Joined This Month</span>
-              <TrendingUp className="h-3.5 w-3.5 text-emerald-400" />
-            </div>
-            <div className="text-2xl font-black tabular-nums">
-              {loadingD1SalesFeed ? (
-                <span className="inline-block h-7 w-20 rounded bg-muted animate-pulse align-middle" />
-              ) : (
-                <>
-                  {stats.conversionsThisMonth}{' '}
-                  <span className="text-xs font-bold text-emerald-400">
-                    ({stats.conversionRatePct}%)
-                  </span>
-                </>
-              )}
-            </div>
-            <div className="text-[11px] text-muted-foreground">Signed up this month</div>
-          </CardContent>
-        </Card>
-
-        <Card className="col-span-2 md:col-span-1 border-amber-500/30 bg-amber-500/5">
-          <CardContent className="p-3 sm:p-3.5 space-y-1">
-            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-              <span>{canSeeFullGymRevenue ? 'Est. Commission' : 'My Est. Commission'}</span>
-              <Trophy className="h-3.5 w-3.5 text-amber-400" />
-            </div>
-            <div className="text-2xl font-black tabular-nums text-amber-400">
-              {commissionStats.projectedPayoutLe.toLocaleString()}{' '}
-              <span className="text-xs font-bold">LE</span>
-            </div>
-            <div className="text-[11px] text-muted-foreground">
-              {commissionStats.effectiveRatePct}% ex-14% VAT ·{' '}
-              {Math.round(personalRevenueStats.revenueThisMonth).toLocaleString()}{' '}
-              {canSeeFullGymRevenue ? 'gross' : 'my gross'}
-            </div>
-          </CardContent>
-        </Card>
+        <div className="rounded-2xl border border-border/80 bg-card p-4 sm:p-5 flex flex-col justify-between gap-2 min-h-[112px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inzan-eyebrow text-muted-foreground">[ JOINED · COMMISSION ]</span>
+            <Trophy className="h-4 w-4 text-muted-foreground shrink-0" />
+          </div>
+          <div className="inzan-kpi-value text-foreground tabular-nums">
+            {loadingD1SalesFeed ? (
+              <span className="inline-block h-7 w-20 rounded bg-muted animate-pulse align-middle" />
+            ) : (
+              <>
+                {stats.conversionsThisMonth}{' '}
+                <span className="text-sm font-sans font-bold text-muted-foreground">
+                  ({stats.conversionRatePct}%)
+                </span>
+              </>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground truncate">
+            Est. {commissionStats.projectedPayoutLe.toLocaleString()} LE ({commissionStats.effectiveRatePct}% ex-VAT)
+          </p>
+        </div>
       </div>
 
       {/* Workspace Mode Switcher (Hidden when controlled by left sidebar; Frappe-clean 5 tabs + More for Owners/GMs) */}
@@ -2261,79 +2236,79 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
             );
           })()
         ) : (
-        <div className="relative flex flex-nowrap sm:flex-wrap items-center rounded-xl border bg-muted/60 p-1 gap-0.5 max-w-full [&>button]:shrink-0 [&>button]:whitespace-nowrap">
+        <div className="relative flex flex-nowrap sm:flex-wrap items-center rounded-2xl border border-border/80 bg-muted/40 p-1.5 gap-1 max-w-full overflow-x-auto [&>button]:shrink-0 [&>button]:whitespace-nowrap">
           <button
             type="button"
             onClick={() => { selectWorkspaceTab('queue'); setMoreToolsOpen(false); }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+            className={`h-11 px-4 rounded-xl text-sm font-bold flex items-center gap-2 cursor-pointer transition-colors ${
               workspaceTab === 'queue'
-                ? 'bg-background text-foreground shadow-xs'
+                ? 'bg-foreground text-background shadow-xs'
                 : 'text-muted-foreground hover:text-foreground'
             }`}
           >
-            <Phone className="h-3.5 w-3.5 text-emerald-500" />
+            <Phone className="h-4 w-4" />
             Call Queue ({bucketedLeads.length})
           </button>
           <button
             type="button"
-            onClick={() => { selectWorkspaceTab('kanban'); setMoreToolsOpen(false); }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-              workspaceTab === 'kanban'
-                ? 'bg-background text-foreground shadow-xs'
+            onClick={() => { selectWorkspaceTab('calls'); setCallsSubView('center'); setMoreToolsOpen(false); }}
+            className={`h-11 px-4 rounded-xl text-sm font-bold flex items-center gap-2 cursor-pointer transition-colors ${
+              workspaceTab === 'calls'
+                ? 'bg-foreground text-background shadow-xs'
                 : 'text-muted-foreground hover:text-foreground'
             }`}
           >
-            <Columns3 className="h-3.5 w-3.5 text-purple-400" />
-            Kanban
+            <Phone className="h-4 w-4" />
+            Call Center
+          </button>
+          <button
+            type="button"
+            onClick={() => { selectWorkspaceTab('kanban'); setMoreToolsOpen(false); }}
+            className={`h-11 px-4 rounded-xl text-sm font-bold flex items-center gap-2 cursor-pointer transition-colors ${
+              workspaceTab === 'kanban'
+                ? 'bg-foreground text-background shadow-xs'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Columns3 className="h-4 w-4" />
+            Leads Board
           </button>
           <button
             type="button"
             onClick={() => { selectWorkspaceTab('tasks'); setMoreToolsOpen(false); }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+            className={`h-11 px-4 rounded-xl text-sm font-bold flex items-center gap-2 cursor-pointer transition-colors ${
               workspaceTab === 'tasks'
-                ? 'bg-background text-foreground shadow-xs'
+                ? 'bg-foreground text-background shadow-xs'
                 : 'text-muted-foreground hover:text-foreground'
             }`}
           >
-            <CalendarCheck2 className="h-3.5 w-3.5 text-sky-400" />
+            <CalendarCheck2 className="h-4 w-4" />
             Tasks ({salesTasks.filter((t) => t.status !== 'done' && (canSeeAllSalesNumbers || t.assigneeId === effectiveRepId)).length})
           </button>
           <button
             type="button"
-            onClick={() => { selectWorkspaceTab('calls'); setMoreToolsOpen(false); }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-              workspaceTab === 'calls'
-                ? 'bg-background text-foreground shadow-xs'
+            onClick={() => { selectWorkspaceTab('rates'); setMoreToolsOpen(false); }}
+            className={`h-11 px-4 rounded-xl text-sm font-bold flex items-center gap-2 cursor-pointer transition-colors ${
+              workspaceTab === 'rates'
+                ? 'bg-foreground text-background shadow-xs'
                 : 'text-muted-foreground hover:text-foreground'
             }`}
           >
-            <Phone className="h-3.5 w-3.5 text-emerald-400" />
-            Call Logs
-          </button>
-          <button
-            type="button"
-            onClick={() => { selectWorkspaceTab('analytics'); setMoreToolsOpen(false); }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-              workspaceTab === 'analytics'
-                ? 'bg-background text-foreground shadow-xs'
-                : 'text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            <BarChart3 className="h-3.5 w-3.5 text-emerald-400" />
-            Analytics
+            <Tag className="h-4 w-4" />
+            Prices &amp; Quotes
           </button>
           <button
             type="button"
             onClick={() => setMoreToolsOpen((v) => !v)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-              !['queue', 'kanban', 'tasks', 'calls', 'analytics'].includes(workspaceTab) || moreToolsOpen
-                ? 'bg-background text-foreground shadow-xs'
+            className={`h-11 px-4 rounded-xl text-sm font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+              !['queue', 'calls', 'kanban', 'tasks', 'rates'].includes(workspaceTab) || moreToolsOpen
+                ? 'bg-foreground text-background shadow-xs'
                 : 'text-muted-foreground hover:text-foreground'
             }`}
           >
-            <MoreHorizontal className="h-3.5 w-3.5 text-amber-400" />
-            <span>More Tools</span>
-            <ChevronDown className={`h-3 w-3 transition-transform ${moreToolsOpen ? 'rotate-180' : ''}`} />
+            <MoreHorizontal className="h-4 w-4" />
+            <span>More</span>
+            <ChevronDown className={`h-3.5 w-3.5 transition-transform ${moreToolsOpen ? 'rotate-180' : ''}`} />
           </button>
 
           {moreToolsOpen && (
@@ -2437,7 +2412,7 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
               setDialerOpen(true);
             }}
             disabled={totalAnyDialerQueue === 0}
-            className="h-10 px-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs sm:text-sm gap-1.5 shadow-md"
+            className="h-11 px-5 rounded-2xl bg-foreground text-background hover:opacity-90 font-extrabold text-sm gap-2 shadow-xs"
           >
             <Zap className="h-4 w-4" />
             Start Calling ({dialerQueues.current.length > 0 ? dialerQueues.current.length : dialerQueues.expired.length})
@@ -2830,14 +2805,50 @@ export const SalesCommandCenter: React.FC<SalesCommandCenterProps> = React.memo(
       )}
 
       {workspaceTab === 'calls' && (
-        <div data-tour="sales-calls-panel">
-        <SalesCallLogsPanel
-          leads={unifiedPipelinePool}
-          users={users}
-          currentUser={currentUser}
-          canSeeAllSalesNumbers={canSeeAllSalesNumbers}
-          onOpenLeadWorkspace={(lead) => setWorkspaceLead(lead)}
-        />
+        <div data-tour="sales-calls-panel" className="space-y-4">
+          <div className="inline-flex items-center gap-1 rounded-2xl border border-border/80 bg-muted/40 p-1.5">
+            <button
+              type="button"
+              onClick={() => setCallsSubView('center')}
+              className={`h-11 px-5 rounded-xl text-sm font-bold cursor-pointer transition-colors ${
+                callsSubView === 'center'
+                  ? 'bg-foreground text-background shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Call Center
+            </button>
+            <button
+              type="button"
+              onClick={() => setCallsSubView('logs')}
+              className={`h-11 px-5 rounded-xl text-sm font-bold cursor-pointer transition-colors ${
+                callsSubView === 'logs'
+                  ? 'bg-foreground text-background shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Raw Call Logs
+            </button>
+          </div>
+          {callsSubView === 'center' ? (
+            <React.Suspense
+              fallback={
+                <div className="rounded-2xl border border-border/80 bg-card p-10 text-center text-sm font-semibold text-muted-foreground">
+                  Loading Call Center...
+                </div>
+              }
+            >
+              <EmbeddedCallCenter />
+            </React.Suspense>
+          ) : (
+            <SalesCallLogsPanel
+              leads={unifiedPipelinePool}
+              users={users}
+              currentUser={currentUser}
+              canSeeAllSalesNumbers={canSeeAllSalesNumbers}
+              onOpenLeadWorkspace={(lead) => setWorkspaceLead(lead)}
+            />
+          )}
         </div>
       )}
 

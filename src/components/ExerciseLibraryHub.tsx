@@ -850,22 +850,34 @@ export default function ExerciseLibraryHub({
   return (
     <div className={mode === 'member' ? 'space-y-4 pb-24 sm:pb-6' : 'space-y-5'}>
       {/* Top Hero Header */}
-      <div className="rounded-2xl border bg-gradient-to-br from-card via-card to-primary/5 p-4 sm:p-5 shadow-sm">
+      <div className={getTenantId().toLowerCase().includes('inzan') ? 'rounded-2xl border border-border/80 bg-card p-5 sm:p-6' : 'rounded-2xl border bg-gradient-to-br from-card via-card to-primary/5 p-4 sm:p-5 shadow-sm'}>
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5">
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <div className="h-9 w-9 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0">
-                <Dumbbell className="h-5 w-5" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-lg sm:text-2xl font-black tracking-tight text-foreground leading-tight">
-                  Exercise Library & Workout Hub
+            {getTenantId().toLowerCase().includes('inzan') ? (
+              <>
+                <p className="inzan-eyebrow text-muted-foreground">[ INZAN ATHLETICS · WORKOUT LIBRARY ]</p>
+                <h2 className="inzan-display text-xl sm:text-2xl text-foreground leading-tight">
+                  Workout Library
                 </h2>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-primary mt-0.5">
-                  {catalogCountLabel} Animated GIF Exercises • {allTemplates.length} Programs
+                <p className="text-xs font-mono text-muted-foreground uppercase tracking-wider">
+                  {catalogCountLabel} Animated GIF Exercises · {allTemplates.length} Programs
                 </p>
+              </>
+            ) : (
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <div className="h-9 w-9 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0">
+                  <Dumbbell className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-lg sm:text-2xl font-black tracking-tight text-foreground leading-tight">
+                    Exercise Library &amp; Workout Hub
+                  </h2>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-primary mt-0.5">
+                    {catalogCountLabel} Animated GIF Exercises • {allTemplates.length} Programs
+                  </p>
+                </div>
               </div>
-            </div>
+            )}
             <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
               {mode === 'member'
                 ? `View your coach-assigned workouts and browse ${catalogCountLabel} gym & calisthenics exercises with animated GIF demonstrations.`

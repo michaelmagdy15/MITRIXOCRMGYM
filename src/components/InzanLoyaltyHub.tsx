@@ -297,29 +297,28 @@ export default function InzanLoyaltyHub({
   return (
     <div className="space-y-6">
       {/* Hero Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <Award className="h-6 w-6 text-amber-500" />
-            <h1 className="text-2xl font-bold tracking-tight">INZAN Loyalty Program</h1>
-            <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300">
+      <div className="rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <p className="inzan-eyebrow text-muted-foreground">[ INZAN ATHLETICS · LOYALTY ]</p>
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="inzan-display text-xl sm:text-2xl text-foreground">INZAN Loyalty</h1>
+            <Badge variant="outline" className="border-border bg-muted/40 text-foreground font-mono text-[11px]">
               Regular · Resilient · Resident
             </Badge>
           </div>
-          <p className="text-sm text-muted-foreground mt-1">
+          <p className="text-sm text-muted-foreground">
             Rewarding consistency and building community. Select any member below for 1-tap point awards, tier discounts, and fair-play checks.
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2 shrink-0">
           <Button
             type="button"
             variant="outline"
-            size="lg"
             onClick={() => setPlaybookOpen(true)}
-            className="h-11 rounded-xl font-semibold gap-2"
+            className="h-12 px-5 rounded-2xl text-sm font-bold gap-2"
           >
-            <BookOpen className="h-4 w-4 text-amber-500" />
+            <BookOpen className="h-4 w-4" />
             Staff Playbook &amp; Tier Rules
           </Button>
         </div>

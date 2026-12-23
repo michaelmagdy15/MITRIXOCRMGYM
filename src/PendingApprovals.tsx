@@ -265,9 +265,12 @@ export default function PendingApprovals() {
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-black tracking-tight">Pending Approvals</h1>
+      <div className={getTenantId().toLowerCase().includes('inzan') ? 'rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4' : 'flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3'}>
+        <div className="space-y-1">
+          {getTenantId().toLowerCase().includes('inzan') && (
+            <p className="inzan-eyebrow text-muted-foreground">[ INZAN ATHLETICS · APPROVALS ]</p>
+          )}
+          <h1 className={getTenantId().toLowerCase().includes('inzan') ? 'inzan-display text-xl sm:text-2xl text-foreground' : 'text-2xl font-black tracking-tight'}>Pending Approvals</h1>
           <p className="text-sm text-muted-foreground">
             Manage onboarding activations and profile picture governance.
           </p>

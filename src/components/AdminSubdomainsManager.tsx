@@ -461,22 +461,16 @@ export default function AdminSubdomainsManager() {
   return (
     <div className="space-y-6 p-4 md:p-6 max-w-7xl mx-auto">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <div className="h-10 w-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
-              <Globe className="h-5 w-5" />
-            </div>
-            <div>
-              <h1 className="text-2xl font-black tracking-tight uppercase">
-                Subdomains & Guides
-              </h1>
-              <p className="text-xs text-muted-foreground">
-                Self-serve Cloudflare Edge publisher for owner handbooks, SOPs, and Claude artifacts on{' '}
-                <span className="font-mono text-amber-400">*.inzanathletics.com</span>
-              </p>
-            </div>
-          </div>
+      <div className="rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <p className="inzan-eyebrow text-muted-foreground">[ INZAN ATHLETICS · SUBDOMAINS &amp; GUIDES ]</p>
+          <h1 className="inzan-display text-xl sm:text-2xl text-foreground">
+            Subdomains &amp; Guides
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            Self-serve Cloudflare Edge publisher for owner handbooks, SOPs, and guides on{' '}
+            <span className="font-mono text-foreground">*.inzanathletics.com</span>
+          </p>
         </div>
         <div className="flex items-center gap-2">
           <Button

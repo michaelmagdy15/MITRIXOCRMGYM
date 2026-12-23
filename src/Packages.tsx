@@ -615,8 +615,11 @@ export default function Packages() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div className={isInzan ? 'rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4' : 'flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3'}>
         <div>
+          {isInzan && (
+            <p className="inzan-eyebrow text-muted-foreground mb-1">[ INZAN ATHLETICS · PACKAGES ]</p>
+          )}
           <h2 className={isInzan ? 'inzan-display text-xl sm:text-2xl tracking-tight' : 'text-2xl font-bold tracking-tight'}>
             Package Management
           </h2>

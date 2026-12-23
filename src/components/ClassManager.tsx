@@ -15,6 +15,7 @@ import { ClassAnalytics } from './ClassAnalytics';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { collection, getDocs, doc, updateDoc, setDoc, arrayUnion, arrayRemove, query, where, increment } from 'firebase/firestore';
 import { isTenantInzan, getScopedManagementHubCapabilities } from '../utils/inzanOrg';
+import { InzanPageHeader } from './inzan/InzanPageShell';
 import { isSgfAcademyOwnerUser, isPaymentInRevenueScope } from '../utils/permissions';
 import { isSgfClassSchedule, isSgfOnlyInstructor } from '../utils/sgfScope';
 import { addAuditLog } from '../services/auditService';
@@ -1286,6 +1287,52 @@ export const ClassManager: React.FC = () => {
         </Card>
       )}
       {/* Top Header */}
+      {isInzanClassTenant ? (
+        <InzanPageHeader
+          eyebrow="CLASS MANAGER"
+          title="Class Schedule Manager"
+          subtitle="Manage studio classes, weekly slots, coaches, and live attendee rosters."
+          actions={
+            <>
+              <Button onClick={openCreateDialog} className="h-12 px-6 rounded-2xl text-sm font-extrabold gap-2">
+                <Plus className="h-4 w-4" /> New Class
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setReconcileClassDate(undefined);
+                  setReconcileSessionId(undefined);
+                  setIsReconciliationOpen(true);
+                }}
+                className="h-12 px-4 rounded-2xl text-sm font-bold gap-2"
+                title="Open Historical Paper Sheet Attendance Reconciliation Engine"
+              >
+                <FileSpreadsheet className="h-4 w-4" /> Reconciliation
+              </Button>
+              {mgmtCaps.canAddTrainers && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setQuickAddRoleModal('trainer')}
+                  className="h-12 px-4 rounded-2xl text-sm font-bold gap-1.5"
+                >
+                  <UserPlus className="h-4 w-4" /> Trainer
+                </Button>
+              )}
+              {mgmtCaps.canAddInstructors && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setQuickAddRoleModal('instructor')}
+                  className="h-12 px-4 rounded-2xl text-sm font-bold gap-1.5"
+                >
+                  <UserPlus className="h-4 w-4" /> Instructor
+                </Button>
+              )}
+            </>
+          }
+        />
+      ) : (
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b pb-4">
         <div>
           <h2 className="text-2xl font-black tracking-tight text-foreground uppercase flex items-center gap-2">
@@ -1333,6 +1380,7 @@ export const ClassManager: React.FC = () => {
           </Button>
         </div>
       </div>
+      )}
 
       <Tabs defaultValue="classes" className="space-y-4">
         <TabsList className="flex flex-wrap gap-1 w-full sm:w-fit h-auto">

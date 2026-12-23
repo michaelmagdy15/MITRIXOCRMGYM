@@ -9,7 +9,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { useAppContext } from './context';
 import { useSettings } from './contexts/SettingsContext';
-import { db, auth } from './firebase';
+import { db, auth, getTenantId } from './firebase';
+import { InzanPageHeader, InzanKpiGrid, InzanKpiCard, InzanSegmentedTabs } from './components/inzan/InzanPageShell';
 import { collection, query, onSnapshot, setDoc, updateDoc, deleteDoc, doc, orderBy, addDoc } from 'firebase/firestore';
 import { Complaint, ComplaintCategory } from './types';
 import { downloadCSV } from './utils/download';
@@ -273,89 +274,130 @@ export default function Complaints() {
     setDetailResolutionNotes(complaint.resolutionNotes || '');
   };
 
+  const isInzan = getTenantId().toLowerCase().includes('inzan');
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* ── Header ── */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <MessageSquare className="h-7 w-7 text-amber-500" />
-          <h1 className="text-2xl font-bold">Complaints &amp; Suggestions</h1>
-          <Badge className="bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20 gap-1">
-            <Star className="h-3 w-3" /> Premium
-          </Badge>
+      {isInzan ? (
+        <InzanPageHeader
+          eyebrow="COMPLAINTS & CASES"
+          title="Complaints & Suggestions"
+          subtitle="Log, track, and resolve member complaints and feedback cleanly."
+          actions={
+            <>
+              <Button onClick={() => setAddOpen(true)} className="h-12 px-6 rounded-2xl text-sm font-extrabold gap-2">
+                <Plus className="h-4 w-4" /> New Complaint
+              </Button>
+              <Button variant="outline" onClick={handleExportCSV} className="h-12 px-5 rounded-2xl text-sm font-bold">
+                Export CSV
+              </Button>
+            </>
+          }
+        />
+      ) : (
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <MessageSquare className="h-7 w-7 text-amber-500" />
+            <h1 className="text-2xl font-bold">Complaints &amp; Suggestions</h1>
+            <Badge className="bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20 gap-1">
+              <Star className="h-3 w-3" /> Premium
+            </Badge>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* ── KPI Cards ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className={statusBorderClass('Open')}>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Open</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-5 w-5 text-red-500" />
-              <span className="text-2xl font-bold">{openCount}</span>
-            </div>
-          </CardContent>
-        </Card>
-        <Card className={statusBorderClass('In Progress')}>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">In Progress</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-center gap-2">
-              <Clock className="h-5 w-5 text-amber-500" />
-              <span className="text-2xl font-bold">{inProgressCount}</span>
-            </div>
-          </CardContent>
-        </Card>
-        <Card className={statusBorderClass('Resolved')}>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Resolved</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-5 w-5 text-emerald-500" />
-              <span className="text-2xl font-bold">{resolvedCount}</span>
-            </div>
-          </CardContent>
-        </Card>
-        <Card className={statusBorderClass('Closed')}>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Closed</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-center gap-2">
-              <XCircle className="h-5 w-5 text-gray-500" />
-              <span className="text-2xl font-bold">{closedCount}</span>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+      {isInzan ? (
+        <InzanKpiGrid>
+          <InzanKpiCard label="OPEN" value={openCount} sublabel="Needs attention" dotColor={openCount > 0 ? 'rose' : 'neutral'} onClick={() => { setActiveTab('complaints'); setFilterStatus('Open'); }} />
+          <InzanKpiCard label="IN PROGRESS" value={inProgressCount} sublabel="Being resolved" dotColor={inProgressCount > 0 ? 'amber' : 'neutral'} onClick={() => { setActiveTab('complaints'); setFilterStatus('In Progress'); }} />
+          <InzanKpiCard label="RESOLVED" value={resolvedCount} sublabel="Completed" dotColor="emerald" onClick={() => { setActiveTab('complaints'); setFilterStatus('Resolved'); }} />
+          <InzanKpiCard label="CLOSED" value={closedCount} sublabel="Archived cases" icon={<XCircle className="h-4 w-4" />} onClick={() => { setActiveTab('complaints'); setFilterStatus('Closed'); }} />
+        </InzanKpiGrid>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <Card className={statusBorderClass('Open')}>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-medium text-muted-foreground">Open</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-5 w-5 text-red-500" />
+                <span className="text-2xl font-bold">{openCount}</span>
+              </div>
+            </CardContent>
+          </Card>
+          <Card className={statusBorderClass('In Progress')}>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-medium text-muted-foreground">In Progress</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="flex items-center gap-2">
+                <Clock className="h-5 w-5 text-amber-500" />
+                <span className="text-2xl font-bold">{inProgressCount}</span>
+              </div>
+            </CardContent>
+          </Card>
+          <Card className={statusBorderClass('Resolved')}>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-medium text-muted-foreground">Resolved</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-5 w-5 text-emerald-500" />
+                <span className="text-2xl font-bold">{resolvedCount}</span>
+              </div>
+            </CardContent>
+          </Card>
+          <Card className={statusBorderClass('Closed')}>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-medium text-muted-foreground">Closed</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="flex items-center gap-2">
+                <XCircle className="h-5 w-5 text-gray-500" />
+                <span className="text-2xl font-bold">{closedCount}</span>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
 
       {/* ── Internal Tabs ── */}
-      <div className="flex gap-2 border-b pb-1">
-        <Button
-          variant={activeTab === 'complaints' ? 'default' : 'ghost'}
-          size="sm"
-          onClick={() => setActiveTab('complaints')}
-        >
-          <MessageSquare className="h-4 w-4 mr-1" /> Complaints
-        </Button>
-        <Button
-          variant={activeTab === 'categories' ? 'default' : 'ghost'}
-          size="sm"
-          onClick={() => setActiveTab('categories')}
-        >
-          <Tag className="h-4 w-4 mr-1" /> Categories
-        </Button>
-      </div>
+      {isInzan ? (
+        <InzanSegmentedTabs
+          items={[
+            { id: 'complaints', label: 'Complaints', count: openCount + inProgressCount + resolvedCount + closedCount, icon: <MessageSquare className="h-4 w-4" /> },
+            { id: 'categories', label: 'Categories', icon: <Tag className="h-4 w-4" /> },
+          ]}
+          activeId={activeTab}
+          onChange={(id) => setActiveTab(id as any)}
+        />
+      ) : (
+        <div className="flex gap-2 border-b pb-1">
+          <Button
+            variant={activeTab === 'complaints' ? 'default' : 'ghost'}
+            size="sm"
+            onClick={() => setActiveTab('complaints')}
+          >
+            <MessageSquare className="h-4 w-4 mr-1" /> Complaints
+          </Button>
+          <Button
+            variant={activeTab === 'categories' ? 'default' : 'ghost'}
+            size="sm"
+            onClick={() => setActiveTab('categories')}
+          >
+            <Tag className="h-4 w-4 mr-1" /> Categories
+          </Button>
+        </div>
+      )}
 
       {/* ════════════════ COMPLAINTS TAB ════════════════ */}
       {activeTab === 'complaints' && (
         <div className="space-y-4">
           {/* Action bar */}
+          {!isInzan && (
           <div className="flex items-center gap-2 flex-wrap">
             <Button onClick={() => setAddOpen(true)} size="sm">
               <Plus className="h-4 w-4 mr-1" /> New Complaint
@@ -364,6 +406,7 @@ export default function Complaints() {
               Export CSV
             </Button>
           </div>
+          )}
 
           {/* Filters */}
           <div className="flex items-center gap-3 flex-wrap">

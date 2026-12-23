@@ -96,6 +96,7 @@ import {
 
 type SubTab = 'lockers' | 'quick-register' | 'controllers' | 'readers' | 'groups' | 'settings';
 type GenderRoomTab = 'split' | 'male' | 'female';
+type DeskView = 'quick' | 'assigned' | 'all';
 
 export interface InzanLockerConsoleProps {
   isSimpleMode?: boolean;
@@ -337,6 +338,8 @@ function InzanLockerConsole({
 }: InzanLockerConsoleProps = {}) {
   // All useState hooks declared at top before any useEffect (AGENTS.md rule)
   const [subTab, setSubTab] = useState<SubTab>('lockers');
+  const [deskView, setDeskView] = useState<DeskView>('quick');
+  const [showSpareLockers, setShowSpareLockers] = useState<boolean>(false);
   const [genderRoomTab, setGenderRoomTab] = useState<GenderRoomTab>(isSimpleMode ? 'male' : 'split');
   const [showHardwareAdminTabs, setShowHardwareAdminTabs] = useState<boolean>(!isSimpleMode);
   const [showAllCards, setShowAllCards] = useState<boolean>(false);
@@ -693,24 +696,37 @@ function InzanLockerConsole({
     (overview?.status as any)?.mode === 'frontdesk' ||
     serverAdminUser.trim().toLowerCase() === 'frontdesk';
 
+  const deskLockers = useMemo(() => {
+    if (showSpareLockers) return activeLockers;
+    return activeLockers.filter((l) => !/spare|relay/i.test(String(l.name || l.locker_id || '')));
+  }, [activeLockers, showSpareLockers]);
+
+  const occupiedLockers = useMemo(
+    () => deskLockers.filter((l) => isLockerOccupied(l)),
+    [deskLockers]
+  );
+
   const stats = useMemo(() => {
-    const total = activeLockers.length;
-    const maleLockers = activeLockers.filter(isLockerMale);
-    const femaleLockers = activeLockers.filter(isLockerFemale);
-    const online = activeLockers.filter((l) => isHardwareLockerOnline(l)).length;
-    const occupied = activeLockers.filter((l) => isLockerOccupied(l)).length;
-    const maintenance = activeLockers.filter((l) => l.status === 'maintenance').length;
+    const total = deskLockers.length;
+    const maleLockers = deskLockers.filter(isLockerMale);
+    const femaleLockers = deskLockers.filter(isLockerFemale);
+    const online = deskLockers.filter((l) => isHardwareLockerOnline(l)).length;
+    const occupied = deskLockers.filter((l) => isLockerOccupied(l)).length;
+    const maintenance = deskLockers.filter((l) => l.status === 'maintenance').length;
     const available = Math.max(0, total - occupied - maintenance);
     return {
       total,
       maleTotal: maleLockers.length,
       femaleTotal: femaleLockers.length,
+      maleAvailable: Math.max(0, maleLockers.filter((l) => !isLockerOccupied(l) && l.status !== 'maintenance').length),
+      femaleAvailable: Math.max(0, femaleLockers.filter((l) => !isLockerOccupied(l) && l.status !== 'maintenance').length),
       online,
       occupied,
       available,
       maintenance,
+      spareHiddenCount: Math.max(0, activeLockers.length - deskLockers.length),
     };
-  }, [activeLockers]);
+  }, [deskLockers, activeLockers.length]);
 
   useEffect(() => {
     if (!isActiveTab || stats.occupied === 0) return;
@@ -744,15 +760,19 @@ function InzanLockerConsole({
 
   const filteredLockers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return activeLockers.filter((l) => {
+    return deskLockers.filter((l) => {
       const online = isHardwareLockerOnline(l);
       const isOccupied = isLockerOccupied(l);
       const isMaint = l.status === 'maintenance';
-      if (genderRoomTab === 'male' && !isLockerMale(l)) return false;
-      if (genderRoomTab === 'female' && !isLockerFemale(l)) return false;
-      if (statusFilter === 'available' && (isOccupied || isMaint)) return false;
-      if (statusFilter === 'occupied' && !isOccupied) return false;
-      if (statusFilter === 'maintenance' && !isMaint) return false;
+      if (deskView === 'all') {
+        if (genderRoomTab === 'male' && !isLockerMale(l)) return false;
+        if (genderRoomTab === 'female' && !isLockerFemale(l)) return false;
+        if (statusFilter === 'available' && (isOccupied || isMaint)) return false;
+        if (statusFilter === 'occupied' && !isOccupied) return false;
+        if (statusFilter === 'maintenance' && !isMaint) return false;
+      } else if (deskView === 'assigned') {
+        if (!isOccupied) return false;
+      }
       if (onlineFilter === 'online' && !online) return false;
       if (onlineFilter === 'offline' && online) return false;
       if (q) {
@@ -772,7 +792,7 @@ function InzanLockerConsole({
       }
       return true;
     });
-  }, [activeLockers, genderRoomTab, searchQuery, statusFilter, onlineFilter]);
+  }, [deskLockers, deskView, genderRoomTab, searchQuery, statusFilter, onlineFilter]);
 
   const maleFilteredLockers = useMemo(() => filteredLockers.filter(isLockerMale), [filteredLockers]);
   const femaleFilteredLockers = useMemo(() => filteredLockers.filter(isLockerFemale), [filteredLockers]);
@@ -1863,46 +1883,59 @@ function InzanLockerConsole({
           </div>
         </div>
 
-        {/* Calm Inline Monochrome Metrics Row */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 border-t border-border/60 divide-y sm:divide-y-0 divide-x divide-border/60 bg-muted/15">
-          <div className="px-4 py-3 flex items-center justify-between gap-2">
-            <div>
-              <p className="text-[10px] font-mono uppercase tracking-[0.12em] text-muted-foreground">Available</p>
-              <p className="text-xl font-bold tabular-nums text-foreground mt-0.5">
-                {areaCounts.totalAvailable ?? stats.available}
-              </p>
+        {/* 4 Blocky Brandbook KPI Cards (Member Profile Gold Standard) */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 border-t border-border/60 p-3.5 sm:p-4 bg-muted/10">
+          <button
+            type="button"
+            onClick={() => { setDeskView('all'); setGenderRoomTab('split'); setStatusFilter('available'); }}
+            className="rounded-2xl border border-border/80 bg-card hover:border-foreground/40 p-4 text-left transition-colors cursor-pointer space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inzan-eyebrow text-muted-foreground">[ AVAILABLE ]</span>
+              <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shrink-0" />
             </div>
-            <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
-          </div>
-          <div className="px-4 py-3 flex items-center justify-between gap-2">
-            <div>
-              <p className="text-[10px] font-mono uppercase tracking-[0.12em] text-muted-foreground">Assigned</p>
-              <p className="text-xl font-bold tabular-nums text-foreground mt-0.5">{stats.occupied}</p>
+            <p className="inzan-kpi-value text-foreground">
+              {areaCounts.totalAvailable ?? stats.available}
+            </p>
+            <p className="text-xs text-muted-foreground">Ready to assign now</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => { setDeskView('assigned'); setStatusFilter('all'); }}
+            className="rounded-2xl border border-border/80 bg-card hover:border-foreground/40 p-4 text-left transition-colors cursor-pointer space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inzan-eyebrow text-muted-foreground">[ ASSIGNED ]</span>
+              <span className="h-2.5 w-2.5 rounded-full bg-amber-500 shrink-0" />
             </div>
-            <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
-          </div>
-          <div className="px-4 py-3">
-            <p className="text-[10px] font-mono uppercase tracking-[0.12em] text-muted-foreground">Men&apos;s Room (M)</p>
-            <p className="text-xl font-bold tabular-nums text-foreground mt-0.5">
-              {stats.maleTotal}
-              {areaCounts.menAvailable !== null && (
-                <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">
-                  ({areaCounts.menAvailable} free)
-                </span>
-              )}
+            <p className="inzan-kpi-value text-foreground">{stats.occupied}</p>
+            <p className="text-xs text-muted-foreground">Tap to view &amp; release</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => { setDeskView('all'); setGenderRoomTab('male'); setStatusFilter('all'); }}
+            className="rounded-2xl border border-border/80 bg-card hover:border-foreground/40 p-4 text-left transition-colors cursor-pointer space-y-1.5"
+          >
+            <span className="inzan-eyebrow text-muted-foreground block">[ MEN&apos;S ROOM (M) ]</span>
+            <p className="inzan-kpi-value text-foreground">
+              {areaCounts.menAvailable ?? stats.maleAvailable}
             </p>
-          </div>
-          <div className="px-4 py-3">
-            <p className="text-[10px] font-mono uppercase tracking-[0.12em] text-muted-foreground">Women&apos;s Room (F)</p>
-            <p className="text-xl font-bold tabular-nums text-foreground mt-0.5">
-              {stats.femaleTotal}
-              {areaCounts.womenAvailable !== null && (
-                <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">
-                  ({areaCounts.womenAvailable} free)
-                </span>
-              )}
+            <p className="text-xs text-muted-foreground">Free of {stats.maleTotal} active</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => { setDeskView('all'); setGenderRoomTab('female'); setStatusFilter('all'); }}
+            className="rounded-2xl border border-border/80 bg-card hover:border-foreground/40 p-4 text-left transition-colors cursor-pointer space-y-1.5"
+          >
+            <span className="inzan-eyebrow text-muted-foreground block">[ WOMEN&apos;S ROOM (F) ]</span>
+            <p className="inzan-kpi-value text-foreground">
+              {areaCounts.womenAvailable ?? stats.femaleAvailable}
             </p>
-          </div>
+            <p className="text-xs text-muted-foreground">Free of {stats.femaleTotal} active</p>
+          </button>
         </div>
       </div>
 
@@ -1933,452 +1966,631 @@ function InzanLockerConsole({
       )}
 
       {/* =====================================================================
-          SUB-TAB 1: LOCKERS GRID (SEPARATED MALE "M" vs FEMALE "F") + DRAWER
+          SUB-TAB 1: 3-VIEW GRANDMA-PROOF DESK (QUICK DESK / ASSIGNED / ALL)
       ===================================================================== */}
       {subTab === 'lockers' && (
         <div className="space-y-5">
-          {/* ═══ HERO 1-STEP FRONT-DESK SMART SCAN & WALK-IN COMMAND PANEL ═══ */}
-          <div className="rounded-2xl border-2 border-foreground/20 bg-card p-4 sm:p-5 space-y-4 shadow-xs">
-            <div className="flex flex-col xl:flex-row gap-3 items-stretch">
-              <form onSubmit={handleSmartScanSubmit} className="flex-1 flex flex-col sm:flex-row gap-2.5">
-                <div className="relative flex-1">
-                  <Radio className="h-5 w-5 text-muted-foreground absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <Input
-                    ref={smartScanInputRef}
-                    value={smartScanValue}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setSmartScanValue(val);
-                      const k = classifyLockerScanInput(val);
-                      if (k === 'rfid') {
-                        setSearchQuery('');
-                      } else {
-                        setSearchQuery(val);
-                      }
-                    }}
-                    placeholder="Tap RFID card/wristband, or type Member #ID, Name, Phone, or Locker (M12)..."
-                    className="h-14 pl-12 pr-10 text-base font-semibold rounded-2xl border-2 border-border bg-background focus-visible:border-foreground"
-                  />
-                  {smartScanValue && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSmartScanValue('');
-                        setSearchQuery('');
-                        smartScanInputRef.current?.focus();
-                      }}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
-                      title="Clear"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  )}
-                </div>
-                <Button
-                  type="submit"
-                  className="h-14 px-7 rounded-2xl text-sm font-extrabold bg-foreground text-background hover:opacity-90 gap-2 shrink-0"
-                >
-                  <Search className="h-4 w-4" />
-                  Check / Scan
-                </Button>
-              </form>
-
-              <div className="grid grid-cols-2 gap-2.5 shrink-0">
-                <Button
-                  type="button"
-                  disabled={actionBusy === 'one-tap-walkin-40'}
-                  onClick={() => handleOneTapRoomPin(40)}
-                  className="h-14 px-5 rounded-2xl text-sm font-extrabold bg-foreground text-background hover:opacity-90 gap-2 whitespace-nowrap"
-                >
-                  <Zap className="h-4 w-4" />
-                  {actionBusy === 'one-tap-walkin-40' ? 'Assigning...' : "+ Men's (M)"}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={actionBusy === 'one-tap-walkin-41'}
-                  onClick={() => handleOneTapRoomPin(41)}
-                  className="h-14 px-5 rounded-2xl text-sm font-extrabold border-2 border-foreground/30 hover:bg-foreground hover:text-background gap-2 whitespace-nowrap"
-                >
-                  <Zap className="h-4 w-4" />
-                  {actionBusy === 'one-tap-walkin-41' ? 'Assigning...' : "+ Women's (F)"}
-                </Button>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-              <span className="font-semibold text-foreground/80">1-Step Mode:</span>
-              <span>Tap any wristband to see its locker &amp; click <strong>Unassign</strong> in 1 click.</span>
-              <span>· Type a member&apos;s name / #ID to <strong>Open</strong> or <strong>Assign</strong> immediately.</span>
-            </div>
-
-            {/* DYNAMIC RESULT A: Scanned RFID Card */}
-            {scannedCardState && (
-              <div
-                className={`rounded-2xl border-2 p-4 sm:p-5 space-y-4 ${
-                  scannedCardState.available
-                    ? 'border-emerald-500/40 bg-emerald-500/5'
-                    : 'border-amber-500/50 bg-amber-500/5'
+          {/* Calm 3-View Desk Switcher (Tucks 84-card map away by default) */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-2xl border border-border/80 bg-muted/40 p-1.5">
+              <button
+                type="button"
+                onClick={() => setDeskView('quick')}
+                className={`h-11 px-5 rounded-xl text-sm font-bold transition-all cursor-pointer whitespace-nowrap flex items-center gap-2 ${
+                  deskView === 'quick'
+                    ? 'bg-foreground text-background shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <Badge
-                        variant="outline"
-                        className={`text-[11px] font-mono font-bold uppercase ${
-                          scannedCardState.available
-                            ? 'border-emerald-500/50 text-emerald-600 dark:text-emerald-400'
-                            : 'border-amber-500/50 text-amber-600 dark:text-amber-400'
-                        }`}
-                      >
-                        {scannedCardState.checking
-                          ? 'Checking Live Hardware...'
-                          : scannedCardState.available
-                          ? 'Card Ready · Free'
-                          : 'Card Assigned'}
-                      </Badge>
-                      <span className="font-mono text-xs text-muted-foreground">
-                        UID: <strong className="text-foreground">{scannedCardState.uid}</strong>
-                      </span>
+                <Zap className="h-4 w-4" />
+                Quick Desk
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeskView('assigned')}
+                className={`h-11 px-5 rounded-xl text-sm font-bold transition-all cursor-pointer whitespace-nowrap flex items-center gap-2 ${
+                  deskView === 'assigned'
+                    ? 'bg-foreground text-background shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <UserCheck className="h-4 w-4" />
+                Assigned <span className="font-mono text-xs opacity-75">{stats.occupied}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeskView('all')}
+                className={`h-11 px-5 rounded-xl text-sm font-bold transition-all cursor-pointer whitespace-nowrap flex items-center gap-2 ${
+                  deskView === 'all'
+                    ? 'bg-foreground text-background shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <Layers className="h-4 w-4" />
+                All Lockers <span className="font-mono text-xs opacity-75">{stats.total}</span>
+              </button>
+            </div>
+
+            {deskView === 'all' && (
+              <Button
+                type="button"
+                variant={showSpareLockers ? 'default' : 'outline'}
+                onClick={() => setShowSpareLockers((v) => !v)}
+                className="h-11 px-4 rounded-xl text-xs font-bold gap-2"
+              >
+                <Wrench className="h-3.5 w-3.5" />
+                {showSpareLockers ? 'Hide Spare / Relay' : `Show Spare / Relay (${stats.spareHiddenCount})`}
+              </Button>
+            )}
+          </div>
+
+          {/* ═══ VIEW 1: QUICK DESK (DEFAULT — 2-COLUMN BENTO, ZERO 84-CARD WALL) ═══ */}
+          {deskView === 'quick' && (
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                {/* LEFT COLUMN: Scan Card + Giant Room Walk-In Buttons */}
+                <div className="lg:col-span-7 rounded-2xl border-2 border-border/80 bg-card p-5 sm:p-6 space-y-5 flex flex-col justify-between">
+                  <div className="space-y-4">
+                    <div>
+                      <p className="inzan-eyebrow text-muted-foreground">[ 1 · SCAN CARD OR FIND MEMBER ]</p>
+                      <h2 className="text-lg sm:text-xl font-extrabold text-foreground mt-1">
+                        Tap a wristband to check or release
+                      </h2>
                     </div>
 
-                    {scannedCardState.available ? (
-                      <>
-                        <p className="text-xl sm:text-2xl font-black text-foreground">
-                          This card is free and ready to assign
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          Optionally search a member below, or tap a room button to assign immediately.
-                        </p>
-                      </>
-                    ) : (
-                      <>
-                        <div className="flex items-baseline gap-3 flex-wrap">
-                          <span className="font-mono text-3xl sm:text-4xl font-black tracking-tight text-foreground">
-                            {scannedCardState.assignedLockerName || 'Assigned Locker'}
-                          </span>
-                          {scannedCardState.assignedToName && (
-                            <span className="text-base sm:text-lg font-bold text-foreground">
-                              · {scannedCardState.assignedToName}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground font-mono">
-                          {scannedCardState.pin && (
-                            <span>
-                              PIN: <strong className="text-foreground text-sm tracking-widest">{scannedCardState.pin}</strong>
-                            </span>
-                          )}
-                          {scannedCardState.validUntil && (
-                            <span>
-                              Expires: <strong className="text-foreground">{new Date(scannedCardState.validUntil).toLocaleTimeString()}</strong>
-                            </span>
-                          )}
-                        </div>
-                      </>
-                    )}
-                    {scannedCardState.error && (
-                      <p className="text-[11px] text-amber-500 font-medium">{scannedCardState.error}</p>
+                    <form onSubmit={handleSmartScanSubmit} className="flex flex-col sm:flex-row gap-2.5">
+                      <div className="relative flex-1">
+                        <Radio className="h-5 w-5 text-muted-foreground absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <Input
+                          ref={smartScanInputRef}
+                          value={smartScanValue}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSmartScanValue(val);
+                            const k = classifyLockerScanInput(val);
+                            if (k === 'rfid') {
+                              setSearchQuery('');
+                            } else {
+                              setSearchQuery(val);
+                            }
+                          }}
+                          placeholder="Tap RFID card, or type #ID, Name, or Locker (M12)..."
+                          className="h-14 pl-12 pr-10 text-base font-semibold rounded-2xl border-2 border-border bg-background focus-visible:border-foreground"
+                        />
+                        {smartScanValue && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSmartScanValue('');
+                              setSearchQuery('');
+                              smartScanInputRef.current?.focus();
+                            }}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
+                            title="Clear"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                      <Button
+                        type="submit"
+                        className="h-14 px-7 rounded-2xl text-sm font-extrabold bg-foreground text-background hover:opacity-90 gap-2 shrink-0"
+                      >
+                        <Search className="h-4 w-4" />
+                        Check
+                      </Button>
+                    </form>
+
+                    {/* Live Member Matches directly inside the left bento card */}
+                    {!scannedCardState && smartScanMatches.length > 0 && (
+                      <div className="rounded-2xl border border-border bg-muted/20 divide-y divide-border/60 overflow-hidden">
+                        {smartScanMatches.map((member) => {
+                          const memberLocker = activeLockers.find(
+                            (l) => isLockerOccupied(l) && String(l.crmClientId || '') === String(member.id)
+                          );
+                          const isFemale =
+                            String(member.gender || '').toLowerCase().startsWith('f') ||
+                            String(member.gender || '').toLowerCase() === 'women';
+                          return (
+                            <div
+                              key={member.id}
+                              className="p-3 sm:px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-muted/40 transition-colors"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-sm font-extrabold text-foreground truncate">
+                                  {member.name}
+                                  {member.memberId && (
+                                    <span className="ml-2 font-mono text-xs font-semibold text-muted-foreground">
+                                      #{member.memberId}
+                                    </span>
+                                  )}
+                                  {memberLocker && (
+                                    <Badge variant="outline" className="ml-2 text-[10px] font-mono border-amber-500/40 text-amber-500">
+                                      Locker {memberLocker.name}
+                                    </Badge>
+                                  )}
+                                </p>
+                                <p className="text-xs text-muted-foreground truncate">
+                                  {member.phone || 'No phone'} · {isFemale ? "Women's (F)" : "Men's (M)"}
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                {memberLocker ? (
+                                  <>
+                                    <Button
+                                      type="button"
+                                      disabled={actionBusy === `cmd-${memberLocker.id}-openlock`}
+                                      onClick={() => handleLockerCommand(memberLocker, 'openlock')}
+                                      className="h-11 px-4 rounded-xl text-xs font-extrabold bg-foreground text-background hover:opacity-90 gap-1.5"
+                                    >
+                                      <Unlock className="h-3.5 w-3.5" /> Open {memberLocker.name}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      disabled={actionBusy === `unassign-${memberLocker.id}`}
+                                      onClick={() => handleUnassign(memberLocker)}
+                                      className="h-11 px-4 rounded-xl text-xs font-extrabold border-rose-500/40 text-rose-500 hover:bg-rose-500 hover:text-white"
+                                    >
+                                      Unassign
+                                    </Button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Button
+                                      type="button"
+                                      disabled={actionBusy === `one-tap-${member.id}-${isFemale ? 41 : 40}`}
+                                      onClick={() => handleOneTapRoomPin(isFemale ? 41 : 40, member)}
+                                      className="h-11 px-4 rounded-xl text-xs font-extrabold bg-foreground text-background hover:opacity-90 gap-1.5"
+                                    >
+                                      <Zap className="h-3.5 w-3.5" />
+                                      {isFemale ? "Assign Women's (F)" : "Assign Men's (M)"}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      disabled={actionBusy === `one-tap-${member.id}-${isFemale ? 40 : 41}`}
+                                      onClick={() => handleOneTapRoomPin(isFemale ? 40 : 41, member)}
+                                      className="h-11 px-3 rounded-xl text-xs font-bold"
+                                    >
+                                      {isFemale ? "Men's" : "Women's"}
+                                    </Button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
 
-                  {/* 1-Click Card Actions */}
-                  {scannedCardState.available ? (
-                    <div className="flex flex-col gap-2 shrink-0 min-w-[260px]">
-                      <div className="grid grid-cols-2 gap-2">
-                        <Button
-                          type="button"
-                          disabled={actionBusy === 'smart-card-assign-40'}
-                          onClick={() => handleDirectCardAssign(40)}
-                          className="h-12 px-4 rounded-2xl text-sm font-extrabold bg-foreground text-background hover:opacity-90"
-                        >
-                          {actionBusy === 'smart-card-assign-40' ? 'Assigning...' : "Men's (M)"}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          disabled={actionBusy === 'smart-card-assign-41'}
-                          onClick={() => handleDirectCardAssign(41)}
-                          className="h-12 px-4 rounded-2xl text-sm font-extrabold border-2 border-foreground/30 hover:bg-foreground hover:text-background"
-                        >
-                          {actionBusy === 'smart-card-assign-41' ? 'Assigning...' : "Women's (F)"}
-                        </Button>
-                      </div>
+                  {/* Giant 1-Tap Walk-In Room Buttons */}
+                  <div className="space-y-2.5 pt-2 border-t border-border/60">
+                    <p className="inzan-eyebrow text-muted-foreground">[ 2 · OR 1-TAP WALK-IN LOCKER (PIN) ]</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        disabled={actionBusy === 'one-tap-walkin-40'}
+                        onClick={() => handleOneTapRoomPin(40)}
+                        className="min-h-[96px] rounded-2xl bg-foreground text-background hover:opacity-90 active:scale-[0.98] transition-all p-5 text-left flex flex-col justify-between cursor-pointer disabled:opacity-60"
+                      >
+                        <div className="flex items-center justify-between w-full">
+                          <span className="font-mono text-xs font-bold uppercase tracking-[0.14em] opacity-75">
+                            ROOM M
+                          </span>
+                          <Zap className="h-5 w-5 opacity-90" />
+                        </div>
+                        <div>
+                          <p className="text-lg font-black leading-tight">
+                            {actionBusy === 'one-tap-walkin-40' ? 'Assigning...' : "MEN'S LOCKER (M)"}
+                          </p>
+                          <p className="text-xs opacity-75 mt-0.5 font-mono">
+                            {areaCounts.menAvailable ?? stats.maleAvailable} free now
+                          </p>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={actionBusy === 'one-tap-walkin-41'}
+                        onClick={() => handleOneTapRoomPin(41)}
+                        className="min-h-[96px] rounded-2xl border-2 border-foreground/30 bg-background text-foreground hover:bg-foreground hover:text-background active:scale-[0.98] transition-all p-5 text-left flex flex-col justify-between cursor-pointer disabled:opacity-60 group"
+                      >
+                        <div className="flex items-center justify-between w-full">
+                          <span className="font-mono text-xs font-bold uppercase tracking-[0.14em] text-muted-foreground group-hover:text-background/75">
+                            ROOM F
+                          </span>
+                          <Zap className="h-5 w-5" />
+                        </div>
+                        <div>
+                          <p className="text-lg font-black leading-tight">
+                            {actionBusy === 'one-tap-walkin-41' ? 'Assigning...' : "WOMEN'S LOCKER (F)"}
+                          </p>
+                          <p className="text-xs text-muted-foreground group-hover:text-background/75 mt-0.5 font-mono">
+                            {areaCounts.womenAvailable ?? stats.femaleAvailable} free now
+                          </p>
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* RIGHT COLUMN: Assignment Result / Scanned Card / Idle Room QR */}
+                <div className="lg:col-span-5 rounded-2xl border-2 border-border/80 bg-card p-5 sm:p-6 flex flex-col justify-between gap-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="inzan-eyebrow text-muted-foreground">[ CARD &amp; LOCKER RESULT ]</p>
+                    {(scannedCardState || lastAllocation) && (
                       <Button
                         type="button"
                         variant="ghost"
                         size="sm"
                         onClick={() => {
                           setScannedCardState(null);
+                          setLastAllocation(null);
                           setSmartScanClientId('');
                           setSmartScanMemberSearch('');
                           smartScanInputRef.current?.focus();
                         }}
-                        className="h-8 text-xs font-semibold"
+                        className="h-8 px-2.5 text-xs font-semibold"
                       >
-                        Dismiss
+                        Clear
                       </Button>
-                    </div>
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <Button
-                        type="button"
-                        disabled={actionBusy === 'smart-card-unassign'}
-                        onClick={handleDirectCardUnassign}
-                        className="h-12 px-6 rounded-2xl text-sm font-extrabold bg-rose-600 hover:bg-rose-700 text-white gap-2"
-                      >
-                        <X className="h-4 w-4" />
-                        {actionBusy === 'smart-card-unassign' ? 'Unassigning...' : 'Unassign & Release Card'}
-                      </Button>
-                      {scannedCardState.assignedLocker && (
-                        <>
+                    )}
+                  </div>
+
+                  {scannedCardState ? (
+                    <div
+                      className={`flex-1 rounded-2xl border-2 p-5 flex flex-col justify-between gap-4 ${
+                        scannedCardState.available
+                          ? 'border-emerald-500/40 bg-emerald-500/5'
+                          : 'border-amber-500/50 bg-amber-500/5'
+                      }`}
+                    >
+                      <div className="space-y-2">
+                        <Badge
+                          variant="outline"
+                          className={`text-[11px] font-mono font-bold uppercase ${
+                            scannedCardState.available
+                              ? 'border-emerald-500/50 text-emerald-600 dark:text-emerald-400'
+                              : 'border-amber-500/50 text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          {scannedCardState.checking
+                            ? 'Checking Hardware...'
+                            : scannedCardState.available
+                            ? 'Card Ready · Free'
+                            : 'Card Assigned'}
+                        </Badge>
+                        <p className="font-mono text-xs text-muted-foreground">
+                          UID: <strong className="text-foreground">{scannedCardState.uid}</strong>
+                        </p>
+
+                        {scannedCardState.available ? (
+                          <>
+                            <p className="text-2xl font-black text-foreground leading-tight pt-1">
+                              Ready to assign
+                            </p>
+                            <p className="text-xs text-muted-foreground">
+                              Pick a room below to assign this wristband in 1 click.
+                            </p>
+                            <div className="pt-2 space-y-2">
+                              <Input
+                                value={smartScanMemberSearch}
+                                onChange={(e) => {
+                                  setSmartScanMemberSearch(e.target.value);
+                                  if (!e.target.value.trim()) setSmartScanClientId('');
+                                }}
+                                placeholder="Optional: Link to member..."
+                                className="h-11 text-sm rounded-xl bg-background"
+                              />
+                              {smartScanClientId && (
+                                <Badge className="h-8 px-3 rounded-xl text-xs font-bold bg-foreground text-background gap-1.5">
+                                  <UserCheck className="h-3.5 w-3.5" />
+                                  {clients.find((c) => c.id === smartScanClientId)?.name || 'Linked Member'}
+                                  <button
+                                    type="button"
+                                    onClick={() => { setSmartScanClientId(''); setSmartScanMemberSearch(''); }}
+                                    className="ml-1 cursor-pointer"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                </Badge>
+                              )}
+                              {smartCardMemberMatches.length > 0 && !smartScanClientId && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {smartCardMemberMatches.map((c) => (
+                                    <button
+                                      key={c.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setSmartScanClientId(c.id);
+                                        setSmartScanMemberSearch(`${c.name}${c.memberId ? ` (#${c.memberId})` : ''}`);
+                                      }}
+                                      className="px-3 py-1.5 rounded-xl border border-border bg-background hover:border-foreground text-xs font-bold cursor-pointer"
+                                    >
+                                      {c.name}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <p className="font-mono text-4xl font-black tracking-tight text-foreground pt-1">
+                              {scannedCardState.assignedLockerName || 'Assigned Locker'}
+                            </p>
+                            {scannedCardState.assignedToName && (
+                              <p className="text-base font-bold text-foreground">
+                                {scannedCardState.assignedToName}
+                              </p>
+                            )}
+                            <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-muted-foreground">
+                              {scannedCardState.pin && (
+                                <span>PIN: <strong className="text-foreground">{scannedCardState.pin}</strong></span>
+                              )}
+                              {scannedCardState.validUntil && (
+                                <span>Expires {new Date(scannedCardState.validUntil).toLocaleTimeString()}</span>
+                              )}
+                            </div>
+                          </>
+                        )}
+                        {scannedCardState.error && (
+                          <p className="text-[11px] text-amber-500 font-medium">{scannedCardState.error}</p>
+                        )}
+                      </div>
+
+                      {scannedCardState.available ? (
+                        <div className="grid grid-cols-2 gap-2.5">
                           <Button
                             type="button"
-                            disabled={actionBusy === `cmd-${scannedCardState.assignedLocker.id}-openlock`}
-                            onClick={() => handleLockerCommand(scannedCardState.assignedLocker!, 'openlock')}
-                            className="h-12 px-5 rounded-2xl text-sm font-extrabold bg-foreground text-background hover:opacity-90 gap-2"
+                            disabled={actionBusy === 'smart-card-assign-40'}
+                            onClick={() => handleDirectCardAssign(40)}
+                            className="h-12 rounded-2xl text-sm font-extrabold bg-foreground text-background hover:opacity-90"
                           >
-                            <Unlock className="h-4 w-4" />
-                            Open {scannedCardState.assignedLocker.name}
+                            {actionBusy === 'smart-card-assign-40' ? '...' : "Men's (M)"}
                           </Button>
                           <Button
                             type="button"
                             variant="outline"
-                            disabled={actionBusy === `ext-${scannedCardState.assignedLocker.id}`}
-                            onClick={() => handleExtendExpiry(scannedCardState.assignedLocker!, 3)}
-                            className="h-12 px-4 rounded-2xl text-xs font-bold gap-1.5"
+                            disabled={actionBusy === 'smart-card-assign-41'}
+                            onClick={() => handleDirectCardAssign(41)}
+                            className="h-12 rounded-2xl text-sm font-extrabold border-2 border-foreground/30 hover:bg-foreground hover:text-background"
                           >
-                            <Clock className="h-4 w-4" /> +3h
+                            {actionBusy === 'smart-card-assign-41' ? '...' : "Women's (F)"}
                           </Button>
-                        </>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          <Button
+                            type="button"
+                            disabled={actionBusy === 'smart-card-unassign'}
+                            onClick={handleDirectCardUnassign}
+                            className="w-full h-12 rounded-2xl text-sm font-extrabold bg-rose-600 hover:bg-rose-700 text-white gap-2"
+                          >
+                            <X className="h-4 w-4" />
+                            {actionBusy === 'smart-card-unassign' ? 'Unassigning...' : 'Unassign & Release Card'}
+                          </Button>
+                          {scannedCardState.assignedLocker && (
+                            <div className="grid grid-cols-2 gap-2">
+                              <Button
+                                type="button"
+                                disabled={actionBusy === `cmd-${scannedCardState.assignedLocker.id}-openlock`}
+                                onClick={() => handleLockerCommand(scannedCardState.assignedLocker!, 'openlock')}
+                                className="h-11 rounded-xl text-xs font-extrabold bg-foreground text-background hover:opacity-90 gap-1.5"
+                              >
+                                <Unlock className="h-3.5 w-3.5" /> Open {scannedCardState.assignedLocker.name}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                disabled={actionBusy === `ext-${scannedCardState.assignedLocker.id}`}
+                                onClick={() => handleExtendExpiry(scannedCardState.assignedLocker!, 3)}
+                                className="h-11 rounded-xl text-xs font-bold gap-1.5"
+                              >
+                                <Clock className="h-3.5 w-3.5" /> +3 Hours
+                              </Button>
+                            </div>
+                          )}
+                        </div>
                       )}
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        onClick={() => {
-                          setScannedCardState(null);
-                          smartScanInputRef.current?.focus();
-                        }}
-                        className="h-12 px-3 rounded-2xl text-xs font-semibold"
-                      >
-                        Dismiss
-                      </Button>
+                    </div>
+                  ) : lastAllocation ? (
+                    <div className="flex-1 rounded-2xl border-2 border-foreground/30 bg-muted/25 p-5 flex flex-col justify-between gap-4">
+                      <div className="space-y-3">
+                        <div className="inline-flex px-4 py-2 rounded-2xl bg-foreground text-background font-mono text-3xl font-black tracking-tight">
+                          {lastAllocation.lockerName}
+                        </div>
+                        <div>
+                          <p className="text-lg font-extrabold text-foreground">{lastAllocation.memberName}</p>
+                          <p className="text-xs text-muted-foreground mt-0.5">
+                            {lastAllocation.groupName}
+                            {lastAllocation.expiresAt
+                              ? ` · Until ${new Date(lastAllocation.expiresAt).toLocaleTimeString()}`
+                              : ''}
+                          </p>
+                        </div>
+                        {lastAllocation.pin && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(lastAllocation.pin || '');
+                              toast.success(`Copied PIN ${lastAllocation.pin}`);
+                            }}
+                            className="inline-flex items-center gap-2 text-foreground font-mono text-lg font-black tracking-widest bg-background border border-border px-4 py-2.5 rounded-xl hover:border-foreground cursor-pointer"
+                          >
+                            <Key className="h-4 w-4 text-muted-foreground" />
+                            {lastAllocation.pin}
+                            <Copy className="h-3.5 w-3.5 text-muted-foreground" />
+                          </button>
+                        )}
+                      </div>
+                      {lastAllocation.lockerId && (() => {
+                        const lk = activeLockers.find((l) => l.id === lastAllocation.lockerId);
+                        return lk ? (
+                          <Button
+                            type="button"
+                            onClick={() => handleLockerCommand(lk, 'openlock')}
+                            className="w-full h-12 rounded-2xl text-sm font-extrabold bg-foreground text-background hover:opacity-90 gap-2"
+                          >
+                            <Unlock className="h-4 w-4" /> Open {lk.name} Again
+                          </Button>
+                        ) : null;
+                      })()}
+                    </div>
+                  ) : (
+                    <div className="flex-1 rounded-2xl border border-dashed border-border/80 bg-muted/15 p-5 flex flex-col items-center justify-center text-center gap-4">
+                      <div className="bg-white p-2.5 rounded-xl border border-border/60 shadow-xs">
+                        <QRCodeSVG value={unlockGuestUrl} size={108} level="M" />
+                      </div>
+                      <div className="space-y-1 max-w-xs">
+                        <p className="text-sm font-extrabold text-foreground">
+                          Waiting for card scan or walk-in
+                        </p>
+                        <p className="text-xs text-muted-foreground leading-relaxed">
+                          Guests can scan this QR inside the locker room to unlock with their PIN on cellular.
+                        </p>
+                      </div>
                     </div>
                   )}
                 </div>
-
-                {/* Optional quick member link for free card */}
-                {scannedCardState.available && (
-                  <div className="pt-3 border-t border-border/60 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Input
-                        value={smartScanMemberSearch}
-                        onChange={(e) => {
-                          setSmartScanMemberSearch(e.target.value);
-                          if (!e.target.value.trim()) setSmartScanClientId('');
-                        }}
-                        placeholder="Optional: Link this card to a member (#ID, name, phone)..."
-                        className="h-10 max-w-md text-xs rounded-xl bg-background"
-                      />
-                      {smartScanClientId && (
-                        <Badge className="h-8 px-3 rounded-xl text-xs font-bold bg-foreground text-background gap-1.5">
-                          <UserCheck className="h-3.5 w-3.5" />
-                          {clients.find((c) => c.id === smartScanClientId)?.name || 'Linked Member'}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSmartScanClientId('');
-                              setSmartScanMemberSearch('');
-                            }}
-                            className="ml-1 opacity-80 hover:opacity-100 cursor-pointer"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </Badge>
-                      )}
-                    </div>
-                    {smartCardMemberMatches.length > 0 && !smartScanClientId && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {smartCardMemberMatches.map((c) => (
-                          <button
-                            key={c.id}
-                            type="button"
-                            onClick={() => {
-                              setSmartScanClientId(c.id);
-                              setSmartScanMemberSearch(`${c.name}${c.memberId ? ` (#${c.memberId})` : ''}`);
-                            }}
-                            className="px-3 py-1.5 rounded-xl border border-border bg-background hover:border-foreground text-xs font-bold cursor-pointer transition-colors"
-                          >
-                            {c.name} {c.memberId ? <span className="font-mono text-muted-foreground">#{c.memberId}</span> : null}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
-            )}
 
-            {/* DYNAMIC RESULT B: Live Member Matches with 1-Click Open / Unassign / Assign */}
-            {!scannedCardState && smartScanMatches.length > 0 && (
-              <div className="rounded-2xl border border-border bg-muted/20 divide-y divide-border/60 overflow-hidden">
-                {smartScanMatches.map((member) => {
-                  const memberLocker = activeLockers.find(
-                    (l) => isLockerOccupied(l) && String(l.crmClientId || '') === String(member.id)
-                  );
-                  const isFemale =
-                    String(member.gender || '').toLowerCase().startsWith('f') ||
-                    String(member.gender || '').toLowerCase() === 'women';
-                  return (
-                    <div
-                      key={member.id}
-                      className="p-3 sm:px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-muted/40 transition-colors"
+              {/* CALM CURRENTLY ASSIGNED STRIP (Max 6 rows — no wall of 84 boxes) */}
+              <div className="rounded-2xl border border-border/80 bg-card overflow-hidden">
+                <div className="px-5 py-4 border-b border-border/60 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="inzan-eyebrow text-muted-foreground">[ CURRENTLY ASSIGNED · {occupiedLockers.length} ]</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      Quick open or release active lockers without opening the full room map.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setDeskView('assigned')}
+                      className="h-10 px-4 rounded-xl text-xs font-bold"
                     >
-                      <div className="min-w-0">
-                        <p className="text-sm font-extrabold text-foreground truncate">
-                          {member.name}
-                          {member.memberId && (
-                            <span className="ml-2 font-mono text-xs font-semibold text-muted-foreground">
-                              #{member.memberId}
+                      View All Assigned ({occupiedLockers.length})
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => setDeskView('all')}
+                      className="h-10 px-4 rounded-xl text-xs font-bold text-muted-foreground hover:text-foreground"
+                    >
+                      Open Full Map
+                    </Button>
+                  </div>
+                </div>
+
+                {occupiedLockers.length === 0 ? (
+                  <div className="p-8 text-center text-sm text-muted-foreground">
+                    No lockers are currently assigned. Every room locker is ready to use.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-border/60">
+                    {occupiedLockers.slice(0, 6).map((locker) => {
+                      const matched = locker.crmClientId ? clientByIdMap.get(String(locker.crmClientId)) : undefined;
+                      const occName =
+                        matched?.name ||
+                        locker.crmClientName ||
+                        (locker.occupant
+                          ? `${locker.occupant.first_name || ''} ${locker.occupant.last_name || ''}`.trim() || locker.occupant.username
+                          : 'Assigned Member');
+                      const timeRem = formatLockerTimeRemaining(locker.occupant?.valid_until);
+                      return (
+                        <div
+                          key={locker.id}
+                          onClick={() => handleCardSelect(locker, matched, occName)}
+                          className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-muted/30 transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-center gap-3.5 min-w-0">
+                            <span className="font-mono text-lg font-black text-foreground bg-muted/60 border border-border/70 px-3 py-1.5 rounded-xl min-w-[64px] text-center shrink-0">
+                              {locker.name}
                             </span>
-                          )}
-                          {memberLocker && (
-                            <Badge variant="outline" className="ml-2 text-[10px] font-mono border-amber-500/40 text-amber-500">
-                              Locker {memberLocker.name}
-                            </Badge>
-                          )}
-                        </p>
-                        <p className="text-xs text-muted-foreground truncate">
-                          {member.phone || 'No phone'} · {isFemale ? "Women's (F)" : "Men's (M)"}
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        {memberLocker ? (
-                          <>
+                            <div className="min-w-0">
+                              <p className="text-sm font-extrabold text-foreground truncate">{occName}</p>
+                              <p className="text-xs text-muted-foreground font-mono">
+                                {isLockerFemale(locker) ? "Women's" : "Men's"}
+                                {locker.crmPin ? ` · PIN ${locker.crmPin}` : ''}
+                                {timeRem ? ` · ${timeRem.expired ? 'Expired' : timeRem.text}` : ''}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
                             <Button
                               type="button"
-                              size="sm"
-                              disabled={actionBusy === `cmd-${memberLocker.id}-openlock`}
-                              onClick={() => handleLockerCommand(memberLocker, 'openlock')}
+                              disabled={actionBusy === `cmd-${locker.id}-openlock`}
+                              onClick={() => handleLockerCommand(locker, 'openlock')}
                               className="h-10 px-4 rounded-xl text-xs font-extrabold bg-foreground text-background hover:opacity-90 gap-1.5"
                             >
-                              <Unlock className="h-3.5 w-3.5" /> Open {memberLocker.name}
+                              <Unlock className="h-3.5 w-3.5" /> Open
                             </Button>
                             <Button
                               type="button"
-                              size="sm"
                               variant="outline"
-                              disabled={actionBusy === `unassign-${memberLocker.id}`}
-                              onClick={() => handleUnassign(memberLocker)}
+                              disabled={actionBusy === `unassign-${locker.id}`}
+                              onClick={() => handleUnassign(locker)}
                               className="h-10 px-4 rounded-xl text-xs font-extrabold border-rose-500/40 text-rose-500 hover:bg-rose-500 hover:text-white"
                             >
                               Unassign
                             </Button>
-                          </>
-                        ) : (
-                          <>
-                            <Button
-                              type="button"
-                              size="sm"
-                              disabled={actionBusy === `one-tap-${member.id}-${isFemale ? 41 : 40}`}
-                              onClick={() => handleOneTapRoomPin(isFemale ? 41 : 40, member)}
-                              className="h-10 px-4 rounded-xl text-xs font-extrabold bg-foreground text-background hover:opacity-90 gap-1.5"
-                            >
-                              <Zap className="h-3.5 w-3.5" />
-                              {isFemale ? "Assign Women's (F)" : "Assign Men's (M)"}
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={actionBusy === `one-tap-${member.id}-${isFemale ? 40 : 41}`}
-                              onClick={() => handleOneTapRoomPin(isFemale ? 40 : 41, member)}
-                              className="h-10 px-3 rounded-xl text-xs font-bold"
-                            >
-                              {isFemale ? "Men's (M)" : "Women's (F)"}
-                            </Button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            )}
+            </div>
+          )}
 
-            {/* DYNAMIC RESULT C: Latest Assigned Locker Pass Banner */}
-            {lastAllocation && !scannedCardState && (
-              <div className="rounded-2xl border-2 border-foreground/30 bg-muted/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="flex flex-wrap items-center gap-4 min-w-0">
-                  <div className="px-4 py-2 rounded-2xl bg-foreground text-background font-mono text-2xl sm:text-3xl font-black tracking-tight shrink-0">
-                    {lastAllocation.lockerName}
-                  </div>
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="text-sm font-extrabold text-foreground truncate">
-                      {lastAllocation.memberName}
-                      <span className="ml-2 text-xs font-medium text-muted-foreground">· {lastAllocation.groupName}</span>
-                    </p>
-                    <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-muted-foreground">
-                      {lastAllocation.pin && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void navigator.clipboard?.writeText(lastAllocation.pin || '');
-                            toast.success(`Copied PIN ${lastAllocation.pin}`);
-                          }}
-                          className="inline-flex items-center gap-1.5 text-foreground font-black tracking-widest bg-background border border-border px-2.5 py-1 rounded-lg hover:border-foreground cursor-pointer"
-                          title="Click to copy PIN"
-                        >
-                          <Key className="h-3.5 w-3.5 text-muted-foreground" />
-                          {lastAllocation.pin}
-                          <Copy className="h-3 w-3 text-muted-foreground" />
-                        </button>
-                      )}
-                      {lastAllocation.rfidTag && <span>RFID: {lastAllocation.rfidTag}</span>}
-                      {lastAllocation.expiresAt && (
-                        <span>Until {new Date(lastAllocation.expiresAt).toLocaleTimeString()}</span>
-                      )}
-                    </div>
-                  </div>
+          {/* ═══ VIEW 2: ASSIGNED LOCKERS ONLY ═══ */}
+          {deskView === 'assigned' && (
+            <div className="space-y-4 rounded-2xl border border-border/80 bg-card p-4 sm:p-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border/60 pb-3.5">
+                <div>
+                  <p className="inzan-eyebrow text-muted-foreground">[ ACTIVE ASSIGNMENTS ]</p>
+                  <h2 className="text-lg font-extrabold text-foreground mt-0.5">
+                    {filteredLockers.length} Assigned Locker{filteredLockers.length === 1 ? '' : 's'}
+                  </h2>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {lastAllocation.lockerId && (() => {
-                    const lk = activeLockers.find((l) => l.id === lastAllocation.lockerId);
-                    return lk ? (
-                      <Button
-                        type="button"
-                        onClick={() => handleLockerCommand(lk, 'openlock')}
-                        className="h-11 px-4 rounded-xl text-xs font-extrabold bg-foreground text-background hover:opacity-90 gap-1.5"
-                      >
-                        <Unlock className="h-4 w-4" /> Open Again
-                      </Button>
-                    ) : null;
-                  })()}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    onClick={() => setLastAllocation(null)}
-                    className="h-11 px-3 rounded-xl text-xs font-bold"
-                  >
-                    Dismiss
-                  </Button>
+                <div className="relative w-full sm:w-72">
+                  <Search className="h-4 w-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Filter assigned locker or member..."
+                    className="h-11 pl-9 rounded-xl bg-background"
+                  />
                 </div>
               </div>
-            )}
-          </div>
 
-          {/* Unified Monochrome Room Switcher & Clean Status Pills */}
+              {filteredLockers.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                  {filteredLockers.map(renderLockerCard)}
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground py-12 text-center">
+                  No occupied lockers match your search.
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* ═══ VIEW 3: FULL LOCKER MAP (TUCKED AWAY HERE) ═══ */}
+          {deskView === 'all' && (
+          <div className="space-y-4">
           <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
             <div className="inline-flex flex-wrap items-center gap-1 rounded-2xl border border-border/70 bg-muted/40 p-1 w-fit max-w-full">
               <button
                 type="button"
-                onClick={() => {
-                  setGenderRoomTab('male');
-                  if (statusFilter === 'occupied') setStatusFilter('all');
-                }}
+                onClick={() => setGenderRoomTab('male')}
                 className={`h-11 px-4 rounded-xl text-sm font-bold transition-all cursor-pointer whitespace-nowrap ${
-                  genderRoomTab === 'male' && statusFilter !== 'occupied'
+                  genderRoomTab === 'male'
                     ? 'bg-foreground text-background shadow-xs'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
@@ -2387,12 +2599,9 @@ function InzanLockerConsole({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setGenderRoomTab('female');
-                  if (statusFilter === 'occupied') setStatusFilter('all');
-                }}
+                onClick={() => setGenderRoomTab('female')}
                 className={`h-11 px-4 rounded-xl text-sm font-bold transition-all cursor-pointer whitespace-nowrap ${
-                  genderRoomTab === 'female' && statusFilter !== 'occupied'
+                  genderRoomTab === 'female'
                     ? 'bg-foreground text-background shadow-xs'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
@@ -2401,49 +2610,43 @@ function InzanLockerConsole({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setGenderRoomTab('split');
-                  setStatusFilter('occupied');
-                }}
+                onClick={() => setGenderRoomTab('split')}
                 className={`h-11 px-4 rounded-xl text-sm font-bold transition-all cursor-pointer whitespace-nowrap ${
-                  statusFilter === 'occupied'
+                  genderRoomTab === 'split'
                     ? 'bg-foreground text-background shadow-xs'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                Assigned <span className="ml-1 opacity-70 font-mono text-xs">{stats.occupied}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setGenderRoomTab('split');
-                  setStatusFilter('all');
-                }}
-                className={`h-11 px-4 rounded-xl text-sm font-bold transition-all cursor-pointer whitespace-nowrap ${
-                  genderRoomTab === 'split' && statusFilter !== 'occupied'
-                    ? 'bg-foreground text-background shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                All <span className="ml-1 opacity-70 font-mono text-xs">{stats.total}</span>
+                Both Rooms <span className="ml-1 opacity-70 font-mono text-xs">{stats.total}</span>
               </button>
             </div>
 
-            <div className="inline-flex flex-wrap items-center gap-1 rounded-2xl border border-border/70 bg-muted/30 p-1 w-fit">
-              {(['all', 'available', 'occupied', 'maintenance'] as const).map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => setStatusFilter(st)}
-                  className={`h-10 px-3.5 rounded-xl text-xs font-bold transition-colors cursor-pointer capitalize whitespace-nowrap ${
-                    statusFilter === st
-                      ? 'bg-background text-foreground shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {st === 'occupied' ? 'Assigned' : st === 'maintenance' ? 'Maint.' : st}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-full sm:w-56">
+                <Search className="h-4 w-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+                <Input
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search locker..."
+                  className="h-10 pl-9 rounded-xl bg-background text-xs"
+                />
+              </div>
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-2xl border border-border/70 bg-muted/30 p-1 w-fit">
+                {(['all', 'available', 'occupied', 'maintenance'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setStatusFilter(st)}
+                    className={`h-9 px-3 rounded-xl text-xs font-bold transition-colors cursor-pointer capitalize whitespace-nowrap ${
+                      statusFilter === st
+                        ? 'bg-background text-foreground shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {st === 'occupied' ? 'Assigned' : st === 'maintenance' ? 'Maint.' : st}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -2567,6 +2770,8 @@ function InzanLockerConsole({
                 </p>
               )}
             </div>
+          )}
+          </div>
           )}
 
           {/* Slide-Over Locker Detail & Member Assignment Drawer */}

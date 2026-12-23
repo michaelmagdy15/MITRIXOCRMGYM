@@ -9,7 +9,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { useAppContext } from './context';
 import { useSettings } from './contexts/SettingsContext';
-import { db, auth } from './firebase';
+import { db, auth, getTenantId } from './firebase';
+import { InzanPageHeader, InzanKpiGrid, InzanKpiCard, InzanSegmentedTabs } from './components/inzan/InzanPageShell';
 import { collection, query, onSnapshot, setDoc, updateDoc, deleteDoc, doc, orderBy, addDoc } from 'firebase/firestore';
 import { LostFoundItem, LostFoundCategory } from './types';
 import { downloadCSV } from './utils/download';
@@ -223,78 +224,118 @@ export default function LostAndFound() {
     toast.success('CSV exported');
   };
 
+  const isInzan = getTenantId().toLowerCase().includes('inzan');
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* ── Header ── */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <Search className="h-7 w-7 text-amber-500" />
-          <h1 className="text-2xl font-bold">Lost &amp; Found</h1>
-          <Badge className="bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20 gap-1">
-            <Star className="h-3 w-3" /> Premium
-          </Badge>
+      {isInzan ? (
+        <InzanPageHeader
+          eyebrow="LOST & FOUND"
+          title="Lost & Found"
+          subtitle="Track unclaimed items left in the club and return them fast."
+          actions={
+            <>
+              <Button onClick={() => setAddOpen(true)} className="h-12 px-6 rounded-2xl text-sm font-extrabold gap-2">
+                <Plus className="h-4 w-4" /> Add Item
+              </Button>
+              <Button variant="outline" onClick={handleExportCSV} className="h-12 px-5 rounded-2xl text-sm font-bold">
+                Export CSV
+              </Button>
+            </>
+          }
+        />
+      ) : (
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <Search className="h-7 w-7 text-amber-500" />
+            <h1 className="text-2xl font-bold">Lost &amp; Found</h1>
+            <Badge className="bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20 gap-1">
+              <Star className="h-3 w-3" /> Premium
+            </Badge>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* ── KPI Cards ── */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Total Items</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-center gap-2">
-              <Package className="h-5 w-5 text-blue-500" />
-              <span className="text-2xl font-bold">{totalCount}</span>
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Unclaimed (Found)</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-center gap-2">
-              <Search className="h-5 w-5 text-amber-500" />
-              <span className="text-2xl font-bold">{foundCount}</span>
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Claimed</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-5 w-5 text-emerald-500" />
-              <span className="text-2xl font-bold">{claimedCount}</span>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+      {isInzan ? (
+        <InzanKpiGrid className="lg:grid-cols-3">
+          <InzanKpiCard label="TOTAL ITEMS" value={totalCount} sublabel="Logged items" icon={<Package className="h-4 w-4" />} />
+          <InzanKpiCard label="UNCLAIMED" value={foundCount} sublabel="Waiting for owner" dotColor={foundCount > 0 ? 'amber' : 'neutral'} onClick={() => { setActiveTab('items'); setFilterStatus('Found'); }} />
+          <InzanKpiCard label="CLAIMED" value={claimedCount} sublabel="Returned to members" dotColor="emerald" onClick={() => { setActiveTab('items'); setFilterStatus('Claimed'); }} />
+        </InzanKpiGrid>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-medium text-muted-foreground">Total Items</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="flex items-center gap-2">
+                <Package className="h-5 w-5 text-blue-500" />
+                <span className="text-2xl font-bold">{totalCount}</span>
+              </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-medium text-muted-foreground">Unclaimed (Found)</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="flex items-center gap-2">
+                <Search className="h-5 w-5 text-amber-500" />
+                <span className="text-2xl font-bold">{foundCount}</span>
+              </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-medium text-muted-foreground">Claimed</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-5 w-5 text-emerald-500" />
+                <span className="text-2xl font-bold">{claimedCount}</span>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
 
       {/* ── Internal Tabs ── */}
-      <div className="flex gap-2 border-b pb-1">
-        <Button
-          variant={activeTab === 'items' ? 'default' : 'ghost'}
-          size="sm"
-          onClick={() => setActiveTab('items')}
-        >
-          <Package className="h-4 w-4 mr-1" /> Items
-        </Button>
-        <Button
-          variant={activeTab === 'categories' ? 'default' : 'ghost'}
-          size="sm"
-          onClick={() => setActiveTab('categories')}
-        >
-          <Tag className="h-4 w-4 mr-1" /> Categories
-        </Button>
-      </div>
+      {isInzan ? (
+        <InzanSegmentedTabs
+          items={[
+            { id: 'items', label: 'Items', count: totalCount, icon: <Package className="h-4 w-4" /> },
+            { id: 'categories', label: 'Categories', icon: <Tag className="h-4 w-4" /> },
+          ]}
+          activeId={activeTab}
+          onChange={(id) => setActiveTab(id as any)}
+        />
+      ) : (
+        <div className="flex gap-2 border-b pb-1">
+          <Button
+            variant={activeTab === 'items' ? 'default' : 'ghost'}
+            size="sm"
+            onClick={() => setActiveTab('items')}
+          >
+            <Package className="h-4 w-4 mr-1" /> Items
+          </Button>
+          <Button
+            variant={activeTab === 'categories' ? 'default' : 'ghost'}
+            size="sm"
+            onClick={() => setActiveTab('categories')}
+          >
+            <Tag className="h-4 w-4 mr-1" /> Categories
+          </Button>
+        </div>
+      )}
 
       {/* ════════════════ ITEMS TAB ════════════════ */}
       {activeTab === 'items' && (
         <div className="space-y-4">
           {/* Action bar */}
+          {!isInzan && (
           <div className="flex items-center gap-2 flex-wrap">
             <Button onClick={() => setAddOpen(true)} size="sm">
               <Plus className="h-4 w-4 mr-1" /> Add Item
@@ -303,6 +344,7 @@ export default function LostAndFound() {
               Export CSV
             </Button>
           </div>
+          )}
 
           {/* Filters */}
           <div className="flex items-center gap-3 flex-wrap">

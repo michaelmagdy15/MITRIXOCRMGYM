@@ -12,6 +12,7 @@ import { useLanguage } from './contexts/LanguageContext';
 import { useSettings } from './contexts/SettingsContext';
 import { db, auth, getTenantId } from './firebase';
 import StrikeWeeklyScheduleView from './components/StrikeWeeklyScheduleView';
+import { InzanPageHeader } from './components/inzan/InzanPageShell';
 import { collection, onSnapshot, setDoc, doc, deleteDoc, writeBatch, getDocs, query, where, updateDoc } from 'firebase/firestore';
 import { Checkbox } from '@/components/ui/checkbox';
 import { resolveAttendee } from './utils/attendeeUtils';
@@ -536,6 +537,78 @@ export default function CalendarView() {
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
       {/* Page Header */}
+      {isInzan ? (
+        <InzanPageHeader
+          eyebrow="SCHEDULES"
+          title={language === 'ar' ? 'الجدول الزمني' : 'Schedules & PT'}
+          subtitle={language === 'ar' ? 'تتبع وإدارة حصص التدريب الشخصي والدروس الجماعية بصرياً.' : 'Book classes and PT sessions on a clean visual calendar.'}
+          actions={
+            <>
+              <div className="inline-flex items-center rounded-2xl border border-border/80 bg-muted/40 p-1">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('month')}
+                  className={`h-10 px-4 rounded-xl text-sm font-bold cursor-pointer transition-colors inline-flex items-center gap-1.5 ${viewMode === 'month' ? 'bg-foreground text-background shadow-xs' : 'text-muted-foreground hover:text-foreground'}`}
+                >
+                  <Grid className="h-4 w-4" />
+                  {language === 'ar' ? 'شهري' : 'Month'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('week')}
+                  className={`h-10 px-4 rounded-xl text-sm font-bold cursor-pointer transition-colors inline-flex items-center gap-1.5 ${viewMode === 'week' ? 'bg-foreground text-background shadow-xs' : 'text-muted-foreground hover:text-foreground'}`}
+                >
+                  <List className="h-4 w-4" />
+                  {language === 'ar' ? 'أسبوعي' : 'Week'}
+                </button>
+              </div>
+              <Button
+                onClick={() => handleOpenBooking(new Date(), 'class')}
+                className="h-12 px-5 rounded-2xl font-extrabold text-sm gap-2"
+              >
+                <Plus className="h-4 w-4" />
+                {language === 'ar' ? 'إضافة حصة' : 'Add Class'}
+              </Button>
+              {features?.ptPackages !== false && (
+                <Button
+                  variant="outline"
+                  onClick={() => handleOpenBooking(new Date(), 'pt')}
+                  className="h-12 px-5 rounded-2xl font-bold text-sm gap-2"
+                >
+                  <Plus className="h-4 w-4" />
+                  {language === 'ar' ? 'جلسة خاصة' : 'Book PT'}
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                onClick={() => setIsCloneModalOpen(true)}
+                className="h-12 px-4 rounded-2xl font-bold text-sm gap-2 border-dashed"
+              >
+                <Copy className="h-4 w-4" />
+                Clone
+              </Button>
+              {mgmtCaps.canAddTrainers && (
+                <Button
+                  variant="outline"
+                  onClick={() => setQuickCoachModalKind('trainer')}
+                  className="h-12 px-4 rounded-2xl font-bold text-sm gap-1.5"
+                >
+                  <UserPlus className="h-4 w-4" /> Trainer
+                </Button>
+              )}
+              {mgmtCaps.canAddInstructors && (
+                <Button
+                  variant="outline"
+                  onClick={() => setQuickCoachModalKind('instructor')}
+                  className="h-12 px-4 rounded-2xl font-bold text-sm gap-1.5"
+                >
+                  <UserPlus className="h-4 w-4" /> Instructor
+                </Button>
+              )}
+            </>
+          }
+        />
+      ) : (
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
           <h2 className="text-2xl font-bold tracking-tight text-foreground font-sans">
@@ -632,6 +705,7 @@ export default function CalendarView() {
           )}
         </div>
       </div>
+      )}
 
       {/* Filters Toolbar */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-card dark:bg-card/65 backdrop-blur-xl border border-border dark:border-white/5 rounded-2xl p-4 shadow-xl">

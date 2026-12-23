@@ -1085,12 +1085,15 @@ export default function Bookings() {
   return (
     <div className="space-y-6">
       {/* Header & Section Title */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b pb-4">
+      <div className={isTenantInzan() ? 'rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4' : 'flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b pb-4'}>
         <div>
-          <h1 className="text-2xl font-black uppercase tracking-tight flex items-center gap-2">
-            <Calendar className="h-6 w-6 text-primary" /> Bookings & Sessions Center
+          {isTenantInzan() && (
+            <p className="inzan-eyebrow text-muted-foreground mb-1">[ INZAN ATHLETICS · BOOKINGS ]</p>
+          )}
+          <h1 className={isTenantInzan() ? 'inzan-display text-xl sm:text-2xl text-foreground' : 'text-2xl font-black uppercase tracking-tight flex items-center gap-2'}>
+            {!isTenantInzan() && <Calendar className="h-6 w-6 text-primary" />} Bookings &amp; Sessions Center
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
+          <p className="text-xs sm:text-sm text-muted-foreground mt-1">
             Monitor real-time member bookings across group classes, 1-on-1 private training sessions, and storefront purchase requests.
           </p>
         </div>

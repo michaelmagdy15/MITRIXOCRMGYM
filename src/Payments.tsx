@@ -4867,10 +4867,15 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
       )}
 
       <div className="space-y-4">
-        <div className="flex flex-wrap justify-between items-center gap-3">
-        <h2 className={isInzan ? 'inzan-display text-xl sm:text-2xl tracking-tight' : 'text-2xl font-bold tracking-tight'}>
-          {t('payments.title')}
-        </h2>
+        <div className={isInzan ? 'rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-wrap justify-between items-center gap-4' : 'flex flex-wrap justify-between items-center gap-3'}>
+        <div>
+          {isInzan && (
+            <p className="inzan-eyebrow text-muted-foreground mb-1">[ INZAN ATHLETICS · PAYMENTS ]</p>
+          )}
+          <h2 className={isInzan ? 'inzan-display text-xl sm:text-2xl tracking-tight' : 'text-2xl font-bold tracking-tight'}>
+            {t('payments.title')}
+          </h2>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"

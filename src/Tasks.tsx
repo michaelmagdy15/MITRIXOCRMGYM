@@ -278,9 +278,12 @@ export default function Tasks() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight">{t('tasks.title')}</h2>
+      <div className={isInzan ? 'rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4' : 'flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3'}>
+        <div className="space-y-1">
+          {isInzan && (
+            <p className="inzan-eyebrow text-muted-foreground">[ INZAN ATHLETICS · TASKS ]</p>
+          )}
+          <h2 className={isInzan ? 'inzan-display text-xl sm:text-2xl text-foreground' : 'text-2xl font-bold tracking-tight'}>{t('tasks.title')}</h2>
           <p className="text-muted-foreground text-sm">{t('tasks.subtitle')}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

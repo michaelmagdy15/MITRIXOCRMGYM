@@ -2306,8 +2306,11 @@ function Attendance({
 
   return (
     <div className={`${isInzan ? 'space-y-5 sm:space-y-6' : 'space-y-4'} w-full max-w-[1600px] mx-auto px-2 sm:px-4`}>
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 no-print">
+      <div className={isInzan ? 'rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 no-print' : 'flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 no-print'}>
         <div>
+          {isInzan && (
+            <p className="inzan-eyebrow text-muted-foreground mb-1">[ INZAN ATHLETICS · CHECK-IN ]</p>
+          )}
           <h2 className={isInzan ? 'inzan-display text-xl sm:text-2xl tracking-tight' : 'text-2xl sm:text-3xl font-bold tracking-tight'}>
             {isInzan ? 'Check-in Desk' : t('attendance.title')}
           </h2>

@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useAppContext } from './context';
 import { useLanguage } from './contexts/LanguageContext';
+import { getTenantId } from './firebase';
 import {
   format,
   parseISO,
@@ -767,21 +768,31 @@ export default function Reports() {
     <div className="space-y-6 animate-in fade-in duration-300">
       {/* Unified Reports Hub Header & Mode Switcher */}
       <div className="rounded-3xl border border-border/60 bg-card/70 p-5 md:p-6 shadow-sm space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className={getTenantId().toLowerCase().includes('inzan') ? 'rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4' : 'flex flex-wrap items-center justify-between gap-4'}>
           <div>
-            <div className="flex items-center gap-2.5">
-              <div className="p-2 rounded-xl bg-primary/10 text-primary">
-                <BarChart3 className="h-6 w-6" />
-              </div>
-              <div>
-                <h2 className="text-2xl font-extrabold tracking-tight">
-                  Reports &amp; Visual Intelligence Hub
-                </h2>
-                <p className="text-muted-foreground text-xs sm:text-sm">
-                  Unified Executive Visual Charts &amp; 18 Granular Operational, Financial &amp; Member Reports
+            {getTenantId().toLowerCase().includes('inzan') ? (
+              <div className="space-y-1">
+                <p className="inzan-eyebrow text-muted-foreground">[ INZAN ATHLETICS · REPORTS ]</p>
+                <h2 className="inzan-display text-xl sm:text-2xl text-foreground">Reports &amp; Analytics</h2>
+                <p className="text-muted-foreground text-sm">
+                  Visual charts and 18 detailed operational, financial &amp; member reports.
                 </p>
               </div>
-            </div>
+            ) : (
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-primary/10 text-primary">
+                  <BarChart3 className="h-6 w-6" />
+                </div>
+                <div>
+                  <h2 className="text-2xl font-extrabold tracking-tight">
+                    Reports &amp; Visual Intelligence Hub
+                  </h2>
+                  <p className="text-muted-foreground text-xs sm:text-sm">
+                    Unified Executive Visual Charts &amp; 18 Granular Operational, Financial &amp; Member Reports
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Primary Hub Mode Toggle */}

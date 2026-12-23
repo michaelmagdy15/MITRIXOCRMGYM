@@ -4612,8 +4612,11 @@ function Clients({ isSimpleMode: propSimpleMode, onOpenLockerForMember }: Client
     <div className={activeClient ? 'h-full w-full' : 'space-y-4'}>
       {!activeClient && (
         <>
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+          <div className={isInzanTenant ? 'rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4' : 'flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4'}>
         <div>
+          {isInzanTenant && (
+            <p className="inzan-eyebrow text-muted-foreground mb-1">[ INZAN ATHLETICS · MEMBERS ]</p>
+          )}
           <h2 className={isInzanTenant ? 'inzan-display text-xl sm:text-2xl tracking-tight' : 'text-2xl font-bold tracking-tight'}>
             {t('members.title')}
           </h2>

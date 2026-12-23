@@ -374,14 +374,14 @@ export default function InzanOpsEmbeddedView({ initialSubTab }: InzanOpsEmbedded
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-extrabold tracking-tight flex items-center gap-2">
-            <Sparkles className="h-5 w-5 text-emerald-500" />
-            Inzan Management OS (Embedded Workspace)
+      <div className="rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <p className="inzan-eyebrow text-muted-foreground">[ INZAN ATHLETICS · MANAGEMENT OS ]</p>
+          <h2 className="inzan-display text-xl sm:text-2xl text-foreground">
+            Management OS
           </h2>
-          <p className="text-xs text-muted-foreground">
-            8 Department Manuals · 7 Monthly Plans · Smart Priority Matrix · CEO Executive Insights
+          <p className="text-sm text-muted-foreground">
+            8 Department Manuals · 7 Monthly Plans · Priority Matrix · Executive Insights
           </p>
         </div>
         <div className="flex items-center gap-2">

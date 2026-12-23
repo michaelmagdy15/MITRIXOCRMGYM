@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAppContext } from '../context';
-import { db } from '../firebase';
+import { db, getTenantId } from '../firebase';
 import { collection, query, getDocs, orderBy, doc, updateDoc, getDoc, serverTimestamp } from 'firebase/firestore';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -288,14 +288,17 @@ export default function AdminRequests() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight flex items-center gap-2">
-            <ClipboardList className="h-6 w-6 text-primary" /> Requests Manager
+      <div className={getTenantId().toLowerCase().includes('inzan') ? 'rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4' : 'flex items-center justify-between'}>
+        <div className="space-y-1">
+          {getTenantId().toLowerCase().includes('inzan') && (
+            <p className="inzan-eyebrow text-muted-foreground">[ INZAN ATHLETICS · REQUESTS ]</p>
+          )}
+          <h2 className={getTenantId().toLowerCase().includes('inzan') ? 'inzan-display text-xl sm:text-2xl text-foreground' : 'text-2xl font-bold tracking-tight flex items-center gap-2'}>
+            {!getTenantId().toLowerCase().includes('inzan') && <ClipboardList className="h-6 w-6 text-primary" />} Requests Manager
           </h2>
-          <p className="text-sm text-muted-foreground mt-1">Review and manage member assessments and package freeze requests.</p>
+          <p className="text-sm text-muted-foreground">Review and manage member assessments and package freeze requests.</p>
         </div>
-        <Button variant="outline" onClick={fetchRequests} disabled={loading}>
+        <Button variant="outline" onClick={fetchRequests} disabled={loading} className={getTenantId().toLowerCase().includes('inzan') ? 'h-12 px-5 rounded-2xl text-sm font-bold' : undefined}>
           {loading ? 'Refreshing...' : 'Refresh'}
         </Button>
       </div>

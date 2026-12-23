@@ -625,21 +625,33 @@ export default function NutritionModule() {
   return (
     <div className="p-3 sm:p-4 md:p-8 max-w-7xl mx-auto space-y-4 sm:space-y-6">
       {/* Header */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 sm:gap-4 bg-card p-4 sm:p-6 rounded-2xl border border-border shadow-xs">
-        <div className="min-w-0">
-          <div className="flex items-start sm:items-center gap-3">
-            <div className="p-2.5 bg-primary/10 rounded-xl text-primary shrink-0">
-              <Activity className="h-5 w-5 sm:h-6 sm:w-6" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="text-lg sm:text-2xl md:text-3xl font-bold font-logo text-primary tracking-wide leading-tight">
-                NUTRITION & BODY COMPOSITION
+      <div className={getTenantId().toLowerCase().includes('inzan') ? 'flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-card p-5 sm:p-6 rounded-2xl border border-border/80' : 'flex flex-col md:flex-row justify-between items-start md:items-center gap-3 sm:gap-4 bg-card p-4 sm:p-6 rounded-2xl border border-border shadow-xs'}>
+        <div className="min-w-0 space-y-1">
+          {getTenantId().toLowerCase().includes('inzan') ? (
+            <>
+              <p className="inzan-eyebrow text-muted-foreground">[ INZAN ATHLETICS · NUTRITION ]</p>
+              <h1 className="inzan-display text-xl sm:text-2xl text-foreground leading-tight">
+                Nutrition &amp; Body Composition
               </h1>
-              <p className="text-muted-foreground text-xs sm:text-sm">
-                Consultation queue, nutritionist rosters, clinical notes & longitudinal body metrics
+              <p className="text-muted-foreground text-sm">
+                Consultation queue, nutritionist rosters, clinical notes &amp; body metrics.
               </p>
+            </>
+          ) : (
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="p-2.5 bg-primary/10 rounded-xl text-primary shrink-0">
+                <Activity className="h-5 w-5 sm:h-6 sm:w-6" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-lg sm:text-2xl md:text-3xl font-bold font-logo text-primary tracking-wide leading-tight">
+                  NUTRITION &amp; BODY COMPOSITION
+                </h1>
+                <p className="text-muted-foreground text-xs sm:text-sm">
+                  Consultation queue, nutritionist rosters, clinical notes &amp; longitudinal body metrics
+                </p>
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
         <div className="flex items-center gap-3 w-full md:w-auto">

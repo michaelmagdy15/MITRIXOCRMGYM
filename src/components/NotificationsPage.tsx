@@ -20,6 +20,8 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { getTenantId } from '../firebase';
+import { InzanPageHeader } from './inzan/InzanPageShell';
 import {
   getNotificationTypeMeta,
   useNotifications,
@@ -164,8 +166,61 @@ export function NotificationsPage() {
     { id: 'system', label: 'System' },
   ];
 
+  const isInzan = getTenantId().toLowerCase().includes('inzan');
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      {isInzan ? (
+        <InzanPageHeader
+          eyebrow="ALERTS & HISTORY"
+          title="Notifications"
+          subtitle="Active alerts and dismissed history with one-tap restore."
+          actions={
+            <>
+              {webPushStatus.supported && currentUser?.id && (
+                webPushStatus.subscribed ? (
+                  <Button
+                    variant="outline"
+                    disabled={pushBusy}
+                    onClick={() => void handleSendTestPush()}
+                    className="h-11 px-4 rounded-2xl text-xs font-bold gap-1.5"
+                  >
+                    {pushBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                    Test Push
+                  </Button>
+                ) : (
+                  <Button
+                    disabled={pushBusy}
+                    onClick={() => void handleEnableDevicePush()}
+                    className="h-11 px-5 rounded-2xl text-sm font-extrabold gap-2"
+                  >
+                    {pushBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <BellRing className="h-4 w-4" />}
+                    Enable Push
+                  </Button>
+                )
+              )}
+              {unreadCount > 0 && (
+                <Button variant="outline" onClick={markAllAsRead} className="h-11 px-4 rounded-2xl text-xs font-bold gap-1.5">
+                  <CheckCircle2 className="h-4 w-4" />
+                  Mark Read ({unreadCount})
+                </Button>
+              )}
+              {activeNotifications.length > 0 && (
+                <Button variant="outline" onClick={dismissAll} className="h-11 px-4 rounded-2xl text-xs font-bold gap-1.5">
+                  <Check className="h-4 w-4" />
+                  Dismiss All
+                </Button>
+              )}
+              {dismissedNotificationsList.length > 0 && (
+                <Button variant="outline" onClick={restoreAllDismissed} className="h-11 px-4 rounded-2xl text-xs font-bold gap-1.5">
+                  <RotateCcw className="h-4 w-4" />
+                  Restore ({dismissedNotificationsList.length})
+                </Button>
+              )}
+            </>
+          }
+        />
+      ) : (
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2.5">
@@ -237,6 +292,7 @@ export function NotificationsPage() {
           )}
         </div>
       </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Card

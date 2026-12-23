@@ -59,6 +59,7 @@ import InzanMultiStageApprovals from '../InzanMultiStageApprovals';
 import { Switch } from '@/components/ui/switch';
 import SimpleSaleWizardModal from './SimpleSaleWizardModal';
 import { buildTabHref, handleSpaAnchorClick } from '../../utils/memberLink';
+import { InzanPageHeader, InzanKpiGrid, InzanKpiCard } from '../inzan/InzanPageShell';
 import type { Payment } from '../../types';
 
 interface InzanMasterDashboardViewProps {
@@ -329,6 +330,9 @@ function InzanMasterDashboardView({
   const [newCaseSubject, setNewCaseSubject] = useState('');
   const [newCaseKind, setNewCaseKind] = useState<'complaint' | 'concern' | 'refund'>('complaint');
   const [saleWizardOpen, setSaleWizardOpen] = useState(false);
+  const [showDetailedModules, setShowDetailedModules] = useState(false);
+  const [showVipDispatchPanel, setShowVipDispatchPanel] = useState(false);
+  const [showApprovalsQueuePanel, setShowApprovalsQueuePanel] = useState(false);
 
   const isExec = isGeneralManagerOrCEO(currentUser);
   const tenantId = getTenantId();
@@ -882,139 +886,401 @@ function InzanMasterDashboardView({
   ].filter((t) => t.show);
 
   return (
-    <div className="space-y-6 pb-8">
-      {/* Top Bar: Title + Month Smart Default + Targets Edit */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <p className="inzan-eyebrow text-muted-foreground">
-            [ INZAN ATHLETICS · MASTER COMMAND ]
-          </p>
-          <h1 className="inzan-display text-xl sm:text-2xl mt-1">
-            {isSimpleMode ? `WELCOME, ${currentUser?.name?.split(' ')[0]?.toUpperCase() || 'TEAM'}` : 'MASTER OPERATIONS'}
-          </h1>
-          <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
-            Tap any action or inspect live revenue, leaderboards, check-ins, lockers, cases, and daily checklists.
-          </p>
-        </div>
+    <div className="space-y-5 pb-10">
+      {/* 1. Blocky Brandbook Hero Header (Member Profile Gold Standard) */}
+      <InzanPageHeader
+        eyebrow="DASHBOARD"
+        title={`WELCOME, ${currentUser?.name?.split(' ')[0]?.toUpperCase() || 'TEAM'}`}
+        subtitle="Everything reception, sales, and management need in big clear buttons."
+        actions={
+          <>
+            <Select value={selectedMonth} onValueChange={setSelectedMonth}>
+              <SelectTrigger className="w-[126px] h-12 rounded-2xl font-bold text-sm">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {recentMonthOptions.map((m) => (
+                  <SelectItem key={m} value={m}>{m}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              type="button"
+              className="h-12 px-5 rounded-2xl text-sm font-extrabold gap-2"
+              onClick={() => setSaleWizardOpen(true)}
+            >
+              <Plus className="h-4 w-4" /> Quick Sale
+            </Button>
+            <Button
+              asChild
+              variant="outline"
+              className="h-12 px-5 rounded-2xl text-sm font-bold gap-2 border-foreground/30 hover:bg-foreground hover:text-background no-underline"
+              title="Ctrl+Click to open in new tab"
+            >
+              <a
+                href={buildTabHref('guests-hub')}
+                onClick={(e) => handleSpaAnchorClick(e, () => onNavigateTab('guests-hub'))}
+              >
+                <UserPlus className="h-4 w-4" /> Guests &amp; Invites
+              </a>
+            </Button>
+          </>
+        }
+      />
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Select value={selectedMonth} onValueChange={setSelectedMonth}>
-            <SelectTrigger className="w-[130px] h-10 rounded-xl font-semibold">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {recentMonthOptions.map((m) => (
-                <SelectItem key={m} value={m}>{m}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+      {/* 2. 4 Blocky Brandbook KPI Cards */}
+      <InzanKpiGrid>
+        <InzanKpiCard
+          label="TODAY COLLECTED"
+          value={
+            can('dashboard.view_financials') || isExec
+              ? `${Math.round(todayRevenueEgp).toLocaleString()}`
+              : '—'
+          }
+          sublabel={can('dashboard.view_financials') || isExec ? `EGP · ${todayIso}` : 'Restricted'}
+          dotColor="emerald"
+          onClick={
+            can('dashboard.view_financials') || isExec
+              ? () => onNavigateTab('payments')
+              : undefined
+          }
+        />
+        <InzanKpiCard
+          label="ACTIVE MEMBERS"
+          value={metrics.activeMembersCount.toLocaleString()}
+          sublabel={`${metrics.acquisitionsCount} joined · ${metrics.renewalsCount} renewed MTD`}
+          icon={<Users className="h-4 w-4" />}
+          onClick={() =>
+            setKpiDrilldown({
+              title: `Active Members (${metrics.activeMembersCount})`,
+              subtitle: 'Tap any member to inspect profile, packages, or attendance.',
+              rows: metrics.activeMembers.slice(0, 80).map((c) => ({
+                id: c.id,
+                clientId: c.id,
+                primary: c.name,
+                secondary: `${c.packageType || 'Membership'} · Expires ${c.membershipExpiry || 'N/A'}`,
+                badge: c.status,
+              })),
+            })
+          }
+        />
+        <InzanKpiCard
+          label="CHECK-INS TODAY"
+          value={metrics.dailyCheckinsCount.toLocaleString()}
+          sublabel={`${metrics.monthlyCheckinsCount.toLocaleString()} this month`}
+          icon={<Scan className="h-4 w-4" />}
+          onClick={() =>
+            setKpiDrilldown({
+              title: `Today's Check-Ins (${metrics.dailyCheckinsCount})`,
+              subtitle: `Gate & club attendance recorded on ${todayIso}.`,
+              rows: metrics.dailyCheckins.slice(0, 80).map((a: any) => ({
+                id: a.id,
+                clientId: a.clientId,
+                primary: a.clientName || a.clientId || 'Member',
+                secondary: `${a.branch || 'Club'} · ${String(a.date || '').slice(11, 16) || todayIso}`,
+                badge: a.method || 'Check-In',
+              })),
+            })
+          }
+        />
+        <InzanKpiCard
+          label="SMART LOCKERS"
+          value={`${metrics.lockersOccupied}/${metrics.lockersTotal}`}
+          sublabel={
+            metrics.lockersIssues > 0
+              ? `${metrics.lockersIssues} maintenance · Tap to manage`
+              : 'Occupied · Tap to open'
+          }
+          dotColor={metrics.lockersIssues > 0 ? 'amber' : 'neutral'}
+          onClick={() => onNavigateTab('lockers')}
+        />
+      </InzanKpiGrid>
 
-          <Button
-            type="button"
-            className="h-12 px-5 rounded-2xl text-sm font-extrabold gap-2 shadow-sm"
-            onClick={() => setSaleWizardOpen(true)}
-          >
-            <Plus className="h-4 w-4" /> Quick Sale / Renewal
-          </Button>
-          <Button
-            asChild
-            variant="outline"
-            className="h-12 px-5 rounded-2xl text-sm font-bold gap-2 border-foreground/30 hover:bg-foreground hover:text-background no-underline"
-            title="Ctrl+Click to open in new tab"
-          >
+      {/* 3. 3-Column Blocky Bento (Matches Member Profile Gold Standard) */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
+        {/* COL 1: MONTHLY REVENUE */}
+        <Card className="rounded-2xl border border-border/80 bg-card p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inzan-eyebrow text-muted-foreground">[ MONTHLY REVENUE ]</span>
+              <span className="text-[11px] font-mono text-muted-foreground">{selectedMonth}</span>
+            </div>
+            {can('dashboard.view_financials') || isExec ? (
+              <>
+                <div>
+                  <p className="inzan-kpi-value text-foreground">
+                    {Math.round(metrics.totalRevenue).toLocaleString()}{' '}
+                    <span className="text-sm font-bold text-muted-foreground">EGP</span>
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Collected month-to-date
+                  </p>
+                </div>
+                <GoalBar
+                  label={`Goal ${targets.totalRevenueTarget.toLocaleString()} EGP`}
+                  current={Math.round(metrics.totalRevenue)}
+                  target={targets.totalRevenueTarget}
+                  unit=" EGP"
+                  barColor="bg-foreground"
+                />
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setBreakdownModal({ title: 'Sales MTD Revenue & Breakdown', slices: metrics.salesSlices })}
+                    className="rounded-xl border border-border/70 bg-muted/25 hover:bg-muted/60 p-3 text-left transition-colors cursor-pointer"
+                  >
+                    <p className="text-[10px] font-mono uppercase tracking-[0.12em] text-muted-foreground">Sales</p>
+                    <p className="text-base font-extrabold tabular-nums text-foreground mt-0.5">
+                      {Math.round(metrics.salesRevenue).toLocaleString()}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">{metrics.salesCount} txns</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBreakdownModal({ title: 'Fitness MTD Revenue & Breakdown', slices: metrics.fitnessSlices })}
+                    className="rounded-xl border border-border/70 bg-muted/25 hover:bg-muted/60 p-3 text-left transition-colors cursor-pointer"
+                  >
+                    <p className="text-[10px] font-mono uppercase tracking-[0.12em] text-muted-foreground">Fitness</p>
+                    <p className="text-base font-extrabold tabular-nums text-foreground mt-0.5">
+                      {Math.round(metrics.fitnessRevenue).toLocaleString()}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">{metrics.fitnessCount} txns</p>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="rounded-xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+                Financial totals are visible to management only. Use Quick Actions to check in members, manage lockers, or book sessions.
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-2">
+            {(can('dashboard.view_financials') || isExec) && (
+              <Button
+                type="button"
+                variant="outline"
+                className="h-11 rounded-xl font-bold text-xs gap-2"
+                onClick={handleCopyDailyDigest}
+              >
+                <Copy className="h-4 w-4" /> Copy WhatsApp Summary
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              className="h-11 rounded-xl font-bold text-xs gap-2"
+              onClick={() => setShowDetailedModules(true)}
+            >
+              <TrendingUp className="h-4 w-4" /> Inspect Full Breakdown
+            </Button>
+          </div>
+        </Card>
+
+        {/* COL 2: QUICK ACTIONS (Giant 2x3 Tiles — Exact Member Profile Rhythm) */}
+        <Card className="rounded-2xl border border-border/80 bg-card p-5 flex flex-col justify-between gap-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inzan-eyebrow text-muted-foreground">[ QUICK ACTIONS ]</span>
+            <span className="text-[11px] font-mono text-muted-foreground">1-Tap Desk</span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5 flex-1">
+            <a
+              href={buildTabHref('attendance')}
+              onClick={(e) => handleSpaAnchorClick(e, () => onNavigateTab('attendance'))}
+              title="Check-In Member (Ctrl+Click for new tab)"
+              className="rounded-2xl border border-border/80 bg-muted/25 hover:bg-muted/65 hover:border-foreground/45 p-3.5 flex flex-col items-center justify-center text-center gap-1.5 min-h-[76px] transition-colors no-underline"
+            >
+              <Scan className="h-5 w-5 text-foreground" />
+              <span className="text-xs font-extrabold text-foreground">Check-In</span>
+              <span className="text-[10px] text-muted-foreground">Scan or Admit</span>
+            </a>
+
+            <a
+              href={buildTabHref('clients')}
+              onClick={(e) => handleSpaAnchorClick(e, () => onNavigateTab('clients'))}
+              title="Members (Ctrl+Click for new tab)"
+              className="rounded-2xl border border-border/80 bg-muted/25 hover:bg-muted/65 hover:border-foreground/45 p-3.5 flex flex-col items-center justify-center text-center gap-1.5 min-h-[76px] transition-colors no-underline"
+            >
+              <Users className="h-5 w-5 text-foreground" />
+              <span className="text-xs font-extrabold text-foreground">Members</span>
+              <span className="text-[10px] text-muted-foreground">Profiles &amp; Renew</span>
+            </a>
+
+            <a
+              href={buildTabHref('lockers')}
+              onClick={(e) => handleSpaAnchorClick(e, () => onNavigateTab('lockers'))}
+              title="Smart Lockers (Ctrl+Click for new tab)"
+              className="rounded-2xl border border-border/80 bg-muted/25 hover:bg-muted/65 hover:border-foreground/45 p-3.5 flex flex-col items-center justify-center text-center gap-1.5 min-h-[76px] transition-colors no-underline"
+            >
+              <KeyRound className="h-5 w-5 text-foreground" />
+              <span className="text-xs font-extrabold text-foreground">Smart Lockers</span>
+              <span className="text-[10px] text-muted-foreground">Scan &amp; Assign</span>
+            </a>
+
             <a
               href={buildTabHref('guests-hub')}
               onClick={(e) => handleSpaAnchorClick(e, () => onNavigateTab('guests-hub'))}
+              title="Guests & Invites (Ctrl+Click for new tab)"
+              className="rounded-2xl border border-border/80 bg-muted/25 hover:bg-muted/65 hover:border-foreground/45 p-3.5 flex flex-col items-center justify-center text-center gap-1.5 min-h-[76px] transition-colors no-underline"
             >
-              <UserPlus className="h-4 w-4" /> Guests, Referrals &amp; Invites
+              <UserPlus className="h-5 w-5 text-foreground" />
+              <span className="text-xs font-extrabold text-foreground">Guests</span>
+              <span className="text-[10px] text-muted-foreground">Passes &amp; Referrals</span>
             </a>
-          </Button>
-          {isExec && (
-            <Button variant="outline" className="h-12 px-4 rounded-2xl text-sm font-bold gap-2" onClick={() => setTargetsModalOpen(true)}>
-              <TrendingUp className="h-4 w-4" /> Set Targets
+
+            <a
+              href={buildTabHref('payments')}
+              onClick={(e) => handleSpaAnchorClick(e, () => onNavigateTab('payments'))}
+              title="Record Payment (Ctrl+Click for new tab)"
+              className="rounded-2xl bg-foreground text-background hover:opacity-90 p-3.5 flex flex-col items-center justify-center text-center gap-1 min-h-[76px] transition-opacity no-underline"
+            >
+              <CreditCard className="h-5 w-5" />
+              <span className="text-xs font-black">Record Payment</span>
+              <span className="text-[10px] opacity-75">Checkout &amp; Renew</span>
+            </a>
+
+            <div className="grid grid-rows-2 gap-1.5">
+              <a
+                href={buildTabHref('leads')}
+                onClick={(e) => handleSpaAnchorClick(e, () => onNavigateTab('leads'))}
+                title="Sales (Ctrl+Click for new tab)"
+                className="rounded-xl border border-border/80 bg-muted/30 hover:bg-muted/70 px-3 flex items-center justify-center gap-1.5 text-xs font-extrabold text-foreground no-underline transition-colors"
+              >
+                <Sparkles className="h-3.5 w-3.5" /> Sales
+              </a>
+              <a
+                href={buildTabHref('calendar')}
+                onClick={(e) => handleSpaAnchorClick(e, () => onNavigateTab('calendar'))}
+                title="Book Class / PT (Ctrl+Click for new tab)"
+                className="rounded-xl border border-border/80 bg-muted/30 hover:bg-muted/70 px-3 flex items-center justify-center gap-1.5 text-xs font-extrabold text-foreground no-underline transition-colors"
+              >
+                <Calendar className="h-3.5 w-3.5" /> Book Class
+              </a>
+            </div>
+          </div>
+        </Card>
+
+        {/* COL 3: DESK & ALERTS (Replaces empty banner walls) */}
+        <Card className="rounded-2xl border border-border/80 bg-card p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inzan-eyebrow text-muted-foreground">[ DESK &amp; ALERTS ]</span>
+              <span className="text-[11px] font-mono text-muted-foreground">Live Queue</span>
+            </div>
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setKpiDrilldown({
+                    title: `Expiring in 14 Days (${metrics.expiringSoon.length})`,
+                    subtitle: 'Members needing renewal follow-up soon.',
+                    rows: metrics.expiringSoon.slice(0, 60).map((m) => ({
+                      id: m.id,
+                      clientId: m.id,
+                      primary: m.name,
+                      secondary: `Expires ${m.membershipExpiry || 'N/A'}`,
+                      badge: 'Renew',
+                    })),
+                  })
+                }
+                className="w-full h-12 px-4 rounded-xl border border-border/70 bg-muted/25 hover:bg-muted/60 flex items-center justify-between text-sm transition-colors cursor-pointer"
+              >
+                <span className="font-bold text-foreground">Expiring (14 Days)</span>
+                <Badge variant="outline" className="font-mono font-bold">
+                  {metrics.expiringSoon.length}
+                </Badge>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigateTab('complaints')}
+                className="w-full h-12 px-4 rounded-xl border border-border/70 bg-muted/25 hover:bg-muted/60 flex items-center justify-between text-sm transition-colors cursor-pointer"
+              >
+                <span className="font-bold text-foreground">Open Cases</span>
+                <Badge variant="outline" className="font-mono font-bold">
+                  {metrics.openCases.length}
+                </Badge>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigateTab('pending-approvals')}
+                className="w-full h-12 px-4 rounded-xl border border-border/70 bg-muted/25 hover:bg-muted/60 flex items-center justify-between text-sm transition-colors cursor-pointer"
+              >
+                <span className="font-bold text-foreground">Pending Approvals</span>
+                <Badge
+                  variant="outline"
+                  className={`font-mono font-bold ${approvalsCount > 0 ? 'border-amber-500/50 text-amber-500' : ''}`}
+                >
+                  {approvalsCount}
+                </Badge>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              className="h-11 rounded-xl text-xs font-bold gap-1.5"
+              onClick={() => setShowVipDispatchPanel((v) => !v)}
+            >
+              <Award className="h-3.5 w-3.5" />
+              {showVipDispatchPanel ? 'Hide VIP Grant' : 'VIP Grant'}
             </Button>
-          )}
-        </div>
+            {isExec ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="h-11 rounded-xl text-xs font-bold gap-1.5"
+                onClick={() => setTargetsModalOpen(true)}
+              >
+                <TrendingUp className="h-3.5 w-3.5" /> Set Targets
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                className="h-11 rounded-xl text-xs font-bold gap-1.5"
+                onClick={() => onNavigateTab('tasks')}
+              >
+                <CheckSquare className="h-3.5 w-3.5" /> Tasks ({metrics.pendingTasks.length})
+              </Button>
+            )}
+          </div>
+        </Card>
       </div>
 
-      {/* 0a. EXECUTIVE RED FLAG FEED, 3-SECOND VIP DISPATCH & MORNING BIOMETRIC APPROVALS */}
+      {/* Conditional Executive Feeds (Zero empty banner walls by default) */}
       {features?.executiveRedFlags === true && (
         <InzanExecutiveRedFlags onNavigateTab={onNavigateTab} lockers={lockersList} />
       )}
-      <InzanVipComplimentaryDispatch onSelectClient={onSelectClient} />
-      {isExec && (
+      {showVipDispatchPanel && (
+        <InzanVipComplimentaryDispatch onSelectClient={onSelectClient} />
+      )}
+      {isExec && (approvalsCount > 0 || showApprovalsQueuePanel) && (
         <InzanMultiStageApprovals
           compactMorningView
           onOpenFullQueue={() => onNavigateTab('pending-approvals')}
         />
       )}
 
-      {/* 0. CALCULATOR-SIMPLE BIG-BUTTON QUICK ACTION PAD */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
-        {quickActionTiles.map((tile, idx) => {
-          const Icon = tile.icon;
-          return (
-            <motion.a
-              key={tile.id}
-              href={buildTabHref(tile.id)}
-              title={`${tile.title} (Ctrl+Click to open in new tab)`}
-              initial={{ opacity: 0, transform: 'translate3d(0, 8px, 0) scale(0.975)' }}
-              animate={{ opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' }}
-              transition={{
-                duration: 0.3,
-                delay: [0.02, 0.05, 0.08, 0.105, 0.125, 0.14, 0.155][idx] ?? 0.16,
-                ease: [0.23, 1, 0.32, 1],
-              }}
-              whileTap={{ scale: 0.97 }}
-              onClick={(e) => handleSpaAnchorClick(e, () => (tile.id === 'loyalty' && onOpenLoyaltyForMember ? onOpenLoyaltyForMember() : onNavigateTab(tile.id)))}
-              className="inzan-action-tile p-5 rounded-2xl border-2 border-border/80 bg-card hover:bg-muted/60 hover:border-foreground/50 transition-[background-color,border-color,box-shadow] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] text-left flex flex-col justify-between gap-3.5 min-h-[124px] cursor-pointer shadow-xs no-underline"
-            >
-              <div className={`h-12 w-12 rounded-2xl flex items-center justify-center ${tile.color}`}>
-                <Icon className="h-6 w-6" />
-              </div>
-              <div>
-                <p className="font-extrabold text-base text-foreground leading-tight">{tile.title}</p>
-                <p className="text-xs text-muted-foreground mt-1 leading-tight">{tile.sub}</p>
-              </div>
-            </motion.a>
-          );
-        })}
-      </div>
+      {/* Tucked-Away Toggle for All Detailed Analytics, Leaderboards & Daily Operations */}
+      <button
+        type="button"
+        onClick={() => setShowDetailedModules((v) => !v)}
+        className="w-full h-14 rounded-2xl border-2 border-dashed border-border/80 bg-card/60 hover:bg-muted/40 hover:border-foreground/40 text-sm font-extrabold text-foreground flex items-center justify-center gap-2 transition-colors cursor-pointer"
+      >
+        <Activity className="h-4 w-4 text-muted-foreground" />
+        {showDetailedModules
+          ? 'Hide Detailed Analytics, Leaderboards & Daily Operations'
+          : 'Show Detailed Analytics, Leaderboards & Daily Operations'}
+      </button>
 
-      {/* 0b. OWNER DAILY DIGEST & 1-TAP WHATSAPP EXECUTIVE SUMMARY */}
-      {(can('dashboard.view_financials') || isExec) && (
-        <Card className="p-4 border-border bg-card">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-foreground" />
-                <span className="inzan-eyebrow text-muted-foreground">
-                  [ OWNER DAILY DIGEST · {todayIso} ]
-                </span>
-              </div>
-              <p className="text-xs sm:text-sm font-medium text-foreground">
-                Today Collected: <strong>{Math.round(todayRevenueEgp).toLocaleString()} EGP</strong> · Check-Ins:{' '}
-                <strong>{metrics.dailyCheckinsCount}</strong> · Active Members:{' '}
-                <strong>{metrics.activeMembersCount.toLocaleString()}</strong> · Lockers:{' '}
-                <strong>{metrics.lockersOccupied}/{metrics.lockersTotal}</strong> · Open Cases:{' '}
-                <strong>{metrics.openCases.length}</strong>
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-9 rounded-xl font-bold gap-1.5"
-                onClick={handleCopyDailyDigest}
-              >
-                <Copy className="h-3.5 w-3.5" /> Copy WhatsApp Executive Summary
-              </Button>
-            </div>
-          </div>
-        </Card>
-      )}
-
+      {showDetailedModules && (
+        <div className="space-y-5">
       {/* 1–3. MASTER REVENUE ROW: Total MTD -> Sales MTD [List + Pie] & Fitness MTD [List + Pie] */}
       {can('dashboard.view_financials') || isExec ? (
         <div className="space-y-4">
@@ -1727,6 +1993,8 @@ function InzanMasterDashboardView({
           </div>
         </Card>
       </div>
+        </div>
+      )}
 
       {/* KPI Drilldown Dialog */}
       <Dialog open={!!kpiDrilldown} onOpenChange={(v) => !v && setKpiDrilldown(null)}>

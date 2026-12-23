@@ -12,7 +12,7 @@ import { format, parseISO, subYears, subDays } from 'date-fns';
 import { AuditLog, Branch } from './types';
 import { MapPin, Search, Filter, ShieldAlert, History, RefreshCw, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Archive, Download, Trash2 } from 'lucide-react';
 import { collection, getDocs, query, where, orderBy, writeBatch, doc } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, getTenantId } from './firebase';
 
 const OWNER_EMAILS = ['michaelmitry13@gmail.com', 'magd.gallab@gmail.com'];
 
@@ -184,9 +184,12 @@ export default function AuditLogs() {
 
   return (
     <div className="space-y-5 animate-in fade-in duration-500">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight">System History</h2>
+      <div className={getTenantId().toLowerCase().includes('inzan') ? 'rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4' : 'flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3'}>
+        <div className="space-y-1">
+          {getTenantId().toLowerCase().includes('inzan') && (
+            <p className="inzan-eyebrow text-muted-foreground">[ INZAN ATHLETICS · AUDIT LOG ]</p>
+          )}
+          <h2 className={getTenantId().toLowerCase().includes('inzan') ? 'inzan-display text-xl sm:text-2xl text-foreground' : 'text-2xl font-bold tracking-tight'}>System History</h2>
           <p className="text-muted-foreground text-sm">Track all activities and changes across branches.</p>
         </div>
         <div className="flex items-center gap-2">

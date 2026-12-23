@@ -549,24 +549,20 @@ export const SgfOwnerDashboard: React.FC = () => {
   return (
     <div className="space-y-6 p-4 md:p-6 max-w-7xl mx-auto">
       {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="h-11 w-11 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center shrink-0">
-            <Award className="h-5 w-5" />
+      <div className="rounded-2xl border border-border/80 bg-card p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <p className="inzan-eyebrow text-muted-foreground">[ INZAN ATHLETICS · SGF ACADEMY ]</p>
+          <div className="flex items-center gap-3 flex-wrap">
+            <h1 className="inzan-display text-xl sm:text-2xl text-foreground">
+              SGF Academy Portal
+            </h1>
+            <Badge variant="outline" className="border-emerald-500/35 text-emerald-500 text-[11px] font-mono">
+              <ShieldCheck className="h-3.5 w-3.5 mr-1" /> SGF Scope Only
+            </Badge>
           </div>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="text-2xl font-black tracking-tight uppercase">
-                SGF Academy Portal
-              </h1>
-              <Badge className="bg-emerald-500/15 text-emerald-400 border-emerald-500/30 text-[10px]">
-                <ShieldCheck className="h-3 w-3 mr-1" /> SGF Scope Only
-              </Badge>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Manage SGF instructors, class schedules, single-class client enrollments, payments, and weekly / monthly / annual reports.
-            </p>
-          </div>
+          <p className="text-sm text-muted-foreground">
+            Manage SGF instructors, class schedules, client enrollments, payments, and reports.
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 print:hidden">
