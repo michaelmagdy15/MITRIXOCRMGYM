@@ -646,4 +646,29 @@ export const api = {
 
   deleteWorkspaceFormSubmission: (id: string) =>
     apiFetch<{ ok: boolean }>(`/api/workspace/forms/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  getOpsWorkspaceState: () =>
+    apiFetch<{
+      seeded: boolean;
+      state: Record<string, unknown> | null;
+      version: number;
+      updatedAt: string | null;
+      updatedBy: string | null;
+      liveDocs: Array<{
+        id: string;
+        title: string;
+        category: string;
+        department: string;
+        externalUrl: string;
+      }>;
+    }>('/api/ops-os/state'),
+
+  saveOpsWorkspaceState: (state: unknown, expectedVersion?: number) =>
+    apiFetch<{ ok: boolean; version: number; updatedAt: string; updatedBy: string }>(
+      '/api/ops-os/state',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ state, expectedVersion }),
+      }
+    ),
 };

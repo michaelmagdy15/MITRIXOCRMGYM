@@ -15,6 +15,7 @@ import { handleMilestoneRoutes } from './routes/milestones';
 import { handleMonthlyCycleRoutes } from './routes/monthlyCycles';
 import { handleNotificationRoutes } from './routes/notifications';
 import { handleOpsModuleRoutes } from './routes/opsModules';
+import { handleOpsWorkspaceStateRoutes } from './routes/opsWorkspaceState';
 import { handlePresenceRoutes } from './routes/presence';
 import { handleStaffRoutes } from './routes/staff';
 import { handleTaskRoutes } from './routes/tasks';
@@ -60,6 +61,7 @@ const ROUTE_HANDLERS: RouteHandler[] = [
   handleBootstrapRoutes,
   handleMasterDashboardRoutes,
   handleOpsModuleRoutes,
+  handleOpsWorkspaceStateRoutes,
   handleDriveVaultRoutes,
   handleWorkspaceModuleRoutes,
   handleStaffRoutes,
