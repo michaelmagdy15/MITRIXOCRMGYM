@@ -1164,6 +1164,7 @@ function AppContent() {
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = React.useState(false);
   const [inzanOpsInitialTab, setInzanOpsInitialTab] = React.useState<'priority' | 'monthly' | 'manuals' | 'insights' | 'support' | undefined>(undefined);
   const [dashboardResetNonce, setDashboardResetNonce] = React.useState(0);
+  const [openPaymentNonce, setOpenPaymentNonce] = React.useState(0);
   const [localUiMode, setLocalUiMode] = React.useState<string | null>(null);
   const [isHeaderFastSaleOpen, setIsHeaderFastSaleOpen] = React.useState(false);
   const [isQuickToolkitOpen, setIsQuickToolkitOpen] = React.useState(false);
@@ -1271,6 +1272,13 @@ function AppContent() {
     if (cid) setLoyaltyMemberPreselectId(cid);
     navigateToTab('loyalty');
   }, [navigateToTab]);
+
+  const handleOpenRecordPayment = React.useCallback(() => {
+    preloadTab('payments');
+    clearHeaderSearch();
+    setActiveTab('payments');
+    setOpenPaymentNonce((n) => n + 1);
+  }, [setActiveTab, clearHeaderSearch]);
 
   React.useEffect(() => {
     setLogoLoadFailed(false);
@@ -2052,11 +2060,10 @@ function AppContent() {
   React.useEffect(() => {
     const isNarrow = typeof window !== 'undefined' && window.innerWidth < 1024;
     const capHotTabs = (prev: Set<string>, nextId: string) => {
-      if (isNarrow) {
-        const recent = Array.from(prev).filter((t) => t !== nextId).slice(-1);
-        return new Set([...recent, nextId]);
-      }
-      return prev.has(nextId) ? prev : new Set([...prev, nextId]);
+      const keepCount = isNarrow ? 1 : 2;
+      if (prev.has(nextId) && prev.size <= keepCount + 1) return prev;
+      const recent = Array.from(prev).filter((t) => t !== nextId).slice(-keepCount);
+      return new Set([...recent, nextId]);
     };
     if (readyTabs.has(activeTab)) {
       if (HOT_KEEP_ALIVE_TABS.has(activeTab) && !mountedHotTabs.has(activeTab)) {
@@ -4726,6 +4733,7 @@ function AppContent() {
                         onNavigateTab={navigateToTab}
                         onSelectClient={handleSelectDashboardClient}
                         onOpenLoyaltyForMember={handleOpenLoyaltyForMember}
+                        onOpenRecordPayment={handleOpenRecordPayment}
                       />
                     ) : (
                       <Dashboard resetNonce={dashboardResetNonce} />
@@ -4952,7 +4960,7 @@ function AppContent() {
                     aria-hidden={activeTab !== 'payments'}
                     className={activeTab === 'payments' ? 'm-0 focus-visible:outline-none' : 'hidden'}
                   >
-                    <Payments isSimpleMode={isSimpleUi} />
+                    <Payments isSimpleMode={isSimpleUi} openRecordPaymentNonce={openPaymentNonce} />
                   </div>
                 )
               ) : (
@@ -4960,7 +4968,7 @@ function AppContent() {
                   value="payments"
                   className="m-0 focus-visible:outline-none"
                 >
-                  <Payments isSimpleMode={isSimpleUi} />
+                  <Payments isSimpleMode={isSimpleUi} openRecordPaymentNonce={openPaymentNonce} />
                 </TabsContent>
               )
             )}

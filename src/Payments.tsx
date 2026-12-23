@@ -98,7 +98,13 @@ import {
 } from './components/DuplicateEntryWarning';
 import { evaluatePaymentIncomplete } from './utils/incompleteRecords';
 
-function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } = {}) {
+function Payments({
+  isSimpleMode: propSimpleMode,
+  openRecordPaymentNonce = 0,
+}: {
+  isSimpleMode?: boolean;
+  openRecordPaymentNonce?: number;
+} = {}) {
   const { t, language, isRtl } = useLanguage();
   const {
     clients,
@@ -147,8 +153,15 @@ function Payments({ isSimpleMode: propSimpleMode }: { isSimpleMode?: boolean } =
   }, [packages, features]);
   const [isNewPaymentOpen, setIsNewPaymentOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return new URLSearchParams(window.location.search).get('action') === 'record-payment';
+    const params = new URLSearchParams(window.location.search);
+    return params.get('action') === 'record-payment' || params.get('newPayment') === '1';
   });
+
+  useEffect(() => {
+    if (openRecordPaymentNonce > 0) {
+      setIsNewPaymentOpen(true);
+    }
+  }, [openRecordPaymentNonce]);
 
   // Sync Record Payment full-screen page with browser URL history (Back / Forward buttons)
   const isPopStatePaymentRef = useRef(false);

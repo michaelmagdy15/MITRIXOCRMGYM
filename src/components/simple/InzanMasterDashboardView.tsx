@@ -66,6 +66,7 @@ interface InzanMasterDashboardViewProps {
   onNavigateTab: (tab: string) => void;
   onSelectClient: (clientId: string) => void;
   onOpenLoyaltyForMember?: (clientId?: string) => void;
+  onOpenRecordPayment?: () => void;
   isSimpleMode?: boolean;
 }
 
@@ -268,6 +269,7 @@ function InzanMasterDashboardView({
   onNavigateTab,
   onSelectClient,
   onOpenLoyaltyForMember,
+  onOpenRecordPayment,
   isSimpleMode = true,
 }: InzanMasterDashboardViewProps) {
   const {
@@ -347,16 +349,13 @@ function InzanMasterDashboardView({
       return;
     }
     let cancelled = false;
+    // Fetch only lightweight collections needed for the default Dashboard bento
     Promise.all([
       getDoc(doc(db, 'settings', 'inzanMasterTargets')).catch(() => null),
       getDocs(query(collection(db, 'complaints'), limit(60))).catch(() => null),
       getDocs(query(collection(db, 'lockers'), limit(200))).catch(() => null),
-      getDocs(query(collection(db, 'adminRequests'), limit(60))).catch(() => null),
       getDocs(query(collection(db, 'walletRefundRequests'), limit(60))).catch(() => null),
-      getDocs(query(collection(db, 'inzanWeeklyPlans'), limit(30))).catch(() => null),
-      getDoc(doc(db, 'inzanChecklistRuns', todayIso)).catch(() => null),
-      getDocs(query(collection(db, 'inzanIncidents'), orderBy('createdAt', 'desc'), limit(20))).catch(() => null),
-    ]).then(([tSnap, cSnap, lSnap, reqSnap, refSnap, wpSnap, chkSnap, incSnap]) => {
+    ]).then(([tSnap, cSnap, lSnap, refSnap]) => {
       if (cancelled) return;
       const nextTargets = tSnap?.exists()
         ? { ...DEFAULT_MASTER_TARGETS, ...(tSnap.data() as any) }
@@ -369,14 +368,46 @@ function InzanMasterDashboardView({
       if (cSnap) setComplaintsList(nextComplaints);
       const nextLockers = lSnap ? lSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) : lockersList;
       if (lSnap) setLockersList(nextLockers);
-      const nextReqCount = reqSnap
-        ? reqSnap.docs.filter((d) => String((d.data() as any).status || 'pending') === 'pending').length
-        : requestsCount;
-      if (reqSnap) setRequestsCount(nextReqCount);
       const nextAppCount = refSnap
         ? refSnap.docs.filter((d) => String((d.data() as any).status || 'pending') === 'pending').length
         : approvalsCount;
       if (refSnap) setApprovalsCount(nextAppCount);
+
+      masterDashboardCache = {
+        todayIso,
+        fetchedAt: Date.now(),
+        targets: nextTargets,
+        complaintsList: nextComplaints,
+        lockersList: nextLockers,
+        requestsCount: masterDashboardCache?.requestsCount ?? requestsCount,
+        approvalsCount: nextAppCount,
+        weeklyPlans: masterDashboardCache?.weeklyPlans ?? weeklyPlans,
+        checklistItems: masterDashboardCache?.checklistItems ?? checklistItems,
+        incidents: masterDashboardCache?.incidents ?? incidents,
+      };
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [todayIso]);
+
+  // Defer detailed-only collections until user opens Detailed Analytics & Daily Operations
+  const [detailedLoadedForToday, setDetailedLoadedForToday] = useState(false);
+  useEffect(() => {
+    if (!showDetailedModules || detailedLoadedForToday) return;
+    let cancelled = false;
+    setDetailedLoadedForToday(true);
+    Promise.all([
+      getDocs(query(collection(db, 'adminRequests'), limit(60))).catch(() => null),
+      getDocs(query(collection(db, 'inzanWeeklyPlans'), limit(30))).catch(() => null),
+      getDoc(doc(db, 'inzanChecklistRuns', todayIso)).catch(() => null),
+      getDocs(query(collection(db, 'inzanIncidents'), orderBy('createdAt', 'desc'), limit(20))).catch(() => null),
+    ]).then(([reqSnap, wpSnap, chkSnap, incSnap]) => {
+      if (cancelled) return;
+      const nextReqCount = reqSnap
+        ? reqSnap.docs.filter((d) => String((d.data() as any).status || 'pending') === 'pending').length
+        : requestsCount;
+      if (reqSnap) setRequestsCount(nextReqCount);
       const nextPlans = wpSnap ? wpSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as WeeklyPlanGoalDoc)) : weeklyPlans;
       if (wpSnap) setWeeklyPlans(nextPlans);
       const nextChecklist =
@@ -391,23 +422,20 @@ function InzanMasterDashboardView({
         : incidents;
       if (incSnap) setIncidents(nextIncidents);
 
-      masterDashboardCache = {
-        todayIso,
-        fetchedAt: Date.now(),
-        targets: nextTargets,
-        complaintsList: nextComplaints,
-        lockersList: nextLockers,
-        requestsCount: nextReqCount,
-        approvalsCount: nextAppCount,
-        weeklyPlans: nextPlans,
-        checklistItems: nextChecklist,
-        incidents: nextIncidents,
-      };
+      if (masterDashboardCache && masterDashboardCache.todayIso === todayIso) {
+        masterDashboardCache = {
+          ...masterDashboardCache,
+          requestsCount: nextReqCount,
+          weeklyPlans: nextPlans,
+          checklistItems: nextChecklist,
+          incidents: nextIncidents,
+        };
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [todayIso]);
+  }, [showDetailedModules, detailedLoadedForToday, todayIso]);
 
   // Core MTD Revenue & Breakdown Computation
   const metrics = useMemo(() => {
@@ -520,128 +548,156 @@ function InzanMasterDashboardView({
     const ptClientIds = new Set(mtdPt.map((s) => s.clientId).filter(Boolean));
     const activeTrainers = coaches.filter((c) => c.active !== false);
 
-    // Leaderboards (Sales, Fitness, Zones) — strictly scoped to eligible active personnel per department
-    const eligibleSalesUsers = users.filter((u) => isEligibleSalesLeaderboardUser(u));
-    const findMatchedSalesRep = (p: Payment) => {
-      const repId = String(p.sales_rep_id || p.recordedBy || '').trim();
-      const repNameLower = String((p as any).salesRepName || p.salesName || (p as any).recordedByName || '').trim().toLowerCase();
-      return eligibleSalesUsers.find(
-        (u) =>
-          (repId && (u.id === repId || u.email === repId)) ||
-          (repNameLower && String(u.name || '').trim().toLowerCase() === repNameLower)
+    // Leaderboards & Velocity (skip expensive scans until Detailed Modules are opened)
+    let salesLeaderboard: Array<{ name: string; amount: number; deals: number }> = [];
+    let fitnessLeaderboard: Array<{ name: string; sessions: number; revenue: number }> = [];
+    let zoneLeaderboard: Array<{ name: string; count: number }> = [];
+    let velocityDailyDone = 0;
+    let velocityWeeklyDone = 0;
+    let velocityMonthlyDone = 0;
+    let managerVelocityRows: Array<{ userId: string; name: string; department: string; dailyDone: number; weeklyDone: number; monthlyDone: number }> = [];
+    let unassignedDepartments: string[] = [];
+
+    if (showDetailedModules) {
+      const eligibleSalesUsers = users.filter((u) => isEligibleSalesLeaderboardUser(u));
+      const findMatchedSalesRep = (p: Payment) => {
+        const repId = String(p.sales_rep_id || p.recordedBy || '').trim();
+        const repNameLower = String((p as any).salesRepName || p.salesName || (p as any).recordedByName || '').trim().toLowerCase();
+        return eligibleSalesUsers.find(
+          (u) =>
+            (repId && (u.id === repId || u.email === repId)) ||
+            (repNameLower && String(u.name || '').trim().toLowerCase() === repNameLower)
+        );
+      };
+
+      const salesByRep = new Map<string, { name: string; amount: number; deals: number }>();
+      for (const u of eligibleSalesUsers) {
+        salesByRep.set(u.id, { name: u.name || u.email || 'Sales Rep', amount: 0, deals: 0 });
+      }
+      for (const p of validMtdPayments) {
+        const matched = findMatchedSalesRep(p);
+        if (!matched) continue;
+        const cur = salesByRep.get(matched.id) || { name: matched.name || 'Sales Rep', amount: 0, deals: 0 };
+        cur.amount += getEffectivePaymentCollected(p);
+        cur.deals += 1;
+        salesByRep.set(matched.id, cur);
+      }
+      salesLeaderboard = Array.from(salesByRep.values())
+        .filter((r) => r.deals > 0 || r.amount > 0)
+        .sort((a, b) => b.amount - a.amount)
+        .slice(0, 6);
+
+      const eligibleFitnessUsers = users.filter((u) => isEligibleFitnessLeaderboardUser(u));
+      const fitnessByCoach = new Map<string, { name: string; sessions: number; revenue: number }>();
+      for (const s of completedPt) {
+        const coachObj = coaches.find((c) => (c.id === s.trainerId || c.userId === s.trainerId) && c.active !== false);
+        const userObj = eligibleFitnessUsers.find((u) => u.id === s.trainerId || u.id === coachObj?.userId);
+        if (!coachObj && !userObj) continue;
+        const label = coachObj?.name || userObj?.name || s.trainerId || 'Coach';
+        const cur = fitnessByCoach.get(label) || { name: label, sessions: 0, revenue: 0 };
+        cur.sessions += 1;
+        fitnessByCoach.set(label, cur);
+      }
+      fitnessLeaderboard = Array.from(fitnessByCoach.values()).sort((a, b) => b.sessions - a.sessions).slice(0, 6);
+
+      const zonesMap = new Map<string, number>();
+      for (const a of monthlyCheckins) {
+        const zone = String((a as any).zone || (a as any).className || (a as any).branch || 'Main Gym Floor');
+        zonesMap.set(zone, (zonesMap.get(zone) || 0) + 1);
+      }
+      zoneLeaderboard = Array.from(zonesMap.entries())
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 6);
+
+      const sevenDaysAgoIso = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
+      const completedHighImpactTasks = tasks.filter(
+        (t) =>
+          ((t as any).completed === true || String(t.status || '').toLowerCase() === 'completed') &&
+          ((t as any).isTop3Daily || (t as any).isImportant !== false)
       );
-    };
+      velocityDailyDone = completedHighImpactTasks.filter((t) =>
+        String((t as any).completedAt || t.dueDate || '').startsWith(todayIso)
+      ).length;
+      velocityWeeklyDone = completedHighImpactTasks.filter((t) => {
+        const d = String((t as any).completedAt || t.dueDate || '').slice(0, 10);
+        return d >= sevenDaysAgoIso && d <= todayIso;
+      }).length;
+      velocityMonthlyDone = completedHighImpactTasks.filter((t) =>
+        String((t as any).completedAt || t.dueDate || '').startsWith(selectedMonth)
+      ).length;
 
-    const salesByRep = new Map<string, { name: string; amount: number; deals: number }>();
-    for (const u of eligibleSalesUsers) {
-      salesByRep.set(u.id, { name: u.name || u.email || 'Sales Rep', amount: 0, deals: 0 });
-    }
-    for (const p of validMtdPayments) {
-      const matched = findMatchedSalesRep(p);
-      if (!matched) continue; // Strictly exclude non-sales users (e.g., Front Desk / Admin testers)
-      const cur = salesByRep.get(matched.id) || { name: matched.name || 'Sales Rep', amount: 0, deals: 0 };
-      cur.amount += getEffectivePaymentCollected(p);
-      cur.deals += 1;
-      salesByRep.set(matched.id, cur);
-    }
-    const salesLeaderboard = Array.from(salesByRep.values())
-      .filter((r) => r.deals > 0 || r.amount > 0)
-      .sort((a, b) => b.amount - a.amount)
-      .slice(0, 6);
+      managerVelocityRows = users
+        .filter(
+          (u) =>
+            u.role !== 'client' &&
+            u.status !== 'nonworking' &&
+            (u.role === 'manager' ||
+              u.role === 'fitness_manager' ||
+              u.role === 'studio_manager' ||
+              u.role === 'admin' ||
+              u.role === 'crm_admin' ||
+              /manager|head|director|ceo|supervisor/i.test(String(u.jobTitle || '')))
+        )
+        .map((u) => {
+          const userTasks = completedHighImpactTasks.filter((t) => t.assignedTo === u.id || t.assignedTo === u.name);
+          const daily = userTasks.filter((t) => String((t as any).completedAt || t.dueDate || '').startsWith(todayIso)).length;
+          const weekly = userTasks.filter((t) => {
+            const d = String((t as any).completedAt || t.dueDate || '').slice(0, 10);
+            return d >= sevenDaysAgoIso && d <= todayIso;
+          }).length;
+          const monthly = userTasks.filter((t) => String((t as any).completedAt || t.dueDate || '').startsWith(selectedMonth)).length;
+          return {
+            userId: u.id,
+            name: u.name || u.email || 'Manager',
+            department: u.department || 'Operations',
+            dailyDone: daily,
+            weeklyDone: weekly,
+            monthlyDone: monthly,
+          };
+        })
+        .sort((a, b) => b.monthlyDone - a.monthlyDone);
 
-    const eligibleFitnessUsers = users.filter((u) => isEligibleFitnessLeaderboardUser(u));
-    const fitnessByCoach = new Map<string, { name: string; sessions: number; revenue: number }>();
-    for (const s of completedPt) {
-      const coachObj = coaches.find((c) => (c.id === s.trainerId || c.userId === s.trainerId) && c.active !== false);
-      const userObj = eligibleFitnessUsers.find((u) => u.id === s.trainerId || u.id === coachObj?.userId);
-      if (!coachObj && !userObj) continue;
-      const label = coachObj?.name || userObj?.name || s.trainerId || 'Coach';
-      const cur = fitnessByCoach.get(label) || { name: label, sessions: 0, revenue: 0 };
-      cur.sessions += 1;
-      fitnessByCoach.set(label, cur);
+      unassignedDepartments = INZAN_DEPARTMENTS.filter((dept) => {
+        if (dept === 'Executive' || dept === 'Legal') return false;
+        return !users.some(
+          (u) =>
+            u.role !== 'client' &&
+            u.status !== 'nonworking' &&
+            u.department === dept &&
+            (String(u.jobTitle || '').toLowerCase().includes('manager') ||
+              String(u.jobTitle || '').toLowerCase().includes('head'))
+        );
+      });
     }
-    const fitnessLeaderboard = Array.from(fitnessByCoach.values()).sort((a, b) => b.sessions - a.sessions).slice(0, 6);
 
-    const zonesMap = new Map<string, number>();
-    for (const a of monthlyCheckins) {
-      const zone = String((a as any).zone || (a as any).className || (a as any).branch || 'Main Gym Floor');
-      zonesMap.set(zone, (zonesMap.get(zone) || 0) + 1);
-    }
-    const zoneLeaderboard = Array.from(zonesMap.entries())
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 6);
-
-    // Lockers summary & out-of-order list
-    const lockersOccupied = lockersList.filter((l) => l.status === 'occupied' || l.assignedClientId).length;
-    const lockersIssuesList = lockersList.filter((l) => String(l.status || '').toLowerCase() === 'maintenance' || l.issueReported);
+    // Lockers summary (exclude readers, spares, relays & handle Firestore 'Assigned' status)
+    const activeDeskLockers = lockersList.filter(
+      (l) => !/reader|spare|relay/i.test(String(l.name || l.number || l.locker_id || l.id || ''))
+    );
+    const lockersOccupied = activeDeskLockers.filter((l) => {
+      const st = String(l.status || '').toLowerCase();
+      const hwSt = String(l.hardwareStatus || '').toLowerCase();
+      return (
+        st === 'occupied' ||
+        st === 'assigned' ||
+        st === 'in-use' ||
+        hwSt === 'occupied' ||
+        hwSt === 'in-use' ||
+        Boolean(l.assignedTo || l.assignedClientId || l.assignedToName)
+      );
+    }).length;
+    const lockersIssuesList = activeDeskLockers.filter(
+      (l) =>
+        String(l.status || '').toLowerCase() === 'maintenance' ||
+        String(l.hardwareStatus || '').toLowerCase() === 'maintenance' ||
+        l.issueReported
+    );
     const lockersIssues = lockersIssuesList.length;
 
     // Open Cases & Tasks
     const openCases = complaintsList.filter((c) => String(c.status || 'open').toLowerCase() !== 'resolved' && String(c.status || '').toLowerCase() !== 'closed');
     const pendingTasks = tasks.filter((t) => !(t as any).completed && String(t.status || '') !== 'completed' && String(t.status || '') !== 'Completed');
-
-    // 3 / Day · 15 / Week · 60 / Month Strategic High-Impact Task Velocity (Global + Per-Manager)
-    const sevenDaysAgoIso = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
-    const completedHighImpactTasks = tasks.filter(
-      (t) =>
-        ((t as any).completed === true || String(t.status || '').toLowerCase() === 'completed') &&
-        ((t as any).isTop3Daily || (t as any).isImportant !== false)
-    );
-    const velocityDailyDone = completedHighImpactTasks.filter((t) =>
-      String((t as any).completedAt || t.dueDate || '').startsWith(todayIso)
-    ).length;
-    const velocityWeeklyDone = completedHighImpactTasks.filter((t) => {
-      const d = String((t as any).completedAt || t.dueDate || '').slice(0, 10);
-      return d >= sevenDaysAgoIso && d <= todayIso;
-    }).length;
-    const velocityMonthlyDone = completedHighImpactTasks.filter((t) =>
-      String((t as any).completedAt || t.dueDate || '').startsWith(selectedMonth)
-    ).length;
-
-    const managerVelocityRows = users
-      .filter(
-        (u) =>
-          u.role !== 'client' &&
-          u.status !== 'nonworking' &&
-          (u.role === 'manager' ||
-            u.role === 'fitness_manager' ||
-            u.role === 'studio_manager' ||
-            u.role === 'admin' ||
-            u.role === 'crm_admin' ||
-            /manager|head|director|ceo|supervisor/i.test(String(u.jobTitle || '')))
-      )
-      .map((u) => {
-        const userTasks = completedHighImpactTasks.filter((t) => t.assignedTo === u.id || t.assignedTo === u.name);
-        const daily = userTasks.filter((t) => String((t as any).completedAt || t.dueDate || '').startsWith(todayIso)).length;
-        const weekly = userTasks.filter((t) => {
-          const d = String((t as any).completedAt || t.dueDate || '').slice(0, 10);
-          return d >= sevenDaysAgoIso && d <= todayIso;
-        }).length;
-        const monthly = userTasks.filter((t) => String((t as any).completedAt || t.dueDate || '').startsWith(selectedMonth)).length;
-        return {
-          userId: u.id,
-          name: u.name || u.email || 'Manager',
-          department: u.department || 'Operations',
-          dailyDone: daily,
-          weeklyDone: weekly,
-          monthlyDone: monthly,
-        };
-      })
-      .sort((a, b) => b.monthlyDone - a.monthlyDone);
-
-    // Department manager coverage check (flag unassigned departments as Acting GM Oversight)
-    const unassignedDepartments = INZAN_DEPARTMENTS.filter((dept) => {
-      if (dept === 'Executive' || dept === 'Legal') return false;
-      return !users.some(
-        (u) =>
-          u.role !== 'client' &&
-          u.status !== 'nonworking' &&
-          u.department === dept &&
-          (String(u.jobTitle || '').toLowerCase().includes('manager') ||
-            String(u.jobTitle || '').toLowerCase().includes('head'))
-      );
-    });
 
     return {
       totalRevenue,
@@ -673,7 +729,7 @@ function InzanMasterDashboardView({
       salesLeaderboard,
       fitnessLeaderboard,
       zoneLeaderboard,
-      lockersTotal: lockersList.length,
+      lockersTotal: activeDeskLockers.length,
       lockersOccupied,
       lockersIssues,
       lockersIssuesList,
@@ -685,7 +741,7 @@ function InzanMasterDashboardView({
       managerVelocityRows,
       unassignedDepartments,
     };
-  }, [attendances, clients, coaches, complaintsList, dayNum, lockersList, payments, ptPackageRecords, revenueScope, selectedMonth, tasks, todayIso, users]);
+  }, [attendances, clients, coaches, complaintsList, dayNum, lockersList, payments, ptPackageRecords, revenueScope, selectedMonth, showDetailedModules, tasks, todayIso, users]);
 
   const checklistCompleted = checklistItems.filter((c) => c.done).length;
   const todayRevenueEgp = useMemo(() => {
@@ -1130,8 +1186,8 @@ function InzanMasterDashboardView({
             </a>
 
             <a
-              href={buildTabHref('payments')}
-              onClick={(e) => handleSpaAnchorClick(e, () => onNavigateTab('payments'))}
+              href={`${buildTabHref('payments')}&action=record-payment`}
+              onClick={(e) => handleSpaAnchorClick(e, () => (onOpenRecordPayment ? onOpenRecordPayment() : onNavigateTab('payments')))}
               title="Record Payment (Ctrl+Click for new tab)"
               className="rounded-2xl bg-foreground text-background hover:opacity-90 p-3.5 flex flex-col items-center justify-center text-center gap-1 min-h-[76px] transition-opacity no-underline"
             >

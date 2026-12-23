@@ -13,12 +13,8 @@ html[data-tenant-theme="inzanathletics"],
   --font-heading: 'Michroma', 'Bank Gothic', sans-serif;
 }
 
-[data-tenant-theme="inzanathletics"] body,
-[data-tenant-theme="inzanathletics"] :is(button, input, select, textarea, table, .font-sans) {
-  font-family: 'Mulish', system-ui, -apple-system, sans-serif;
-}
-
 [data-tenant-theme="inzanathletics"] body {
+  font-family: 'Mulish', system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
   overflow-x: clip;
 }
@@ -500,13 +496,11 @@ html.dark[data-tenant-theme="inzanathletics"] ::selection { background: rgb(255 
   font-variant-numeric: tabular-nums;
 }
 
-[data-tenant-theme="inzanathletics"] :is(button, a[href], [role="button"]) {
-  cursor: pointer;
-}
-
-[data-tenant-theme="inzanathletics"] :is(button, a[href], input, select, textarea):focus-visible {
-  outline: 2px solid var(--foreground);
-  outline-offset: 2px;
+/* Kill expensive per-frame 20px GPU backdrop-filter blur on sticky header */
+[data-tenant-theme="inzanathletics"] .apple-glass-bar {
+  background: var(--card);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 /* Zero layout/paint/style-recalc cost on hidden keep-alive tab panels */
