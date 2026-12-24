@@ -179,7 +179,7 @@ export const ClassManager: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedBranch, setSelectedBranch] = useState<string>('all');
-  const [selectedDateFilter, setSelectedDateFilter] = useState<'all' | 'today' | 'tomorrow' | 'week' | 'upcoming' | 'past'>('all');
+  const [selectedDateFilter, setSelectedDateFilter] = useState<'all' | 'today' | 'tomorrow' | 'week' | 'upcoming' | 'past'>('week');
   const [selectedSpecificDate, setSelectedSpecificDate] = useState<string>('');
 
   // Form fields
