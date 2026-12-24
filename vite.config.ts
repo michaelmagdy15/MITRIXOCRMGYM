@@ -40,7 +40,7 @@ export default defineConfig(({ mode }) => {
               {
                 buildId,
                 commit: gitCommit,
-                systemVersion: '12.5',
+                systemVersion: '12.6',
                 lastUpdated,
                 builtAt: builtAtIso,
               },

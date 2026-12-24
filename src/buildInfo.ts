@@ -7,7 +7,7 @@ declare const __APP_BUILD_COMMIT__: string | undefined;
 declare const __APP_BUILD_DATE__: string | undefined;
 declare const __APP_BUILT_AT__: string | undefined;
 
-const SYSTEM_VERSION = '12.5';
+const SYSTEM_VERSION = '12.6';
 const RESOLVED_COMMIT =
   (typeof __APP_BUILD_COMMIT__ !== 'undefined' && __APP_BUILD_COMMIT__) ||
   import.meta.env?.VITE_BUILD_COMMIT ||
