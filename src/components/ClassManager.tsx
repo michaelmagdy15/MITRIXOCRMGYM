@@ -19,7 +19,8 @@ import { InzanPageHeader } from './inzan/InzanPageShell';
 import { isSgfAcademyOwnerUser, isPaymentInRevenueScope } from '../utils/permissions';
 import { isSgfClassSchedule, isSgfOnlyInstructor } from '../utils/sgfScope';
 import { addAuditLog } from '../services/auditService';
-import { db, auth } from '../firebase';
+import { db, auth, getTenantId } from '../firebase';
+import { pickBestStrikeActivePackage } from '../utils/strikeActivePackage';
 import { User, Client } from '../types';
 import { ClassSchedule } from '../types/class';
 import { 
@@ -897,18 +898,21 @@ export const ClassManager: React.FC = () => {
     try {
       // Call backend /api/classes/book with action 'leave'
       const token = await auth.currentUser?.getIdToken();
+      const tenantId = getTenantId();
       let resOk = false;
       try {
         const res = await fetch('/api/classes/book', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'x-tenant-id': tenantId,
             ...(token ? { 'Authorization': `Bearer ${token}` } : {})
           },
           body: JSON.stringify({
             classId: rosterClass.id,
             action: 'leave',
-            clientId: attendeeId
+            clientId: attendeeId,
+            tenantId,
           })
         });
         if (res.ok) resOk = true;
@@ -931,6 +935,22 @@ export const ClassManager: React.FC = () => {
           status: 'cancelled',
           cancelledAt: new Date().toISOString()
         }).catch(() => {});
+
+        // Refund +1 session credit to the member's active package in Firestore
+        const targetClient = clients.find(c => c.id === attendeeId);
+        if (targetClient && Array.isArray(targetClient.packages) && targetClient.packages.length > 0) {
+          const bestPkg = pickBestStrikeActivePackage(targetClient.packages);
+          if (bestPkg && typeof bestPkg.sessionsRemaining === 'number') {
+            const nextSessions = bestPkg.sessionsRemaining + 1;
+            const nextPkgs = targetClient.packages.map(p =>
+              p.id === bestPkg.id ? { ...p, sessionsRemaining: nextSessions } : p
+            );
+            await updateDoc(doc(db, 'clients', attendeeId), {
+              packages: nextPkgs,
+              sessionsRemaining: nextSessions,
+            }).catch(() => {});
+          }
+        }
       } else if (promotionPlan.promotedMemberId) {
         // Ensure waitlist #1 is promoted even if within cutoff window when admin removes an attendee
         await updateDoc(classRef, {
