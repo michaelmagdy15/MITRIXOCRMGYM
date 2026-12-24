@@ -1581,46 +1581,40 @@ function AppContent() {
         )
       ).slice(0, 10);
 
+      // shortcut: fire every fallback lookup at once — a sequential chain of
+      // Firestore round-trips made the not-found dialog take seconds to appear
+      const pending: Promise<void>[] = [];
+      const collect = (lookup: Promise<any>) => {
+        pending.push(
+          lookup
+            .then((snap) => snap.docs.forEach((d: any) => asyncMap.set(d.id, { ...d.data(), id: d.id })))
+            .catch(() => {})
+        );
+      };
       if (phoneVariants.length > 0 && cleanRaw.length >= 4) {
-        try {
-          const snap = await getDocs(query(collection(db, 'clients'), where('phone', 'in', phoneVariants.slice(0, 10)), limit(10)));
-          snap.docs.forEach(d => asyncMap.set(d.id, { ...d.data(), id: d.id }));
-        } catch {}
+        collect(getDocs(query(collection(db, 'clients'), where('phone', 'in', phoneVariants.slice(0, 10)), limit(10))));
       }
       if (normPhone && cleanRaw.length >= 4) {
-        try {
-          const snap = await getDocs(query(collection(db, 'clients'), where('normalized_phone', '==', normPhone), limit(10)));
-          snap.docs.forEach(d => asyncMap.set(d.id, { ...d.data(), id: d.id }));
-        } catch {}
+        collect(getDocs(query(collection(db, 'clients'), where('normalized_phone', '==', normPhone), limit(10))));
       }
       if (idVariants.length > 0) {
         for (const field of ['memberId', 'accountNumber', 'leadId', 'barcode', 'redgitsId'] as const) {
-          try {
-            const snap = await getDocs(query(collection(db, 'clients'), where(field, 'in', idVariants), limit(10)));
-            snap.docs.forEach(d => asyncMap.set(d.id, { ...d.data(), id: d.id }));
-          } catch {}
+          collect(getDocs(query(collection(db, 'clients'), where(field, 'in', idVariants), limit(10))));
         }
         if (/^\d+$/.test(cleanRaw)) {
           const numVal = Number(cleanRaw);
           for (const field of ['memberId', 'accountNumber', 'leadId', 'redgitsId'] as const) {
-            try {
-              const snap = await getDocs(query(collection(db, 'clients'), where(field, '==', numVal), limit(10)));
-              snap.docs.forEach(d => asyncMap.set(d.id, { ...d.data(), id: d.id }));
-            } catch {}
+            collect(getDocs(query(collection(db, 'clients'), where(field, '==', numVal), limit(10))));
           }
         }
       }
       if (!/^\d+$/.test(cleanRaw) && rawTrim.length >= 2) {
         const cap = rawTrim.charAt(0).toUpperCase() + rawTrim.slice(1);
         for (const prefix of Array.from(new Set([rawTrim, cap, rawTrim.toLowerCase()]))) {
-          try {
-            const snap = await getDocs(
-              query(collection(db, 'clients'), orderBy('name'), startAt(prefix), endAt(prefix + '\uf8ff'), limit(10))
-            );
-            snap.docs.forEach(d => asyncMap.set(d.id, { ...d.data(), id: d.id }));
-          } catch {}
+          collect(getDocs(query(collection(db, 'clients'), orderBy('name'), startAt(prefix), endAt(prefix + '\uf8ff'), limit(10))));
         }
       }
+      await Promise.all(pending);
     }
 
     // Resolve merged targets and filter out deleted records
@@ -1737,23 +1731,27 @@ function AppContent() {
       const idVariants = Array.from(
         new Set([cleanRaw, cleanRaw.toUpperCase(), cleanRaw.toLowerCase(), compactRaw, compactRaw.toUpperCase(), compactRaw.toLowerCase()].filter(Boolean))
       ).slice(0, 10);
+      // shortcut: fire ID lookups at once (sequential chain delayed the dialog)
+      const pending: Promise<void>[] = [];
+      const collect = (lookup: Promise<any>) => {
+        pending.push(
+          lookup
+            .then((snap) => snap.docs.forEach((d: any) => asyncMap.set(d.id, { ...d.data(), id: d.id })))
+            .catch(() => {})
+        );
+      };
       if (idVariants.length > 0) {
         for (const field of ['memberId', 'accountNumber', 'leadId', 'barcode', 'redgitsId'] as const) {
-          try {
-            const snap = await getDocs(query(collection(db, 'clients'), where(field, 'in', idVariants), limit(10)));
-            snap.docs.forEach((d) => asyncMap.set(d.id, { ...d.data(), id: d.id }));
-          } catch {}
+          collect(getDocs(query(collection(db, 'clients'), where(field, 'in', idVariants), limit(10))));
         }
         if (/^\d+$/.test(cleanRaw)) {
           const numVal = Number(cleanRaw);
           for (const field of ['memberId', 'accountNumber', 'leadId', 'redgitsId'] as const) {
-            try {
-              const snap = await getDocs(query(collection(db, 'clients'), where(field, '==', numVal), limit(10)));
-              snap.docs.forEach((d) => asyncMap.set(d.id, { ...d.data(), id: d.id }));
-            } catch {}
+            collect(getDocs(query(collection(db, 'clients'), where(field, '==', numVal), limit(10))));
           }
         }
       }
+      await Promise.all(pending);
     }
 
     const eligibleAsync = Array.from(asyncMap.values()).filter(
@@ -1847,44 +1845,39 @@ function AppContent() {
         new Set([cleanRaw, cleanRaw.toUpperCase(), cleanRaw.toLowerCase(), compactRaw, compactRaw.toUpperCase(), compactRaw.toLowerCase()].filter(Boolean))
       ).slice(0, 10);
 
+      // shortcut: fire every fallback lookup at once (sequential chain delayed the dialog)
+      const pending: Promise<void>[] = [];
+      const collect = (lookup: Promise<any>) => {
+        pending.push(
+          lookup
+            .then((snap) => snap.docs.forEach((d: any) => asyncMap.set(d.id, { ...d.data(), id: d.id })))
+            .catch(() => {})
+        );
+      };
       if (phoneVariants.length > 0 && cleanRaw.length >= 4) {
-        try {
-          const snap = await getDocs(query(collection(db, 'clients'), where('phone', 'in', phoneVariants.slice(0, 10)), limit(10)));
-          snap.docs.forEach((d) => asyncMap.set(d.id, { ...d.data(), id: d.id }));
-        } catch {}
+        collect(getDocs(query(collection(db, 'clients'), where('phone', 'in', phoneVariants.slice(0, 10)), limit(10))));
       }
       if (normPhone && cleanRaw.length >= 4) {
-        try {
-          const snap = await getDocs(query(collection(db, 'clients'), where('normalized_phone', '==', normPhone), limit(10)));
-          snap.docs.forEach((d) => asyncMap.set(d.id, { ...d.data(), id: d.id }));
-        } catch {}
+        collect(getDocs(query(collection(db, 'clients'), where('normalized_phone', '==', normPhone), limit(10))));
       }
       if (idVariants.length > 0) {
         for (const field of ['memberId', 'accountNumber', 'leadId', 'barcode', 'redgitsId'] as const) {
-          try {
-            const snap = await getDocs(query(collection(db, 'clients'), where(field, 'in', idVariants), limit(10)));
-            snap.docs.forEach((d) => asyncMap.set(d.id, { ...d.data(), id: d.id }));
-          } catch {}
+          collect(getDocs(query(collection(db, 'clients'), where(field, 'in', idVariants), limit(10))));
         }
         if (/^\d+$/.test(cleanRaw)) {
           const numVal = Number(cleanRaw);
           for (const field of ['memberId', 'accountNumber', 'leadId', 'redgitsId'] as const) {
-            try {
-              const snap = await getDocs(query(collection(db, 'clients'), where(field, '==', numVal), limit(10)));
-              snap.docs.forEach((d) => asyncMap.set(d.id, { ...d.data(), id: d.id }));
-            } catch {}
+            collect(getDocs(query(collection(db, 'clients'), where(field, '==', numVal), limit(10))));
           }
         }
       }
       if (!/^\d+$/.test(cleanRaw) && activeQ.length >= 2) {
         const cap = activeQ.charAt(0).toUpperCase() + activeQ.slice(1);
         for (const prefix of Array.from(new Set([activeQ, cap, activeQ.toLowerCase()]))) {
-          try {
-            const snap = await getDocs(query(collection(db, 'clients'), orderBy('name'), startAt(prefix), endAt(prefix + '\uf8ff'), limit(10)));
-            snap.docs.forEach((d) => asyncMap.set(d.id, { ...d.data(), id: d.id }));
-          } catch {}
+          collect(getDocs(query(collection(db, 'clients'), orderBy('name'), startAt(prefix), endAt(prefix + '\uf8ff'), limit(10))));
         }
       }
+      await Promise.all(pending);
     }
 
     const eligibleAccountAsync = Array.from(asyncMap.values()).filter(
