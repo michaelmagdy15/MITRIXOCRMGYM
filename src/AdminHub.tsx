@@ -49,6 +49,7 @@ import {
   Sparkles,
   Layers,
   Filter,
+  FileSpreadsheet,
 } from 'lucide-react';
 import ImportData from './ImportData';
 import ImportHistory from './ImportHistory';
@@ -94,6 +95,15 @@ const FEATURE_DEFINITIONS: FeatureItemDef[] = [
     description: 'Enable front-desk reception check-in dashboard, barcode/QR scanner, and self-service kiosk mode.',
     icon: Scan,
     defaultVal: () => true,
+  },
+  {
+    key: 'dailyAttendanceReconciliation',
+    section: 'core',
+    title: 'Daily Attendance & Paper Sheet Reconciliation',
+    description: 'Enable the Daily Attendance roster card and Paper Sheet Reconciliation workspace for cross-verifying physical attendance sheets with CRM records.',
+    icon: FileSpreadsheet,
+    badge: 'Pro',
+    defaultVal: () => false,
   },
   {
     key: 'workoutLibrary',

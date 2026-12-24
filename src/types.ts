@@ -1156,6 +1156,7 @@ export interface FeatureFlags {
   paymentsTenderBreakdown?: boolean;
   monthFilterMembers?: boolean;
   executiveRedFlags?: boolean;
+  dailyAttendanceReconciliation?: boolean;
 }
 
 export interface CallCenterLog {

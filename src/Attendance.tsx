@@ -4212,7 +4212,7 @@ function Attendance({
         </div>
       )}
       {/* Daily Attendance & Paper Sheet Reconciliation (Hidden in Kiosk Mode) */}
-      {!isKiosk && (
+      {!isKiosk && features?.dailyAttendanceReconciliation === true && (
         <Card className="border-2 border-primary/10 shadow-lg no-print">
           <CardHeader className="bg-primary/5 border-b flex flex-col md:flex-row items-start md:items-center justify-between gap-4 py-4">
             <div>

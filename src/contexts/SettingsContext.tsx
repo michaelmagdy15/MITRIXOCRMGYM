@@ -168,6 +168,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode; isAuthentic
     paymentsTenderBreakdown: isDefaultInzan,
     monthFilterMembers: isDefaultInzan,
     executiveRedFlags: false,
+    dailyAttendanceReconciliation: false,
   });
 
   // Storefront CMS config
